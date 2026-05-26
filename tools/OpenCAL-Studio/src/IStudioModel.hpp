@@ -1,0 +1,29 @@
+#ifndef OPENCAL_STUDIO_ISTUDIOMODEL_HPP
+#define OPENCAL_STUDIO_ISTUDIOMODEL_HPP
+
+#include "IModelDescriptor.hpp"
+#include "RenderBuffer.hpp"
+#include <vector>
+
+namespace OpenCAL_Studio {
+
+class IStudioModel : public IModelDescriptor {
+public:
+    virtual ~IStudioModel() = default;
+
+    // Initialize the model
+    virtual void init() = 0;
+
+    // Reset the model (inherited from IModelDescriptor)
+    // virtual void resetModel() = 0;
+
+    // Perform one step of the simulation
+    virtual void step() = 0;
+
+    // Push the current state to the render buffer
+    virtual void pushRenderData(RenderBuffer& buffer) = 0;
+};
+
+} // namespace OpenCAL_Studio
+
+#endif // OPENCAL_STUDIO_ISTUDIOMODEL_HPP
