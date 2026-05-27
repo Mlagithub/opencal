@@ -13,7 +13,9 @@ enum class ColorPaletteType {
     Grayscale,
     Viridis,
     Jet,
-    Plasma
+    Plasma,
+    Turbo,
+    Neon
 };
 
 struct RGBA {
@@ -36,6 +38,10 @@ public:
             name = "Jet";
         } else if (type == ColorPaletteType::Plasma) {
             name = "Plasma";
+        } else if (type == ColorPaletteType::Turbo) {
+            name = "Turbo";
+        } else if (type == ColorPaletteType::Neon) {
+            name = "Neon";
         }
     }
 
@@ -56,6 +62,8 @@ public:
             case ColorPaletteType::Viridis:   base = mapViridis(v_clamp); break;
             case ColorPaletteType::Jet:       base = mapJet(v_clamp); break;
             case ColorPaletteType::Plasma:    base = mapPlasma(v_clamp); break;
+            case ColorPaletteType::Turbo:     base = mapTurbo(v_clamp); break;
+            case ColorPaletteType::Neon:      base = mapNeon(v_clamp); break;
             default:                          base = mapGrayscale(v_clamp); break;
         }
 
@@ -76,7 +84,7 @@ private:
     std::string name;
 
     RGBA mapGrayscale(float v) const {
-        uint8_t c = static_cast<uint8_t>(v * 255.0f);
+        uint8_t c = static_cast<uint8_t>((1.0f - v) * 255.0f);
         return {c, c, c, 255};
     }
 
@@ -132,6 +140,49 @@ private:
             static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, r)) * 255.0f),
             static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, g)) * 255.0f),
             static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, b)) * 255.0f),
+            255
+        };
+    }
+
+    // Turbo approx
+    RGBA mapTurbo(float v) const {
+        const float c0[3] = {0.1140870231590483f, 0.06288340659796062f, 0.2248337216805064f};
+        const float c1[3] = {6.716419385558451f, 3.090835824967396f, 6.273130635234551f};
+        const float c2[3] = {-32.09119101689308f, -4.502018898167389f, -14.49257613583271f};
+        const float c3[3] = {84.28114006277028f, -4.95460599583161f, 15.65430811219758f};
+        const float c4[3] = {-114.921609139268f, 27.67484393630656f, -14.99616056637389f};
+        const float c5[3] = {77.29367468132049f, -32.84687595350325f, 10.46820542385153f};
+        const float c6[3] = {-20.47043831862529f, 12.38546194787968f, -2.871060935545244f};
+
+        float r = c0[0] + v * (c1[0] + v * (c2[0] + v * (c3[0] + v * (c4[0] + v * (c5[0] + v * c6[0])))));
+        float g = c0[1] + v * (c1[1] + v * (c2[1] + v * (c3[1] + v * (c4[1] + v * (c5[1] + v * c6[1])))));
+        float b = c0[2] + v * (c1[2] + v * (c2[2] + v * (c3[2] + v * (c4[2] + v * (c5[2] + v * c6[2])))));
+
+        return {
+            static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, r)) * 255.0f),
+            static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, g)) * 255.0f),
+            static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, b)) * 255.0f),
+            255
+        };
+    }
+
+    // Neon mapping (Light Background)
+    RGBA mapNeon(float v) const {
+        float r = 0, g = 0, b = 0;
+        if (v < 0.333f) {
+            float t = v * 3.0f;
+            r = 1.0f - t; g = 1.0f; b = 1.0f; // White to Cyan
+        } else if (v < 0.666f) {
+            float t = (v - 0.333f) * 3.0f;
+            r = t; g = 1.0f - t; b = 1.0f; // Cyan to Magenta
+        } else {
+            float t = (v - 0.666f) * 3.0f;
+            r = 1.0f; g = t; b = 1.0f - t; // Magenta to Yellow
+        }
+        return {
+            static_cast<uint8_t>(r * 255.0f),
+            static_cast<uint8_t>(g * 255.0f),
+            static_cast<uint8_t>(b * 255.0f),
             255
         };
     }

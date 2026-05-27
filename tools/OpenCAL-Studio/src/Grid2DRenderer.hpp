@@ -63,8 +63,11 @@ public:
             }
             
             glBindTexture(GL_TEXTURE_2D, 0);
+            current_pixels = std::move(pixels);
         }
     }
+
+    const std::vector<uint8_t>& getPixels() const { return current_pixels; }
 
     GLuint getTextureID() const {
         return texture_id;
@@ -77,6 +80,7 @@ private:
     GLuint texture_id;
     int width;
     int height;
+    std::vector<uint8_t> current_pixels;
 };
 
 } // namespace OpenCAL_Studio

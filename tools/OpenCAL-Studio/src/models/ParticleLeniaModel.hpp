@@ -7,6 +7,9 @@
 #include <cmath>
 #include <random>
 #include <iostream>
+#include <deque>
+#include "imgui.h"
+#include "../SimulationController.hpp"
 
 namespace OpenCAL_Studio {
 
@@ -47,6 +50,10 @@ public:
 
     void resetModel() override {
         state.system.clear();
+        energy_hist.clear();
+        energy_deriv_hist.clear();
+        frames_stable = 0;
+        
         std::mt19937 gen(42); // Fixed seed for reproducibility
         std::uniform_real_distribution<float> pos_dis(-6.0f, 6.0f);
         
@@ -62,6 +69,18 @@ public:
         params.recalculateWeights(); // Update w_k if mu_k or sigma_k changed via UI
         OpenCAL::Models::Continuous::ParticleLenia::Rule<float> rule{&state, &params};
         rule.step();
+
+        float current_e = state.global_energy;
+        float prev_e = energy_hist.empty() ? current_e : energy_hist.back();
+        float deriv = current_e - prev_e;
+        
+        energy_hist.push_back(current_e);
+        energy_deriv_hist.push_back(deriv);
+        
+        if (energy_hist.size() > 200) {
+            energy_hist.pop_front();
+            energy_deriv_hist.pop_front();
+        }
     }
 
     void pushRenderData(RenderBuffer& buffer) override {
@@ -126,6 +145,48 @@ public:
         buffer.write(float_data, grid_size, grid_size);
     }
 
+    void onImGuiRender(SimulationController* ctrl) override {
+        if (ImGui::CollapsingHeader("Energy Analysis", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Checkbox("Auto-Stop on Equilibrium", &auto_stop);
+            
+            if (!energy_hist.empty()) {
+                ImGui::Text("Global Energy: %.4f", energy_hist.back());
+                // convert deque to array for imgui
+                std::vector<float> e_arr(energy_hist.begin(), energy_hist.end());
+                std::vector<float> d_arr(energy_deriv_hist.begin(), energy_deriv_hist.end());
+                
+                ImGui::PlotLines("Energy (U)", e_arr.data(), static_cast<int>(e_arr.size()), 0, nullptr, FLT_MAX, FLT_MAX, ImVec2(0, 80));
+                ImGui::PlotLines("dE/dt", d_arr.data(), static_cast<int>(d_arr.size()), 0, nullptr, FLT_MAX, FLT_MAX, ImVec2(0, 80));
+                
+                // Auto-stop logic (Strict stability check)
+                // Require the simulation to have run for a good amount of time before auto-stopping
+                if (auto_stop && energy_deriv_hist.size() >= 200) {
+                    float max_abs_deriv = 0.0f;
+                    int window = 100; // Check over a larger 100-frame window
+                    for (size_t i = energy_deriv_hist.size() - window; i < energy_deriv_hist.size(); ++i) {
+                        float d = std::abs(energy_deriv_hist[i]);
+                        if (d > max_abs_deriv) {
+                            max_abs_deriv = d;
+                        }
+                    }
+                    
+                    // We require the MAXIMUM derivative in the window to be extremely small
+                    // 1e-5f means virtually no change in global potential energy across 100 frames
+                    if (max_abs_deriv < 1e-5f) {
+                        frames_stable++;
+                        if (frames_stable > 60) {
+                            ctrl->pause();
+                            frames_stable = 0; // reset
+                            std::cout << "[Particle Lenia] Strict Equilibrium detected. Auto-stopped." << std::endl;
+                        }
+                    } else {
+                        frames_stable = 0;
+                    }
+                }
+            }
+        }
+    }
+
 private:
     OpenCAL::Models::Continuous::ParticleLenia::State<float> state;
     OpenCAL::Models::Continuous::ParticleLenia::Parameters<float> params;
@@ -140,6 +201,12 @@ private:
     // Rendering params
     int grid_size;
     float extent;
+
+    // Analysis
+    std::deque<float> energy_hist;
+    std::deque<float> energy_deriv_hist;
+    bool auto_stop = false;
+    int frames_stable = 0;
 };
 
 } // namespace OpenCAL_Studio

@@ -11,6 +11,13 @@
 #include "ViewportCamera.hpp"
 #include "ColorPalette.hpp"
 
+#pragma warning(push)
+#pragma warning(disable : 4334)
+#pragma warning(disable : 4244)
+#pragma warning(disable : 4267)
+#include "gif.h"
+#pragma warning(pop)
+
 #include "models/GameOfLifeModel.hpp"
 #include "models/SciddicaTModel.hpp"
 #include "models/ParticleLeniaModel.hpp"
@@ -184,8 +191,21 @@ int main(int, char**) {
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
 
+        static bool is_recording_gif = false;
+        static GifWriter gif_writer;
+        static int gif_frames = 0;
+
         // Pull latest frame from background thread
         renderer.update(render_buffer, palette);
+
+        if (is_recording_gif) {
+            const auto& pixels = renderer.getPixels();
+            if (!pixels.empty()) {
+                // gif.h expects RGBA array
+                GifWriteFrame(&gif_writer, pixels.data(), renderer.getWidth(), renderer.getHeight(), 2);
+                gif_frames++;
+            }
+        }
 
         // Start the Dear ImGui frame
         ImGui_ImplOpenGL3_NewFrame();
@@ -292,13 +312,36 @@ int main(int, char**) {
                     ApplyLightTheme(ImGui::GetStyle());
                 }
             }
-            const char* items[] = { "Grayscale", "Viridis", "Jet", "Plasma" };
+            const char* items[] = { "Grayscale", "Viridis", "Jet", "Plasma", "Turbo", "Neon" };
             int current_item = static_cast<int>(palette.getType());
             if (ImGui::Combo("Palette", &current_item, items, IM_ARRAYSIZE(items))) {
                 palette.setPalette(static_cast<ColorPaletteType>(current_item));
             }
             if (ImGui::Button("Reset Camera")) {
                 camera.reset();
+            }
+            
+            ImGui::Separator();
+            if (is_recording_gif) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.2f, 0.2f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
+            }
+            if (ImGui::Button(is_recording_gif ? "Stop Recording GIF" : "🔴 Record GIF")) {
+                if (!is_recording_gif) {
+                    is_recording_gif = true;
+                    gif_frames = 0;
+                    GifBegin(&gif_writer, "output.gif", renderer.getWidth(), renderer.getHeight(), 2);
+                    std::cout << "[Studio] Started recording output.gif" << std::endl;
+                } else {
+                    is_recording_gif = false;
+                    GifEnd(&gif_writer);
+                    std::cout << "[Studio] Saved output.gif (" << gif_frames << " frames)" << std::endl;
+                }
+            }
+            if (is_recording_gif) {
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine();
+                ImGui::Text("Recording: %d frames", gif_frames);
             }
         }
         
@@ -319,6 +362,10 @@ int main(int, char**) {
                     }
                 }
             }
+        }
+        
+        if (sim_ctrl.getModel()) {
+            sim_ctrl.getModel()->onImGuiRender(&sim_ctrl);
         }
         
         ImGui::End();

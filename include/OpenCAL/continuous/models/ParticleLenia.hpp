@@ -38,6 +38,7 @@ struct Parameters {
 template <typename T = float>
 struct State {
     ParticleSystem<T, 2> system;
+    T global_energy = T(0.0);
 };
 
 template <typename T = float>
@@ -63,6 +64,7 @@ struct Rule {
         // Pass 1: Compute U_i and G'(U_i)
         std::vector<T> U(n, T(0.0));
         std::vector<T> G_prime(n, T(0.0));
+        T total_energy = T(0.0);
         
         for (int i = 0; i < n; ++i) {
             T u_i = T(0.0);
@@ -73,11 +75,13 @@ struct Rule {
                 u_i += params->w_k * std::exp(-(diff_k * diff_k) / (params->sigma_k * params->sigma_k));
             }
             U[i] = u_i;
+            total_energy += u_i;
             
             T diff_g = u_i - params->mu_g;
             T g_u_i = std::exp(-(diff_g * diff_g) / (params->sigma_g * params->sigma_g));
             G_prime[i] = g_u_i * (-T(2.0) * diff_g / (params->sigma_g * params->sigma_g));
         }
+        state->global_energy = n > 0 ? (total_energy / static_cast<T>(n)) : T(0.0);
 
         // Pass 2: Compute forces
         for (int i = 0; i < n; ++i) {

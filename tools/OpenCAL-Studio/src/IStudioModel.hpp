@@ -22,6 +22,9 @@ public:
 
     // Push the current state to the render buffer
     virtual void pushRenderData(RenderBuffer& buffer) = 0;
+
+    // Optional ImGui render hook for model-specific analysis panels
+    virtual void onImGuiRender(class SimulationController* /*ctrl*/) {}
 };
 
 } // namespace OpenCAL_Studio
