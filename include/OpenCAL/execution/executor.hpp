@@ -5,12 +5,6 @@
 
 namespace OpenCAL {
 
-/**
- * @brief Base class for execution engines.
- *        Executors define HOW the simulation steps through time (Serial, OMP, MPI).
- * 
- * @tparam Dim The number of dimensions.
- */
 template <std::size_t Dim>
 class Executor {
 protected:
@@ -19,77 +13,70 @@ protected:
 public:
     explicit Executor(Model<Dim>* m) : model(m) {}
     virtual ~Executor() = default;
-
-    /**
-     * @brief Run the simulation for a given number of steps.
-     * 
-     * @param steps Number of simulation steps to execute.
-     */
-    virtual void run(int steps) = 0;
+    
+    Model<Dim>* getModel() const { return model; }
 };
 
-/**
- * @brief Serial Executor: Runs the simulation sequentially over the entire domain.
- */
 template <std::size_t Dim>
 class SerialExecutor : public Executor<Dim> {
 public:
     explicit SerialExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
-    void run(int steps) override {
+    template <typename TransitionRule>
+    void executeRule(TransitionRule& rule) {
         if (!this->model || !this->model->getDomain()) return;
+        auto domain = this->model->getDomain();
 
-        auto domain_size = this->model->getDomain()->size();
-        const auto& funcs = this->model->getTransitionFunctions();
-
-        for (int s = 0; s < steps; ++s) {
-            for (const auto& func : funcs) {
-                for (std::size_t i = 0; i < domain_size; ++i) {
-                    // For a fully generic engine, we need to map flat index back to coordinate
-                    // We will implement an inverse map or iterative coordinate generator in domain later,
-                    // but for now, since we need Coordinate, let's assume 2D and 3D flat to coord mapping.
-                    
-                    // Note: To make it generic across Dim, we can compute the coordinate from flat index here.
-                    Coordinate<Dim> coord;
-                    std::size_t temp = i;
-                    for (int d = Dim - 1; d >= 0; --d) {
-                        coord[d] = temp % this->model->getDomain()->getExtent(d);
-                        temp /= this->model->getDomain()->getExtent(d);
-                    }
-
-                    func(this->model, coord);
+        if constexpr (Dim == 1) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(0);
+            for (int i = 0; i < W; ++i) {
+                rule(this->model, static_cast<std::size_t>(i + R));
+            }
+        } else if constexpr (Dim == 2) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(1);
+            int H = domain->getExtent(0);
+            int memW = domain->getMemoryExtent(1);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    std::size_t idx = static_cast<std::size_t>((y + R) * memW + (x + R));
+                    rule(this->model, idx);
                 }
-                // After applying each rule to all cells, swap buffers
-                this->model->updateSubstates();
+            }
+        } else if constexpr (Dim == 3) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(2);
+            int H = domain->getExtent(1);
+            int D = domain->getExtent(0);
+            int memW = domain->getMemoryExtent(2);
+            int memH = domain->getMemoryExtent(1);
+            for (int z = 0; z < D; ++z) {
+                for (int y = 0; y < H; ++y) {
+                    for (int x = 0; x < W; ++x) {
+                        std::size_t idx = static_cast<std::size_t>(((z + R) * memH + (y + R)) * memW + (x + R));
+                        rule(this->model, idx);
+                    }
+                }
             }
         }
     }
 };
 
-/**
- * @brief Serial Active Cells Executor: Runs the simulation sequentially ONLY on active cells.
- */
 template <std::size_t Dim>
 class SerialActiveCellsExecutor : public Executor<Dim> {
 public:
     explicit SerialActiveCellsExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
-    void run(int steps) override {
+    template <typename TransitionRule>
+    void executeRule(TransitionRule& rule) {
         if (!this->model || !this->model->getActiveCellsTracker()) return;
 
         auto tracker = this->model->getActiveCellsTracker();
-        const auto& funcs = this->model->getTransitionFunctions();
-
-        for (int s = 0; s < steps; ++s) {
-            const auto& active_cells = tracker->getActiveCells();
-            
-            for (const auto& func : funcs) {
-                for (const auto& coord : active_cells) {
-                    func(this->model, coord);
-                }
-                this->model->updateSubstates();
-            }
-            tracker->update();
+        const auto& active_cells = tracker->getActiveCells();
+        
+        for (std::size_t idx : active_cells) {
+            rule(this->model, idx);
         }
     }
 };

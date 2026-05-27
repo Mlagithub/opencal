@@ -100,12 +100,14 @@ int main(int argc, char** argv) {
     // ---- 3. Transition Functions ----
 
     // 3a. Flow computation (minimization of differences)
-    model.addTransitionFunction([&](Model2D* m, const Coordinate2D& coord) {
-        auto idx = m->getDomain()->getIndexToroidal(coord);
+    auto rule_flow = [&](Model2D* m, std::size_t idx) {
         double h_val = h->get(idx);
 
         if (h_val <= P_EPSILON)
             return;
+
+        // Obtain coordinate for neighbor calculation
+        auto coord = m->getDomain()->getCoord(idx);
 
         // sizeof_X = neighborhood size (5 for Von Neumann including center)
         int sizeof_X = static_cast<int>(m->getNeighborhood().size());
@@ -117,14 +119,8 @@ int main(int argc, char** argv) {
         u[0] = z->get(idx) + P_EPSILON;
 
         for (int n = 1; n < sizeof_X; ++n) {
-            auto neighbor_coord = coord + m->getNeighborhood().getOffset(n);
-            auto n_idx = m->getDomain()->getIndex(neighbor_coord, m->getBoundaryCondition());
-            if (n_idx) {
-                u[n] = z->get(*n_idx) + h->get(*n_idx);
-            } else {
-                u[n] = u[0]; // fallback
-                eliminated_cells[n] = true;
-            }
+            auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
+            u[n] = z->get(n_idx) + h->get(n_idx);
         }
 
         // Minimization of differences algorithm
@@ -170,38 +166,33 @@ int main(int argc, char** argv) {
             else
                 f[n - 1]->set(idx, (average - u[n]) * P_R);
         }
-    });
+    };
 
     // 3b. Width (debris height) update
-    model.addTransitionFunction([&](Model2D* m, const Coordinate2D& coord) {
-        auto idx = m->getDomain()->getIndexToroidal(coord);
+    auto rule_width = [&](Model2D* m, std::size_t idx) {
         int sizeof_X = static_cast<int>(m->getNeighborhood().size());
 
         double h_next = h->get(idx);
 
         for (int n = 1; n < sizeof_X; ++n) {
-            auto neighbor_coord = coord + m->getNeighborhood().getOffset(n);
-            auto n_idx = m->getDomain()->getIndex(neighbor_coord, m->getBoundaryCondition());
+            auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
 
             // Inflow from neighbor n (their outflow in the opposite direction)
             // Von Neumann offsets: 1=N, 2=W, 3=E, 4=S
             // Opposite:            4=S, 3=E, 2=W, 1=N
             // So neighbor_n's outflow towards us = f[NUMBER_OF_OUTFLOWS - n]
-            double inflow = 0.0;
-            if (n_idx) {
-                inflow = f[NUMBER_OF_OUTFLOWS - n]->get(*n_idx);
-            }
+            double inflow = f[NUMBER_OF_OUTFLOWS - n]->get(n_idx);
             double outflow = f[n - 1]->get(idx);
 
             h_next += inflow - outflow;
         }
 
         h->set(idx, h_next);
-    });
+    };
 
     // ---- 4. Setup Executor and Simulation ----
     auto executor = std::make_unique<OmpExecutor<2>>(&model);
-    Simulation2D sim(std::move(executor));
+    Simulation<OmpExecutor<2>> sim(std::move(executor));
 
     // Steering: reset flow substates to 0 after each step
     sim.setPostStepHook([&](int step) {
@@ -217,7 +208,10 @@ int main(int argc, char** argv) {
     // ---- 5. Run ----
     std::cout << "Running simulation..." << std::endl;
     auto t_start = std::chrono::high_resolution_clock::now();
-    sim.run(steps);
+    
+    // Execute the rules sequentially
+    sim.run(steps, rule_flow, rule_width);
+    
     auto t_end = std::chrono::high_resolution_clock::now();
 
     double elapsed = std::chrono::duration<double>(t_end - t_start).count();

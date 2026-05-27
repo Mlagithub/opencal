@@ -36,12 +36,8 @@ public:
         q_state = std::make_shared<Substate<int, 2>>(model->getDomain());
         model->addSubstate(q_state);
 
-        model->addTransitionFunction([this](Model<2>* ca, const Coordinate<2>& coord) {
-            this->life2D_transition(ca, coord);
-        });
-
-        std::unique_ptr<Executor<2>> exec = std::make_unique<OmpExecutor<2>>(model.get());
-        simulation = std::make_unique<Simulation<2>>(std::move(exec));
+        auto exec = std::make_unique<OmpExecutor<2>>(model.get());
+        simulation = std::make_unique<Simulation<OmpExecutor<2>>>(std::move(exec));
 
         resetModel();
     }
@@ -68,9 +64,17 @@ public:
         }
     }
 
+    struct LifeRule {
+        GameOfLifeModel* self;
+        void operator()(Model<2>* m, std::size_t idx) const {
+            self->life2D_transition(m, idx);
+        }
+    };
+
     void step() override {
         if (simulation) {
-            simulation->run(1);
+            LifeRule rule{this};
+            simulation->run(1, rule);
         }
     }
 
@@ -95,24 +99,18 @@ public:
     }
 
 private:
-    void life2D_transition(Model<2>* ca, const Coordinate<2>& coord) {
+    void life2D_transition(Model<2>* ca, std::size_t my_idx) {
         int sum = 0;
         const auto& neigh = ca->getNeighborhood();
         auto d = ca->getDomain();
-        auto my_idx = d->getIndexFlat(coord);
-        if (!my_idx) return;
+        auto coord = d->getCoord(my_idx);
 
         for (int n = 1; n < neigh.size(); n++) {
-            auto offset = neigh.getOffset(n);
-            Coordinate<2> n_coord = {coord[0] + offset[0], coord[1] + offset[1]};
-            
-            auto n_idx = d->getIndexFlat(n_coord);
-            if (n_idx) {
-                sum += q_state->get(*n_idx);
-            }
+            auto n_idx = my_idx + neigh.getMemoryOffset(n);
+            sum += q_state->get(n_idx);
         }
-        int me = q_state->get(*my_idx);
-        q_state->set(*my_idx, (sum == 3 || (sum == 2 && me == 1)) ? 1 : 0);
+        int me = q_state->get(my_idx);
+        q_state->set(my_idx, (sum == 3 || (sum == 2 && me == 1)) ? 1 : 0);
     }
 
     int spawn_probability;
@@ -121,7 +119,7 @@ private:
     std::unique_ptr<Neighborhood<2>> neighborhood;
     std::unique_ptr<Model<2>> model;
     std::shared_ptr<Substate<int, 2>> q_state;
-    std::unique_ptr<Simulation<2>> simulation;
+    std::unique_ptr<Simulation<OmpExecutor<2>>> simulation;
 };
 
 } // namespace OpenCAL_Studio

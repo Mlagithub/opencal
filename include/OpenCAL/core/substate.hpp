@@ -32,8 +32,8 @@ public:
         if (!domain) {
             throw std::invalid_argument("Domain cannot be null");
         }
-        current_buffer.resize(domain->size());
-        next_buffer.resize(domain->size());
+        current_buffer.resize(domain->getMemorySize());
+        next_buffer.resize(domain->getMemorySize());
     }
 
     /**
@@ -86,6 +86,36 @@ public:
     void update() {
         // Swap buffers. Next becomes current, and current becomes the new next (whose data will be overwritten).
         std::swap(current_buffer, next_buffer);
+    }
+
+    /**
+     * @brief Synchronizes the boundary halo regions (Ghost Cells).
+     */
+    void syncBoundaries(BoundaryCondition bc) {
+        if (bc == BoundaryCondition::Flat) return;
+        if (bc == BoundaryCondition::Toroidal) {
+            std::size_t mem_size = domain->getMemorySize();
+            for (std::size_t i = 0; i < mem_size; ++i) {
+                auto coord = domain->getCoord(i);
+                bool is_halo = false;
+                Coordinate<Dim> wrapped_coord;
+                for (std::size_t d = 0; d < Dim; ++d) {
+                    if (coord[d] < 0 || coord[d] >= domain->getExtent(d)) {
+                        is_halo = true;
+                    }
+                    int wrapped_val = coord[d] % domain->getExtent(d);
+                    if (wrapped_val < 0) wrapped_val += domain->getExtent(d);
+                    wrapped_coord[d] = wrapped_val;
+                }
+                
+                if (is_halo) {
+                    auto phys_idx = domain->getIndexFlat(wrapped_coord);
+                    if (phys_idx) {
+                        current_buffer[i] = current_buffer[*phys_idx];
+                    }
+                }
+            }
+        }
     }
 
     // Direct access to buffers if needed by optimization layers or kernel implementations

@@ -2,7 +2,9 @@
 #define OPENCAL_CPP_CORE_NEIGHBORHOOD_HPP
 
 #include "coordinate.hpp"
+#include "domain.hpp"
 #include <vector>
+#include <cstddef>
 
 namespace OpenCAL {
 
@@ -16,6 +18,7 @@ template <std::size_t Dim>
 class Neighborhood {
 private:
     std::vector<Coordinate<Dim>> offsets;
+    std::vector<std::ptrdiff_t> memory_offsets;
 
 public:
     Neighborhood() = default;
@@ -37,6 +40,30 @@ public:
 
     const Coordinate<Dim>& getOffset(std::size_t index) const {
         return offsets[index];
+    }
+
+    /**
+     * @brief Precomputes the 1D memory offset for each neighbor based on the domain's memory sizes.
+     *        This enables O(1) neighbor lookups without any bounds checking or modulo arithmetic during execution.
+     */
+    void precomputeMemoryOffsets(const Domain<Dim>* domain) {
+        memory_offsets.clear();
+        for (const auto& offset : offsets) {
+            std::ptrdiff_t flat_offset = 0;
+            std::size_t multiplier = 1;
+            for (int i = Dim - 1; i >= 0; --i) {
+                flat_offset += static_cast<std::ptrdiff_t>(offset[i]) * multiplier;
+                multiplier *= domain->getMemoryExtent(i);
+            }
+            memory_offsets.push_back(flat_offset);
+        }
+    }
+
+    /**
+     * @brief Returns the precomputed 1D memory offset for a neighbor.
+     */
+    std::ptrdiff_t getMemoryOffset(std::size_t index) const {
+        return memory_offsets[index];
     }
 };
 

@@ -7,11 +7,11 @@ TEST(SubstateTest, AllocationAndInit) {
     Domain2D d(10, 10);
     Substate<int, 2> s(&d);
 
-    EXPECT_EQ(s.getCurrentBuffer().size(), 100);
+    EXPECT_EQ(s.getCurrentBuffer().size(), 144);
 
     s.init(5);
     EXPECT_EQ(s.get(0), 5);
-    EXPECT_EQ(s.get(99), 5);
+    EXPECT_EQ(s.get(143), 5);
 
     s.init(Coordinate2D(5, 5), 42);
     auto idx = d.getIndexFlat(Coordinate2D(5, 5)).value();

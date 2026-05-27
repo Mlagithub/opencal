@@ -9,74 +9,79 @@
 
 namespace OpenCAL {
 
-/**
- * @brief OpenMP Executor: Runs the simulation sequentially over the entire domain
- *        but parallelizes the grid loop using OpenMP threads.
- */
 template <std::size_t Dim>
 class OmpExecutor : public Executor<Dim> {
 public:
     explicit OmpExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
-    void run(int steps) override {
+    template <typename TransitionRule>
+    void executeRule(TransitionRule& rule) {
         if (!this->model || !this->model->getDomain()) return;
+        auto domain = this->model->getDomain();
 
-        long long domain_size = static_cast<long long>(this->model->getDomain()->size());
-        const auto& funcs = this->model->getTransitionFunctions();
-
-        for (int s = 0; s < steps; ++s) {
-            for (const auto& func : funcs) {
-                // Apply transition function to all cells in parallel
+        if constexpr (Dim == 1) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(0);
 #ifdef _OPENMP
-                #pragma omp parallel for schedule(static)
+            #pragma omp parallel for schedule(static)
 #endif
-                for (long long i = 0; i < domain_size; ++i) {
-                    Coordinate<Dim> coord;
-                    long long temp = i;
-                    for (int d = Dim - 1; d >= 0; --d) {
-                        coord[d] = temp % this->model->getDomain()->getExtent(d);
-                        temp /= this->model->getDomain()->getExtent(d);
-                    }
-
-                    func(this->model, coord);
+            for (int i = 0; i < W; ++i) {
+                rule(this->model, static_cast<std::size_t>(i + R));
+            }
+        } else if constexpr (Dim == 2) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(1);
+            int H = domain->getExtent(0);
+            int memW = domain->getMemoryExtent(1);
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    std::size_t idx = static_cast<std::size_t>((y + R) * memW + (x + R));
+                    rule(this->model, idx);
                 }
-
-                // After applying rule to all cells, swap buffers (this part is sequential)
-                this->model->updateSubstates();
+            }
+        } else if constexpr (Dim == 3) {
+            int R = domain->getHaloRadius();
+            int W = domain->getExtent(2);
+            int H = domain->getExtent(1);
+            int D = domain->getExtent(0);
+            int memW = domain->getMemoryExtent(2);
+            int memH = domain->getMemoryExtent(1);
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static)
+#endif
+            for (int z = 0; z < D; ++z) {
+                for (int y = 0; y < H; ++y) {
+                    for (int x = 0; x < W; ++x) {
+                        std::size_t idx = static_cast<std::size_t>(((z + R) * memH + (y + R)) * memW + (x + R));
+                        rule(this->model, idx);
+                    }
+                }
             }
         }
     }
 };
 
-/**
- * @brief OpenMP Active Cells Executor: Runs the simulation on active cells using OpenMP.
- */
 template <std::size_t Dim>
 class OmpActiveCellsExecutor : public Executor<Dim> {
 public:
     explicit OmpActiveCellsExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
-    void run(int steps) override {
+    template <typename TransitionRule>
+    void executeRule(TransitionRule& rule) {
         if (!this->model || !this->model->getActiveCellsTracker()) return;
 
         auto tracker = this->model->getActiveCellsTracker();
-        const auto& funcs = this->model->getTransitionFunctions();
+        const auto& active_cells = tracker->getActiveCells();
+        long long num_active = static_cast<long long>(active_cells.size());
 
-        for (int s = 0; s < steps; ++s) {
-            const auto& active_cells = tracker->getActiveCells();
-            long long num_active = static_cast<long long>(active_cells.size());
-
-            for (const auto& func : funcs) {
 #ifdef _OPENMP
-                #pragma omp parallel for schedule(dynamic)
+        #pragma omp parallel for schedule(dynamic)
 #endif
-                for (long long i = 0; i < num_active; ++i) {
-                    const auto& coord = active_cells[i];
-                    func(this->model, coord);
-                }
-                this->model->updateSubstates();
-            }
-            tracker->update();
+        for (long long i = 0; i < num_active; ++i) {
+            rule(this->model, active_cells[i]);
         }
     }
 };

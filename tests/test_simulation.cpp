@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <OpenCAL/control/simulation.hpp>
 #include <OpenCAL/core/substate.hpp>
+#include <OpenCAL/execution/executor.hpp>
 
 using namespace OpenCAL;
 
@@ -14,13 +15,13 @@ TEST(SimulationTest, StepControlAndHooks) {
     substate->init(0);
     model.addSubstate(substate);
     
-    model.addTransitionFunction([substate](Model1D* m, const Coordinate1D& coord) {
-        auto idx = m->getDomain()->getIndexFlat(coord).value();
+    auto rule = [substate](Model1D* m, std::size_t idx) {
+        (void)m;
         substate->set(idx, substate->get(idx) + 1);
-    });
+    };
 
     auto executor = std::make_unique<SerialExecutor<1>>(&model);
-    Simulation1D sim(std::move(executor));
+    Simulation<SerialExecutor<1>> sim(std::move(executor));
     
     int pre_steps = 0;
     int post_steps = 0;
@@ -31,10 +32,10 @@ TEST(SimulationTest, StepControlAndHooks) {
     // Stop at step 3
     sim.setStopCondition([](int step) { return step >= 3; });
     
-    sim.run(10); // Ask for 10 steps, but condition should stop at 3
+    sim.run(10, rule); // Ask for 10 steps, but condition should stop at 3
     
     EXPECT_EQ(sim.getCurrentStep(), 3);
     EXPECT_EQ(pre_steps, 3);
     EXPECT_EQ(post_steps, 3);
-    EXPECT_EQ(substate->get(0), 3); // 3 steps executed
+    EXPECT_EQ(substate->get(*raw_domain->getIndexFlat(Coordinate1D(0))), 3); // 3 steps executed
 }

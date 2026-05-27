@@ -27,22 +27,3 @@ TEST(ModelTest, SubstateUpdatePipeline) {
     
     EXPECT_EQ(substate->get(5), 42); // Updated via Model pipeline
 }
-
-TEST(ModelTest, TransitionFunctionRegistration) {
-    auto domain = std::make_unique<Domain2D>(10, 10);
-    auto neighborhood = PredefinedNeighborhoods::createMoore2D();
-    Model2D model(std::move(domain), neighborhood);
-    
-    bool called = false;
-    model.addTransitionFunction([&called](Model2D* m, const Coordinate2D& coord) {
-        (void)m;
-        (void)coord;
-        called = true;
-    });
-    
-    EXPECT_EQ(model.getTransitionFunctions().size(), 1);
-    
-    // Manually trigger the function to test
-    model.getTransitionFunctions()[0](&model, Coordinate2D(0, 0));
-    EXPECT_TRUE(called);
-}
