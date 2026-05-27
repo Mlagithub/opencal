@@ -1,5 +1,6 @@
 #include <iostream>
 #include <OpenCAL/OpenCAL.hpp>
+#include <OpenCAL/models/GameOfLife.hpp>
 
 using namespace OpenCAL;
 
@@ -44,41 +45,8 @@ int main() {
     model.addSubstate(grid);
 
     // 5. Define Transition Function (Game of Life rules)
-    auto gol_rule = [grid](Model2D* m, std::size_t idx) {
-        int current_state = grid->get(idx);
-        int alive_neighbors = 0;
-
-        // Count alive neighbors (Moore neighborhood, index 0 is center)
-        for (std::size_t i = 1; i < m->getNeighborhood().size(); ++i) {
-            auto n_idx = idx + m->getNeighborhood().getMemoryOffset(i);
-            if (grid->get(n_idx) == 1) {
-                alive_neighbors++;
-            }
-        }
-
-        // Apply rules
-        int next_state = current_state;
-        if (current_state == 1) {
-            if (alive_neighbors < 2 || alive_neighbors > 3) {
-                next_state = 0; // Die
-            }
-        } else {
-            if (alive_neighbors == 3) {
-                next_state = 1; // Born
-            }
-        }
-
-        grid->set(idx, next_state);
-
-        // Active cells optimization: activate neighbors if state changed
-        if (next_state != current_state && m->getActiveCellsTracker()) {
-            m->getActiveCellsTracker()->add(idx); // self
-            for (std::size_t i = 1; i < m->getNeighborhood().size(); ++i) {
-                auto n_idx = idx + m->getNeighborhood().getMemoryOffset(i);
-                m->getActiveCellsTracker()->add(n_idx);
-            }
-        }
-    };
+    OpenCAL::Models::GameOfLife::State<2> state{grid};
+    OpenCAL::Models::GameOfLife::TransitionRule<2> gol_rule{&state};
 
     // 6. Setup Executor and Controller
     auto executor = std::make_unique<SerialActiveCellsExecutor<2>>(&model);

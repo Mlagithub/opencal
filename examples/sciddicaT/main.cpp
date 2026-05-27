@@ -21,6 +21,7 @@
 #include <chrono>
 #include <filesystem>
 #include <OpenCAL/OpenCAL.hpp>
+#include <OpenCAL/models/SciddicaT.hpp>
 
 using namespace OpenCAL;
 
@@ -97,98 +98,12 @@ int main(int argc, char** argv) {
         model.addSubstate(f[n]);
     }
 
-    // ---- 3. Transition Functions ----
-
-    // 3a. Flow computation (minimization of differences)
-    auto rule_flow = [&](Model2D* m, std::size_t idx) {
-        double h_val = h->get(idx);
-
-        if (h_val <= P_EPSILON)
-            return;
-
-        // Obtain coordinate for neighbor calculation
-        auto coord = m->getDomain()->getCoord(idx);
-
-        // sizeof_X = neighborhood size (5 for Von Neumann including center)
-        int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-
-        bool eliminated_cells[5] = {false, false, false, false, false};
-        double u[5];
-
-        double mass = h_val - P_EPSILON;
-        u[0] = z->get(idx) + P_EPSILON;
-
-        for (int n = 1; n < sizeof_X; ++n) {
-            auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
-            u[n] = z->get(n_idx) + h->get(n_idx);
-        }
-
-        // Minimization of differences algorithm
-        bool again;
-        do {
-            again = false;
-            double average = mass;
-            int cells_count = 0;
-
-            for (int n = 0; n < sizeof_X; ++n) {
-                if (!eliminated_cells[n]) {
-                    average += u[n];
-                    cells_count++;
-                }
-            }
-
-            if (cells_count != 0)
-                average /= cells_count;
-
-            for (int n = 0; n < sizeof_X; ++n) {
-                if ((average <= u[n]) && (!eliminated_cells[n])) {
-                    eliminated_cells[n] = true;
-                    again = true;
-                }
-            }
-        } while (again);
-
-        // Compute outflows
-        double average = mass;
-        int cells_count = 0;
-        for (int n = 0; n < sizeof_X; ++n) {
-            if (!eliminated_cells[n]) {
-                average += u[n];
-                cells_count++;
-            }
-        }
-        if (cells_count != 0)
-            average /= cells_count;
-
-        for (int n = 1; n < sizeof_X; ++n) {
-            if (eliminated_cells[n])
-                f[n - 1]->set(idx, 0.0);
-            else
-                f[n - 1]->set(idx, (average - u[n]) * P_R);
-        }
-    };
-
-    // 3b. Width (debris height) update
-    auto rule_width = [&](Model2D* m, std::size_t idx) {
-        int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-
-        double h_next = h->get(idx);
-
-        for (int n = 1; n < sizeof_X; ++n) {
-            auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
-
-            // Inflow from neighbor n (their outflow in the opposite direction)
-            // Von Neumann offsets: 1=N, 2=W, 3=E, 4=S
-            // Opposite:            4=S, 3=E, 2=W, 1=N
-            // So neighbor_n's outflow towards us = f[NUMBER_OF_OUTFLOWS - n]
-            double inflow = f[NUMBER_OF_OUTFLOWS - n]->get(n_idx);
-            double outflow = f[n - 1]->get(idx);
-
-            h_next += inflow - outflow;
-        }
-
-        h->set(idx, h_next);
-    };
+    // 3a. Flow computation & 3b. Width (debris height) update
+    OpenCAL::Models::SciddicaT::Parameters<double> params{P_R, P_EPSILON};
+    OpenCAL::Models::SciddicaT::State<double> state{z, h, f};
+    
+    OpenCAL::Models::SciddicaT::FlowRule<double> rule_flow{&state, &params};
+    OpenCAL::Models::SciddicaT::WidthRule<double> rule_width{&state};
 
     // ---- 4. Setup Executor and Simulation ----
     auto executor = std::make_unique<OmpExecutor<2>>(&model);

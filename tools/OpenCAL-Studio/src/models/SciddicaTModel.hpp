@@ -3,6 +3,7 @@
 
 #include "../IStudioModel.hpp"
 #include <OpenCAL/OpenCAL.hpp>
+#include <OpenCAL/models/SciddicaT.hpp>
 #include <memory>
 #include <iostream>
 #include <array>
@@ -111,93 +112,13 @@ public:
         }
     }
 
-    struct FlowRule {
-        SciddicaTModel* self;
-        void operator()(Model2D* m, std::size_t idx) const {
-            double h_val = self->h->get(idx);
-
-            if (h_val <= self->p_epsilon)
-                return;
-
-            auto coord = m->getDomain()->getCoord(idx);
-            int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-            bool eliminated_cells[5] = {false, false, false, false, false};
-            double u[5];
-
-            double mass = h_val - self->p_epsilon;
-            u[0] = self->z->get(idx) + self->p_epsilon;
-
-            for (int n = 1; n < sizeof_X; ++n) {
-                auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
-                u[n] = self->z->get(n_idx) + self->h->get(n_idx);
-            }
-
-            bool again;
-            do {
-                again = false;
-                double average = mass;
-                int cells_count = 0;
-
-                for (int n = 0; n < sizeof_X; ++n) {
-                    if (!eliminated_cells[n]) {
-                        average += u[n];
-                        cells_count++;
-                    }
-                }
-
-                if (cells_count != 0) average /= cells_count;
-
-                for (int n = 0; n < sizeof_X; ++n) {
-                    if ((average <= u[n]) && (!eliminated_cells[n])) {
-                        eliminated_cells[n] = true;
-                        again = true;
-                    }
-                }
-            } while (again);
-
-            double average = mass;
-            int cells_count = 0;
-            for (int n = 0; n < sizeof_X; ++n) {
-                if (!eliminated_cells[n]) {
-                    average += u[n];
-                    cells_count++;
-                }
-            }
-            if (cells_count != 0) average /= cells_count;
-
-            for (int n = 1; n < sizeof_X; ++n) {
-                if (eliminated_cells[n])
-                    self->f[n - 1]->set(idx, 0.0);
-                else
-                    self->f[n - 1]->set(idx, (average - u[n]) * self->p_r);
-            }
-        }
-    };
-
-    struct WidthRule {
-        SciddicaTModel* self;
-        void operator()(Model2D* m, std::size_t idx) const {
-            int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-            auto coord = m->getDomain()->getCoord(idx);
-            double h_next = self->h->get(idx);
-
-            for (int n = 1; n < sizeof_X; ++n) {
-                auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
-
-                double inflow = self->f[4 - n]->get(n_idx);
-                double outflow = self->f[n - 1]->get(idx);
-
-                h_next += inflow - outflow;
-            }
-
-            self->h->set(idx, h_next);
-        }
-    };
-
     void step() override {
         if (simulation) {
-            FlowRule flow_rule{this};
-            WidthRule width_rule{this};
+            OpenCAL::Models::SciddicaT::Parameters<double> params{static_cast<double>(p_r), static_cast<double>(p_epsilon)};
+            OpenCAL::Models::SciddicaT::State<double> state{z, h, f};
+            
+            OpenCAL::Models::SciddicaT::FlowRule<double> flow_rule{&state, &params};
+            OpenCAL::Models::SciddicaT::WidthRule<double> width_rule{&state};
             simulation->run(1, flow_rule, width_rule);
         }
     }

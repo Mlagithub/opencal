@@ -3,6 +3,7 @@
 
 #include "../IStudioModel.hpp"
 #include <OpenCAL/OpenCAL.hpp>
+#include <OpenCAL/models/GameOfLife.hpp>
 #include <memory>
 
 using namespace OpenCAL;
@@ -64,16 +65,10 @@ public:
         }
     }
 
-    struct LifeRule {
-        GameOfLifeModel* self;
-        void operator()(Model<2>* m, std::size_t idx) const {
-            self->life2D_transition(m, idx);
-        }
-    };
-
     void step() override {
         if (simulation) {
-            LifeRule rule{this};
+            OpenCAL::Models::GameOfLife::State<2> state{q_state};
+            OpenCAL::Models::GameOfLife::TransitionRule<2> rule{&state};
             simulation->run(1, rule);
         }
     }
@@ -96,21 +91,6 @@ public:
         }
         
         buffer.write(float_data, cols, rows);
-    }
-
-private:
-    void life2D_transition(Model<2>* ca, std::size_t my_idx) {
-        int sum = 0;
-        const auto& neigh = ca->getNeighborhood();
-        auto d = ca->getDomain();
-        auto coord = d->getCoord(my_idx);
-
-        for (int n = 1; n < neigh.size(); n++) {
-            auto n_idx = my_idx + neigh.getMemoryOffset(n);
-            sum += q_state->get(n_idx);
-        }
-        int me = q_state->get(my_idx);
-        q_state->set(my_idx, (sum == 3 || (sum == 2 && me == 1)) ? 1 : 0);
     }
 
     int spawn_probability;
