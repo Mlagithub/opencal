@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents the boundary condition of the cellular space.
@@ -28,6 +28,6 @@ using Byte = int8_t;
 using Int = int32_t;
 using Real = double;
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_TYPES_HPP

@@ -3,10 +3,13 @@
 
 #include "../IStudioModel.hpp"
 #include <OpenCAL/OpenCAL.hpp>
-#include <OpenCAL/models/GameOfLife.hpp>
+#include <OpenCAL/discrete/models/GameOfLife.hpp>
 #include <memory>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 namespace OpenCAL_Studio {
 
@@ -67,8 +70,8 @@ public:
 
     void step() override {
         if (simulation) {
-            OpenCAL::Models::GameOfLife::State<2> state{q_state};
-            OpenCAL::Models::GameOfLife::TransitionRule<2> rule{&state};
+            OpenCAL::Models::Discrete::GameOfLife::State<2> state{q_state};
+            OpenCAL::Models::Discrete::GameOfLife::TransitionRule<2> rule{&state};
             simulation->run(1, rule);
         }
     }

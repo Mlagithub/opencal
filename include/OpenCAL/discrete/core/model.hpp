@@ -4,12 +4,12 @@
 #include "domain.hpp"
 #include "neighborhood.hpp"
 #include "substate.hpp"
-#include "../optimization/active_cells.hpp"
+#include "../../discrete/optimization/active_cells.hpp"
 #include <memory>
 #include <vector>
 #include <stdexcept>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents the Cellular Automaton model, aggregating Domain, Neighborhood, and Substates.
@@ -104,6 +104,6 @@ using Model1D = Model<1>;
 using Model2D = Model<2>;
 using Model3D = Model<3>;
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_MODEL_HPP

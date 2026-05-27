@@ -1,12 +1,13 @@
 #ifndef OPENCAL_MODELS_SCIDDICAT_HPP
 #define OPENCAL_MODELS_SCIDDICAT_HPP
 
-#include <OpenCAL/core/model.hpp>
-#include <OpenCAL/core/substate.hpp>
+#include <OpenCAL/discrete/core/model.hpp>
+#include <OpenCAL/discrete/core/substate.hpp>
 #include <memory>
 #include <array>
 
-namespace OpenCAL::Models::SciddicaT {
+namespace OpenCAL::Models::Discrete::SciddicaT {
+using namespace OpenCAL::Discrete;
 
 template <typename T = double>
 struct Parameters {
@@ -107,6 +108,6 @@ struct WidthRule {
     }
 };
 
-} // namespace OpenCAL::Models::SciddicaT
+} // namespace OpenCAL::Models::Discrete::SciddicaT
 
 #endif // OPENCAL_MODELS_SCIDDICAT_HPP

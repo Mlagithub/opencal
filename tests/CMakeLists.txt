@@ -9,6 +9,7 @@ add_executable(dummy_test
     test_executor.cpp
     test_simulation.cpp
     test_omp_executor.cpp
+    test_continuous.cpp
 )
 
 target_link_libraries(dummy_test

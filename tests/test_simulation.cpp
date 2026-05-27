@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/control/simulation.hpp>
-#include <OpenCAL/core/substate.hpp>
-#include <OpenCAL/execution/executor.hpp>
+#include <OpenCAL/discrete/control/simulation.hpp>
+#include <OpenCAL/discrete/core/substate.hpp>
+#include <OpenCAL/discrete/execution/executor.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(SimulationTest, StepControlAndHooks) {
     auto domain = std::make_unique<Domain1D>(10);

@@ -4,7 +4,7 @@
 #include <memory>
 #include <functional>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Controls the execution of the Cellular Automaton simulation, handling stepping, stopping, and hooks.
@@ -92,6 +92,6 @@ public:
 // Convenience typedefs are no longer generic by Dim because Simulation needs the exact Executor type.
 // Users should instantiate via: auto sim = Simulation<OmpExecutor<2>>(std::move(executor));
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CONTROL_SIMULATION_HPP

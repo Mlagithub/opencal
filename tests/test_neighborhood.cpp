@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/core/neighborhood.hpp>
+#include <OpenCAL/discrete/core/neighborhood.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(NeighborhoodTest, CustomNeighborhood) {
     Neighborhood2D n;

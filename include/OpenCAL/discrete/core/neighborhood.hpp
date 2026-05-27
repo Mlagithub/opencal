@@ -6,7 +6,7 @@
 #include <vector>
 #include <cstddef>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents the neighborhood relation of a cellular automaton.
@@ -121,6 +121,6 @@ inline Neighborhood3D createVonNeumann3D() {
 
 } // namespace PredefinedNeighborhoods
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_NEIGHBORHOOD_HPP

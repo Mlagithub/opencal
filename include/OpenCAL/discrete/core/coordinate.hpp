@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <algorithm>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents a generic N-dimensional coordinate.
@@ -74,6 +74,6 @@ using Coordinate1D = Coordinate<1>;
 using Coordinate2D = Coordinate<2>;
 using Coordinate3D = Coordinate<3>;
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_COORDINATE_HPP

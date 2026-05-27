@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/core/domain.hpp>
+#include <OpenCAL/discrete/core/domain.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(DomainTest, SizeCalculation) {
     Domain2D d2(10, 20); // memory 12x22 = 264

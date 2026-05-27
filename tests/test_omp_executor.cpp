@@ -2,6 +2,9 @@
 #include <OpenCAL/OpenCAL.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 #ifdef _OPENMP
 

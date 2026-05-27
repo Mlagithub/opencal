@@ -1,14 +1,15 @@
 #ifndef OPENCAL_CPP_UTILS_IO_HPP
 #define OPENCAL_CPP_UTILS_IO_HPP
 
-#include "../core/substate.hpp"
-#include "../core/domain.hpp"
+#include "../discrete/core/substate.hpp"
+#include "../discrete/core/domain.hpp"
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <stdexcept>
 
 namespace OpenCAL {
+using namespace OpenCAL::Discrete;
 
 /**
  * @brief Load a 2D substate from a space-separated text file.

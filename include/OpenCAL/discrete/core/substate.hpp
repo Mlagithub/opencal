@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <memory>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents a state layer (substate) for the cellular automaton.
@@ -123,6 +123,6 @@ public:
     std::vector<T>& getNextBuffer() { return next_buffer; }
 };
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_SUBSTATE_HPP

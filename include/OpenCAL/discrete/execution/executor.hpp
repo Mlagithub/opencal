@@ -1,18 +1,26 @@
-#ifndef OPENCAL_CPP_EXECUTION_OMP_EXECUTOR_HPP
-#define OPENCAL_CPP_EXECUTION_OMP_EXECUTOR_HPP
+#ifndef OPENCAL_CPP_EXECUTION_EXECUTOR_HPP
+#define OPENCAL_CPP_EXECUTION_EXECUTOR_HPP
 
-#include "executor.hpp"
+#include "../../discrete/core/model.hpp"
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
-
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 template <std::size_t Dim>
-class OmpExecutor : public Executor<Dim> {
+class Executor {
+protected:
+    Model<Dim>* model;
+
 public:
-    explicit OmpExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
+    explicit Executor(Model<Dim>* m) : model(m) {}
+    virtual ~Executor() = default;
+    
+    Model<Dim>* getModel() const { return model; }
+};
+
+template <std::size_t Dim>
+class SerialExecutor : public Executor<Dim> {
+public:
+    explicit SerialExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
     template <typename TransitionRule>
     void executeRule(TransitionRule& rule) {
@@ -22,9 +30,6 @@ public:
         if constexpr (Dim == 1) {
             int R = domain->getHaloRadius();
             int W = domain->getExtent(0);
-#ifdef _OPENMP
-            #pragma omp parallel for schedule(static)
-#endif
             for (int i = 0; i < W; ++i) {
                 rule(this->model, static_cast<std::size_t>(i + R));
             }
@@ -33,9 +38,6 @@ public:
             int W = domain->getExtent(1);
             int H = domain->getExtent(0);
             int memW = domain->getMemoryExtent(1);
-#ifdef _OPENMP
-            #pragma omp parallel for schedule(static)
-#endif
             for (int y = 0; y < H; ++y) {
                 for (int x = 0; x < W; ++x) {
                     std::size_t idx = static_cast<std::size_t>((y + R) * memW + (x + R));
@@ -49,9 +51,6 @@ public:
             int D = domain->getExtent(0);
             int memW = domain->getMemoryExtent(2);
             int memH = domain->getMemoryExtent(1);
-#ifdef _OPENMP
-            #pragma omp parallel for schedule(static)
-#endif
             for (int z = 0; z < D; ++z) {
                 for (int y = 0; y < H; ++y) {
                     for (int x = 0; x < W; ++x) {
@@ -65,9 +64,9 @@ public:
 };
 
 template <std::size_t Dim>
-class OmpActiveCellsExecutor : public Executor<Dim> {
+class SerialActiveCellsExecutor : public Executor<Dim> {
 public:
-    explicit OmpActiveCellsExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
+    explicit SerialActiveCellsExecutor(Model<Dim>* m) : Executor<Dim>(m) {}
 
     template <typename TransitionRule>
     void executeRule(TransitionRule& rule) {
@@ -75,17 +74,13 @@ public:
 
         auto tracker = this->model->getActiveCellsTracker();
         const auto& active_cells = tracker->getActiveCells();
-        long long num_active = static_cast<long long>(active_cells.size());
-
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic)
-#endif
-        for (long long i = 0; i < num_active; ++i) {
-            rule(this->model, active_cells[i]);
+        
+        for (std::size_t idx : active_cells) {
+            rule(this->model, idx);
         }
     }
 };
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
-#endif // OPENCAL_CPP_EXECUTION_OMP_EXECUTOR_HPP
+#endif // OPENCAL_CPP_EXECUTION_EXECUTOR_HPP

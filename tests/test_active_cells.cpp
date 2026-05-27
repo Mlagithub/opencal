@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/optimization/active_cells.hpp>
+#include <OpenCAL/discrete/optimization/active_cells.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(ActiveCellsTest, NaiveAddRemove) {
     Domain2D d(10, 10);

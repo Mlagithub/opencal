@@ -1,8 +1,11 @@
 #include <iostream>
 #include <OpenCAL/OpenCAL.hpp>
-#include <OpenCAL/models/GameOfLife.hpp>
+#include <OpenCAL/discrete/models/GameOfLife.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 int main() {
     std::cout << "Starting Glider (OpenCAL++)" << std::endl;
@@ -45,8 +48,8 @@ int main() {
     model.addSubstate(grid);
 
     // 5. Define Transition Function (Game of Life rules)
-    OpenCAL::Models::GameOfLife::State<2> state{grid};
-    OpenCAL::Models::GameOfLife::TransitionRule<2> gol_rule{&state};
+    OpenCAL::Models::Discrete::GameOfLife::State<2> state{grid};
+    OpenCAL::Models::Discrete::GameOfLife::TransitionRule<2> gol_rule{&state};
 
     // 6. Setup Executor and Controller
     auto executor = std::make_unique<SerialActiveCellsExecutor<2>>(&model);

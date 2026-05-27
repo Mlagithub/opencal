@@ -1,11 +1,12 @@
 #ifndef OPENCAL_MODELS_GAMEOFLIFE_HPP
 #define OPENCAL_MODELS_GAMEOFLIFE_HPP
 
-#include <OpenCAL/core/model.hpp>
-#include <OpenCAL/core/substate.hpp>
+#include <OpenCAL/discrete/core/model.hpp>
+#include <OpenCAL/discrete/core/substate.hpp>
 #include <memory>
 
-namespace OpenCAL::Models::GameOfLife {
+namespace OpenCAL::Models::Discrete::GameOfLife {
+using namespace OpenCAL::Discrete;
 
 template <std::size_t Dim = 2>
 struct State {
@@ -42,6 +43,6 @@ struct TransitionRule {
     }
 };
 
-} // namespace OpenCAL::Models::GameOfLife
+} // namespace OpenCAL::Models::Discrete::GameOfLife
 
 #endif // OPENCAL_MODELS_GAMEOFLIFE_HPP

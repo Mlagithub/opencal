@@ -1,11 +1,11 @@
 #ifndef OPENCAL_CPP_OPTIMIZATION_ACTIVE_CELLS_HPP
 #define OPENCAL_CPP_OPTIMIZATION_ACTIVE_CELLS_HPP
 
-#include "../core/domain.hpp"
+#include "../../discrete/core/domain.hpp"
 #include <vector>
 #include <algorithm>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Base interface for Active Cells tracking.
@@ -97,11 +97,11 @@ public:
     }
 };
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #ifdef _OPENMP
 #include <omp.h>
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 /**
  * @brief Thread-safe active cells tracking using OpenMP critical sections and atomic operations.
  */
@@ -178,7 +178,7 @@ public:
         return active_cells;
     }
 };
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 #endif
 
 #endif // OPENCAL_CPP_OPTIMIZATION_ACTIVE_CELLS_HPP

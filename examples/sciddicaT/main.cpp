@@ -21,9 +21,12 @@
 #include <chrono>
 #include <filesystem>
 #include <OpenCAL/OpenCAL.hpp>
-#include <OpenCAL/models/SciddicaT.hpp>
+#include <OpenCAL/discrete/models/SciddicaT.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 // ---- Configuration ----
 constexpr int ROWS = 610;
@@ -99,11 +102,11 @@ int main(int argc, char** argv) {
     }
 
     // 3a. Flow computation & 3b. Width (debris height) update
-    OpenCAL::Models::SciddicaT::Parameters<double> params{P_R, P_EPSILON};
-    OpenCAL::Models::SciddicaT::State<double> state{z, h, f};
+    OpenCAL::Models::Discrete::SciddicaT::Parameters<double> params{P_R, P_EPSILON};
+    OpenCAL::Models::Discrete::SciddicaT::State<double> state{z, h, f};
     
-    OpenCAL::Models::SciddicaT::FlowRule<double> rule_flow{&state, &params};
-    OpenCAL::Models::SciddicaT::WidthRule<double> rule_width{&state};
+    OpenCAL::Models::Discrete::SciddicaT::FlowRule<double> rule_flow{&state, &params};
+    OpenCAL::Models::Discrete::SciddicaT::WidthRule<double> rule_width{&state};
 
     // ---- 4. Setup Executor and Simulation ----
     auto executor = std::make_unique<OmpExecutor<2>>(&model);

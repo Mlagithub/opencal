@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/core/coordinate.hpp>
+#include <OpenCAL/discrete/core/coordinate.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(CoordinateTest, Construction) {
     Coordinate2D c1;

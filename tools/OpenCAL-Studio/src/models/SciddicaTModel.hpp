@@ -3,13 +3,16 @@
 
 #include "../IStudioModel.hpp"
 #include <OpenCAL/OpenCAL.hpp>
-#include <OpenCAL/models/SciddicaT.hpp>
+#include <OpenCAL/discrete/models/SciddicaT.hpp>
 #include <memory>
 #include <iostream>
 #include <array>
 #include <fstream>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 namespace OpenCAL_Studio {
 
@@ -114,11 +117,11 @@ public:
 
     void step() override {
         if (simulation) {
-            OpenCAL::Models::SciddicaT::Parameters<double> params{static_cast<double>(p_r), static_cast<double>(p_epsilon)};
-            OpenCAL::Models::SciddicaT::State<double> state{z, h, f};
+            OpenCAL::Models::Discrete::SciddicaT::Parameters<double> params{static_cast<double>(p_r), static_cast<double>(p_epsilon)};
+            OpenCAL::Models::Discrete::SciddicaT::State<double> state{z, h, f};
             
-            OpenCAL::Models::SciddicaT::FlowRule<double> flow_rule{&state, &params};
-            OpenCAL::Models::SciddicaT::WidthRule<double> width_rule{&state};
+            OpenCAL::Models::Discrete::SciddicaT::FlowRule<double> flow_rule{&state, &params};
+            OpenCAL::Models::Discrete::SciddicaT::WidthRule<double> width_rule{&state};
             simulation->run(1, flow_rule, width_rule);
         }
     }

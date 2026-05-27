@@ -7,7 +7,7 @@
 #include <optional>
 #include <array>
 
-namespace OpenCAL {
+namespace OpenCAL::Discrete {
 
 /**
  * @brief Represents the spatial domain of the cellular automaton, managing sizes and index mapping.
@@ -129,6 +129,6 @@ using Domain1D = Domain<1>;
 using Domain2D = Domain<2>;
 using Domain3D = Domain<3>;
 
-} // namespace OpenCAL
+} // namespace OpenCAL::Discrete
 
 #endif // OPENCAL_CPP_CORE_DOMAIN_HPP

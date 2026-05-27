@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/core/model.hpp>
-#include <OpenCAL/core/substate.hpp>
+#include <OpenCAL/discrete/core/model.hpp>
+#include <OpenCAL/discrete/core/substate.hpp>
 
 using namespace OpenCAL;
+namespace OpenCAL { namespace Discrete {} namespace Continuous {} }
+using namespace OpenCAL::Discrete;
+using namespace OpenCAL::Continuous;
 
 TEST(ModelTest, SubstateUpdatePipeline) {
     auto domain = std::make_unique<Domain2D>(10, 10);
