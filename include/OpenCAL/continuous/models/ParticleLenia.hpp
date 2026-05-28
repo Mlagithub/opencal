@@ -20,7 +20,7 @@ struct Parameters {
     T c_rep = T(1.0);
     
     T dt = T(0.1);
-
+    
     void recalculateWeights() {
         T dr = T(0.01);
         T sum = T(0.0);
@@ -105,7 +105,6 @@ struct Rule {
 
                         Vector<T, 2> f_i = dir * (G_prime[i] * k_prime + force_R);
                         Vector<T, 2> f_j = (dir * T(-1.0)) * (G_prime[j] * k_prime + force_R);
-
                         particles[i].force += f_i;
                         particles[j].force += f_j;
                     }

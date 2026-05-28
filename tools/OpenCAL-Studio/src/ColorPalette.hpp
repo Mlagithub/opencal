@@ -15,7 +15,8 @@ enum class ColorPaletteType {
     Jet,
     Plasma,
     Turbo,
-    Neon
+    Neon,
+    Thermodynamic
 };
 
 struct RGBA {
@@ -42,6 +43,8 @@ public:
             name = "Turbo";
         } else if (type == ColorPaletteType::Neon) {
             name = "Neon";
+        } else if (type == ColorPaletteType::Thermodynamic) {
+            name = "Thermodynamic";
         }
     }
 
@@ -58,13 +61,15 @@ public:
         RGBA base;
         
         switch (current_type) {
-            case ColorPaletteType::Grayscale: base = mapGrayscale(v_clamp); break;
-            case ColorPaletteType::Viridis:   base = mapViridis(v_clamp); break;
-            case ColorPaletteType::Jet:       base = mapJet(v_clamp); break;
-            case ColorPaletteType::Plasma:    base = mapPlasma(v_clamp); break;
-            case ColorPaletteType::Turbo:     base = mapTurbo(v_clamp); break;
-            case ColorPaletteType::Neon:      base = mapNeon(v_clamp); break;
-            default:                          base = mapGrayscale(v_clamp); break;
+        case ColorPaletteType::Grayscale: base = mapGrayscale(v_clamp); break;
+        case ColorPaletteType::Viridis:   base = mapViridis(v_clamp); break;
+        case ColorPaletteType::Jet:       base = mapJet(v_clamp); break;
+        case ColorPaletteType::Plasma:    base = mapPlasma(v_clamp); break;
+        case ColorPaletteType::Turbo:     base = mapTurbo(v_clamp); break;
+        case ColorPaletteType::Neon:      base = mapNeon(v_clamp); break;
+        case ColorPaletteType::Thermodynamic:
+            return mapThermodynamic(value); // Do not clamp to 0..1 for Thermodynamic
+        default:                          base = mapGrayscale(v_clamp); break;
         }
 
         if (value > 1.0f) {
@@ -185,6 +190,27 @@ private:
             static_cast<uint8_t>(b * 255.0f),
             255
         };
+    }
+
+    // Thermodynamic mapping: Negative = Green, 0 = White, Positive = Red
+    RGBA mapThermodynamic(float v) const {
+        if (v < 0.0f) {
+            float t = std::max(0.0f, v + 1.0f); // -1..0 -> 0..1
+            return {
+                static_cast<uint8_t>(t * 255.0f),
+                255,
+                static_cast<uint8_t>(t * 255.0f),
+                255
+            };
+        } else {
+            float t = std::min(1.0f, v); // 0..1
+            return {
+                255,
+                static_cast<uint8_t>((1.0f - t) * 255.0f),
+                static_cast<uint8_t>((1.0f - t) * 255.0f),
+                255
+            };
+        }
     }
 };
 

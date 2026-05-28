@@ -312,7 +312,7 @@ int main(int, char**) {
                     ApplyLightTheme(ImGui::GetStyle());
                 }
             }
-            const char* items[] = { "Grayscale", "Viridis", "Jet", "Plasma", "Turbo", "Neon" };
+            const char* items[] = { "Grayscale", "Viridis", "Jet", "Plasma", "Turbo", "Neon", "Thermodynamic" };
             int current_item = static_cast<int>(palette.getType());
             if (ImGui::Combo("Palette", &current_item, items, IM_ARRAYSIZE(items))) {
                 palette.setPalette(static_cast<ColorPaletteType>(current_item));

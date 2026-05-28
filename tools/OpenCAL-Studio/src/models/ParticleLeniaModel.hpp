@@ -8,6 +8,7 @@
 #include <random>
 #include <iostream>
 #include <deque>
+#include <mutex>
 #include "imgui.h"
 #include "../SimulationController.hpp"
 
@@ -16,7 +17,7 @@ namespace OpenCAL_Studio {
 class ParticleLeniaModel : public IStudioModel {
 public:
     ParticleLeniaModel() 
-        : render_particles(true), render_U(false), render_G(true),
+        : render_particles(true), render_U(false), render_G(true), render_E(false),
           num_particles(200), grid_size(200), extent(15.0f) {
         params.recalculateWeights();
     }
@@ -40,6 +41,7 @@ public:
         p.push_back(Parameter::createBool("Render Particles", &render_particles));
         p.push_back(Parameter::createBool("Render U Field", &render_U));
         p.push_back(Parameter::createBool("Render Growth Field", &render_G));
+        p.push_back(Parameter::createBool("Render Energy Field (E)", &render_E));
         p.push_back(Parameter::createInt("Particle Count", &num_particles, 10, 1000));
         return p;
     }
@@ -50,8 +52,11 @@ public:
 
     void resetModel() override {
         state.system.clear();
-        energy_hist.clear();
-        energy_deriv_hist.clear();
+        {
+            std::lock_guard<std::mutex> lock(hist_mutex);
+            energy_hist.clear();
+            energy_deriv_hist.clear();
+        }
         frames_stable = 0;
         
         std::mt19937 gen(42); // Fixed seed for reproducibility
@@ -71,15 +76,21 @@ public:
         rule.step();
 
         float current_e = state.global_energy;
-        float prev_e = energy_hist.empty() ? current_e : energy_hist.back();
-        float deriv = current_e - prev_e;
+        float d_e = 0.0f;
         
-        energy_hist.push_back(current_e);
-        energy_deriv_hist.push_back(deriv);
-        
-        if (energy_hist.size() > 200) {
-            energy_hist.pop_front();
-            energy_deriv_hist.pop_front();
+        {
+            std::lock_guard<std::mutex> lock(hist_mutex);
+            if (!energy_hist.empty()) {
+                d_e = current_e - energy_hist.back();
+            }
+            
+            energy_hist.push_back(current_e);
+            energy_deriv_hist.push_back(d_e);
+            
+            if (energy_hist.size() > 500) {
+                energy_hist.pop_front();
+                energy_deriv_hist.pop_front();
+            }
         }
     }
 
@@ -89,7 +100,7 @@ public:
         
         const auto& particles = state.system.getParticles();
 
-        if (render_U || render_G) {
+        if (render_U || render_G || render_E) {
             // Render continuous field (O(Pixels * N))
             #pragma omp parallel for
             for (int py = 0; py < grid_size; ++py) {
@@ -98,6 +109,7 @@ public:
                     float world_x = -extent + (px + 0.5f) * pixel_size;
                     
                     float u_val = 0.0f;
+                    float r_val = 0.0f;
                     for (const auto& p : particles) {
                         float dx = world_x - p.pos[0];
                         float dy = world_y - p.pos[1];
@@ -105,15 +117,25 @@ public:
                         
                         float diff_k = r - params.mu_k;
                         u_val += params.w_k * std::exp(-(diff_k * diff_k) / (params.sigma_k * params.sigma_k));
+                        
+                        if (r < 1.0f) {
+                            float diff_r = 1.0f - r;
+                            r_val += (params.c_rep / 2.0f) * (diff_r * diff_r);
+                        }
                     }
 
                     int idx = py * grid_size + px;
                     float field_val = 0.0f;
-                    if (render_U) field_val += u_val;
-                    if (render_G) {
-                        float diff_g = u_val - params.mu_g;
-                        float g_val = std::exp(-(diff_g * diff_g) / (params.sigma_g * params.sigma_g));
-                        field_val += g_val;
+                    
+                    float diff_g = u_val - params.mu_g;
+                    float g_val = std::exp(-(diff_g * diff_g) / (params.sigma_g * params.sigma_g));
+                    
+                    if (render_E) {
+                        // Thermodynamic Energy Field E = R - G
+                        field_val = r_val - g_val; 
+                    } else {
+                        if (render_U) field_val += u_val;
+                        if (render_G) field_val += g_val;
                     }
                     float_data[idx] = field_val; 
                 }
@@ -149,6 +171,7 @@ public:
         if (ImGui::CollapsingHeader("Energy Analysis", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::Checkbox("Auto-Stop on Equilibrium", &auto_stop);
             
+            std::lock_guard<std::mutex> lock(hist_mutex);
             if (!energy_hist.empty()) {
                 ImGui::Text("Global Energy: %.4f", energy_hist.back());
                 // convert deque to array for imgui
@@ -177,6 +200,7 @@ public:
                         if (frames_stable > 60) {
                             ctrl->pause();
                             frames_stable = 0; // reset
+                            auto_stop = false; // toggle off so user can resume without instant re-stop
                             std::cout << "[Particle Lenia] Strict Equilibrium detected. Auto-stopped." << std::endl;
                         }
                     } else {
@@ -195,6 +219,7 @@ private:
     bool render_particles;
     bool render_U;
     bool render_G;
+    bool render_E;
 
     int num_particles;
 
@@ -205,6 +230,7 @@ private:
     // Analysis
     std::deque<float> energy_hist;
     std::deque<float> energy_deriv_hist;
+    std::mutex hist_mutex; // Protects access to energy_hist and energy_deriv_hist
     bool auto_stop = false;
     int frames_stable = 0;
 };
