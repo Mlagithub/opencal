@@ -5,6 +5,9 @@
 #include <OpenCAL/discrete/core/substate.hpp>
 #include <memory>
 #include <array>
+#include <vector>
+#include <mutex>
+#include <stdexcept>
 
 namespace OpenCAL::Models::Discrete::SciddicaT {
 using namespace OpenCAL::Discrete;
@@ -15,34 +18,61 @@ struct Parameters {
     T p_epsilon = 0.001;
 };
 
-template <typename T = double>
+template <typename T = double, std::size_t Dim = 2>
 struct State {
-    std::shared_ptr<Substate<T, 2>> z;
-    std::shared_ptr<Substate<T, 2>> h;
-    std::array<std::shared_ptr<Substate<T, 2>>, 4> f;
+    std::shared_ptr<Substate<T, Dim>> z;
+    std::shared_ptr<Substate<T, Dim>> h;
+    std::vector<std::shared_ptr<Substate<T, Dim>>> f;
+
+    State() = default;
+
+    State(std::shared_ptr<Substate<T, Dim>> z_val,
+          std::shared_ptr<Substate<T, Dim>> h_val,
+          std::vector<std::shared_ptr<Substate<T, Dim>>> f_val)
+        : z(z_val), h(h_val), f(std::move(f_val)) {}
+
+    template <std::size_t N>
+    State(std::shared_ptr<Substate<T, Dim>> z_val,
+          std::shared_ptr<Substate<T, Dim>> h_val,
+          const std::array<std::shared_ptr<Substate<T, Dim>>, N>& f_val)
+        : z(z_val), h(h_val), f(f_val.begin(), f_val.end()) {}
 };
 
-template <typename T = double>
+template <typename T = double, std::size_t Dim = 2>
 struct FlowRule {
-    State<T>* state;
-    Parameters<T>* params;
+    State<T, Dim> state;
+    Parameters<T> params;
 
-    void operator()(Model<2>* m, std::size_t idx) const {
-        T h_val = state->h->get(idx);
+    FlowRule(const State<T, Dim>* s, const Parameters<T>* p)
+        : state(*s), params(*p) {}
 
-        if (h_val <= params->p_epsilon)
+    FlowRule(State<T, Dim> s, Parameters<T> p)
+        : state(std::move(s)), params(p) {}
+
+    void operator()(Model<Dim>* m, std::size_t idx) const {
+        T h_val = state.h->get(idx);
+        std::size_t sizeof_X = m->getNeighborhood().size();
+
+        if (state.f.size() < sizeof_X - 1) {
+            throw std::runtime_error("State flow substates size must be at least neighborhood size minus one");
+        }
+
+        if (h_val <= params.p_epsilon) {
+            for (std::size_t n = 1; n < sizeof_X; ++n) {
+                state.f[n - 1]->set(idx, 0.0);
+            }
             return;
+        }
 
-        int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-        bool eliminated_cells[5] = {false, false, false, false, false};
-        T u[5];
+        std::vector<char> eliminated_cells(sizeof_X, 0);
+        std::vector<T> u(sizeof_X);
 
-        T mass = h_val - params->p_epsilon;
-        u[0] = state->z->get(idx) + params->p_epsilon;
+        T mass = h_val - params.p_epsilon;
+        u[0] = state.z->get(idx) + params.p_epsilon;
 
-        for (int n = 1; n < sizeof_X; ++n) {
+        for (std::size_t n = 1; n < sizeof_X; ++n) {
             auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
-            u[n] = state->z->get(n_idx) + state->h->get(n_idx);
+            u[n] = state.z->get(n_idx) + state.h->get(n_idx);
         }
 
         bool again;
@@ -51,7 +81,7 @@ struct FlowRule {
             T average = mass;
             int cells_count = 0;
 
-            for (int n = 0; n < sizeof_X; ++n) {
+            for (std::size_t n = 0; n < sizeof_X; ++n) {
                 if (!eliminated_cells[n]) {
                     average += u[n];
                     cells_count++;
@@ -60,9 +90,9 @@ struct FlowRule {
 
             if (cells_count != 0) average /= cells_count;
 
-            for (int n = 0; n < sizeof_X; ++n) {
+            for (std::size_t n = 0; n < sizeof_X; ++n) {
                 if ((average <= u[n]) && (!eliminated_cells[n])) {
-                    eliminated_cells[n] = true;
+                    eliminated_cells[n] = 1;
                     again = true;
                 }
             }
@@ -70,7 +100,7 @@ struct FlowRule {
 
         T average = mass;
         int cells_count = 0;
-        for (int n = 0; n < sizeof_X; ++n) {
+        for (std::size_t n = 0; n < sizeof_X; ++n) {
             if (!eliminated_cells[n]) {
                 average += u[n];
                 cells_count++;
@@ -78,33 +108,58 @@ struct FlowRule {
         }
         if (cells_count != 0) average /= cells_count;
 
-        for (int n = 1; n < sizeof_X; ++n) {
+        for (std::size_t n = 1; n < sizeof_X; ++n) {
             if (eliminated_cells[n])
-                state->f[n - 1]->set(idx, 0.0);
+                state.f[n - 1]->set(idx, 0.0);
             else
-                state->f[n - 1]->set(idx, (average - u[n]) * params->p_r);
+                state.f[n - 1]->set(idx, (average - u[n]) * params.p_r);
         }
     }
 };
 
-template <typename T = double>
+template <typename T = double, std::size_t Dim = 2>
 struct WidthRule {
-    State<T>* state;
+    State<T, Dim> state;
+    mutable std::vector<int> opposite_neighbor_idx;
+    mutable std::once_flag init_flag;
 
-    void operator()(Model<2>* m, std::size_t idx) const {
-        int sizeof_X = static_cast<int>(m->getNeighborhood().size());
-        T h_next = state->h->get(idx);
+    WidthRule(const State<T, Dim>* s) : state(*s) {}
+    WidthRule(State<T, Dim> s) : state(std::move(s)) {}
 
-        for (int n = 1; n < sizeof_X; ++n) {
+    void operator()(Model<Dim>* m, std::size_t idx) const {
+        std::size_t sizeof_X = m->getNeighborhood().size();
+
+        std::call_once(init_flag, [this, m, sizeof_X]() {
+            opposite_neighbor_idx.resize(sizeof_X, -1);
+            const auto& neigh = m->getNeighborhood();
+            Coordinate<Dim> zero_coord;
+            for (std::size_t n = 1; n < sizeof_X; ++n) {
+                auto opp_offset = zero_coord - neigh.getOffset(n);
+                for (std::size_t i = 1; i < sizeof_X; ++i) {
+                    if (neigh.getOffset(i) == opp_offset) {
+                        opposite_neighbor_idx[n] = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+        });
+
+        T h_next = state.h->get(idx);
+
+        for (std::size_t n = 1; n < sizeof_X; ++n) {
             auto n_idx = idx + m->getNeighborhood().getMemoryOffset(n);
 
-            T inflow = state->f[4 - n]->get(n_idx);
-            T outflow = state->f[n - 1]->get(idx);
+            int opp_n = opposite_neighbor_idx[n];
+            T inflow = 0.0;
+            if (opp_n != -1) {
+                inflow = state.f[opp_n - 1]->get(n_idx);
+            }
+            T outflow = state.f[n - 1]->get(idx);
 
             h_next += inflow - outflow;
         }
 
-        state->h->set(idx, h_next);
+        state.h->set(idx, h_next);
     }
 };
 

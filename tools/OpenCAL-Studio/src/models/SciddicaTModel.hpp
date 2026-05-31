@@ -67,9 +67,8 @@ public:
         // Steering
         simulation->setPostStepHook([this](int step) {
             (void)step;
-            for (int n = 0; n < 4; ++n) {
-                f[n]->init(0.0);
-            }
+            // Note: flow buffers (f) no longer need to be reset to 0.0 here,
+            // because FlowRule handles resetting flows to 0.0 for inactive cells.
         });
     }
 

@@ -112,12 +112,10 @@ int main(int argc, char** argv) {
     auto executor = std::make_unique<OmpExecutor<2>>(&model);
     Simulation<OmpExecutor<2>> sim(std::move(executor));
 
-    // Steering: reset flow substates to 0 after each step
+    // Steering: post-step hooks
     sim.setPostStepHook([&](int step) {
-        // After updateSubstates, reset flow buffers for next step
-        for (int n = 0; n < NUMBER_OF_OUTFLOWS; ++n) {
-            f[n]->init(0.0);
-        }
+        // Note: flow buffers (f) no longer need to be reset to 0.0 here,
+        // because FlowRule handles resetting flows to 0.0 for inactive cells.
         if (step % 100 == 0) {
             std::cout << "Step " << step << " / " << steps << std::endl;
         }
