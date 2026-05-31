@@ -16,7 +16,11 @@ enum class ColorPaletteType {
     Plasma,
     Turbo,
     Neon,
-    Thermodynamic
+    Thermodynamic,
+    Bioluminescent,
+    ForestGlow,
+    Aurora,
+    MagmaGlow
 };
 
 struct RGBA {
@@ -45,6 +49,14 @@ public:
             name = "Neon";
         } else if (type == ColorPaletteType::Thermodynamic) {
             name = "Thermodynamic";
+        } else if (type == ColorPaletteType::Bioluminescent) {
+            name = "Bioluminescent";
+        } else if (type == ColorPaletteType::ForestGlow) {
+            name = "Forest Glow";
+        } else if (type == ColorPaletteType::Aurora) {
+            name = "Aurora";
+        } else if (type == ColorPaletteType::MagmaGlow) {
+            name = "Magma Glow";
         }
     }
 
@@ -61,15 +73,18 @@ public:
         RGBA base;
         
         switch (current_type) {
-        case ColorPaletteType::Grayscale: base = mapGrayscale(v_clamp); break;
-        case ColorPaletteType::Viridis:   base = mapViridis(v_clamp); break;
-        case ColorPaletteType::Jet:       base = mapJet(v_clamp); break;
-        case ColorPaletteType::Plasma:    base = mapPlasma(v_clamp); break;
-        case ColorPaletteType::Turbo:     base = mapTurbo(v_clamp); break;
-        case ColorPaletteType::Neon:      base = mapNeon(v_clamp); break;
-        case ColorPaletteType::Thermodynamic:
-            return mapThermodynamic(value); // Do not clamp to 0..1 for Thermodynamic
-        default:                          base = mapGrayscale(v_clamp); break;
+        case ColorPaletteType::Grayscale:      base = mapGrayscale(v_clamp); break;
+        case ColorPaletteType::Viridis:        base = mapViridis(v_clamp); break;
+        case ColorPaletteType::Jet:            base = mapJet(v_clamp); break;
+        case ColorPaletteType::Plasma:         base = mapPlasma(v_clamp); break;
+        case ColorPaletteType::Turbo:          base = mapTurbo(v_clamp); break;
+        case ColorPaletteType::Neon:           base = mapNeon(v_clamp); break;
+        case ColorPaletteType::Thermodynamic:  return mapThermodynamic(value); // Do not clamp for Thermodynamic
+        case ColorPaletteType::Bioluminescent: base = mapBioluminescent(v_clamp); break;
+        case ColorPaletteType::ForestGlow:     base = mapForestGlow(v_clamp); break;
+        case ColorPaletteType::Aurora:         base = mapAurora(v_clamp); break;
+        case ColorPaletteType::MagmaGlow:      base = mapMagmaGlow(v_clamp); break;
+        default:                               base = mapGrayscale(v_clamp); break;
         }
 
         if (value > 1.0f) {
@@ -211,6 +226,78 @@ private:
                 255
             };
         }
+    }
+
+private:
+    RGBA lerp(RGBA c1, RGBA c2, float t) const {
+        return {
+            static_cast<uint8_t>(c1.r + t * (c2.r - c1.r)),
+            static_cast<uint8_t>(c1.g + t * (c2.g - c1.g)),
+            static_cast<uint8_t>(c1.b + t * (c2.b - c1.b)),
+            static_cast<uint8_t>(c1.a + t * (c2.a - c1.a))
+        };
+    }
+
+    struct ColorStop {
+        float pos;
+        RGBA color;
+    };
+
+    RGBA mapGradient(float v, const std::vector<ColorStop>& stops) const {
+        if (stops.empty()) return {0, 0, 0, 255};
+        if (v <= stops.front().pos) return stops.front().color;
+        if (v >= stops.back().pos) return stops.back().color;
+        for (size_t i = 0; i < stops.size() - 1; ++i) {
+            if (v >= stops[i].pos && v <= stops[i+1].pos) {
+                float t = (v - stops[i].pos) / (stops[i+1].pos - stops[i].pos);
+                return lerp(stops[i].color, stops[i+1].color, t);
+            }
+        }
+        return stops.back().color;
+    }
+
+    RGBA mapBioluminescent(float v) const {
+        return mapGradient(v, {
+            {0.0f, {10, 10, 25, 255}},
+            {0.2f, {48, 25, 82, 255}},
+            {0.4f, {115, 29, 122, 255}},
+            {0.65f, {230, 30, 130, 255}},
+            {0.85f, {255, 180, 50, 255}},
+            {1.0f, {255, 255, 230, 255}}
+        });
+    }
+
+    RGBA mapForestGlow(float v) const {
+        return mapGradient(v, {
+            {0.0f, {10, 15, 12, 255}},
+            {0.25f, {10, 50, 40, 255}},
+            {0.5f, {15, 120, 70, 255}},
+            {0.75f, {50, 220, 100, 255}},
+            {0.9f, {200, 255, 100, 255}},
+            {1.0f, {245, 255, 230, 255}}
+        });
+    }
+
+    RGBA mapAurora(float v) const {
+        return mapGradient(v, {
+            {0.0f, {15, 10, 20, 255}},
+            {0.25f, {15, 30, 85, 255}},
+            {0.5f, {0, 140, 160, 255}},
+            {0.75f, {0, 230, 110, 255}},
+            {0.9f, {180, 255, 80, 255}},
+            {1.0f, {240, 255, 220, 255}}
+        });
+    }
+
+    RGBA mapMagmaGlow(float v) const {
+        return mapGradient(v, {
+            {0.0f, {12, 8, 10, 255}},
+            {0.3f, {90, 15, 20, 255}},
+            {0.55f, {180, 30, 20, 255}},
+            {0.75f, {240, 100, 10, 255}},
+            {0.9f, {255, 210, 30, 255}},
+            {1.0f, {255, 255, 200, 255}}
+        });
     }
 };
 

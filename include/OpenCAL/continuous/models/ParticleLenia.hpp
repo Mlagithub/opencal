@@ -40,6 +40,13 @@ struct State {
     ParticleSystem<T, 2> system;
     T global_energy = T(0.0);
     SpatialHashGrid<T, 2> hash_grid{T(1.0)};
+
+    struct InteractionCache {
+        std::size_t neighbor_idx;
+        T r;
+        T exp_k;
+    };
+    mutable std::vector<std::vector<InteractionCache>> interaction_cache;
 };
 
 template <typename T = float>
@@ -59,6 +66,8 @@ struct Rule {
             state->hash_grid.insert(i, particles[i].pos);
         }
 
+        state->interaction_cache.resize(n);
+
         // Pass 1: Compute U_i and G'(U_i)
         std::vector<T> U(n, T(0.0));
         std::vector<T> G_prime(n, T(0.0));
@@ -67,11 +76,15 @@ struct Rule {
         #pragma omp parallel for reduction(+:total_energy)
         for (int i = 0; i < n; ++i) {
             T u_i = T(0.0);
+            state->interaction_cache[i].clear();
             auto neighbors = state->hash_grid.queryNeighbors(particles[i].pos);
             for (std::size_t j : neighbors) {
                 T r = (particles[i].pos - particles[j].pos).length();
                 T diff_k = r - params->mu_k;
-                u_i += params->w_k * std::exp(-(diff_k * diff_k) / (params->sigma_k * params->sigma_k));
+                T exp_k = std::exp(-(diff_k * diff_k) / (params->sigma_k * params->sigma_k));
+                u_i += params->w_k * exp_k;
+
+                state->interaction_cache[i].push_back({j, r, exp_k});
             }
             U[i] = u_i;
             total_energy += u_i;
@@ -85,17 +98,14 @@ struct Rule {
         // Pass 2: Compute forces
         #pragma omp parallel for
         for (int i = 0; i < n; ++i) {
-            auto neighbors = state->hash_grid.queryNeighbors(particles[i].pos);
-            for (std::size_t j : neighbors) {
-                if (i != static_cast<int>(j)) { // Only avoid self-interaction
-                    Vector<T, 2> diff_vec = particles[i].pos - particles[j].pos;
-                    T r = diff_vec.length();
-
+            for (const auto& cache : state->interaction_cache[i]) {
+                if (i != static_cast<int>(cache.neighbor_idx)) { // Only avoid self-interaction
+                    T r = cache.r;
                     if (r > T(0.0001)) {
                         T diff_k = r - params->mu_k;
-                        T exp_term_k = std::exp(-(diff_k * diff_k) / (params->sigma_k * params->sigma_k));
-                        T k_prime = params->w_k * exp_term_k * (-T(2.0) * diff_k / (params->sigma_k * params->sigma_k));
+                        T k_prime = params->w_k * cache.exp_k * (-T(2.0) * diff_k / (params->sigma_k * params->sigma_k));
 
+                        Vector<T, 2> diff_vec = particles[i].pos - particles[cache.neighbor_idx].pos;
                         Vector<T, 2> dir = diff_vec / r;
 
                         T force_R = T(0.0);
