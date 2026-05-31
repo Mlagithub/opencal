@@ -5,6 +5,7 @@
 #include <GLFW/glfw3.h> // Will drag system OpenGL headers
 
 #include <iostream>
+#include <fstream>
 #include "RenderBuffer.hpp"
 #include "SimulationController.hpp"
 #include "Grid2DRenderer.hpp"
@@ -179,12 +180,26 @@ int main(int, char**) {
     Grid2DRenderer renderer;
     SimulationController sim_ctrl(render_buffer);
     ViewportCamera camera;
-    ColorPalette palette(ColorPaletteType::Jet);
+    // Load Settings (Defaults: Particle Lenia, Light Theme, Thermodynamic)
+    int current_model_idx = 2;
+    int current_theme = 1;
+    int current_palette = 6;
+    
+    std::ifstream settings_in("opencal_settings.txt");
+    if (settings_in.is_open()) {
+        settings_in >> current_theme >> current_model_idx >> current_palette;
+    }
 
-    // Default Model
-    int current_model_idx = 0;
-    int current_theme = 0; // 0: Dark, 1: Light
-    sim_ctrl.loadModel(std::make_unique<GameOfLifeModel>());
+    if (current_theme == 1) {
+        ApplyLightTheme(style);
+    }
+    
+    ColorPalette palette(static_cast<ColorPaletteType>(current_palette));
+
+    if (current_model_idx == 0) sim_ctrl.loadModel(std::make_unique<GameOfLifeModel>());
+    else if (current_model_idx == 1) sim_ctrl.loadModel(std::make_unique<SciddicaTModel>());
+    else sim_ctrl.loadModel(std::make_unique<ParticleLeniaModel>());
+
     sim_ctrl.start(); // Start background simulation thread
 
     // Main loop
@@ -248,7 +263,7 @@ int main(int, char**) {
         ImVec2 viewport_size = ImGui::GetContentRegionAvail();
 
         if (renderer.getTextureID() != 0) {
-            camera.processInput(viewport_pos, viewport_size, ImVec2((float)renderer.getWidth(), (float)renderer.getHeight()));
+            camera.processInput(viewport_pos, viewport_size, ImVec2((float)renderer.getWidth(), (float)renderer.getHeight()), sim_ctrl.getModel());
 
             ImVec2 p_min, p_max;
             camera.getRenderParams(ImVec2((float)renderer.getWidth(), (float)renderer.getHeight()), p_min, p_max);
@@ -258,6 +273,10 @@ int main(int, char**) {
                 (ImTextureID)(uintptr_t)renderer.getTextureID(), 
                 p_min, p_max
             );
+
+            if (sim_ctrl.getModel()) {
+                sim_ctrl.getModel()->drawOverlay(ImGui::GetWindowDrawList(), p_min, p_max);
+            }
         }
         ImGui::End();
         ImGui::PopStyleVar();
@@ -265,6 +284,7 @@ int main(int, char**) {
         // 2. Timeline Panel
         ImGui::Begin("Timeline");
         ImGui::Text("Application average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
+        ImGui::Text("Simulation Step: %lld", sim_ctrl.getStep());
         ImGui::Separator();
         
         if (sim_ctrl.isPaused()) {
@@ -276,8 +296,7 @@ int main(int, char**) {
         if (ImGui::Button("Reset")) {
             if (sim_ctrl.getModel()) {
                 sim_ctrl.pause(); // Auto-pause on reset
-                sim_ctrl.getModel()->resetModel();
-                sim_ctrl.getModel()->pushRenderData(render_buffer); // Update view
+                sim_ctrl.resetModel();
             }
         }
         
@@ -396,6 +415,12 @@ int main(int, char**) {
     }
 
     sim_ctrl.stop();
+
+    // Save Settings
+    std::ofstream settings_out("opencal_settings.txt");
+    if (settings_out.is_open()) {
+        settings_out << current_theme << " " << current_model_idx << " " << static_cast<int>(palette.getType()) << "\n";
+    }
 
     // Cleanup
     ImGui_ImplOpenGL3_Shutdown();

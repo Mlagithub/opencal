@@ -2,6 +2,7 @@
 #define OPENCAL_STUDIO_VIEWPORT_CAMERA_HPP
 
 #include "imgui.h"
+#include "IStudioModel.hpp"
 
 namespace OpenCAL_Studio {
 
@@ -9,15 +10,35 @@ class ViewportCamera {
 public:
     ViewportCamera() : zoom(1.0f), offset(0.0f, 0.0f), auto_fit(true) {}
 
-    void processInput(const ImVec2& viewport_pos, const ImVec2& viewport_size, const ImVec2& image_size) {
+    void processInput(const ImVec2& viewport_pos, const ImVec2& viewport_size, const ImVec2& image_size, IStudioModel* active_model) {
         ImGuiIO& io = ImGui::GetIO();
         
-        // Disable auto-fit if user manually pans or zooms
+        bool model_handled = false;
+        
         if (ImGui::IsWindowHovered()) {
-            if (io.MouseWheel != 0.0f || 
-                ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || 
+            float dx = 0.0f;
+            float dy = 0.0f;
+            float z_factor = 1.0f;
+
+            if (io.MouseWheel != 0.0f) {
+                z_factor = (io.MouseWheel > 0) ? 1.1f : (1.0f / 1.1f);
+            }
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || 
                 ImGui::IsMouseDragging(ImGuiMouseButton_Right) || 
                 ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                dx = io.MouseDelta.x;
+                dy = io.MouseDelta.y;
+            }
+
+            if (active_model && (z_factor != 1.0f || dx != 0.0f || dy != 0.0f)) {
+                float rel_dx = dx / viewport_size.x;
+                float rel_dy = dy / viewport_size.y;
+                model_handled = active_model->handleCameraInput(rel_dx, rel_dy, z_factor);
+            }
+            
+            if (model_handled) {
+                auto_fit = true; // Ensure UI camera stays in fit mode if model handles zoom/pan internally
+            } else if (z_factor != 1.0f || dx != 0.0f || dy != 0.0f) {
                 auto_fit = false;
             }
         }
@@ -27,7 +48,7 @@ public:
         }
 
         // Process manual pan/zoom if auto-fit is disabled
-        if (!auto_fit && ImGui::IsWindowHovered()) {
+        if (!auto_fit && !model_handled && ImGui::IsWindowHovered()) {
             // Zoom
             if (io.MouseWheel != 0.0f) {
                 float zoom_factor = 1.1f;

@@ -16,6 +16,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+
+
 # Add ImGui sources to our target directly
 set(IMGUI_SRCS
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -28,7 +30,7 @@ set(IMGUI_SRCS
 )
 
 # Application Source
-file(GLOB_RECURSE SRC_FILES "src/*.cpp")
+file(GLOB_RECURSE SRC_FILES "src/*.cpp" "src/*.c")
 
 # Executable Target
 add_executable(OpenCAL-Studio ${SRC_FILES} ${IMGUI_SRCS})

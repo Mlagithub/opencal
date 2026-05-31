@@ -39,15 +39,13 @@ template <typename T = float>
 struct State {
     ParticleSystem<T, 2> system;
     T global_energy = T(0.0);
+    SpatialHashGrid<T, 2> hash_grid{T(1.0)};
 };
 
 template <typename T = float>
 struct Rule {
     State<T>* state;
     Parameters<T>* params;
-
-    // Optional structure for O(N) neighbor searches
-    mutable SpatialHashGrid<T, 2> hash_grid{static_cast<T>(params->mu_k + 4.0 * params->sigma_k)};
 
     void step() const {
         auto& particles = state->system.getParticles();
@@ -56,9 +54,9 @@ struct Rule {
         // Pass 0: Build Hash Grid
         // Ensure cell size is up-to-date with current parameters
         // The interaction radius is roughly mu_k + 4*sigma_k
-        hash_grid = SpatialHashGrid<T, 2>(params->mu_k + T(4.0) * params->sigma_k);
+        state->hash_grid = SpatialHashGrid<T, 2>(params->mu_k + T(4.0) * params->sigma_k);
         for (int i = 0; i < n; ++i) {
-            hash_grid.insert(i, particles[i].pos);
+            state->hash_grid.insert(i, particles[i].pos);
         }
 
         // Pass 1: Compute U_i and G'(U_i)
@@ -66,9 +64,10 @@ struct Rule {
         std::vector<T> G_prime(n, T(0.0));
         T total_energy = T(0.0);
         
+        #pragma omp parallel for reduction(+:total_energy)
         for (int i = 0; i < n; ++i) {
             T u_i = T(0.0);
-            auto neighbors = hash_grid.queryNeighbors(particles[i].pos);
+            auto neighbors = state->hash_grid.queryNeighbors(particles[i].pos);
             for (std::size_t j : neighbors) {
                 T r = (particles[i].pos - particles[j].pos).length();
                 T diff_k = r - params->mu_k;
@@ -84,10 +83,11 @@ struct Rule {
         state->global_energy = n > 0 ? (total_energy / static_cast<T>(n)) : T(0.0);
 
         // Pass 2: Compute forces
+        #pragma omp parallel for
         for (int i = 0; i < n; ++i) {
-            auto neighbors = hash_grid.queryNeighbors(particles[i].pos);
+            auto neighbors = state->hash_grid.queryNeighbors(particles[i].pos);
             for (std::size_t j : neighbors) {
-                if (i < static_cast<int>(j)) { // Avoid double computation and self-interaction
+                if (i != static_cast<int>(j)) { // Only avoid self-interaction
                     Vector<T, 2> diff_vec = particles[i].pos - particles[j].pos;
                     T r = diff_vec.length();
 
@@ -104,9 +104,7 @@ struct Rule {
                         }
 
                         Vector<T, 2> f_i = dir * (G_prime[i] * k_prime + force_R);
-                        Vector<T, 2> f_j = (dir * T(-1.0)) * (G_prime[j] * k_prime + force_R);
                         particles[i].force += f_i;
-                        particles[j].force += f_j;
                     }
                 }
             }

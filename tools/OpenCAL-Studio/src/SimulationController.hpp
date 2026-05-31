@@ -8,13 +8,14 @@
 #include <memory>
 #include <chrono>
 #include <iostream>
+#include <mutex>
 
 namespace OpenCAL_Studio {
 
 class SimulationController {
 public:
     SimulationController(RenderBuffer& rb) 
-        : render_buffer(rb), is_running(false), is_paused(true), tps_limit(60) 
+        : render_buffer(rb), is_running(false), is_paused(true), tps_limit(60), current_step(0)
     {
     }
 
@@ -37,6 +38,7 @@ public:
         if (was_running) {
             start();
         }
+        current_step = 0;
     }
 
     IStudioModel* getModel() const {
@@ -76,17 +78,37 @@ public:
         return tps_limit;
     }
 
+    long long getStep() const {
+        return current_step;
+    }
+
+    void resetStep() {
+        current_step = 0;
+    }
+
+    void resetModel() {
+        std::lock_guard<std::mutex> lock(model_mutex);
+        if (active_model) {
+            active_model->resetModel();
+            current_step = 0;
+        }
+    }
+
 private:
     void runLoop() {
         while (is_running) {
             if (!is_paused && active_model) {
                 auto start_time = std::chrono::steady_clock::now();
                 
-                // Run 1 step
-                active_model->step();
+                {
+                    std::lock_guard<std::mutex> lock(model_mutex);
+                    // Run 1 step
+                    active_model->step();
+                    current_step++;
 
-                // Push render data
-                active_model->pushRenderData(render_buffer);
+                    // Push render data
+                    active_model->pushRenderData(render_buffer);
+                }
 
                 // TPS Limiting
                 if (tps_limit > 0) {
@@ -98,6 +120,12 @@ private:
                     }
                 }
             } else {
+                {
+                    std::lock_guard<std::mutex> lock(model_mutex);
+                    if (active_model) {
+                        active_model->pushRenderData(render_buffer);
+                    }
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
@@ -107,7 +135,9 @@ private:
     std::atomic<bool> is_running;
     std::atomic<bool> is_paused;
     std::atomic<int> tps_limit;
+    std::atomic<long long> current_step;
     std::thread compute_thread;
+    std::mutex model_mutex;
 
     std::unique_ptr<IStudioModel> active_model;
 };
