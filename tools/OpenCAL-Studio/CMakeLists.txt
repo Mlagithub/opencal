@@ -38,12 +38,12 @@ add_executable(OpenCAL-Studio ${SRC_FILES} ${IMGUI_SRCS})
 # Include directories
 target_include_directories(OpenCAL-Studio PRIVATE
     ${PROJECT_SOURCE_DIR}/src
-    ${PROJECT_SOURCE_DIR}/../../include
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
 )
 
 target_link_libraries(OpenCAL-Studio PRIVATE
+    OpenCAL++
     glfw
     ${OPENGL_LIBRARIES}
 )
