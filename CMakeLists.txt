@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.14)
-project(OpenCAL++ VERSION 1.0.0 LANGUAGES CXX)
+project(OpenCAL++ VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(MSVC)
     add_compile_options(/W4 /WX)
@@ -11,9 +13,12 @@ else()
     add_compile_options(-Wall -Wextra -Werror -pedantic)
 endif()
 
-# Header-only library target for the core engine
-add_library(OpenCAL++ INTERFACE)
-target_include_directories(OpenCAL++ INTERFACE 
+# Core engine library target
+file(GLOB_RECURSE OPENCAL_HEADERS "include/*.hpp")
+add_library(OpenCAL++ ${OPENCAL_HEADERS})
+set_target_properties(OpenCAL++ PROPERTIES LINKER_LANGUAGE CXX)
+
+target_include_directories(OpenCAL++ PUBLIC 
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
@@ -21,18 +26,15 @@ target_include_directories(OpenCAL++ INTERFACE
 # OpenMP Integration
 find_package(OpenMP REQUIRED)
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(OpenCAL++ INTERFACE OpenMP::OpenMP_CXX)
+    target_link_libraries(OpenCAL++ PUBLIC OpenMP::OpenMP_CXX)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_link_options(OpenCAL++ PUBLIC ${OpenMP_CXX_FLAGS})
+    endif()
 endif()
 
-# FetchContent for GTest
-include(FetchContent)
-FetchContent_Declare(
-  googletest
-  URL https://github.com/google/googletest/archive/03597a01ee50ed33e9dfd640b249b4be3799d395.zip
-)
-# For Windows: Prevent overriding the parent project's compiler/linker settings
+# GTest Submodule
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest)
+add_subdirectory(third_party/googletest)
 
 # Enable testing
 enable_testing()
