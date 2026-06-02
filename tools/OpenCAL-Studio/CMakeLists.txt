@@ -11,10 +11,10 @@ set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(${PROJECT_SOURCE_DIR}/../../third_party/glfw ${CMAKE_CURRENT_BINARY_DIR}/glfw)
+add_subdirectory(${PROJECT_SOURCE_DIR}/../../contrib/glfw ${CMAKE_CURRENT_BINARY_DIR}/glfw)
 
 # ImGui Submodule
-set(imgui_SOURCE_DIR ${PROJECT_SOURCE_DIR}/../../third_party/imgui)
+set(imgui_SOURCE_DIR ${PROJECT_SOURCE_DIR}/../../contrib/imgui)
 
 
 

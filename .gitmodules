@@ -1,10 +1,13 @@
-[submodule "third_party/googletest"]
-	path = third_party/googletest
+[submodule "contrib/googletest"]
+	path = contrib/googletest
 	url = https://github.com/google/googletest.git
-[submodule "third_party/glfw"]
-	path = third_party/glfw
+[submodule "contrib/glfw"]
+	path = contrib/glfw
 	url = https://gitee.com/mirrors/glfw.git
-[submodule "third_party/imgui"]
-	path = third_party/imgui
+[submodule "contrib/imgui"]
+	path = contrib/imgui
 	url = https://gitee.com/mirrors/imgui.git
 	branch = docking
+[submodule "contrib/paramweave"]
+	path = contrib/paramweave
+	url = git@gitee.com:keep-one/paramweave.git

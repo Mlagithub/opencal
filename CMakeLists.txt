@@ -34,7 +34,7 @@ endif()
 
 # GTest Submodule
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-add_subdirectory(third_party/googletest)
+add_subdirectory(contrib/googletest)
 
 # Enable testing
 enable_testing()
