@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/lbm/core/types.hpp>
+#include <OpenCAL/lbm/core/math/vector.hpp>
 #include <OpenCAL/lbm/io/logger.hpp>
 #include <vector>
 
@@ -34,6 +35,22 @@ public:
     
     core::real_t& uz(core::Index idx) { return uz_[idx]; }
     const core::real_t& uz(core::Index idx) const { return uz_[idx]; }
+
+    template <int D>
+    core::Vector<core::real_t, D> velocity(core::Index idx) const {
+        core::Vector<core::real_t, D> u;
+        u[0] = ux_[idx];
+        if constexpr (D >= 2) u[1] = uy_[idx];
+        if constexpr (D >= 3) u[2] = uz_[idx];
+        return u;
+    }
+
+    template <int D>
+    void set_velocity(core::Index idx, const core::Vector<core::real_t, D>& u) {
+        ux_[idx] = u[0];
+        if constexpr (D >= 2) uy_[idx] = u[1];
+        if constexpr (D >= 3) uz_[idx] = u[2];
+    }
 
     // Direct access to raw pointers for SIMD/OpenMP operations
     core::real_t* rho_data() { return rho_.data(); }

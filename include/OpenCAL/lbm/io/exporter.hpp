@@ -14,8 +14,9 @@ namespace opencal::lbm::io {
  */
 class Exporter {
 public:
-    Exporter(const domain::MacroField& macro, core::Index Nx, core::Index Ny, core::Index Nz = 1)
-        : macro_(macro), Nx_(Nx), Ny_(Ny), Nz_(Nz) {}
+    Exporter(const domain::MacroField& macro, core::Index Nx, core::Index Ny, core::Index Nz = 1,
+             float dx = 1.0f, float dy = 1.0f, float dz = 1.0f)
+        : macro_(macro), Nx_(Nx), Ny_(Ny), Nz_(Nz), dx_(dx), dy_(dy), dz_(dz) {}
 
     /**
      * @brief Writes a legacy VTK file (Structured Points).
@@ -42,7 +43,7 @@ public:
             << "DATASET STRUCTURED_POINTS\n"
             << "DIMENSIONS " << Nx_ << " " << Ny_ << " " << Nz_ << "\n"
             << "ORIGIN 0 0 0\n"
-            << "SPACING 1 1 1\n"
+            << "SPACING " << dx_ << " " << dy_ << " " << dz_ << "\n"
             << "POINT_DATA " << macro_.num_nodes() << "\n";
 
         // Write Density
@@ -103,6 +104,7 @@ private:
 
     const domain::MacroField& macro_;
     core::Index Nx_, Ny_, Nz_;
+    float dx_, dy_, dz_;
 };
 
 } // namespace opencal::lbm::io

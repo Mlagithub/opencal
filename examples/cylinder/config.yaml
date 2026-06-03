@@ -1,0 +1,51 @@
+Domain:
+  Dx: 0.005
+
+Physics:
+  Re: 150.0
+  L0: 0.1
+  U0: 1.0
+  Nu: 0.025
+  LatticeVelocity: 0.05
+
+Execution:
+  MaxSteps: 30000
+  LogInterval: 500
+
+Zones:
+  - Name: "CylinderSurface"
+    Type: "Mesh"
+    File: "../cylinder.stl"
+    MaterialID: 2
+    Boundary: "BounceBack"
+    PaddingMinX: 0.15
+    PaddingMinY: 0.14
+    PaddingMinZ: 0.0
+    PaddingMaxX: 1.95
+    PaddingMaxY: 0.16
+    PaddingMaxZ: 0.0
+  - Name: "Inlet"
+    Type: "Box"
+    Min: [-0.21, -0.21, -0.01]
+    Max: [-0.19, 0.21, 0.01]
+    MaterialID: 3
+    Boundary: "VelocityInlet"
+    Velocity: [0.05, 0.0, 0.0]
+  - Name: "TopWall"
+    Type: "Box"
+    Min: [-0.21, 0.19, -0.01]
+    Max: [2.01, 0.21, 0.01]
+    MaterialID: 2
+    Boundary: "BounceBack"
+  - Name: "BottomWall"
+    Type: "Box"
+    Min: [-0.21, -0.21, -0.01]
+    Max: [2.01, -0.19, 0.01]
+    MaterialID: 2
+    Boundary: "BounceBack"
+  - Name: "Outlet"
+    Type: "Box"
+    Min: [1.99, -0.21, -0.01]
+    Max: [2.01, 0.21, 0.01]
+    MaterialID: 4
+    Boundary: "ZeroGradientOutlet"

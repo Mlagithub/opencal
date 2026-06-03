@@ -1,10 +1,9 @@
 #pragma once
 
 #include <OpenCAL/lbm/core/types.hpp>
-#include <OpenCAL/lbm/domain/index_lists.hpp>
-#include <OpenCAL/lbm/dynamics/interface.hpp>
-#include <OpenCAL/lbm/boundaries/interface.hpp>
+#include <OpenCAL/lbm/core/interfaces/ISweep.hpp>
 #include <vector>
+#include <memory>
 #include <OpenCAL/lbm/observers/interface.hpp>
 
 namespace opencal::lbm::pipeline {
@@ -12,15 +11,14 @@ namespace opencal::lbm::pipeline {
 /**
  * @brief Coordinates the main LBM iteration loop.
  * 
- * Orchestrates the execution of dynamics (collision + stream) and boundary conditions.
+ * Orchestrates the execution of sweeps (dynamics, boundaries, halo exchange, etc.).
  */
 class Scheduler {
 public:
-    Scheduler(domain::IndexLists& indices, dynamics::IDynamics& dynamics)
-        : indices_(indices), dynamics_(dynamics), current_parity_(0), step_(0) {}
+    Scheduler() : current_parity_(0), step_(0) {}
 
-    void add_boundary(boundaries::IBoundaryProcessor* bc, domain::NodeFlag flag) {
-        boundaries_.push_back({bc, flag});
+    void add_sweep(std::shared_ptr<core::ISweep> sweep) {
+        sweeps_.push_back(sweep);
     }
 
     void add_observer(observers::IObserver* observer) {
@@ -28,30 +26,15 @@ public:
     }
 
     void execute_step() {
-        // 1. Execute Collision & Streaming on the bulk fluid
-        dynamics_.collide_and_stream_batch(indices_.fluid(), current_parity_);
-
-        // 2. Execute Boundary Conditions
-        for (auto& [bc, flag] : boundaries_) {
-            switch (flag) {
-                case domain::NodeFlag::SOLID_BOUNCE_BACK:
-                    bc->process_batch(indices_.solid_bounce_back(), current_parity_);
-                    break;
-                case domain::NodeFlag::INLET_ZOUHE:
-                    bc->process_batch(indices_.inlet_zouhe(), current_parity_);
-                    break;
-                case domain::NodeFlag::OUTLET_CONVECTIVE:
-                    bc->process_batch(indices_.outlet_convective(), current_parity_);
-                    break;
-                default:
-                    break;
-            }
+        // 1. Execute all sweeps in registered order
+        for (auto& sweep : sweeps_) {
+            sweep->execute(current_parity_, step_);
         }
 
-        // 3. Ping-pong buffer flip
+        // 2. Ping-pong buffer flip
         current_parity_ = 1 - current_parity_;
         
-        // 4. Run Observers
+        // 3. Run Observers
         for (auto* obs : observers_) {
             obs->process(step_);
         }
@@ -63,9 +46,7 @@ public:
     int get_parity() const { return current_parity_; }
 
 private:
-    domain::IndexLists& indices_;
-    dynamics::IDynamics& dynamics_;
-    std::vector<std::pair<boundaries::IBoundaryProcessor*, domain::NodeFlag>> boundaries_;
+    std::vector<std::shared_ptr<core::ISweep>> sweeps_;
     std::vector<observers::IObserver*> observers_;
     
     int current_parity_;

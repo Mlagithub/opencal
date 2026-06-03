@@ -3,20 +3,25 @@
 Domain:
   SizeX:
     type: int64
-    required: true
+    required: false
     min: 1
-    description: Number of lattice nodes in X direction
+    description: Number of lattice nodes in X direction (optional if Dx is provided)
   SizeY:
     type: int64
-    required: true
+    required: false
     min: 1
-    description: Number of lattice nodes in Y direction
+    description: Number of lattice nodes in Y direction (optional if Dx is provided)
   SizeZ:
     type: int64
     required: false
     default: 1
     min: 1
     description: Number of lattice nodes in Z direction
+  Dx:
+    type: number
+    required: false
+    min: 0.000001
+    description: Characteristic physical grid spacing (m)
 
 Physics:
   Re:
@@ -65,3 +70,40 @@ Execution:
     default: 100
     min: 1
     description: Number of steps between logging
+
+Geometry:
+  StlFile:
+    type: string
+    required: false
+    default: "cylinder.stl"
+    description: Path to the STL geometry file
+  PaddingMinX:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in -X direction from STL AABB (m)
+  PaddingMaxX:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in +X direction from STL AABB (m)
+  PaddingMinY:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in -Y direction from STL AABB (m)
+  PaddingMaxY:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in +Y direction from STL AABB (m)
+  PaddingMinZ:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in -Z direction from STL AABB (m)
+  PaddingMaxZ:
+    type: number
+    required: false
+    default: 0.0
+    description: Domain padding in +Z direction from STL AABB (m)

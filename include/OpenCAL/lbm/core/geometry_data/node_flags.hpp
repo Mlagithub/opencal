@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace opencal::lbm::domain {
+namespace opencal::lbm::core {
 
 /**
  * @brief Represents the physical nature of a lattice node.
@@ -17,4 +17,4 @@ enum class NodeFlag : uint8_t {
     OUTLET_CONVECTIVE = 3  // Outlet node (Convective boundary)
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::lbm::core
