@@ -15,7 +15,7 @@ add_executable(dummy_test
 target_link_libraries(dummy_test
     PRIVATE
         OpenCAL++
-        GTest::gtest_main
+        gtest_main
 )
 
 include(GoogleTest)

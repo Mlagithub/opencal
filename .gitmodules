@@ -11,3 +11,9 @@
 [submodule "contrib/paramweave"]
 	path = contrib/paramweave
 	url = git@gitee.com:keep-one/paramweave.git
+[submodule "contrib/assertor"]
+	path = contrib/assertor
+	url = git@gitee.com:keep-one/assertor.git
+[submodule "contrib/logStream"]
+	path = contrib/logStream
+	url = git@gitee.com:keep-one/logStream.git

@@ -1,0 +1,67 @@
+# LBM Parameters Schema
+# Defines the configuration structure for the LBM Solver
+Domain:
+  SizeX:
+    type: int64
+    required: true
+    min: 1
+    description: Number of lattice nodes in X direction
+  SizeY:
+    type: int64
+    required: true
+    min: 1
+    description: Number of lattice nodes in Y direction
+  SizeZ:
+    type: int64
+    required: false
+    default: 1
+    min: 1
+    description: Number of lattice nodes in Z direction
+
+Physics:
+  Re:
+    type: number
+    required: true
+    min: 0.1
+    description: Reynolds number
+  L0:
+    type: number
+    required: true
+    min: 0.0001
+    description: Characteristic physical length (m)
+  U0:
+    type: number
+    required: true
+    min: 0.0001
+    description: Characteristic physical velocity (m/s)
+  Nu:
+    type: number
+    required: true
+    min: 1e-6
+    description: Kinematic viscosity (m^2/s)
+  LatticeVelocity:
+    type: number
+    required: false
+    default: 0.05
+    min: 0.001
+    max: 0.577
+    description: Characteristic lattice velocity (must be < cs)
+
+Execution:
+  MaxSteps:
+    type: int64
+    required: false
+    default: 10000
+    min: 1
+    description: Maximum number of simulation steps
+  ConvergenceTolerance:
+    type: number
+    required: false
+    default: 1e-6
+    description: Tolerance for steady state convergence
+  LogInterval:
+    type: int64
+    required: false
+    default: 100
+    min: 1
+    description: Number of steps between logging

@@ -6,19 +6,31 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+# Configure unified output directories for build artifacts
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+# Set default install prefix to 'install' in the build directory
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX "${CMAKE_BINARY_DIR}/install" CACHE PATH "Default install prefix" FORCE)
+endif()
 
 if(MSVC)
-    add_compile_options(/W4)
+    add_compile_options(/W4 /utf-8)
 else()
     add_compile_options(-Wall -Wextra -pedantic)
 endif()
 
 # Core engine library target
+# Core engine library target
 file(GLOB_RECURSE OPENCAL_HEADERS "include/*.hpp")
-add_library(OpenCAL++ ${OPENCAL_HEADERS})
-set_target_properties(OpenCAL++ PROPERTIES LINKER_LANGUAGE CXX)
+add_library(OpenCAL++ INTERFACE)
+add_custom_target(OpenCAL++_Headers SOURCES ${OPENCAL_HEADERS})
 
-target_include_directories(OpenCAL++ PUBLIC 
+target_include_directories(OpenCAL++ INTERFACE 
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
@@ -26,15 +38,47 @@ target_include_directories(OpenCAL++ PUBLIC
 # OpenMP Integration
 find_package(OpenMP REQUIRED)
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(OpenCAL++ PUBLIC OpenMP::OpenMP_CXX)
+    target_link_libraries(OpenCAL++ INTERFACE OpenMP::OpenMP_CXX)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_link_options(OpenCAL++ PUBLIC ${OpenMP_CXX_FLAGS})
+        target_link_options(OpenCAL++ INTERFACE ${OpenMP_CXX_FLAGS})
     endif()
 endif()
 
 # GTest Submodule
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 add_subdirectory(contrib/googletest)
+
+# Contrib Submodules
+add_subdirectory(contrib/paramweave)
+add_subdirectory(contrib/assertor)
+# logStream is implicitly brought in by assertor to avoid duplicate target exports
+target_link_libraries(OpenCAL++ INTERFACE assertor::assertor)
+
+# LBM Parameters Schema Code Generation
+set(LBM_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/schema/lbm_parameters.yaml")
+set(LBM_CODEGEN_INC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+set(LBM_CODEGEN_SRC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/src")
+
+file(MAKE_DIRECTORY "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config")
+file(MAKE_DIRECTORY "${LBM_CODEGEN_SRC_DIR}")
+
+add_custom_command(
+    OUTPUT "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config/lbm_keys.hpp" "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp"
+    COMMAND paramweave_template_codegen 
+        --input "${LBM_SCHEMA_FILE}" 
+        --out-keys "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config/lbm_keys.hpp" 
+        --out-template-cpp "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp"
+    DEPENDS "${LBM_SCHEMA_FILE}" paramweave_template_codegen
+    COMMENT "Generating LBM parameters from schema..."
+)
+
+add_library(OpenCAL_LBM_Config STATIC "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp")
+target_include_directories(OpenCAL_LBM_Config PUBLIC 
+    $<BUILD_INTERFACE:${LBM_CODEGEN_INC_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(OpenCAL_LBM_Config PUBLIC ParamWeave::paramweave)
+target_link_libraries(OpenCAL++ INTERFACE OpenCAL_LBM_Config)
 
 # Enable testing
 enable_testing()
@@ -47,3 +91,16 @@ add_subdirectory(examples)
 
 # Tools
 add_subdirectory(tools/OpenCAL-Studio)
+
+# --- Installation ---
+include(GNUInstallDirs)
+
+install(TARGETS OpenCAL++ OpenCAL_LBM_Config
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY ${LBM_CODEGEN_INC_DIR}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

@@ -1,0 +1,16 @@
+Domain:
+  SizeX: 100
+  SizeY: 100
+  SizeZ: 1
+
+Physics:
+  Re: 100.0
+  L0: 1.0
+  U0: 1.0
+  Nu: 0.001
+  LatticeVelocity: 0.05
+
+Execution:
+  MaxSteps: 5000
+  ConvergenceTolerance: 1e-6
+  LogInterval: 100
