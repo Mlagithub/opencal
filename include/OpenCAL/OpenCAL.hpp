@@ -32,8 +32,11 @@
 // Dynamics — collision operators, equilibrium, macroscopic
 #include "dynamics/equilibrium.hpp"
 #include "dynamics/macroscopic.hpp"
+#include "dynamics/moment_transform.hpp"
 #include "dynamics/relaxation/relaxation_kernel.hpp"
 #include "dynamics/relaxation/bgk.hpp"
+#include "dynamics/relaxation/trt.hpp"
+#include "dynamics/relaxation/mrt.hpp"
 
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"
@@ -63,6 +66,7 @@
 #include "observers/observer_base.hpp"
 #include "observers/point_probe.hpp"
 #include "observers/kinetic_energy.hpp"
+#include "observers/enstrophy.hpp"
 #include "observers/mass_flow_rate.hpp"
 #include "observers/line_probe.hpp"
 #include "observers/force_coefficients.hpp"
