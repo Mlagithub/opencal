@@ -8,6 +8,8 @@
 #include "core/math/vector.hpp"
 #include "core/lattice/D2Q9.hpp"
 #include "core/lattice/D3Q19.hpp"
+#include "core/lattice/D2Q5.hpp"
+#include "core/lattice/D3Q7.hpp"
 #include "core/lattice/D3Q27.hpp"
 #include "core/unit_conversion.hpp"
 #include "core/geometry_data/node_flags.hpp"
@@ -28,6 +30,7 @@
 #include "domain/neighbor_index.hpp"
 #include "domain/neighbor_offsets.hpp"
 #include "domain/index_lists.hpp"
+#include "domain/scalar_field.hpp"
 
 // Dynamics — collision operators, equilibrium, macroscopic
 #include "dynamics/equilibrium.hpp"
@@ -46,9 +49,16 @@
 #include "dynamics/sgs/wale.hpp"
 #include "dynamics/sgs/sgs_decorator.hpp"
 
+// Dynamics — thermal ADE-LBM
+#include "dynamics/thermal/thermal_equilibrium.hpp"
+#include "dynamics/thermal/thermal_macroscopic.hpp"
+#include "dynamics/thermal/thermal_bgk.hpp"
+#include "dynamics/thermal/thermal_boundary.hpp"
+
 // Dynamics — force schemes
 #include "dynamics/force/guo.hpp"
 #include "dynamics/force/edm.hpp"
+#include "dynamics/force/boussinesq.hpp"
 
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"

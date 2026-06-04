@@ -51,6 +51,28 @@ Physics:
     min: 0.001
     max: 0.577
     description: Characteristic lattice velocity (must be < cs)
+  Ra:
+    type: number
+    required: false
+    default: 5000.0
+    min: 1.0
+    description: Rayleigh number (for thermal convection)
+  Pr:
+    type: number
+    required: false
+    default: 0.71
+    min: 0.01
+    description: Prandtl number (momentum / thermal diffusivity)
+  T_hot:
+    type: number
+    required: false
+    default: 1.0
+    description: Hot wall temperature (bottom for Rayleigh-Benard)
+  T_cold:
+    type: number
+    required: false
+    default: 0.0
+    description: Cold wall temperature (top for Rayleigh-Benard)
 
 Execution:
   MaxSteps:
