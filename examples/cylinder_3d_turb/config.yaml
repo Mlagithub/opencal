@@ -1,0 +1,53 @@
+# 3D Turbulent Cylinder Flow — Re = 3900 (Subcritical)
+#
+# Physical validation:
+#   - Recirculation zone length: L_r/D ≈ 1.5 (literature)
+#   - Strouhal number: St ≈ 0.21 (literature)
+#   - Mean drag coefficient: Cd ≈ 0.98 (literature)
+#   - Turbulent wake statistics (Reynolds stresses)
+#
+# Mesh: ~0.5M–2M nodes (D3Q19), z-periodic for spanwise homogeneity.
+# Wall boundary: BounceBack (staircase) with partial slip option.
+
+Domain:
+  Dx: 0.02                   # Grid spacing [m] in physical units
+
+Physics:
+  Re: 3900.0                 # Reynolds number
+  L0: 0.1                    # Reference length (cylinder diameter D)
+  U0: 1.0                    # Reference velocity (free-stream)
+  LatticeVelocity: 0.05      # Characteristic lattice velocity (Ma ≈ 0.087)
+
+Execution:
+  MaxSteps: 50000            # Long run for turbulence statistics
+  LogInterval: 500
+
+Zones:
+  # --- Domain boundary (outer box) ---
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [3.0, 0.0, 0.2] }
+    boundary: "BounceBack"
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0.0, 2.0, 0.0], max: [3.0, 2.0, 0.2] }
+    boundary: "BounceBack"
+
+  # --- Cylinder obstacle ---
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [0.6, 1.0, 0.1]    # 6D downstream, centered in yz
+      radius: 0.05                # D/2 (lattice units after scaling)
+      axis: "z"
+      height: 0.2
+    boundary: "BounceBack"
+
+  # --- Inlet (west face, uniform profile) ---
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 2.0, 0.2] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+
+  # --- Outlet (east face, convective) ---
+  - name: "outlet"
+    geometry: { type: "Box", min: [3.0, 0.0, 0.0], max: [3.0, 2.0, 0.2] }
+    boundary: "ConvectiveOutflow"

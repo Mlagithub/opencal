@@ -37,11 +37,25 @@
 #include "dynamics/relaxation/bgk.hpp"
 #include "dynamics/relaxation/trt.hpp"
 #include "dynamics/relaxation/mrt.hpp"
+#include "dynamics/relaxation/regularized.hpp"
+#include "dynamics/relaxation/central_moment.hpp"
+#include "dynamics/relaxation/cumulant.hpp"
+
+// Dynamics — SGS turbulence models
+#include "dynamics/sgs/smagorinsky.hpp"
+#include "dynamics/sgs/wale.hpp"
+#include "dynamics/sgs/sgs_decorator.hpp"
+
+// Dynamics — force schemes
+#include "dynamics/force/guo.hpp"
+#include "dynamics/force/edm.hpp"
 
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"
 #include "boundaries/wall/moving_wall.hpp"
 #include "boundaries/wall/interpolated_bb.hpp"
+#include "boundaries/wall/specular_reflection.hpp"
+#include "boundaries/wall/partial_bb.hpp"
 #include "boundaries/periodic/periodic.hpp"
 #include "boundaries/inlet_outlet/velocity_inlet/nee.hpp"
 #include "boundaries/inlet_outlet/pressure_bc/zou_he.hpp"
@@ -72,6 +86,7 @@
 #include "observers/force_coefficients.hpp"
 #include "observers/strouhal_number.hpp"
 #include "observers/momentum_exchange_force.hpp"
+#include "observers/time_averaged_field.hpp"
 
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"

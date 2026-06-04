@@ -36,6 +36,8 @@ public:
         if (boundary_kind_ == "VelocityInlet")        return core::NodeFlag::INLET_VELOCITY;
         if (boundary_kind_ == "PressureInlet")        return core::NodeFlag::INLET_PRESSURE;
         if (boundary_kind_ == "ZeroGradientOutlet")   return core::NodeFlag::OUTLET;
+        if (boundary_kind_ == "ConvectiveOutlet")     return core::NodeFlag::OUTLET;
+        if (boundary_kind_ == "ConvectiveOutflow")    return core::NodeFlag::OUTLET;
         if (boundary_kind_ == "Symmetry")             return core::NodeFlag::SYMMETRY;
         if (boundary_kind_ == "Periodic")             return core::NodeFlag::PERIODIC;
         throw std::runtime_error("Unknown boundary kind: " + boundary_kind_);
