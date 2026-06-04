@@ -13,10 +13,14 @@ public:
 
     /**
      * @brief Apply the boundary conditions.
-     * 
-     * @param next_parity The parity of the target step being computed (where post-stream populations are written).
+     *
+     * In the Pull scheme, boundaries pre-fill the current parity in-place
+     * before fluid nodes pull data from their neighbors.  The parity
+     * parameter is the current time-step parity.
+     *
+     * @param parity The current time-step parity (0 or 1).
      */
-    virtual void apply(int next_parity) = 0;
+    virtual void apply(int parity) = 0;
 };
 
 } // namespace opencal::lbm::core

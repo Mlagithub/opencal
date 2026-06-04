@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/core/safety_guards.hpp>
 #include <vector>
 
 namespace opencal::lbm::domain {

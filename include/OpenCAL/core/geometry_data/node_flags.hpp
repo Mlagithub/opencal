@@ -6,15 +6,35 @@ namespace opencal::lbm::core {
 
 /**
  * @brief Represents the physical nature of a lattice node.
- * 
- * Used during preprocessing and iteration. In the performance-critical hot path,
- * nodes are iterated via IndexLists rather than branching on NodeFlag.
+ *
+ * Used during preprocessing and iteration. In the performance-critical hot
+ * path, nodes are iterated via IndexLists rather than branching on NodeFlag.
+ *
+ * The enum values are deliberately contiguous starting from 0 so that
+ * NodeFlag::COUNT can be used as a compile-time array size constant.
+ * New types MUST be added before COUNT.
  */
 enum class NodeFlag : uint8_t {
-    FLUID = 0,             // Bulk fluid node
-    SOLID_BOUNCE_BACK = 1, // Solid node (no-slip, standard bounce-back)
-    INLET_ZOUHE = 2,       // Inlet node (Zou-He velocity boundary)
-    OUTLET_CONVECTIVE = 3  // Outlet node (Convective boundary)
+    // --- Fluid ---
+    FLUID = 0,             ///< Bulk fluid node
+
+    // --- Wall boundaries ---
+    SOLID_BOUNCE_BACK = 1, ///< Solid node (no-slip, standard half-way bounce-back)
+    MOVING_WALL = 2,       ///< Moving no-slip wall (momentum-augmented bounce-back)
+    SOLID_CURVED = 3,      ///< Curved solid boundary (requires SurfaceData: q, normal)
+
+    // --- Inlet / Outlet ---
+    INLET_VELOCITY = 4,    ///< Velocity inlet (Dirichlet on u, density extrapolated)
+    INLET_PRESSURE = 5,    ///< Pressure inlet/outlet (Dirichlet on ρ, velocity extrapolated)
+    OUTLET = 6,            ///< Outflow boundary (Neumann / zero-gradient)
+
+    // --- Symmetry / Periodic ---
+    SYMMETRY = 7,          ///< Free-slip / symmetry plane (specular reflection)
+    PERIODIC = 8,          ///< Periodic boundary (modulo indexing)
+
+    // --- Sentinel ---
+    /// Must be the last enumerator; defines the number of distinct flag types.
+    COUNT
 };
 
 } // namespace opencal::lbm::core

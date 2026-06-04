@@ -1,8 +1,10 @@
 #ifndef OPENCAL_CPP_OPENCAL_HPP
 #define OPENCAL_CPP_OPENCAL_HPP
 
-// Core — types, constants, interfaces, lattice descriptors, unit conversion
+// Core — types, constants, safety guards, interfaces, lattice, unit conversion
 #include "core/types.hpp"
+#include "core/constants.hpp"
+#include "core/safety_guards.hpp"
 #include "core/math/vector.hpp"
 #include "core/lattice/D2Q9.hpp"
 #include "core/lattice/D3Q19.hpp"
@@ -13,26 +15,34 @@
 #include "core/interfaces/ISweep.hpp"
 #include "core/interfaces/IDynamics.hpp"
 #include "core/interfaces/IBoundaryProcessor.hpp"
+#include "core/interfaces/IObserver.hpp"
 #include "core/interfaces/ContextTypes.hpp"
 
 // Domain — field containers, grid topology, index lists
 #include "domain/field.hpp"
 #include "domain/flag_field.hpp"
+#include "domain/force_field.hpp"
 #include "domain/block.hpp"
 #include "domain/block_forest.hpp"
+#include "domain/indexing.hpp"
+#include "domain/neighbor_index.hpp"
+#include "domain/neighbor_offsets.hpp"
 #include "domain/index_lists.hpp"
 
 // Dynamics — collision operators, equilibrium, macroscopic
 #include "dynamics/equilibrium.hpp"
 #include "dynamics/macroscopic.hpp"
-#include "dynamics/collision/bgk.hpp"
+#include "dynamics/relaxation/relaxation_kernel.hpp"
+#include "dynamics/relaxation/bgk.hpp"
 
 // Boundaries — boundary conditions
-#include "boundaries/bounce_back.hpp"
+#include "boundaries/wall/bounce_back.hpp"
+#include "boundaries/wall/moving_wall.hpp"
 #include "boundaries/equilibrium_bc.hpp"
 #include "boundaries/zou_he.hpp"
 
 // Pipeline — scheduler, sweeps, builder, convergence
+#include "pipeline/time_step_manager.hpp"
 #include "pipeline/scheduler.hpp"
 #include "pipeline/sweeps.hpp"
 #include "pipeline/simulation_builder.hpp"
@@ -44,23 +54,27 @@
 #include "backend/cpu_omp.hpp"
 
 // Observers — in-situ analysis
-#include "observers/interface.hpp"
+#include "observers/observer_base.hpp"
 #include "observers/point_probe.hpp"
-#include "observers/drag_force.hpp"
+#include "observers/kinetic_energy.hpp"
+#include "observers/momentum_exchange_force.hpp"
 
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"
 #include "preprocessing/indicators.hpp"
+#include "preprocessing/indicator_factory.hpp"
 #include "preprocessing/voxelizer.hpp"
 #include "preprocessing/box_builder.hpp"
+#include "preprocessing/preprocessing_pipeline.hpp"
 
-// I/O — export, config, logging, checkpoint
+// I/O — export, config, logging, cli
 #include "io/exporter.hpp"
 #include "io/config.hpp"
+#include "io/cli_args.hpp"
 #include "io/logger.hpp"
 
 namespace OpenCAL {
-    // Optionally put convenience typedefs or wrappers here
+    // Convenience typedefs and wrappers can be added here in future sprints.
 }
 
 #endif // OPENCAL_CPP_OPENCAL_HPP

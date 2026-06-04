@@ -1,129 +1,143 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
+#include <OpenCAL/io/cli_args.hpp>
+#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/dynamics/collision/bgk.hpp>
-#include <OpenCAL/boundaries/bounce_back.hpp>
-#include <OpenCAL/boundaries/zou_he.hpp>
-#include <OpenCAL/pipeline/scheduler.hpp>
-#include <OpenCAL/pipeline/sweeps.hpp>
+#include <OpenCAL/dynamics/relaxation/bgk.hpp>
+#include <OpenCAL/boundaries/wall/bounce_back.hpp>
+#include <OpenCAL/boundaries/wall/moving_wall.hpp>
+#include <OpenCAL/pipeline/simulation_builder.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/backend/cpu_serial.hpp>
-#include <OpenCAL/io/exporter.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/observers/point_probe.hpp>
+#include <OpenCAL/observers/kinetic_energy.hpp>
 #include <string>
+#include <memory>
+#include <filesystem>
 
-int main() {
+int main(int argc, char* argv[]) {
     using namespace opencal::lbm;
 
-    // 1. Initialize Logger
-    io::init_lbm_logger("cavity_2d.log");
+    // 0. Parse CLI
+    io::CliArgs args(argc, argv);
+    if (args.help()) { args.print_help(); return 0; }
+
+    std::string log_path = args.output_dir() + "/cavity_2d.log";
+    io::init_lbm_logger(log_path);
     kp::io::message("Starting LBM 2D Cavity Solver...");
+    kp::io::message("Config: " + args.config_path());
+    kp::io::message("Output: " + args.output_dir());
 
     try {
-        // 2. Load Configuration
-        io::LBMConfig lbm_config;
-        lbm_config.load("config.yaml");
+        // 1. Load configuration
+        io::LBMConfig cfg;
+        cfg.load(args.config_path());
+        std::filesystem::create_directories(args.output_dir());
 
-        auto Re = lbm_config.get<paramweave::PhysicsReKey>();
-        auto Nx = lbm_config.get<paramweave::DomainSizexKey>();
-        auto Ny = lbm_config.get<paramweave::DomainSizeyKey>();
-
-        kp::io::message("Reynolds Number: " + std::to_string(Re));
-        kp::io::message("Grid Resolution: " + std::to_string(Nx) + "x" + std::to_string(Ny));
-
-        double u_lbm = lbm_config.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
-        double nu_lbm = u_lbm * Nx / Re;
-        double tau = 3.0 * nu_lbm + 0.5;
+        auto Nx = cfg.get<paramweave::DomainSizexKey>();
+        auto Ny = cfg.get<paramweave::DomainSizeyKey>();
+        double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
+        double Re   = cfg.get<paramweave::PhysicsReKey>();
+        double tau  = 3.0 * (u_lbm * Ny / Re) + 0.5;
         double omega = 1.0 / tau;
 
-        kp::io::message("Lattice tau: " + std::to_string(tau) + " omega: " + std::to_string(omega));
+        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) +
+                        ", Re=" + std::to_string(Re) + ", tau=" + std::to_string(tau));
 
-        // 3. Setup Domain & Fields
-        core::Index num_nodes = Nx * Ny;
-        domain::PdfField<core::lattice::D2Q9> pdfs(num_nodes);
-        domain::MacroField macro(num_nodes);
-        domain::IndexLists index_lists;
-        
-        // 4. Node Classification
-        for(int64_t y=0; y<Ny; ++y) {
-            for(int64_t x=0; x<Nx; ++x) {
-                int64_t idx = y * Nx + x;
-                if (y == Ny - 1 && x > 0 && x < Nx - 1) {
-                    index_lists.add_node(idx, core::NodeFlag::FLUID);
-                    index_lists.add_node(idx, core::NodeFlag::INLET_ZOUHE);
-                } else if (x == 0 || x == Nx - 1 || y == 0 || y == Ny - 1) {
-                    index_lists.add_node(idx, core::NodeFlag::SOLID_BOUNCE_BACK);
-                } else {
-                    index_lists.add_node(idx, core::NodeFlag::FLUID);
-                }
+        // 2. Preprocessing pipeline
+        core::Index Nz = 1;
+        preprocessing::PreprocessingPipeline pp;
+        pp.set_domain(Nx, Ny, Nz, {0,0,0}, {1,1,1});
+
+        for (const auto& z : cfg.zones()) {
+            pp.add_zone(z.name(), z.create_indicator(),
+                        z.node_flag(), z.boundary_kind(), z.velocity());
+        }
+
+        auto prep = pp.execute();
+        core::Index num_nodes = Nx * Ny * Nz;
+        kp::io::message("Nodes: fluid=" + std::to_string(prep.index_lists.fluid().size()) +
+                        " solid=" + std::to_string(prep.index_lists.solid_bounce_back().size()) +
+                        " moving=" + std::to_string(prep.index_lists.get_nodes(core::NodeFlag::MOVING_WALL).size()));
+
+        // 3. Fields and dynamics
+        auto pdfs = std::make_shared<domain::PdfField<core::lattice::D2Q9>>(num_nodes);
+        auto macro = std::make_shared<domain::MacroField>(num_nodes);
+        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
+            *pdfs, *macro, omega, Nx, Ny);
+
+        // 4. SimulationBuilder
+        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        builder.with_omega(omega).with_grid(Nx, Ny)
+               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
+               .with_dynamics(bgk);
+
+        for (const auto& zd : prep.zones) {
+            auto indices = prep.index_lists.get_nodes(zd.flag_type);
+            if (indices.empty()) continue;
+
+            if (zd.boundary_kind == "BounceBack") {
+                builder.with_boundary_processor(
+                    std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
+                        *pdfs, prep.flag_field, indices, Nx, Ny));
+            } else if (zd.boundary_kind == "MovingWall") {
+                core::Vector<core::real_t, 2> wu{
+                    static_cast<core::real_t>(zd.velocity[0]),
+                    static_cast<core::real_t>(zd.velocity[1])};
+                builder.with_boundary_processor(
+                    std::make_shared<boundaries::wall::MovingWall<core::lattice::D2Q9>>(
+                        *pdfs, *macro, prep.flag_field, indices, wu, Nx, Ny));
             }
         }
 
-        // 5. Initialize Dynamics & Boundaries
-        dynamics::collision::BgkDynamics<backend::CpuSerial, core::lattice::D2Q9> bgk(pdfs, macro, omega, Nx, Ny);
-        auto zouhe = std::make_shared<boundaries::ZouHeVelocityNorth<backend::CpuSerial, core::lattice::D2Q9>>(
-            pdfs, macro, index_lists.inlet_zouhe(), u_lbm, 0.0, Nx, Ny);
-        auto bounce_back = std::make_shared<boundaries::BounceBack<backend::CpuSerial, core::lattice::D2Q9>>(
-            pdfs, index_lists.solid_bounce_back(), Nx, Ny);
+        // 5. Observers
+        core::Index center_idx = (Ny/2) * Nx + (Nx/2);
+        builder.with_periodic_observer(
+            std::make_shared<observers::PointProbe>(
+                *macro, center_idx, 10,
+                args.output_dir() + "/center_probe.csv"), 10);
+        builder.with_periodic_observer(
+            std::make_shared<observers::KineticEnergy>(
+                *macro, 100,
+                args.output_dir() + "/kinetic_energy.csv"), 100);
+        auto conv = std::make_shared<pipeline::ConvergenceMonitor<core::lattice::D2Q9>>(
+            *macro, 100, 1e-4);
+        builder.with_periodic_observer(conv, 100);
 
-        pipeline::Scheduler scheduler;
-        scheduler.add_sweep(std::make_shared<pipeline::DynamicsSweep>(bgk, index_lists.fluid()));
-        scheduler.add_sweep(std::make_shared<pipeline::BoundarySweep>(bounce_back));
-        scheduler.add_sweep(std::make_shared<pipeline::BoundarySweep>(zouhe));
+        auto sim = builder.build();
 
-        pipeline::ConvergenceMonitor<core::lattice::D2Q9> monitor(macro);
+        // 6. Initialize PDFs
+        for (core::Index i = 0; i < num_nodes; ++i)
+            for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
+                pdfs->f(i, q, 0) = pdfs->f(i, q, 1) =
+                    dynamics::compute_feq<core::lattice::D2Q9>(
+                        q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // Setup Observers
-        core::Index center_idx = (Ny / 2) * Nx + (Nx / 2);
-        observers::PointProbe center_probe(macro, center_idx, 10, "center_probe.csv");
-        scheduler.add_observer(&center_probe);
+        // 7. Main loop
+        io::Exporter vtk(*macro, Nx, Ny);
+        auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(5000);
+        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(100);
 
-        // Setup IO Exporter
-        io::Exporter vtk_exporter(macro, Nx, Ny);
-
-        // 6. Execution Backend (Currently implicitly serial inside the components)
-        
-        // Initialize PDFs to equilibrium
-        for(core::Index idx = 0; idx < num_nodes; ++idx) {
-            for(int q = 0; q < core::lattice::D2Q9::Q; ++q) {
-                core::real_t feq = dynamics::compute_feq<core::lattice::D2Q9>(q, 1.0, core::Vector<core::real_t, 2>{0.0, 0.0});
-                pdfs.f(idx, q, 0) = feq;
-                pdfs.f(idx, q, 1) = feq;
-            }
-        }
-
-        // 7. Main Loop
-        auto max_steps = lbm_config.get_or<paramweave::ExecutionMaxstepsKey>(1000);
-        auto log_interval = lbm_config.get_or<paramweave::ExecutionLogintervalKey>(100);
-        auto convergence_threshold = lbm_config.get_or<paramweave::ExecutionConvergencetoleranceKey>(1e-6);
-
-        for(int64_t step = 0; step < max_steps; ++step) {
-            scheduler.execute_step();
-            
-            bool is_stable = true;
-            bool converged = monitor.check(convergence_threshold, is_stable);
-            if (!is_stable) {
-                kp::io::error("Simulation diverged/became unstable at step " + std::to_string(step));
-                break;
-            }
-            if (step > 100 && converged) {
+        for (core::Index step = 0; step < max_steps; ++step) {
+            sim.scheduler->execute_step();
+            if (conv->has_converged() && step > 100) {
                 kp::io::message("Converged at step " + std::to_string(step));
                 break;
             }
-
             if (step % log_interval == 0) {
-                vtk_exporter.write_vtk("cavity_2d_step_" + std::to_string(step) + ".vtk", true);
-
-                kp::io::message("Step " + std::to_string(step) + " running...");
+                vtk.write_vtk(args.output_dir() + "/cavity_2d_step_" +
+                              std::to_string(step) + ".vtk", true);
+                kp::io::message("Step " + std::to_string(step) +
+                                " max diff: " + std::to_string(conv->last_max_diff()));
             }
         }
-        vtk_exporter.write_vtk("cavity_2d_final.vtk", true);
-        kp::io::message("Simulation finished normally.");
+        vtk.write_vtk(args.output_dir() + "/cavity_2d_final.vtk", true);
+        kp::io::message("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(std::string("Fatal error: ") + e.what());
+        kp::io::error(e.what());
         return 1;
     }
     return 0;

@@ -1,25 +1,9 @@
 #pragma once
 
-#include <OpenCAL/core/types.hpp>
+// Backward compatibility redirect: IObserver has moved to core/interfaces/IObserver.hpp
+// (Constraint C: all extension point interfaces must be centralized in core/interfaces/).
+#include <OpenCAL/core/interfaces/IObserver.hpp>
 
 namespace opencal::lbm::observers {
-
-/**
- * @brief Base interface for all in-situ observers and analysis probes.
- * 
- * Observers are executed periodically during the simulation to sample data,
- * calculate macroscopic integrals (like drag/lift), or record time series.
- */
-class IObserver {
-public:
-    virtual ~IObserver() = default;
-
-    /**
-     * @brief Execute the observation logic.
-     * 
-     * @param step The current simulation step.
-     */
-    virtual void process(core::Index step) = 0;
-};
-
-} // namespace opencal::lbm::observers
+    using opencal::lbm::core::IObserver;
+}

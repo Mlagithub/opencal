@@ -38,14 +38,7 @@ inline void init_lbm_logger(const std::string& log_filepath = "opencal_lbm.log",
 
 } // namespace opencal::lbm::io
 
-// Macro for performance-sensitive hot path assertions
-#ifdef OPENCAL_ENABLE_HOT_ASSERTIONS
-    #define LBM_HOT_ASSERT(cond) kp::Assertor::assert_condition((cond), "Hot path assertion failed: " #cond, #cond, kp::Assertor::SourceLocation::current())
-    #define ASSERT_LBM_STABLE(rho, u_sq, cs_sq) do { \
-        kp::Assertor::assert_condition((rho) > 0.0, "LBM Instability: Negative density (rho <= 0)", "rho > 0.0", kp::Assertor::SourceLocation::current()); \
-        kp::Assertor::assert_condition((u_sq) < (cs_sq), "LBM Instability: Local Mach number > 1 (u^2 >= cs^2)", "u_sq < cs_sq", kp::Assertor::SourceLocation::current()); \
-    } while(0)
-#else
-    #define LBM_HOT_ASSERT(cond) do { (void)sizeof(cond); } while(0)
-    #define ASSERT_LBM_STABLE(rho, u_sq, cs_sq) do { (void)sizeof(rho); (void)sizeof(u_sq); (void)sizeof(cs_sq); } while(0)
-#endif
+// Safety guard macros have been extracted to core/safety_guards.hpp
+// (Constraint A: hot-path headers must not depend on io/).
+// Include the new location for backward compatibility during migration.
+#include <OpenCAL/core/safety_guards.hpp>

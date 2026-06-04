@@ -223,6 +223,32 @@ struct Vector {
     }
 
     /**
+     * @brief Cross product (3D only).  Static assertion fails for non-3D vectors.
+     */
+    Vector cross(const Vector& other) const noexcept {
+        static_assert(D == 3, "cross() is only defined for 3D vectors");
+        return {
+            data[1] * other.data[2] - data[2] * other.data[1],
+            data[2] * other.data[0] - data[0] * other.data[2],
+            data[0] * other.data[1] - data[1] * other.data[0]
+        };
+    }
+
+    /**
+     * @brief Return a unit vector in the same direction.
+     *
+     * Precondition: norm() > 0.  Behavior is undefined for zero vectors.
+     */
+    Vector normalize() const noexcept {
+        T n = norm();
+        Vector res;
+        for (int i = 0; i < D; ++i) {
+            res.data[i] = data[i] / n;
+        }
+        return res;
+    }
+
+    /**
      * @brief Sum of elements (similar to libMesh NumericVector::sum).
      */
     T sum() const noexcept {

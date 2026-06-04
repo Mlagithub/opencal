@@ -1,51 +1,59 @@
+# 3D Cylinder Flow Configuration
+#
+# Uses CylinderIndicator — no STL file needed for this standard test case.
+# All geometry defined via zones using the standard indicator system.
+#
+# Zone geometry types: Box, Plane, Cylinder, Sphere
+# Zone boundary_kinds: BounceBack, VelocityInlet, ZeroGradientOutlet, ...
+
 Domain:
   Dx: 0.005
 
 Physics:
-  Re: 150.0
+  Re: 20.0
   L0: 0.1
   U0: 1.0
   Nu: 0.025
   LatticeVelocity: 0.05
 
 Execution:
-  MaxSteps: 30000
-  LogInterval: 500
+  MaxSteps: 200
+  LogInterval: 20
 
 Zones:
-  - Name: "CylinderSurface"
-    Type: "Mesh"
-    File: "../cylinder.stl"
-    MaterialID: 2
-    Boundary: "BounceBack"
-    PaddingMinX: 0.15
-    PaddingMinY: 0.14
-    PaddingMinZ: 0.0
-    PaddingMaxX: 1.95
-    PaddingMaxY: 0.16
-    PaddingMaxZ: 0.0
-  - Name: "Inlet"
-    Type: "Box"
-    Min: [-0.21, -0.21, -0.01]
-    Max: [-0.19, 0.21, 0.01]
-    MaterialID: 3
-    Boundary: "VelocityInlet"
-    Velocity: [0.05, 0.0, 0.0]
-  - Name: "TopWall"
-    Type: "Box"
-    Min: [-0.21, 0.19, -0.01]
-    Max: [2.01, 0.21, 0.01]
-    MaterialID: 2
-    Boundary: "BounceBack"
-  - Name: "BottomWall"
-    Type: "Box"
-    Min: [-0.21, -0.21, -0.01]
-    Max: [2.01, -0.19, 0.01]
-    MaterialID: 2
-    Boundary: "BounceBack"
-  - Name: "Outlet"
-    Type: "Box"
-    Min: [1.99, -0.21, -0.01]
-    Max: [2.01, 0.21, 0.01]
-    MaterialID: 4
-    Boundary: "ZeroGradientOutlet"
+  # 1. Domain bounding box: all 6 faces are solid walls by default
+  - name: "domain_bounds"
+    geometry:
+      type: "Box"
+      min: [0.0, 0.0, 0.0]
+      max: [2.0, 1.0, 0.1]
+    boundary: "BounceBack"
+
+  # 2. Cylinder obstacle (z-axis aligned, centered laterally, at x=0.5)
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [0.5, 0.5, 0.0]
+      radius: 0.05
+      axis: "z"
+      height: 0.1
+    boundary: "BounceBack"
+
+  # 3. Inlet: x=0 plane, flow enters in +x direction
+  #    Normal points +x into the domain
+  - name: "inlet"
+    geometry:
+      type: "Plane"
+      origin: [0.0, 0.0, 0.0]
+      normal: [1.0, 0.0, 0.0]
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+
+  # 4. Outlet: x=Lx plane, flow exits in +x direction
+  #    Normal points -x (back into the domain from the outlet face)
+  - name: "outlet"
+    geometry:
+      type: "Plane"
+      origin: [2.0, 0.0, 0.0]
+      normal: [-1.0, 0.0, 0.0]
+    boundary: "ZeroGradientOutlet"

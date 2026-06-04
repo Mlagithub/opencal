@@ -1,47 +1,46 @@
 #pragma once
 
-#include <OpenCAL/observers/interface.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/domain/field.hpp>
-#include <fstream>
 #include <string>
+#include <vector>
 
 namespace opencal::lbm::observers {
 
 /**
- * @brief Probes macroscopic values at a specific grid index and writes to a file.
+ * @brief Probes macroscopic values at a specific grid index and writes to CSV.
+ *
+ * Inherits CSV header, interval gating, and row formatting from
+ * CsvTimeSeriesObserver.  The subclass only implements compute().
  */
-class PointProbe : public IObserver {
+class PointProbe : public CsvTimeSeriesObserver {
 public:
-    PointProbe(const domain::MacroField& macro, core::Index probe_idx, 
+    /**
+     * @param macro      Macroscopic field (read-only).
+     * @param probe_idx  Flat index of the probe location.
+     * @param interval   Sample every N steps.
+     * @param filepath   Output CSV path.
+     */
+    PointProbe(const domain::MacroField& macro, core::Index probe_idx,
                core::Index interval, const std::string& filepath)
-        : macro_(macro), probe_idx_(probe_idx), interval_(interval), out_(filepath) {
-        if (out_.is_open()) {
-            out_ << "Step,Density,VelocityX,VelocityY,VelocityZ\n";
-        }
-    }
+        : CsvTimeSeriesObserver(filepath, interval,
+                                {"Density", "VelocityX", "VelocityY", "VelocityZ"}),
+          macro_(macro), probe_idx_(probe_idx)
+    {}
 
-    ~PointProbe() {
-        if (out_.is_open()) {
-            out_.close();
-        }
-    }
-
-    void process(core::Index step) override {
-        if (step % interval_ != 0) return;
-        if (!out_.is_open()) return;
-
-        out_ << step << ","
-             << macro_.rho(probe_idx_) << ","
-             << macro_.ux(probe_idx_) << ","
-             << macro_.uy(probe_idx_) << ","
-             << macro_.uz(probe_idx_) << "\n";
+protected:
+    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
+        return {
+            macro_.rho(probe_idx_),
+            macro_.ux(probe_idx_),
+            macro_.uy(probe_idx_),
+            macro_.uz(probe_idx_)
+        };
     }
 
 private:
     const domain::MacroField& macro_;
     core::Index probe_idx_;
-    core::Index interval_;
-    std::ofstream out_;
 };
 
 } // namespace opencal::lbm::observers

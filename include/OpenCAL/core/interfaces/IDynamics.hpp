@@ -6,20 +6,71 @@
 namespace opencal::lbm::core {
 
 /**
- * @brief Base interface for all LBM collision models (dynamics).
+ * @brief Three-level interface for LBM collision models (dynamics).
+ *
+ * @section level1 Level 1 — Core fused interface (mandatory)
+ * collide_and_stream_batch() is the fused collide-and-stream entry point
+ * for the Pull scheme.  All collision operators MUST implement it.
+ * Internally, implementations should follow the Gather-then-Collapse
+ * two-phase template provided by dynamics/relaxation/relaxation_kernel.hpp.
+ *
+ * @section level2 Level 2 — Optional pre/post collision hooks
+ * For physics that need a full-domain snapshot before collision
+ * (e.g. Shan-Chen multiphase interaction force) or post-collision
+ * correction (e.g. IBM body force).  Default implementations are empty
+ * so BGK and other simple collision operators pay zero overhead.
+ *
+ * @section level3 Level 3 — SGS decorator (compile-time)
+ * Turbulence models that modify τ → τ_eff are applied via compile-time
+ * template decorators (SgsDecorator<CollisionOp, SgsModel>), not virtual
+ * inheritance.  See dynamics/sgs/sgs_decorator.hpp.
  */
 class IDynamics {
 public:
     virtual ~IDynamics() = default;
 
+    // =========================================================================
+    // Level 1: Core fused interface (must override)
+    // =========================================================================
+
     /**
-     * @brief Execute the collision and streaming operator on a batch of nodes.
-     * 
-     * @param indices The active nodes to process.
-     * @param current_parity The parity of the current time step (0 or 1) for reading.
-     *                       The operator must write to (1 - current_parity).
+     * @brief Execute collision and streaming on a batch of nodes.
+     *
+     * @param indices         Active nodes to process.
+     * @param current_parity  Parity for reading (0 or 1).
+     *                        The operator writes to (1 - current_parity).
      */
-    virtual void collide_and_stream_batch(std::span<const Index> indices, int current_parity) = 0;
+    virtual void collide_and_stream_batch(
+        std::span<const Index> indices, int current_parity) = 0;
+
+    // =========================================================================
+    // Level 2: Optional pre/post collision hooks (default: no-op)
+    // =========================================================================
+
+    /// Whether this collision operator needs a pre-collision neighbor scan.
+    /// Override to return true for Shan-Chen multiphase, etc.
+    virtual bool needs_pre_collision_hook() const { return false; }
+
+    /// Pre-collision scan (Phase A).  E.g. compute Shan-Chen interaction
+    /// force from neighbor densities and write to ForceField.
+    virtual void pre_collision_hook(
+        std::span<const Index> /*indices*/, int /*parity*/) {}
+
+    /// Whether this collision operator needs a post-collision correction.
+    virtual bool needs_post_collision_hook() const { return false; }
+
+    /// Post-collision correction (Phase C).  E.g. IBM body-force correction.
+    virtual void post_collision_hook(
+        std::span<const Index> /*indices*/, int /*parity*/) {}
+
+    // =========================================================================
+    // Stability guard mask (written by collision kernel, read by Scheduler)
+    // =========================================================================
+
+    /// Bitmask of stability violations detected during the last
+    /// collide_and_stream_batch() call.  Reset at the start of each step.
+    /// Bits: 0 = negative density, 1 = NaN density, 2 = Mach >= c_s.
+    virtual uint64_t last_error_mask() const { return 0; }
 };
 
 } // namespace opencal::lbm::core
