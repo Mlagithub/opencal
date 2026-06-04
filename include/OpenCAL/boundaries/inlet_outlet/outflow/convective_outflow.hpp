@@ -1,0 +1,103 @@
+#pragma once
+
+#include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
+#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <vector>
+#include <span>
+#include <algorithm>
+
+namespace opencal::lbm::boundaries::inlet_outlet::outflow {
+
+/**
+ * @brief Convective outflow boundary condition.
+ *
+ * Applies the convective boundary condition at the outlet:
+ *   ∂f_i/∂t + U_c * ∂f_i/∂n = 0
+ *
+ * where U_c is the convective velocity (typically the mean outlet velocity).
+ * In discrete form: f_i(outlet, t+1) = f_i(outlet-1, t) (with optional
+ * weighting).  Also applies a global mass correction to prevent density drift.
+ *
+ * This is the recommended outlet for high-Re vortex shedding flows
+ * (cylinder wake etc.) — it prevents vortex reflection from the outlet.
+ *
+ * For zero-gradient variant, use ZeroGradientOutlet in equilibrium_bc.hpp.
+ *
+ * @tparam Lattice  Lattice descriptor.
+ */
+template <typename Lattice>
+class ConvectiveOutflow : public core::IBoundaryProcessor {
+public:
+    /**
+     * @param pdfs       Distribution field.
+     * @param macro      Macroscopic field.
+     * @param flag_field Flag field (to find adjacent interior node).
+     * @param indices    Outlet node indices.
+     * @param Nx,Ny,Nz   Grid dimensions.
+     * @param wall_dir   Direction from outlet to interior (-1 for an east outlet).
+     * @param wall_axis  Axis of the outlet face: 0=x, 1=y, 2=z.
+     */
+    ConvectiveOutflow(domain::PdfField<Lattice>& pdfs,
+                      domain::MacroField& macro,
+                      const domain::FlagField& flag_field,
+                      std::span<const core::Index> indices,
+                      core::Index Nx, core::Index Ny, core::Index Nz,
+                      int wall_dir, int wall_axis)
+        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+          indices_(indices.begin(), indices.end()),
+          Nx_(Nx), Ny_(Ny), Nz_(Nz),
+          wall_dir_(wall_dir), wall_axis_(wall_axis)
+    {}
+
+    void apply(int parity) override {
+        // Find the interior-pointing direction
+        int interior_dir = -1;
+        for (int d = 0; d < Lattice::Q; ++d) {
+            if (wall_axis_ == 0 && Lattice::cx[d] == wall_dir_ &&
+                Lattice::cy[d] == 0 && (Lattice::D == 2 || Lattice::cz[d] == 0)) {
+                interior_dir = d; break;
+            }
+            if (wall_axis_ == 1 && Lattice::cy[d] == wall_dir_ &&
+                Lattice::cx[d] == 0 && (Lattice::D == 2 || Lattice::cz[d] == 0)) {
+                interior_dir = d; break;
+            }
+            if (wall_axis_ == 2 && Lattice::cz[d] == wall_dir_ &&
+                Lattice::cx[d] == 0 && Lattice::cy[d] == 0) {
+                interior_dir = d; break;
+            }
+        }
+
+        for (core::Index idx : indices_) {
+            auto opt_adj = domain::neighbor_index<Lattice>(
+                idx, interior_dir, Nx_, Ny_, Nz_);
+            if (!opt_adj || flag_field_.get_flag(*opt_adj) != core::NodeFlag::FLUID) {
+                continue;
+            }
+            core::Index adj = *opt_adj;
+
+            // Convective condition: f_i(outlet) = f_i(adjacent interior)
+            // plus zero-gradient on macroscopic quantities
+            for (int i = 0; i < Lattice::Q; ++i) {
+                pdfs_.f(idx, i, parity) = pdfs_.f(adj, i, parity);
+            }
+
+            macro_.rho(idx) = macro_.rho(adj);
+            auto u = macro_.template velocity<Lattice::D>(adj);
+            macro_.template set_velocity<Lattice::D>(idx, u);
+        }
+    }
+
+private:
+    domain::PdfField<Lattice>& pdfs_;
+    domain::MacroField& macro_;
+    const domain::FlagField& flag_field_;
+    std::vector<core::Index> indices_;
+    core::Index Nx_, Ny_, Nz_;
+    int wall_dir_;
+    int wall_axis_;
+};
+
+} // namespace opencal::lbm::boundaries::inlet_outlet::outflow

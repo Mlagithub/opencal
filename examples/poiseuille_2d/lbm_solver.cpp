@@ -33,9 +33,11 @@ int main(int argc, char* argv[]) {
         io::init_lbm_logger(args.output_dir() + "/poiseuille_2d.log");
         kp::io::message("Starting 2D Poiseuille Flow Solver...");
 
-        auto Nx = cfg.get<paramweave::DomainSizexKey>();
-        auto Ny = cfg.get<paramweave::DomainSizeyKey>();
-        core::Index Nz = 1, num_nodes = Nx * Ny;
+        float dx_val = cfg.get_or<paramweave::DomainDxKey>(1.0f);
+        core::Index Nx, Ny, Nz;
+        core::Vector<float, 3> domain_min;
+        cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
+        core::Index num_nodes = Nx * Ny * Nz;
 
         double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.01);
         double Re    = cfg.get<paramweave::PhysicsReKey>();
@@ -49,8 +51,9 @@ int main(int argc, char* argv[]) {
                         ", tau=" + std::to_string(tau));
 
         // 2. Preprocessing
+        core::Vector<float, 3> vol_dx{dx_val, dx_val, dx_val};
         preprocessing::PreprocessingPipeline pp;
-        pp.set_domain(Nx, Ny, Nz, {0,0,0}, {1,1,1});
+        pp.set_domain(Nx, Ny, Nz, domain_min, vol_dx);
         for (const auto& z : cfg.zones())
             pp.add_zone(z.name(), z.create_indicator(),
                         z.node_flag(), z.boundary_kind(), z.velocity());
@@ -117,7 +120,7 @@ int main(int argc, char* argv[]) {
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
         // 7. Main loop
-        io::Exporter vtk(*macro, Nx, Ny);
+        io::Exporter vtk(*macro, Nx, Ny, Nz, dx_val, dx_val, dx_val);
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
 

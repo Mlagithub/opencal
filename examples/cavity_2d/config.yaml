@@ -1,16 +1,10 @@
 # 2D Lid-Driven Cavity Flow Configuration
 #
-# All geometry is defined via zones using the standard indicator system.
-# Pipeline default: all nodes start as FLUID.
-# Zones define thin boundary shells that override the defaults.
-#
-# Zone geometry types: Box, Plane, Cylinder, Sphere
-# Zone boundary_kinds: BounceBack, MovingWall, VelocityInlet, ...
+# Domain size is computed automatically from zone geometry + Dx.
+# No explicit SizeX/SizeY/SizeZ needed.
 
 Domain:
-  SizeX: 100
-  SizeY: 100
-  SizeZ: 1
+  Dx: 1.0
 
 Physics:
   Re: 100.0
@@ -25,37 +19,16 @@ Execution:
   LogInterval: 1000
 
 Zones:
-  # 1. Left wall: x=0, columns 0..Ny-1. Top corner overridden by moving_lid.
   - name: "left_wall"
-    geometry:
-      type: "Box"
-      min: [0, 0, 0]
-      max: [0, 99, 1]
+    geometry: { type: "Box", min: [0, 0, 0], max: [0, 99, 1] }
     boundary: "BounceBack"
-
-  # 2. Right wall: x=Nx-1
   - name: "right_wall"
-    geometry:
-      type: "Box"
-      min: [99, 0, 0]
-      max: [99, 99, 1]
+    geometry: { type: "Box", min: [99, 0, 0], max: [99, 99, 1] }
     boundary: "BounceBack"
-
-  # 3. Bottom wall: y=0, columns 1..Nx-2 (corners already classified by left/right walls)
   - name: "bottom_wall"
-    geometry:
-      type: "Box"
-      min: [0, 0, 0]
-      max: [99, 0, 1]
+    geometry: { type: "Box", min: [0, 0, 0], max: [99, 0, 1] }
     boundary: "BounceBack"
-
-  # 4. Top moving lid: y=Ny-1, ux=u_lbm, uy=0
-  #    This is a MOVING WALL, NOT a velocity inlet.
-  #    Momentum-augmented bounce-back drives the flow via shear.
   - name: "moving_lid"
-    geometry:
-      type: "Box"
-      min: [0, 99, 0]
-      max: [99, 99, 1]
+    geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 1] }
     boundary: "MovingWall"
     velocity: [0.05, 0.0, 0.0]

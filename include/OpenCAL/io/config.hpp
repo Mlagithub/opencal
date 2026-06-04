@@ -52,6 +52,30 @@ public:
         return {geom_[3], geom_[4], geom_[5]};
     }
 
+    /// Axis-aligned bounding box encompassing this zone's geometry.
+    /// Returns {min_x, min_y, min_z, max_x, max_y, max_z}.
+    /// Plane indicators return infinite bounds (skipped by compute_grid).
+    std::array<float, 6> bounding_box() const {
+        if (geom_type_ == "Box") {
+            return {geom_[0], geom_[1], geom_[2], geom_[3], geom_[4], geom_[5]};
+        }
+        if (geom_type_ == "Cylinder") {
+            float cx = geom_[0], cy = geom_[1], cz = geom_[2];
+            float r  = geom_[3];
+            int   ax = static_cast<int>(geom_[4]);
+            float hh = geom_[5] * 0.5f;  // half-height
+            if (ax == 0)      return {cx - hh, cy - r, cz - r, cx + hh, cy + r, cz + r};
+            else if (ax == 1) return {cx - r, cy - hh, cz - r, cx + r, cy + hh, cz + r};
+            else              return {cx - r, cy - r, cz - hh, cx + r, cy + r, cz + hh};
+        }
+        if (geom_type_ == "Sphere") {
+            float cx = geom_[0], cy = geom_[1], cz = geom_[2], r = geom_[3];
+            return {cx - r, cy - r, cz - r, cx + r, cy + r, cz + r};
+        }
+        // Plane: infinite — return sentinel
+        return {0, 0, 0, 0, 0, 0};
+    }
+
     std::shared_ptr<preprocessing::IGeometryIndicator> create_indicator() const {
         if (geom_type_ == "Box") {
             return std::make_shared<preprocessing::BoxIndicator>(
@@ -118,6 +142,59 @@ public:
 
     /// Typed zone definitions.
     const std::vector<ZoneConfig>& zones() const { return zones_; }
+
+    /**
+     * @brief Compute grid dimensions from zone geometry bounds and dx.
+     *
+     * Iterates all zones, computes the union of their bounding boxes
+     * (excluding Plane/ half-space indicators), and derives Nx/Ny/Nz.
+     *
+     * @param dx     Grid spacing (same for all directions).
+     * @param[out] Nx,Ny,Nz  Computed grid resolution.
+     * @param[out] domain_min  Physical origin of the domain.
+     */
+    void compute_grid(float dx,
+                      core::Index& Nx, core::Index& Ny, core::Index& Nz,
+                      core::Vector<float, 3>& domain_min) const {
+        float xmin = 1e30f, ymin = 1e30f, zmin = 1e30f;
+        float xmax = -1e30f, ymax = -1e30f, zmax = -1e30f;
+        bool found = false;
+
+        for (const auto& z : zones_) {
+            auto bb = z.bounding_box();
+            // Skip Plane indicators (zero-area sentinel)
+            if (z.geometry_type() == "Plane") continue;
+            if (bb[0] == bb[3] && bb[1] == bb[4] && bb[2] == bb[5]) continue;
+
+            xmin = std::min(xmin, bb[0]); ymin = std::min(ymin, bb[1]); zmin = std::min(zmin, bb[2]);
+            xmax = std::max(xmax, bb[3]); ymax = std::max(ymax, bb[4]); zmax = std::max(zmax, bb[5]);
+            found = true;
+        }
+
+        if (!found) {
+            Nx = Ny = 1; Nz = 1; domain_min = {0,0,0}; return;
+        }
+
+        domain_min = {xmin, ymin, zmin};
+        // dx=1 → Box coords are cell indices → N = max_idx + 1
+        // dx≠1 → Box coords are physical positions → N = ceil(span/dx)
+        if (std::abs(dx - 1.0f) < 1e-6f) {
+            Nx = std::max<core::Index>(1, static_cast<core::Index>(xmax - xmin) + 1);
+            Ny = std::max<core::Index>(1, static_cast<core::Index>(ymax - ymin) + 1);
+            Nz = std::max<core::Index>(1, static_cast<core::Index>(zmax - zmin) + 1);
+        } else {
+            using idx_t = long long;
+            // Round + 1 ensures Box max coordinate maps to a valid cell index.
+            // Example: dx=0.01, xmax=2.0 → round(200)+1=201 cells [0..200]
+            // Cell 200 at x=2.0 is inside Box [2.0,...]
+            Nx = std::max<core::Index>(1, static_cast<core::Index>(
+                std::llround(static_cast<double>(xmax - xmin) / dx) + 1));
+            Ny = std::max<core::Index>(1, static_cast<core::Index>(
+                std::llround(static_cast<double>(ymax - ymin) / dx) + 1));
+            Nz = std::max<core::Index>(1, static_cast<core::Index>(
+                std::llround(static_cast<double>(zmax - zmin) / dx) + 1));
+        }
+    }
 
 private:
     // --- helpers: extract values from ParamWeave's cfg::View ---
