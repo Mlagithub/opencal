@@ -59,9 +59,6 @@
 #include "io/config.hpp"
 #include "io/logger.hpp"
 
-// Utilities
-#include "utils/io.hpp"
-
 namespace OpenCAL {
     // Optionally put convenience typedefs or wrappers here
 }

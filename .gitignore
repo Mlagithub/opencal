@@ -92,3 +92,4 @@ CMakeLists.txt.user*
 .*/
 
 *.md
+!doc/framework_design.md
