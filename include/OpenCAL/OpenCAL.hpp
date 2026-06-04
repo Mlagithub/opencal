@@ -1,26 +1,66 @@
 #ifndef OPENCAL_CPP_OPENCAL_HPP
 #define OPENCAL_CPP_OPENCAL_HPP
 
-// Core Data Structures
-#include "discrete/core/types.hpp"
-#include "discrete/core/coordinate.hpp"
-#include "discrete/core/domain.hpp"
-#include "discrete/core/neighborhood.hpp"
-#include "discrete/core/substate.hpp"
-#include "discrete/core/model.hpp"
+// Core — types, constants, interfaces, lattice descriptors, unit conversion
+#include "core/types.hpp"
+#include "core/math/vector.hpp"
+#include "core/lattice/D2Q9.hpp"
+#include "core/lattice/D3Q19.hpp"
+#include "core/lattice/D3Q27.hpp"
+#include "core/unit_conversion.hpp"
+#include "core/geometry_data/node_flags.hpp"
+#include "core/geometry_data/surface_data.hpp"
+#include "core/interfaces/ISweep.hpp"
+#include "core/interfaces/IDynamics.hpp"
+#include "core/interfaces/IBoundaryProcessor.hpp"
+#include "core/interfaces/ContextTypes.hpp"
 
-// Optimization Layers
-#include "discrete/optimization/active_cells.hpp"
+// Domain — field containers, grid topology, index lists
+#include "domain/field.hpp"
+#include "domain/flag_field.hpp"
+#include "domain/block.hpp"
+#include "domain/block_forest.hpp"
+#include "domain/index_lists.hpp"
 
-// Execution Engines
-#include "discrete/execution/executor.hpp"
-#include "discrete/execution/omp_executor.hpp"
+// Dynamics — collision operators, equilibrium, macroscopic
+#include "dynamics/equilibrium.hpp"
+#include "dynamics/macroscopic.hpp"
+#include "dynamics/collision/bgk.hpp"
+
+// Boundaries — boundary conditions
+#include "boundaries/bounce_back.hpp"
+#include "boundaries/equilibrium_bc.hpp"
+#include "boundaries/zou_he.hpp"
+
+// Pipeline — scheduler, sweeps, builder, convergence
+#include "pipeline/scheduler.hpp"
+#include "pipeline/sweeps.hpp"
+#include "pipeline/simulation_builder.hpp"
+#include "pipeline/convergence_monitor.hpp"
+
+// Backend — parallel execution policies
+#include "backend/policy.hpp"
+#include "backend/cpu_serial.hpp"
+#include "backend/cpu_omp.hpp"
+
+// Observers — in-situ analysis
+#include "observers/interface.hpp"
+#include "observers/point_probe.hpp"
+#include "observers/drag_force.hpp"
+
+// Preprocessing — geometry processing pipelines
+#include "preprocessing/stl_parser.hpp"
+#include "preprocessing/indicators.hpp"
+#include "preprocessing/voxelizer.hpp"
+#include "preprocessing/box_builder.hpp"
+
+// I/O — export, config, logging, checkpoint
+#include "io/exporter.hpp"
+#include "io/config.hpp"
+#include "io/logger.hpp"
 
 // Utilities
 #include "utils/io.hpp"
-
-// Simulation Controller
-#include "discrete/control/simulation.hpp"
 
 namespace OpenCAL {
     // Optionally put convenience typedefs or wrappers here

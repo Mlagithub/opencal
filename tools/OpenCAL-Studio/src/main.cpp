@@ -19,9 +19,7 @@
 #include "gif.h"
 #pragma warning(pop)
 
-#include "models/GameOfLifeModel.hpp"
-#include "models/SciddicaTModel.hpp"
-#include "models/ParticleLeniaModel.hpp"
+// Model includes — add new LBM-based models here as they become available
 
 using namespace OpenCAL_Studio;
 
@@ -180,8 +178,8 @@ int main(int, char**) {
     Grid2DRenderer renderer;
     SimulationController sim_ctrl(render_buffer);
     ViewportCamera camera;
-    // Load Settings (Defaults: Particle Lenia, Light Theme, Thermodynamic)
-    int current_model_idx = 2;
+    // Load Settings (Defaults: no model, Light Theme, Thermodynamic)
+    int current_model_idx = -1;
     int current_theme = 1;
     int current_palette = 6;
     
@@ -196,9 +194,7 @@ int main(int, char**) {
     
     ColorPalette palette(static_cast<ColorPaletteType>(current_palette));
 
-    if (current_model_idx == 0) sim_ctrl.loadModel(std::make_unique<GameOfLifeModel>());
-    else if (current_model_idx == 1) sim_ctrl.loadModel(std::make_unique<SciddicaTModel>());
-    else sim_ctrl.loadModel(std::make_unique<ParticleLeniaModel>());
+    // Model loading deferred — discrete/continuous modules removed, LBM-based Studio models pending
 
     sim_ctrl.start(); // Start background simulation thread
 
@@ -310,17 +306,9 @@ int main(int, char**) {
         ImGui::Begin("Inspector");
         
         if (ImGui::CollapsingHeader("Model Selection", ImGuiTreeNodeFlags_DefaultOpen)) {
-            const char* models[] = { "Conway's Game of Life", "SciddicaT (Debris Flow)", "Particle Lenia" };
-            if (ImGui::Combo("Active Model", &current_model_idx, models, IM_ARRAYSIZE(models))) {
-                sim_ctrl.pause(); // Auto-pause when changing models
-                if (current_model_idx == 0) {
-                    sim_ctrl.loadModel(std::make_unique<GameOfLifeModel>());
-                } else if (current_model_idx == 1) {
-                    sim_ctrl.loadModel(std::make_unique<SciddicaTModel>());
-                } else if (current_model_idx == 2) {
-                    sim_ctrl.loadModel(std::make_unique<ParticleLeniaModel>());
-                }
-            }
+            const char* models[] = { "(No models available)" };
+            ImGui::Combo("Active Model", &current_model_idx, models, IM_ARRAYSIZE(models));
+            // LBM-based Studio models pending — discrete/continuous modules removed
         }
         
         if (ImGui::CollapsingHeader("Visualization", ImGuiTreeNodeFlags_DefaultOpen)) {

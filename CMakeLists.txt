@@ -59,14 +59,14 @@ set(LBM_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/schema/lbm_parameters.yaml")
 set(LBM_CODEGEN_INC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 set(LBM_CODEGEN_SRC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/src")
 
-file(MAKE_DIRECTORY "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config")
+file(MAKE_DIRECTORY "${LBM_CODEGEN_INC_DIR}/OpenCAL/config")
 file(MAKE_DIRECTORY "${LBM_CODEGEN_SRC_DIR}")
 
 add_custom_command(
-    OUTPUT "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config/lbm_keys.hpp" "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp"
-    COMMAND paramweave_template_codegen 
-        --input "${LBM_SCHEMA_FILE}" 
-        --out-keys "${LBM_CODEGEN_INC_DIR}/OpenCAL/lbm/config/lbm_keys.hpp" 
+    OUTPUT "${LBM_CODEGEN_INC_DIR}/OpenCAL/config/lbm_keys.hpp" "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp"
+    COMMAND paramweave_template_codegen
+        --input "${LBM_SCHEMA_FILE}"
+        --out-keys "${LBM_CODEGEN_INC_DIR}/OpenCAL/config/lbm_keys.hpp"
         --out-template-cpp "${LBM_CODEGEN_SRC_DIR}/lbm_template.cpp"
     DEPENDS "${LBM_SCHEMA_FILE}" paramweave_template_codegen
     COMMENT "Generating LBM parameters from schema..."

@@ -1,17 +1,17 @@
-#include <OpenCAL/lbm/io/logger.hpp>
-#include <OpenCAL/lbm/io/config.hpp>
-#include <OpenCAL/lbm/core/lattice/D2Q9.hpp>
-#include <OpenCAL/lbm/domain/field.hpp>
-#include <OpenCAL/lbm/domain/index_lists.hpp>
-#include <OpenCAL/lbm/dynamics/collision/bgk.hpp>
-#include <OpenCAL/lbm/boundaries/bounce_back.hpp>
-#include <OpenCAL/lbm/boundaries/zou_he.hpp>
-#include <OpenCAL/lbm/pipeline/scheduler.hpp>
-#include <OpenCAL/lbm/pipeline/sweeps.hpp>
-#include <OpenCAL/lbm/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/lbm/backend/cpu_serial.hpp>
-#include <OpenCAL/lbm/io/exporter.hpp>
-#include <OpenCAL/lbm/observers/point_probe.hpp>
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/io/config.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/dynamics/collision/bgk.hpp>
+#include <OpenCAL/boundaries/bounce_back.hpp>
+#include <OpenCAL/boundaries/zou_he.hpp>
+#include <OpenCAL/pipeline/scheduler.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
+#include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/backend/cpu_serial.hpp>
+#include <OpenCAL/io/exporter.hpp>
+#include <OpenCAL/observers/point_probe.hpp>
 #include <string>
 
 int main() {
