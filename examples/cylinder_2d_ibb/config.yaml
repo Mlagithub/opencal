@@ -1,0 +1,46 @@
+# 2D Cylinder Flow with Interpolated Bounce-Back (Bouzidi)
+# Compares sub-grid curved wall treatment vs staircase BounceBack.
+
+Domain:
+  Dx: 1.0
+
+Physics:
+  Re: 20.0
+  L0: 0.1
+  U0: 1.0
+  Nu: 0.025
+  LatticeVelocity: 0.05
+
+Execution:
+  MaxSteps: 50000
+  ConvergenceTolerance: 1e-6
+  LogInterval: 5000
+
+Zones:
+  # Domain boundaries (thin shells for top/bottom walls)
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0, 0, 0], max: [799, 0, 0] }
+    boundary: "BounceBack"
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0, 399, 0], max: [799, 399, 0] }
+    boundary: "BounceBack"
+
+  # Curved cylinder wall (SOLID_CURVED → LinkDetector + InterpolatedBB)
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [200, 200, 0]
+      radius: 20
+      axis: "z"
+    boundary: "CurvedWall"
+
+  # Inlet at x=0
+  - name: "inlet"
+    geometry: { type: "Box", min: [0, 0, 0], max: [0, 399, 0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+
+  # Outlet at x=Lx
+  - name: "outlet"
+    geometry: { type: "Box", min: [799, 0, 0], max: [799, 399, 0] }
+    boundary: "ZeroGradientOutlet"

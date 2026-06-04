@@ -31,6 +31,7 @@ public:
 
     core::NodeFlag node_flag() const {
         if (boundary_kind_ == "BounceBack")          return core::NodeFlag::SOLID_BOUNCE_BACK;
+        if (boundary_kind_ == "CurvedWall")          return core::NodeFlag::SOLID_CURVED;
         if (boundary_kind_ == "MovingWall")          return core::NodeFlag::MOVING_WALL;
         if (boundary_kind_ == "VelocityInlet")        return core::NodeFlag::INLET_VELOCITY;
         if (boundary_kind_ == "PressureInlet")        return core::NodeFlag::INLET_PRESSURE;

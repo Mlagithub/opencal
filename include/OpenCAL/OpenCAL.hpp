@@ -38,6 +38,7 @@
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"
 #include "boundaries/wall/moving_wall.hpp"
+#include "boundaries/wall/interpolated_bb.hpp"
 #include "boundaries/periodic/periodic.hpp"
 #include "boundaries/inlet_outlet/velocity_inlet/nee.hpp"
 #include "boundaries/inlet_outlet/pressure_bc/zou_he.hpp"
@@ -71,6 +72,7 @@
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"
 #include "preprocessing/indicators.hpp"
+#include "preprocessing/link_detector.hpp"
 #include "preprocessing/bvh.hpp"
 #include "preprocessing/indicator_factory.hpp"
 #include "preprocessing/voxelizer.hpp"
