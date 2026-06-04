@@ -65,7 +65,8 @@ inline void gather_then_collapse(
     core::Index Ny,
     core::Index Nz,
     const RelaxOp& relax_op,
-    uint64_t& err_mask)
+    uint64_t& err_mask,
+    bool per_x = false, bool per_y = false, bool per_z = false)
 {
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
@@ -77,13 +78,9 @@ inline void gather_then_collapse(
     std::array<core::real_t, Q> f_in;
 
     for (int i = 0; i < Q; ++i) {
-        // In Pull scheme we need f_i from position x - c_i.
-        // The neighbor at x - c_i is the node we reach by moving
-        // along direction opp[i] (since c_{opp[i]} = -c_i).
-        // So we look up the neighbor in direction opp[i]:
         int gather_dir = Lattice::opp[i];
         auto opt_neighbor = domain::neighbor_index<Lattice>(
-            idx, gather_dir, Nx, Ny, Nz);
+            idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
 
         if (opt_neighbor) {
             f_in[i] = pdfs.f(*opt_neighbor, i, parity);

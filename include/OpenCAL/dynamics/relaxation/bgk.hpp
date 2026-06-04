@@ -38,9 +38,13 @@ public:
     BgkDynamics(domain::PdfField<Lattice>& pdfs,
                 domain::MacroField& macro,
                 core::real_t omega,
-                core::Index Nx, core::Index Ny, core::Index Nz = 1)
+                core::Index Nx, core::Index Ny, core::Index Nz = 1,
+                bool per_x = false, bool per_y = false, bool per_z = false,
+                core::Vector<core::real_t, Lattice::D> body_force = {})
         : pdfs_(pdfs), macro_(macro), omega_(omega),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz)
+          Nx_(Nx), Ny_(Ny), Nz_(Nz),
+          per_x_(per_x), per_y_(per_y), per_z_(per_z),
+          body_force_(body_force)
     {}
 
     // =========================================================================
@@ -56,7 +60,8 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_);
+                Nx_, Ny_, Nz_, *this, err_mask_,
+                per_x_, per_y_, per_z_);
         }
     }
 
@@ -75,9 +80,15 @@ public:
         core::real_t rho,
         const core::Vector<core::real_t, Lattice::D>& u) const
     {
+        // Velocity shift for body force: u_eq = u + τ * F / ρ
+        core::Vector<core::real_t, Lattice::D> u_eq = u;
+        core::real_t tau = 1.0 / omega_;
+        for (int d = 0; d < Lattice::D; ++d)
+            u_eq[d] += tau * body_force_[d] / rho;
+
         std::array<core::real_t, Lattice::Q> f_out;
         for (int i = 0; i < Lattice::Q; ++i) {
-            core::real_t feq = compute_feq<Lattice>(i, rho, u);
+            core::real_t feq = compute_feq<Lattice>(i, rho, u_eq);
             f_out[i] = f_in[i] - omega_ * (f_in[i] - feq);
         }
         return f_out;
@@ -94,6 +105,8 @@ private:
     domain::MacroField& macro_;
     core::real_t omega_;
     core::Index Nx_, Ny_, Nz_;
+    bool per_x_ = false, per_y_ = false, per_z_ = false;
+    core::Vector<core::real_t, Lattice::D> body_force_{};
     uint64_t err_mask_ = 0;
 };
 

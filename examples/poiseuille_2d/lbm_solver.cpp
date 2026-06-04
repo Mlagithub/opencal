@@ -1,0 +1,145 @@
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/io/config.hpp>
+#include <OpenCAL/io/cli_args.hpp>
+#include <OpenCAL/io/exporter.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/dynamics/relaxation/bgk.hpp>
+#include <OpenCAL/boundaries/wall/bounce_back.hpp>
+#include <OpenCAL/pipeline/simulation_builder.hpp>
+#include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/observers/line_probe.hpp>
+#include <OpenCAL/observers/mass_flow_rate.hpp>
+#include <string>
+#include <memory>
+#include <vector>
+#include <filesystem>
+#include <cmath>
+
+int main(int argc, char* argv[]) {
+    using namespace opencal::lbm;
+
+    io::CliArgs args(argc, argv);
+    if (args.help()) { args.print_help(); return 0; }
+
+    try {
+        // 1. Load config
+        io::LBMConfig cfg;
+        cfg.load(args.config_path());
+        std::filesystem::create_directories(args.output_dir());
+
+        io::init_lbm_logger(args.output_dir() + "/poiseuille_2d.log");
+        kp::io::message("Starting 2D Poiseuille Flow Solver...");
+
+        auto Nx = cfg.get<paramweave::DomainSizexKey>();
+        auto Ny = cfg.get<paramweave::DomainSizeyKey>();
+        core::Index Nz = 1, num_nodes = Nx * Ny;
+
+        double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.01);
+        double Re    = cfg.get<paramweave::PhysicsReKey>();
+        double H     = static_cast<double>(Ny - 2);  // channel height (excl. walls)
+        double nu    = u_lbm * H / Re;
+        double tau   = 3.0 * nu + 0.5;
+        double omega = 1.0 / tau;
+
+        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) +
+                        ", H=" + std::to_string(H) + ", Re=" + std::to_string(Re) +
+                        ", tau=" + std::to_string(tau));
+
+        // 2. Preprocessing
+        preprocessing::PreprocessingPipeline pp;
+        pp.set_domain(Nx, Ny, Nz, {0,0,0}, {1,1,1});
+        for (const auto& z : cfg.zones())
+            pp.add_zone(z.name(), z.create_indicator(),
+                        z.node_flag(), z.boundary_kind(), z.velocity());
+
+        auto prep = pp.execute();
+        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
+                        " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
+
+        // 3. Fields and dynamics — periodic in x, body force driven
+        auto pdfs = std::make_shared<domain::PdfField<core::lattice::D2Q9>>(num_nodes);
+        auto macro = std::make_shared<domain::MacroField>(num_nodes);
+
+        core::Vector<core::real_t, 2> body_force{1.0e-6, 0.0};
+        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
+            *pdfs, *macro, omega, Nx, Ny, Nz, true, false, false, body_force);
+
+        // 4. SimulationBuilder
+        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        builder.with_omega(omega).with_grid(Nx, Ny)
+               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
+               .with_dynamics(bgk);
+
+        for (const auto& zd : prep.zones) {
+            auto indices = prep.index_lists.get_nodes(zd.flag_type);
+            if (indices.empty()) continue;
+            if (zd.boundary_kind == "BounceBack") {
+                builder.with_boundary_processor(
+                    std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
+                        *pdfs, prep.flag_field, indices, Nx, Ny));
+            }
+        }
+
+        // 5. Observers
+        // Vertical line probe at x = Nx/2
+        std::vector<core::Index> center_line;
+        for (core::Index y = 1; y < Ny - 1; ++y)
+            center_line.push_back(y * Nx + Nx / 2);
+
+        builder.with_periodic_observer(
+            std::make_shared<observers::LineProbe>(
+                *macro, center_line, 2000,
+                args.output_dir() + "/centerline_profile.csv"), 2000);
+
+        // Mass flow rate at mid-plane
+        std::vector<core::Index> mid_plane;
+        for (core::Index y = 1; y < Ny - 1; ++y)
+            mid_plane.push_back(y * Nx + Nx / 2);
+        builder.with_periodic_observer(
+            std::make_shared<observers::MassFlowRate>(
+                *macro, prep.flag_field, mid_plane, 0, 500,
+                args.output_dir() + "/mass_flow_rate.csv"), 500);
+
+        auto conv = std::make_shared<pipeline::ConvergenceMonitor<core::lattice::D2Q9>>(
+            *macro, 500, 1e-6);
+        builder.with_periodic_observer(conv, 500);
+
+        auto sim = builder.build();
+
+        // 6. Initialize PDFs
+        for (core::Index i = 0; i < num_nodes; ++i)
+            for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
+                pdfs->f(i, q, 0) = pdfs->f(i, q, 1) =
+                    dynamics::compute_feq<core::lattice::D2Q9>(
+                        q, 1.0, core::Vector<core::real_t, 2>{0,0});
+
+        // 7. Main loop
+        io::Exporter vtk(*macro, Nx, Ny);
+        auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
+        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
+
+        for (core::Index step = 0; step < max_steps; ++step) {
+            sim.scheduler->execute_step();
+            if (conv->has_converged() && step > 2000) {
+                kp::io::message("Converged at step " + std::to_string(step));
+                break;
+            }
+            if (step % log_interval == 0) {
+                vtk.write_vtk(args.output_dir() + "/poiseuille_step_" +
+                              std::to_string(step) + ".vtk", true);
+                kp::io::message("Step " + std::to_string(step) +
+                                " max diff: " + std::to_string(conv->last_max_diff()));
+            }
+        }
+        vtk.write_vtk(args.output_dir() + "/poiseuille_final.vtk", true);
+        kp::io::message("Done.");
+
+    } catch (const std::exception& e) {
+        kp::io::error(e.what());
+        return 1;
+    }
+    return 0;
+}

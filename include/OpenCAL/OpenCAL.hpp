@@ -38,6 +38,9 @@
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"
 #include "boundaries/wall/moving_wall.hpp"
+#include "boundaries/periodic/periodic.hpp"
+#include "boundaries/inlet_outlet/pressure_bc/zou_he.hpp"
+#include "boundaries/inlet_outlet/pressure_bc/anti_bounce_back.hpp"
 #include "boundaries/equilibrium_bc.hpp"
 #include "boundaries/zou_he.hpp"
 
@@ -57,6 +60,8 @@
 #include "observers/observer_base.hpp"
 #include "observers/point_probe.hpp"
 #include "observers/kinetic_energy.hpp"
+#include "observers/mass_flow_rate.hpp"
+#include "observers/line_probe.hpp"
 #include "observers/momentum_exchange_force.hpp"
 
 // Preprocessing — geometry processing pipelines

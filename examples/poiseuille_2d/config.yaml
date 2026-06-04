@@ -1,0 +1,43 @@
+# 2D Poiseuille Channel Flow
+# Body-force driven with periodic BC in x-direction.
+# Steady-state velocity profile: u(y) = (G / (2*nu)) * y * (H - y)
+#
+# The body force is applied during the collision (velocity shift method).
+# Periodic BC wraps x-boundaries via BgkDynamics::per_x=true.
+
+Domain:
+  SizeX: 50
+  SizeY: 50
+  SizeZ: 1
+
+Physics:
+  Re: 10.0           # Re = u_max * H / nu
+  L0: 1.0
+  U0: 1.0
+  LatticeVelocity: 0.01
+
+Execution:
+  MaxSteps: 20000
+  ConvergenceTolerance: 1e-6
+  LogInterval: 2000
+
+# Body force in lattice units: F_x = 8 * nu * u_max / H^2
+# For Re=10, H=50: nu = u_max*H/Re, choose u_max from force
+BodyForce: [1.0e-6, 0.0, 0.0]
+
+Zones:
+  # Bottom wall (y=0)
+  - name: "bottom_wall"
+    geometry:
+      type: "Box"
+      min: [0, 0, 0]
+      max: [49, 0, 1]
+    boundary: "BounceBack"
+
+  # Top wall (y=Ny-1)
+  - name: "top_wall"
+    geometry:
+      type: "Box"
+      min: [0, 49, 0]
+      max: [49, 49, 1]
+    boundary: "BounceBack"
