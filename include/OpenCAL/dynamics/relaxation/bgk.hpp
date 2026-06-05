@@ -6,6 +6,7 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <array>
@@ -59,8 +60,7 @@ public:
         for (core::Index idx : indices) collide_one(idx, current_parity);
     }
 
-    /// Per-node collision — direct gather_then_collapse (no span overhead).
-    /// This is the hot path called by BackendDynamicsSweep::execute.
+    /// Per-node collision — uses fast path (NeighborOffsets) when available.
     void collide_one(core::Index idx, int current_parity) override {
         core::Vector<core::real_t, Lattice::D> F;
         if (force_field_ && force_field_->active()) {
@@ -69,10 +69,15 @@ public:
         } else {
             for (int d = 0; d < Lattice::D; ++d) F[d] = body_force_[d];
         }
-        gather_then_collapse<Lattice>(
-            pdfs_, macro_, idx, current_parity,
-            Nx_, Ny_, Nz_, *this, err_mask_, F,
-            per_x_, per_y_, per_z_);
+        if (offsets_) {
+            gather_then_collapse<Lattice>(
+                pdfs_, macro_, idx, current_parity, *offsets_, *this, err_mask_, F);
+        } else {
+            gather_then_collapse<Lattice>(
+                pdfs_, macro_, idx, current_parity,
+                Nx_, Ny_, Nz_, *this, err_mask_, F,
+                per_x_, per_y_, per_z_);
+        }
     }
 
     // =========================================================================
@@ -119,6 +124,11 @@ public:
         force_field_ = ff;
     }
 
+    /// Set precomputed NeighborOffsets for inner-node fast path.
+    void set_offsets(const domain::NeighborOffsets<Lattice>* off) {
+        offsets_ = off;
+    }
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     domain::MacroField& macro_;
@@ -127,6 +137,7 @@ private:
     bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::Vector<core::real_t, Lattice::D> body_force_{};
     const domain::ForceField* force_field_ = nullptr;
+    const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
     uint64_t err_mask_ = 0;
 };
 

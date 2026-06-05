@@ -45,15 +45,18 @@ public:
      * @param g_xx, g_xy, ...  Velocity gradient tensor components ḡ_{αβ}.
      * @return Eddy viscosity ν_t in lattice units.
      */
+    /// Unified SGS interface: 6 strain-rate components (symmetric tensor).
     core::real_t compute_nu_t(
-        core::real_t g_xx, core::real_t g_xy, core::real_t g_xz,
-        core::real_t g_yx, core::real_t g_yy, core::real_t g_yz,
-        core::real_t g_zx, core::real_t g_zy, core::real_t g_zz) const
+        core::real_t S_xx, core::real_t S_yy, core::real_t S_zz,
+        core::real_t S_xy, core::real_t S_xz, core::real_t S_yz) const
     {
-        // Compute S^d_{ij} = (1/2)(g²_{ij} + g²_{ji}) - (1/3)δ_{ij} g²_{kk}
-        // where g²_{ij} = Σ_k g_{ik} g_{kj}
+        // Approximate velocity gradient from strain rate: g_αβ ≈ −2·S_αβ (incompressible)
+        core::real_t g_xx = -2*S_xx, g_yy = -2*S_yy, g_zz = -2*S_zz;
+        core::real_t g_xy = -2*S_xy, g_yx = -2*S_xy;
+        core::real_t g_xz = -2*S_xz, g_zx = -2*S_xz;
+        core::real_t g_yz = -2*S_yz, g_zy = -2*S_yz;
 
-        // g²_{ij} = Σ_k g_{ik} g_{kj}
+        // Compute S^d_{ij} = (1/2)(g²_{ij} + g²_{ji}) - (1/3)δ_{ij} g²_{kk}
         core::real_t g2_xx = g_xx*g_xx + g_xy*g_yx + g_xz*g_zx;
         core::real_t g2_xy = g_xx*g_xy + g_xy*g_yy + g_xz*g_zy;
         core::real_t g2_xz = g_xx*g_xz + g_xy*g_yz + g_xz*g_zz;
@@ -79,16 +82,16 @@ public:
         core::real_t Sd_Sd = Sd_xx*Sd_xx + Sd_yy*Sd_yy + Sd_zz*Sd_zz
                             + 2.0*(Sd_xy*Sd_xy + Sd_xz*Sd_xz + Sd_yz*Sd_yz);
 
-        // S_{ij} S_{ij} from the symmetric part of g
-        core::real_t S_xx = g_xx;
-        core::real_t S_yy = g_yy;
-        core::real_t S_zz = g_zz;
-        core::real_t S_xy = 0.5 * (g_xy + g_yx);
-        core::real_t S_xz = 0.5 * (g_xz + g_zx);
-        core::real_t S_yz = 0.5 * (g_yz + g_zy);
+        // S_{ij} S_{ij} from the symmetric part of g (use local names to avoid shadowing params)
+        core::real_t sg_xx = g_xx;
+        core::real_t sg_yy = g_yy;
+        core::real_t sg_zz = g_zz;
+        core::real_t sg_xy = 0.5 * (g_xy + g_yx);
+        core::real_t sg_xz = 0.5 * (g_xz + g_zx);
+        core::real_t sg_yz = 0.5 * (g_yz + g_zy);
 
-        core::real_t S_S = S_xx*S_xx + S_yy*S_yy + S_zz*S_zz
-                          + 2.0*(S_xy*S_xy + S_xz*S_xz + S_yz*S_yz);
+        core::real_t S_S = sg_xx*sg_xx + sg_yy*sg_yy + sg_zz*sg_zz
+                          + 2.0*(sg_xy*sg_xy + sg_xz*sg_xz + sg_yz*sg_yz);
 
         // ν_t = (C_w Δ)² · (S^d_{ij} S^d_{ij})^{3/2}
         //       / [(S_{ij} S_{ij})^{5/2} + (S^d_{ij} S^d_{ij})^{5/4}]
@@ -106,11 +109,14 @@ public:
      *
      * For 2D simulations, the z-components are zero.
      */
+    /// 2D convenience: convert velocity gradient to strain rate, then call unified API.
     core::real_t compute_nu_t_2d(
         core::real_t g_xx, core::real_t g_xy,
         core::real_t g_yx, core::real_t g_yy) const
     {
-        return compute_nu_t(g_xx, g_xy, 0.0, g_yx, g_yy, 0.0, 0.0, 0.0, 0.0);
+        core::real_t S_xx = -0.5*g_xx, S_yy = -0.5*g_yy, S_zz = 0.0;
+        core::real_t S_xy = -0.25*(g_xy+g_yx), S_xz = 0.0, S_yz = 0.0;
+        return compute_nu_t(S_xx, S_yy, S_zz, S_xy, S_xz, S_yz);
     }
 
     void set_Cw(core::real_t Cw) {

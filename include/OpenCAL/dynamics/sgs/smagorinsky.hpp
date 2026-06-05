@@ -40,9 +40,10 @@ public:
      * @param S_xx, S_yy, ...  Resolved strain rate tensor components.
      * @return Eddy viscosity ν_t in lattice units.
      */
+    /// Unified SGS interface: 6 strain-rate components (diagonals then off-diagonals).
     core::real_t compute_nu_t(
-        core::real_t S_xx, core::real_t S_yy, core::real_t S_xy,
-        core::real_t S_zz = 0, core::real_t S_xz = 0, core::real_t S_yz = 0) const
+        core::real_t S_xx, core::real_t S_yy, core::real_t S_zz,
+        core::real_t S_xy, core::real_t S_xz, core::real_t S_yz) const
     {
         // |S| = √(2 S_{αβ} S_{αβ})
         core::real_t S_mag_sq = 2.0 * (

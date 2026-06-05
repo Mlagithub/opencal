@@ -152,7 +152,7 @@ public:
         core::real_t S_yz = Pi_yz * scale;
 
         // Step 3: Compute eddy viscosity from SGS model
-        core::real_t nu_t = sgs_.compute_nu_t(S_xx, S_yy, S_xy, S_zz, S_xz, S_yz);
+        core::real_t nu_t = sgs_.compute_nu_t(S_xx, S_yy, S_zz, S_xy, S_xz, S_yz);
 
         // Step 4: Compute effective relaxation frequency
         // τ_eff = τ₀ + 3·ν_t   (since ν = cs²(τ-1/2) and cs²=1/3)
