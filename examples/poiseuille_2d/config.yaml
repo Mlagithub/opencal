@@ -12,9 +12,9 @@ Physics:
   LatticeVelocity: 0.01
 
 Execution:
-  MaxSteps: 20000
+  MaxSteps: 2000
   ConvergenceTolerance: 1e-6
-  LogInterval: 2000
+  LogInterval: 200
 
 BodyForce: [1.0e-6, 0.0, 0.0]
 

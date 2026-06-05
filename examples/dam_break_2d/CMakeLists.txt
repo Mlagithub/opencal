@@ -1,7 +1,12 @@
-add_executable(dam_break_2d lbm_solver.cpp)
-target_link_libraries(dam_break_2d PRIVATE OpenCAL++)
-set_target_properties(dam_break_2d PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_executable(dam_break_2d main.cpp)
 
+# Link against the main OpenCAL++ library
+target_link_libraries(dam_break_2d PRIVATE OpenCAL++)
+
+# Define macro to enable hot path assertions
+target_compile_definitions(dam_break_2d PRIVATE OPENCAL_ENABLE_HOT_ASSERTIONS)
+
+# Copy the configuration file to the build directory next to the executable
 add_custom_command(TARGET dam_break_2d POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/config.yaml"

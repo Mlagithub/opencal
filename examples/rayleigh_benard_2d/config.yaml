@@ -14,8 +14,8 @@ Physics:
   T_cold: 0.0
 
 Execution:
-  MaxSteps: 50000
-  LogInterval: 2000
+  MaxSteps: 5000
+  LogInterval: 200
 
 Zones:
   # Bottom hot wall — Box at y=0 spanning full width, z-extent=0 for 2D

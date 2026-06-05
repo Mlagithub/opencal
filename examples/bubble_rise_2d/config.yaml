@@ -13,8 +13,8 @@ Physics:
   Nu: 0.001
 
 Execution:
-  MaxSteps: 10000
-  LogInterval: 500
+  MaxSteps: 2000
+  LogInterval: 200
 
 Zones:
   # Symmetric walls (matching thickness on both sides)

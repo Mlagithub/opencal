@@ -20,7 +20,7 @@ Physics:
 
 Execution:
   MaxSteps: 50000            # Long run for turbulence statistics
-  LogInterval: 500
+  LogInterval: 200
 
 Zones:
   # --- Domain boundary (outer box) ---
