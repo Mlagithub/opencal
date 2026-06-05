@@ -24,6 +24,9 @@ public:
         dynamics_.collide_and_stream_batch(indices_, current_parity);
     }
 
+    /// Expose underlying dynamics' error mask for Scheduler aggregation.
+    uint64_t last_error_mask() const { return dynamics_.last_error_mask(); }
+
 private:
     core::IDynamics& dynamics_;
     std::span<const core::Index> indices_;

@@ -6,6 +6,7 @@
 #include <OpenCAL/core/interfaces/IObserver.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -134,21 +135,18 @@ public:
         }
 
         // ---- Stability reduction ----
-        // Aggregate error masks from all registered collision sweeps.
-        // In the current architecture, stability checks are embedded in
-        // gather_then_collapse<> and the mask is per-BgkDynamics instance.
-        // For now, this is a placeholder — the mask is per-instance and
-        // we report it if non-zero, but don't yet have rollback.
-        #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
+        // Aggregate error masks from all collision dynamics sweeps.
+        // Each IDynamics accumulates its own mask during collision;
+        // the Scheduler OR-s them into global_err_mask here.
         uint64_t global_err_mask = 0;
-        // (Aggregation would go here when IDynamics exposes its mask)
+        for (auto& sweep : inner_dynamics_sweeps_) {
+            if (auto* ds = dynamic_cast<DynamicsSweep*>(sweep.get()))
+                global_err_mask |= ds->last_error_mask();
+        }
         if (global_err_mask) {
-            // TODO: dump checkpoint + rollback / abort
+            // TODO: trigger CrashDump + rollback / abort
             return false;
         }
-        #else
-        (void)0; // suppress unused-variable warnings
-        #endif
 
         // ---- Parity flip + step increment ----
         time_step_.advance();

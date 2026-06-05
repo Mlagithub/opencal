@@ -1,9 +1,9 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
+#include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
-#include <OpenCAL/preprocessing/link_detector.hpp>
 #include <vector>
 #include <unordered_map>
 
@@ -40,7 +40,7 @@ public:
      */
     InterpolatedBB(domain::PdfField<Lattice>& pdfs,
                    core::Index Nx, core::Index Ny, core::Index Nz,
-                   const std::unordered_map<core::Index, std::vector<preprocessing::CutLink>>& cut_links)
+                   const std::unordered_map<core::Index, std::vector<core::SurfaceData>>& cut_links)
         : pdfs_(pdfs), Nx_(Nx), Ny_(Ny), Nz_(Nz), links_(cut_links)
     {}
 
@@ -87,7 +87,7 @@ public:
 private:
     domain::PdfField<Lattice>& pdfs_;
     core::Index Nx_, Ny_, Nz_;
-    std::unordered_map<core::Index, std::vector<preprocessing::CutLink>> links_;
+    std::unordered_map<core::Index, std::vector<core::SurfaceData>> links_;
 };
 
 } // namespace opencal::lbm::boundaries::wall

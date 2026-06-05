@@ -7,8 +7,8 @@
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/scalar_field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
-#include <OpenCAL/dynamics/thermal/thermal_equilibrium.hpp>
-#include <OpenCAL/dynamics/thermal/thermal_macroscopic.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>
 #include <array>
 #include <span>
 #include <cmath>

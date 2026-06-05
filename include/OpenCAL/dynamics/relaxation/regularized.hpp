@@ -66,6 +66,7 @@ public:
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
                 Nx_, Ny_, Nz_, *this, err_mask_,
+                core::Vector<core::real_t, Lattice::D>{},
                 per_x_, per_y_, per_z_);
         }
     }
@@ -85,7 +86,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u) const
+        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;

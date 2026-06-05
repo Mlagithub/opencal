@@ -74,7 +74,7 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_,
+                Nx_, Ny_, Nz_, core::Vector<core::real_t, Lattice::D>{}, *this, err_mask_,
                 per_x_, per_y_, per_z_);
         }
     }
@@ -82,7 +82,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u) const
+        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int D = Lattice::D;
         if constexpr (D == 2) {

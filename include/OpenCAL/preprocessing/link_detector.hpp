@@ -12,16 +12,9 @@
 
 namespace opencal::lbm::preprocessing {
 
-/**
- * @brief Per-link data for interpolated boundary conditions.
- */
-struct CutLink {
-    core::Index wall_idx;        // solid node index
-    core::Index fluid_idx;       // adjacent fluid node index
-    int direction;               // direction from wall TO fluid
-    float q;                     // fractional distance (0 < q <= 1)
-    core::Vector<float, 3> normal; // wall normal (pointing into fluid)
-};
+/// @brief CutLink is now an alias for the unified core::SurfaceData contract.
+/// Kept for backward compatibility; prefer core::SurfaceData in new code.
+using CutLink = core::SurfaceData;
 
 /**
  * @brief Detects cut-links between SOLID_CURVED and FLUID nodes.

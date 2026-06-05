@@ -59,43 +59,40 @@ public:
 
         for (core::Index idx : indices) {
             // Fetch per-node force from ForceField (if active)
+            core::Vector<core::real_t, Lattice::D> F;
             if (force_field_ && force_field_->active()) {
                 auto F3 = force_field_->force(idx);
-                for (int d = 0; d < Lattice::D; ++d)
-                    current_force_[d] = F3[d];
+                for (int d = 0; d < Lattice::D; ++d) F[d] = F3[d];
             } else {
-                for (int d = 0; d < Lattice::D; ++d)
-                    current_force_[d] = body_force_[d];
+                for (int d = 0; d < Lattice::D; ++d) F[d] = body_force_[d];
             }
 
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_,
+                Nx_, Ny_, Nz_, *this, err_mask_, F,
                 per_x_, per_y_, per_z_);
         }
     }
 
     // =========================================================================
-    // Collapse-phase contract: f_in, rho, u → f_out
+    // Collapse-phase contract: f_in, rho, u, force → f_out
     // =========================================================================
 
     /**
-     * @brief BGK relaxation: f_out[i] = f_in[i] - ω * (f_in[i] - f_i^eq).
+     * @brief BGK relaxation: f_out[i] = f_in[i] − ω·(f_in[i] − f_i^eq).
      *
-     * The signature matches the RelaxOp contract expected by
-     * gather_then_collapse<>.
+     * Force is applied via Guo velocity shift: u_eq = u + τ·F/ρ.
      */
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u) const
+        const core::Vector<core::real_t, Lattice::D>& u,
+        const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        // Velocity shift for body force: u_eq = u + τ * F / ρ
-        // Uses per-node force (from ForceField) or global body_force_
         core::Vector<core::real_t, Lattice::D> u_eq = u;
         core::real_t tau = 1.0 / omega_;
         for (int d = 0; d < Lattice::D; ++d)
-            u_eq[d] += tau * current_force_[d] / rho;
+            u_eq[d] += tau * force[d] / rho;
 
         std::array<core::real_t, Lattice::Q> f_out;
         for (int i = 0; i < Lattice::Q; ++i) {
@@ -129,7 +126,6 @@ private:
     bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::Vector<core::real_t, Lattice::D> body_force_{};
     const domain::ForceField* force_field_ = nullptr;
-    mutable core::Vector<core::real_t, Lattice::D> current_force_{};
     uint64_t err_mask_ = 0;
 };
 

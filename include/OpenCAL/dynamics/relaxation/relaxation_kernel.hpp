@@ -5,6 +5,7 @@
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <array>
 #include <cmath>
@@ -45,7 +46,8 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  *     std::array<real_t, Q> relax(
  *         const std::array<real_t, Q>& f_in,
  *         real_t rho,
- *         const Vector<real_t, D>& u) const;
+ *         const Vector<real_t, D>& u,
+ *         const Vector<real_t, D>& force) const;
  *
  * @param pdfs       PdfField (read from parity, write to 1-parity).
  * @param macro      MacroField (write ρ, u).
@@ -54,6 +56,7 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  * @param Nx,Ny,Nz   Grid dimensions.
  * @param relax_op   Collision operator's relax function.
  * @param[out] err_mask  Accumulated stability bitmask (OR-ed, not overwritten).
+ * @param force      Per-node body force (read from ForceField in collide_and_stream).
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
@@ -66,6 +69,7 @@ inline void gather_then_collapse(
     core::Index Nz,
     const RelaxOp& relax_op,
     uint64_t& err_mask,
+    const core::Vector<core::real_t, Lattice::D>& force = {},
     bool per_x = false, bool per_y = false, bool per_z = false)
 {
     constexpr int Q = Lattice::Q;
@@ -99,23 +103,71 @@ inline void gather_then_collapse(
     core::real_t rho = compute_rho<Lattice>(f_accessor);
     core::Vector<core::real_t, D> u = compute_velocity<Lattice>(f_accessor, rho);
 
-    // Stability guard: check in registers, zero extra memory traffic
-#ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
-    if (rho <= 0.0)        err_mask |= ERR_NEGATIVE_DENSITY;
-    if (std::isnan(rho))  err_mask |= ERR_NAN_DENSITY;
-    if (u.norm_sq() >= Lattice::cs_sq)  err_mask |= ERR_MACH_EXCEEDED;
-#else
-    (void)err_mask;
-#endif
+    // Stability guard: branchless bitwise OR mask (Constraint D)
+    // Zero-overhead: compiler optimises the compares to SIMD mask registers
+    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
 
     // Write macroscopic state
     macro.rho(idx) = rho;
     macro.template set_velocity<D>(idx, u);
 
     // Collision operator: f_in → f_out
-    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u);
+    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force);
 
     // Write to next parity
+    for (int i = 0; i < Q; ++i) {
+        pdfs.f(idx, i, next_parity) = f_out[i];
+    }
+}
+
+// ============================================================================
+// Fast-path overload for inner nodes — NeighborOffsets precomputed offsets
+// ============================================================================
+
+/**
+ * @brief Fast-path gather_then_collapse for inner nodes.
+ *
+ * Uses precomputed NeighborOffsets to replace coordinate-based neighbor
+ * lookup with a single integer addition: nei = idx + offset[i].
+ * Eliminates index→coord→index round-trip and bounds-checking branch.
+ *
+ * Falls back to the safe-path overload if offsets are not provided
+ * (e.g., for outer / boundary nodes in Phase B3).
+ */
+template <typename Lattice, typename RelaxOp>
+inline void gather_then_collapse(
+    domain::PdfField<Lattice>& pdfs,
+    domain::MacroField& macro,
+    core::Index idx,
+    int parity,
+    const domain::NeighborOffsets<Lattice>& offsets,
+    const RelaxOp& relax_op,
+    uint64_t& err_mask,
+    const core::Vector<core::real_t, Lattice::D>& force = {})
+{
+    constexpr int Q = Lattice::Q;
+    constexpr int D = Lattice::D;
+    const int next_parity = 1 - parity;
+
+    // Phase 1: GATHER — direct offset addition (fast path)
+    std::array<core::real_t, Q> f_in;
+    for (int i = 0; i < Q; ++i) {
+        core::Index nei = idx + offsets.gather_offset[i];
+        f_in[i] = pdfs.f(nei, i, parity);
+    }
+
+    // Phase 2: COLLAPSE — identical to safe path
+    auto f_accessor = [&](int i) { return f_in[i]; };
+    core::real_t rho = compute_rho<Lattice>(f_accessor);
+    core::Vector<core::real_t, D> u = compute_velocity<Lattice>(f_accessor, rho);
+
+    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+
+    macro.rho(idx) = rho;
+    macro.template set_velocity<D>(idx, u);
+
+    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force);
+
     for (int i = 0; i < Q; ++i) {
         pdfs.f(idx, i, next_parity) = f_out[i];
     }

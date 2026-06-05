@@ -39,26 +39,13 @@
 // break CPU SIMD or GPU warp-level vectorization.
 //
 // Usage (inside collision collapse phase, where rho & u are in registers):
-//   err_mask |= (static_cast<uint64_t>(rho <= 0.0))
-//             | (static_cast<uint64_t>(std::isnan(rho)) << 1)
-//             | (static_cast<uint64_t>(u.norm_sq() >= cs_sq) << 2);
+//   err_mask |= ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq);
 // =============================================================================
 #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
-    #define ASSERT_LBM_STABLE(rho, u_sq, cs_sq) do { \
-        kp::Assertor::assert_condition((rho) > 0.0, \
-            "LBM Instability: Negative density (rho <= 0)", \
-            "rho > 0.0", \
-            kp::Assertor::SourceLocation::current()); \
-        kp::Assertor::assert_condition(!std::isnan(rho), \
-            "LBM Instability: NaN density detected", \
-            "!isnan(rho)", \
-            kp::Assertor::SourceLocation::current()); \
-        kp::Assertor::assert_condition((u_sq) < (cs_sq), \
-            "LBM Instability: Local Mach number >= 1 (u^2 >= cs^2)", \
-            "u_sq < cs_sq", \
-            kp::Assertor::SourceLocation::current()); \
-    } while(0)
+    #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) \
+        ((static_cast<uint64_t>((rho) <= 0.0))       \
+       | (static_cast<uint64_t>(std::isnan(rho)) << 1) \
+       | (static_cast<uint64_t>((u_sq) >= (cs_sq)) << 2))
 #else
-    #define ASSERT_LBM_STABLE(rho, u_sq, cs_sq) \
-        do { (void)sizeof(rho); (void)sizeof(u_sq); (void)sizeof(cs_sq); } while(0)
+    #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) (0ULL)
 #endif

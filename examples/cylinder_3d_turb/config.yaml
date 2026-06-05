@@ -25,10 +25,10 @@ Execution:
 Zones:
   # --- Domain boundary (outer box) ---
   - name: "south_wall"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [3.0, 0.0, 0.2] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [10.0, 0.0, 0.2] }
     boundary: "BounceBack"
   - name: "north_wall"
-    geometry: { type: "Box", min: [0.0, 2.0, 0.0], max: [3.0, 2.0, 0.2] }
+    geometry: { type: "Box", min: [0.0, 2.0, 0.0], max: [10.0, 2.0, 0.2] }
     boundary: "BounceBack"
 
   # --- Cylinder obstacle ---
@@ -49,5 +49,5 @@ Zones:
 
   # --- Outlet (east face, convective) ---
   - name: "outlet"
-    geometry: { type: "Box", min: [3.0, 0.0, 0.0], max: [3.0, 2.0, 0.2] }
+    geometry: { type: "Box", min: [10.0, 0.0, 0.0], max: [10.0, 2.0, 0.2] }
     boundary: "ConvectiveOutflow"

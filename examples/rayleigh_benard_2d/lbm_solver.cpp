@@ -12,8 +12,8 @@
 #include <OpenCAL/domain/scalar_field.hpp>
 
 #include <OpenCAL/dynamics/relaxation/bgk.hpp>
-#include <OpenCAL/dynamics/thermal/thermal_bgk.hpp>
-#include <OpenCAL/dynamics/thermal/thermal_boundary.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_boundary.hpp>
 #include <OpenCAL/dynamics/force/boussinesq.hpp>
 
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>

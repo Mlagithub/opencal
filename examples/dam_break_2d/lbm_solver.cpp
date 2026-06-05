@@ -10,8 +10,8 @@
 #include <OpenCAL/domain/force_field.hpp>
 
 #include <OpenCAL/dynamics/relaxation/bgk.hpp>
-#include <OpenCAL/dynamics/multiphase/eos.hpp>
-#include <OpenCAL/dynamics/multiphase/shan_chen.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen/interaction_force.hpp>
 
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
 

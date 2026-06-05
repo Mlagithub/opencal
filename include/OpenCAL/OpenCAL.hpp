@@ -31,6 +31,7 @@
 #include "domain/neighbor_offsets.hpp"
 #include "domain/index_lists.hpp"
 #include "domain/scalar_field.hpp"
+#include "domain/cache_blocking.hpp"
 
 // Dynamics — collision operators, equilibrium, macroscopic
 #include "dynamics/equilibrium.hpp"
@@ -50,18 +51,19 @@
 #include "dynamics/sgs/sgs_decorator.hpp"
 
 // Dynamics — thermal ADE-LBM
-#include "dynamics/thermal/thermal_equilibrium.hpp"
-#include "dynamics/thermal/thermal_macroscopic.hpp"
-#include "dynamics/thermal/thermal_bgk.hpp"
-#include "dynamics/thermal/thermal_boundary.hpp"
+#include "dynamics/multi_distribution/thermal/thermal_equilibrium.hpp"
+#include "dynamics/multi_distribution/thermal/thermal_macroscopic.hpp"
+#include "dynamics/multi_distribution/thermal/thermal_bgk.hpp"
+#include "dynamics/multi_distribution/thermal/thermal_boundary.hpp"
 
 // Dynamics — multiphase (Shan-Chen)
-#include "dynamics/multiphase/eos.hpp"
-#include "dynamics/multiphase/shan_chen.hpp"
+#include "dynamics/multiphase/shan_chen/pseudopotential.hpp"
+#include "dynamics/multiphase/shan_chen/interaction_force.hpp"
 
 // Dynamics — force schemes
 #include "dynamics/force/guo.hpp"
 #include "dynamics/force/edm.hpp"
+#include "dynamics/force/velocity_shift.hpp"
 #include "dynamics/force/boussinesq.hpp"
 
 // Boundaries — boundary conditions
@@ -75,8 +77,9 @@
 #include "boundaries/inlet_outlet/pressure_bc/zou_he.hpp"
 #include "boundaries/inlet_outlet/pressure_bc/anti_bounce_back.hpp"
 #include "boundaries/inlet_outlet/outflow/convective_outflow.hpp"
-#include "boundaries/equilibrium_bc.hpp"
-#include "boundaries/zou_he.hpp"
+#include "boundaries/inlet_outlet/velocity_inlet/equilibrium_bc.hpp"
+#include "boundaries/inlet_outlet/velocity_inlet/zou_he.hpp"
+#include "boundaries/boundary_registry.hpp"
 
 // Pipeline — scheduler, sweeps, builder, convergence
 #include "pipeline/time_step_manager.hpp"

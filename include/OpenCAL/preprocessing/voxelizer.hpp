@@ -11,14 +11,6 @@ namespace opencal::lbm::preprocessing {
 
 class Voxelizer {
 public:
-    static core::Vector<float, 3> cross(const core::Vector<float, 3>& a, const core::Vector<float, 3>& b) {
-        return {
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0]
-        };
-    }
-
     // Möller-Trumbore intersection algorithm
     static bool ray_intersects_triangle(
         const core::Vector<float, 3>& ray_origin,
@@ -29,7 +21,7 @@ public:
         constexpr float EPSILON = 1e-7f;
         core::Vector<float, 3> edge1 = tri.v2 - tri.v1;
         core::Vector<float, 3> edge2 = tri.v3 - tri.v1;
-        core::Vector<float, 3> h = cross(ray_dir, edge2);
+        core::Vector<float, 3> h = ray_dir.cross(edge2);
         float a = edge1.dot(h);
 
         if (a > -EPSILON && a < EPSILON)
@@ -42,7 +34,7 @@ public:
         if (u < 0.0f || u > 1.0f)
             return false;
 
-        core::Vector<float, 3> q = cross(s, edge1);
+        core::Vector<float, 3> q = s.cross(edge1);
         float v = f * ray_dir.dot(q);
 
         if (v < 0.0f || u + v > 1.0f)
