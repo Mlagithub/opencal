@@ -81,9 +81,10 @@ private:
  * 
  * @tparam Lattice Type providing Q (number of velocities)
  */
-template <typename Lattice>
+template <typename Lattice, size_t BlockSize = 0>  // 0 = pure SoA (default)
 class PdfField {
 public:
+    static constexpr size_t block_size = BlockSize;
     explicit PdfField(core::Index num_nodes) 
         : num_nodes_(num_nodes) {
         // Allocate space for two time steps: parity 0 and parity 1
@@ -114,6 +115,9 @@ public:
     }
 
     inline const core::real_t& f(core::Index idx, int q, int parity) const {
+        LBM_HOT_ASSERT(parity == 0 || parity == 1);
+        LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
+        LBM_HOT_ASSERT(idx < num_nodes_);
         return f_[parity * (Lattice::Q * num_nodes_) + q * num_nodes_ + idx];
     }
 

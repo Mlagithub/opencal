@@ -188,24 +188,20 @@ private:
         constexpr float EPS = 1e-7f;
         core::Vector<float, 3> e1 = tri.v2 - tri.v1;
         core::Vector<float, 3> e2 = tri.v3 - tri.v1;
-        core::Vector<float, 3> h = {dir[1]*e2[2] - dir[2]*e2[1],
-                                     dir[2]*e2[0] - dir[0]*e2[2],
-                                     dir[0]*e2[1] - dir[1]*e2[0]};
-        float a = e1[0]*h[0] + e1[1]*h[1] + e1[2]*h[2];
+        core::Vector<float, 3> h = dir.cross(e2);
+        float a = e1.dot(h);
         if (a > -EPS && a < EPS) return false;
 
         float f = 1.0f / a;
         core::Vector<float, 3> s = {origin[0]-tri.v1[0], origin[1]-tri.v1[1], origin[2]-tri.v1[2]};
-        float u = f * (s[0]*h[0] + s[1]*h[1] + s[2]*h[2]);
+        float u = f * s.dot(h);
         if (u < 0.0f || u > 1.0f) return false;
 
-        core::Vector<float, 3> q = {s[1]*e1[2] - s[2]*e1[1],
-                                     s[2]*e1[0] - s[0]*e1[2],
-                                     s[0]*e1[1] - s[1]*e1[0]};
-        float v = f * (dir[0]*q[0] + dir[1]*q[1] + dir[2]*q[2]);
+        core::Vector<float, 3> q = s.cross(e1);
+        float v = f * dir.dot(q);
         if (v < 0.0f || u + v > 1.0f) return false;
 
-        out_t = f * (e2[0]*q[0] + e2[1]*q[1] + e2[2]*q[2]);
+        out_t = f * e2.dot(q);
         return out_t > EPS;
     }
 

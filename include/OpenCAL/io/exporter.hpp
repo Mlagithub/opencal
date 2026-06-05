@@ -24,6 +24,63 @@ public:
      * @param use_binary If true, writes in binary format; otherwise ASCII.
      */
     void write_vtk(const std::string& filepath, bool use_binary = true) const {
+        write_vtk_impl(filepath, use_binary);
+    }
+
+    // =========================================================================
+    // Data descriptor API — register extra fields before exporting
+    // =========================================================================
+
+    /**
+     * @brief Register a scalar field for export.
+     * @param name      Field name in the VTK output.
+     * @param data_ptr  Pointer to contiguous float / real_t data (num_nodes elements).
+     */
+    void add_scalar(const std::string& name, const core::real_t* data_ptr) {
+        scalars_.push_back({name, data_ptr});
+    }
+
+    /**
+     * @brief Register a vector field for export.
+     * @param name  Field name in the VTK output.
+     * @param c0    X-component data pointer.
+     * @param c1    Y-component data pointer.
+     * @param c2    Z-component data pointer.
+     */
+    void add_vector(const std::string& name,
+                    const core::real_t* c0,
+                    const core::real_t* c1,
+                    const core::real_t* c2) {
+        vectors_.push_back({name, c0, c1, c2});
+    }
+
+    /**
+     * @brief Set the output directory and case name for auto-naming.
+     *
+     * Files written by write_step() will be placed as:
+     *   <dir>/<case_name>_<step>.vtk
+     */
+    void set_output_dir(const std::string& dir, const std::string& case_name) {
+        output_dir_ = dir;
+        case_name_ = case_name;
+    }
+
+    /**
+     * @brief Write a time step using automatic file naming.
+     *
+     * Produces: <output_dir>/<case_name>_<step>.vtk
+     * Includes all registered scalars and vectors in addition to the
+     * built-in Density and Velocity fields.
+     */
+    void write_step(core::Index step, bool use_binary = true) const {
+        std::string fname = output_dir_ + "/" + case_name_ + "_"
+                          + std::to_string(step) + ".vtk";
+        write_vtk_impl(fname, use_binary);
+    }
+
+private:
+    /// Internal implementation shared by write_vtk() and write_step().
+    void write_vtk_impl(const std::string& filepath, bool use_binary) const {
         std::ofstream out;
         if (use_binary) {
             out.open(filepath, std::ios::out | std::ios::binary);
@@ -53,9 +110,20 @@ public:
         // Write Velocity
         out << "VECTORS Velocity float\n";
         write_vector_data(out, macro_.ux_data(), macro_.uy_data(), macro_.uz_data(), use_binary);
+
+        // Write registered custom scalars
+        for (const auto& s : scalars_) {
+            out << "SCALARS " << s.name << " float 1\nLOOKUP_TABLE default\n";
+            write_scalar_data(out, s.data, use_binary);
+        }
+
+        // Write registered custom vectors
+        for (const auto& v : vectors_) {
+            out << "VECTORS " << v.name << " float\n";
+            write_vector_data(out, v.c0, v.c1, v.c2, use_binary);
+        }
     }
 
-private:
     float swap_endian(float val) const {
         if constexpr (std::endian::native == std::endian::little) {
             uint32_t bytes = std::bit_cast<uint32_t>(val);
@@ -105,6 +173,24 @@ private:
     const domain::MacroField& macro_;
     core::Index Nx_, Ny_, Nz_;
     float dx_, dy_, dz_;
+
+    // Data descriptor storage
+    struct ScalarDesc {
+        std::string name;
+        const core::real_t* data;
+    };
+    struct VectorDesc {
+        std::string name;
+        const core::real_t* c0;
+        const core::real_t* c1;
+        const core::real_t* c2;
+    };
+    mutable std::vector<ScalarDesc> scalars_;
+    mutable std::vector<VectorDesc> vectors_;
+
+    // Output directory for auto-naming
+    std::string output_dir_ = ".";
+    std::string case_name_ = "output";
 };
 
 } // namespace opencal::lbm::io

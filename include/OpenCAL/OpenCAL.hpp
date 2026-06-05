@@ -77,8 +77,12 @@
 #include "boundaries/inlet_outlet/pressure_bc/zou_he.hpp"
 #include "boundaries/inlet_outlet/pressure_bc/anti_bounce_back.hpp"
 #include "boundaries/inlet_outlet/outflow/convective_outflow.hpp"
+#include "boundaries/inlet_outlet/outflow/zero_gradient.hpp"
 #include "boundaries/inlet_outlet/velocity_inlet/equilibrium_bc.hpp"
 #include "boundaries/inlet_outlet/velocity_inlet/zou_he.hpp"
+#include "boundaries/inlet_outlet/velocity_inlet/regularized.hpp"
+#include "boundaries/inlet_outlet/pressure_bc/nee.hpp"
+#include "boundaries/ibm/ibm_lbm.hpp"
 #include "boundaries/boundary_registry.hpp"
 
 // Pipeline — scheduler, sweeps, builder, convergence
@@ -92,6 +96,12 @@
 #include "backend/policy.hpp"
 #include "backend/cpu_serial.hpp"
 #include "backend/cpu_omp.hpp"
+// #include "backend/gpu_cuda.hpp"   // uncomment when implemented
+// #include "backend/gpu_hip.hpp"    // uncomment when implemented
+
+// Communication — MPI domain decomposition & halo exchange
+#include "communication/decomposition.hpp"
+#include "communication/halo_exchange.hpp"
 
 // Observers — in-situ analysis
 #include "observers/observer_base.hpp"
@@ -99,6 +109,7 @@
 #include "observers/kinetic_energy.hpp"
 #include "observers/enstrophy.hpp"
 #include "observers/mass_flow_rate.hpp"
+#include "observers/flow_rate.hpp"
 #include "observers/line_probe.hpp"
 #include "observers/force_coefficients.hpp"
 #include "observers/strouhal_number.hpp"
@@ -112,6 +123,7 @@
 #include "preprocessing/indicators.hpp"
 #include "preprocessing/link_detector.hpp"
 #include "preprocessing/bvh.hpp"
+#include "preprocessing/distance_field.hpp"
 #include "preprocessing/indicator_factory.hpp"
 #include "preprocessing/voxelizer.hpp"
 #include "preprocessing/box_builder.hpp"

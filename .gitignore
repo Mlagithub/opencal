@@ -54,7 +54,7 @@ bin/
 */bin/*
 *bin*
 */build/*
-*build*
+*build*/
 
 # Debug files
 # *.dSYM/

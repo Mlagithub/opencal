@@ -14,8 +14,15 @@ namespace opencal::lbm::core {
  * This is the SINGLE data contract between preprocessing and boundaries —
  * neither side includes the other's headers (Constraint A/B).
  *
- * Fields used by InterpolatedBB: wall_idx, fluid_idx, direction, q, normal
- * Fields used by ForceCoefficients/MEM:  wall_idx, area_weight, normal
+ * Fields used by InterpolatedBB:  wall_idx, fluid_idx, direction, q, normal
+ * Fields used by ForceCoefficients/MEM: wall_idx, area_weight, normal
+ *
+ * @note The design document (§1, geometry_data/) describes 4 conceptual
+ *       fields (q, normal, area_weight, boundary_id).  The actual struct
+ *       uses wall_idx + fluid_idx + direction in place of a single
+ *       boundary_id — this node-pair representation directly encodes the
+ *       topology of the cut-link and eliminates a separate ID→node lookup
+ *       in the hot path.
  */
 struct SurfaceData {
     Index wall_idx{0};                             // Solid (curved-wall) node index

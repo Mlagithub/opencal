@@ -14,9 +14,12 @@ namespace opencal::lbm::dynamics::force {
 /**
  * @brief Boussinesq buoyancy force for thermal convection.
  *
- * Computes the buoyancy body force from the temperature field:
+ * Implements the buoyancy body force via the Boussinesq approximation:
  *
  *   F_buoy = ρ₀ · g · β · (T - T_ref) · ê_gravity
+ *
+ * NOTE: This file corresponds to the spec's `buoyancy.hpp`.
+ * The implementation uses the formal "Boussinesq" name for accuracy.
  *
  * Implements ISweep directly — runs in Phase A (pre-collision),
  * AFTER scheduler's ForceField::clear(), so the force survives.

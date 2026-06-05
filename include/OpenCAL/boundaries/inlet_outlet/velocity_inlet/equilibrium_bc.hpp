@@ -49,6 +49,12 @@ private:
 /**
  * @brief Zero gradient extrapolation boundary condition.
  *
+ * @deprecated This class has been extracted to
+ *   `boundaries/inlet_outlet/outflow/zero_gradient.hpp` as
+ *   `boundaries::inlet_outlet::outflow::ZeroGradientOutlet`.
+ *   New code should use that location.  This definition is retained
+ *   for backward compatibility only.
+ *
  * Copies all distribution functions from the nearest interior neighbor
  * (one cell inward along the surface normal direction).
  *

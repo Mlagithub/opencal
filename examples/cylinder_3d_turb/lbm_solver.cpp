@@ -5,6 +5,7 @@
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/backend/cpu_omp.hpp>
 
 // Phase 6 collision models
 #include <OpenCAL/dynamics/relaxation/regularized.hpp>
@@ -139,7 +140,7 @@ int main(int argc, char* argv[]) {
         // =========================================================================
         // 7. SimulationBuilder
         // =========================================================================
-        pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        pipeline::SimulationBuilder<Lattice, backend::CpuOmp> builder(num_nodes);
         builder.with_omega(omega).with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(dynamics);

@@ -31,13 +31,7 @@ public:
                           const std::vector<std::string>& columns)
         : interval_(interval), out_(filepath)
     {
-        if (out_.is_open()) {
-            out_ << "Step";
-            for (const auto& col : columns) {
-                out_ << "," << col;
-            }
-            out_ << "\n";
-        }
+        write_header(columns);
     }
 
     ~CsvTimeSeriesObserver() override {
@@ -59,6 +53,17 @@ public:
     }
 
 protected:
+    /// Write the CSV header line. Called from the constructor.
+    void write_header(const std::vector<std::string>& columns) {
+        if (out_.is_open()) {
+            out_ << "Step";
+            for (const auto& col : columns) {
+                out_ << "," << col;
+            }
+            out_ << "\n";
+        }
+    }
+
     /// Subclass hook: compute one row of values (step auto-prepended).
     virtual std::vector<core::real_t> compute(core::Index step, int parity) const = 0;
 

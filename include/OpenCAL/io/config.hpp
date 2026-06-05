@@ -12,6 +12,8 @@
 #include <vector>
 #include <memory>
 #include <stdexcept>
+#include <fstream>
+#include <sstream>
 
 namespace opencal::lbm::io {
 
@@ -286,6 +288,7 @@ private:
         }
     }
 
+public:
     struct ValidationMessage { enum Level { INFO, WARNING, FATAL }; Level level; std::string message; };
 
     /// Validate configuration consistency (τ>0.5, u<c_s, Re-网格, STL existence).
@@ -312,6 +315,7 @@ private:
         return oss.str();
     }
 
+private:
     paramweave::Parameter param_;
     std::vector<ZoneConfig> zones_;
 };

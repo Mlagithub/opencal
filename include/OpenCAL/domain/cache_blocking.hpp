@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <vector>
+#include <tuple>
 #include <cstddef>
 #include <algorithm>
 
@@ -46,19 +47,45 @@ public:
         core::Index nby = (Ny + bs.by - 1) / bs.by;
         core::Index nbz = (Nz + bs.bz - 1) / bs.bz;
 
-        std::vector<core::Index> order;
-        order.reserve(Nx * Ny * Nz);
-
+        // Generate block coordinates and sort by Morton code (Z-order)
+        std::vector<std::tuple<uint64_t, core::Index, core::Index, core::Index>> blocks;
+        blocks.reserve(nbx * nby * nbz);
         for (core::Index bz = 0; bz < nbz; ++bz)
             for (core::Index by = 0; by < nby; ++by)
                 for (core::Index bx = 0; bx < nbx; ++bx)
-                    // Morton Z-order encoding of block coordinates
-                    for (core::Index iz = bz * bs.bz; iz < std::min((bz + 1) * bs.bz, Nz); ++iz)
-                        for (core::Index iy = by * bs.by; iy < std::min((by + 1) * bs.by, Ny); ++iy)
-                            for (core::Index ix = bx * bs.bx; ix < std::min((bx + 1) * bs.bx, Nx); ++ix)
-                                order.push_back(iz * Nx * Ny + iy * Nx + ix);
+                    blocks.emplace_back(morton3(bx, by, bz), bx, by, bz);
+        std::sort(blocks.begin(), blocks.end());  // sort by Morton code
 
+        // Expand blocks in Z-order, within each block: row-major (x-major)
+        std::vector<core::Index> order;
+        order.reserve(Nx * Ny * Nz);
+        for (auto& [code, bx, by, bz] : blocks) {
+            core::Index iz0 = bz * bs.bz, iz1 = std::min((bz + 1) * bs.bz, Nz);
+            core::Index iy0 = by * bs.by, iy1 = std::min((by + 1) * bs.by, Ny);
+            core::Index ix0 = bx * bs.bx, ix1 = std::min((bx + 1) * bs.bx, Nx);
+            for (core::Index iz = iz0; iz < iz1; ++iz)
+                for (core::Index iy = iy0; iy < iy1; ++iy)
+                    for (core::Index ix = ix0; ix < ix1; ++ix)
+                        order.push_back(iz * Nx * Ny + iy * Nx + ix);
+        }
         return order;
+    }
+
+private:
+    /// Morton (Z-order) encode a 3D coordinate by interleaving bits.
+    /// Uses 21-bit resolution per axis (63-bit total), sufficient for N < 2^21 ≈ 2M.
+    static uint64_t morton3(core::Index x, core::Index y, core::Index z) {
+        auto expand = [](uint64_t v) -> uint64_t {
+            v = (v | (v << 32)) & 0x7fff00000000FFFFULL;
+            v = (v | (v << 16)) & 0x00ff0000ff0000ffULL;
+            v = (v | (v <<  8)) & 0xf00f00f00f00f00fULL;
+            v = (v | (v <<  4)) & 0xc30c30c30c30c30cULL;
+            v = (v | (v <<  2)) & 0x9249249249249249ULL;
+            return v;
+        };
+        return expand(static_cast<uint64_t>(x))
+             | (expand(static_cast<uint64_t>(y)) << 1)
+             | (expand(static_cast<uint64_t>(z)) << 2);
     }
 };
 

@@ -40,6 +40,11 @@
 //
 // Usage (inside collision collapse phase, where rho & u are in registers):
 //   err_mask |= ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq);
+//
+// NOTE: The design document refers to this macro as ASSERT_LBM_STABLE.
+// The _MASK suffix in the implementation name emphasizes that this
+// returns a bitmask to be OR-ed into an error accumulator, rather than
+// performing a standalone branch/abort.
 // =============================================================================
 #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
     #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) \

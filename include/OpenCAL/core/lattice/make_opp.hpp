@@ -33,6 +33,7 @@ constexpr int find_opposite_3d(const std::array<int, Q>& cx, const std::array<in
         for (std::size_t i = 0; i < Q; ++i) {                                       \
             int found = ::opencal::lbm::core::lattice::detail::find_opposite<Q>(    \
                 cx_arr, cy_arr, -cx_arr[i], -cy_arr[i]);                            \
+            if (found < 0) throw "Lattice error: no opposite direction found";      \
             o[i] = found;                                                           \
         }                                                                           \
         return o;                                                                   \
@@ -45,6 +46,7 @@ constexpr int find_opposite_3d(const std::array<int, Q>& cx, const std::array<in
         for (std::size_t i = 0; i < Q; ++i) {                                       \
             int found = ::opencal::lbm::core::lattice::detail::find_opposite_3d<Q>( \
                 cx_arr, cy_arr, cz_arr, -cx_arr[i], -cy_arr[i], -cz_arr[i]);       \
+            if (found < 0) throw "Lattice error: no opposite direction found";      \
             o[i] = found;                                                           \
         }                                                                           \
         return o;                                                                   \

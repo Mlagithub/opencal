@@ -134,12 +134,13 @@ public:
             // it survives the scheduler's ForceField::clear())
             if (gravity_dir_ == 0)      F[0] += gravity_;
             else if (gravity_dir_ == 1) F[1] += gravity_;
-            else                        F[2] += gravity_;
+            else if constexpr (D >= 3)  F[2] += gravity_;
 
-            force_field_->set_force(idx,
-                {static_cast<core::real_t>(F[0]),
-                 static_cast<core::real_t>(F[1]),
-                 static_cast<core::real_t>(F[2])});
+            core::Vector<core::real_t, 3> F3;
+            F3[0] = static_cast<core::real_t>(F[0]);
+            F3[1] = static_cast<core::real_t>(F[1]);
+            F3[2] = (D >= 3) ? static_cast<core::real_t>(F[2]) : core::real_t{0};
+            force_field_->set_force(idx, F3);
         }
     }
 

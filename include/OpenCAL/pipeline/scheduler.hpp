@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include <cstdint>
+#include <functional>
 
 namespace opencal::lbm::pipeline {
 
@@ -52,11 +53,10 @@ public:
 
     /// Register a sweep for Phase B2 (inner collision).
     void add_inner_collision(std::shared_ptr<core::ISweep> sweep) {
-        inner_collision_sweeps_.push_back(std::move(sweep));
-
-        // Track the IDynamics for stability mask aggregation
+        // Track the IDynamics for stability mask aggregation BEFORE moving
         // (The DynamicsSweep holds a reference; we store the sweep itself)
         inner_dynamics_sweeps_.push_back(sweep);
+        inner_collision_sweeps_.push_back(std::move(sweep));
     }
 
     /// Register a sweep for Phase B3 (outer collision).
@@ -83,6 +83,42 @@ public:
     /// Set the optional ForceField reference (cleared each step before Phase A).
     void set_force_field(domain::ForceField* force_field) {
         force_field_ = force_field;
+    }
+
+    // =========================================================================
+    // Halo exchange / crash / rollback callbacks
+    // =========================================================================
+
+    /**
+     * @brief Register halo exchange callbacks for distributed-memory operation.
+     *
+     * @param begin_fn  Called after Phase B1 (boundaries) to initiate halo send/recv.
+     *                  Takes the current parity (int).
+     * @param end_fn    Called after Phase B2 (inner collision) to finalize halo.
+     */
+    void set_halo_exchange(std::function<void(int)> begin_fn,
+                           std::function<void()> end_fn) {
+        halo_begin_ = std::move(begin_fn);
+        halo_end_   = std::move(end_fn);
+    }
+
+    /**
+     * @brief Register a crash handler that receives the global error mask.
+     *
+     * Called when any collision dynamics sweep reports a stability violation.
+     * The handler should write a checkpoint / dump for post-mortem analysis.
+     */
+    void set_crash_handler(std::function<void(uint64_t)> dump_fn) {
+        crash_handler_ = std::move(dump_fn);
+    }
+
+    /**
+     * @brief Register a rollback handler invoked after a crash.
+     *
+     * Typically resets the distribution field to the last known-good state.
+     */
+    void set_rollback_handler(std::function<void()> rollback_fn) {
+        rollback_handler_ = std::move(rollback_fn);
     }
 
     // =========================================================================
@@ -114,14 +150,14 @@ public:
             sweep->execute(parity, step);
         }
 
-        // (Halo exchange would be initiated here in MPI mode)
+        if (halo_begin_) halo_begin_(parity);
 
         // ---- Phase B2: Inner collision ----
         for (auto& sweep : inner_collision_sweeps_) {
             sweep->execute(parity, step);
         }
 
-        // (Halo exchange would be completed here in MPI mode)
+        if (halo_end_) halo_end_();
 
         // ---- Phase B3: Outer collision ----
         for (auto& sweep : outer_collision_sweeps_) {
@@ -141,7 +177,9 @@ public:
         for (auto& sweep : outer_collision_sweeps_)
             global_err_mask |= sweep->last_error_mask();
         if (global_err_mask) {
-            return false;  // TODO: trigger CrashDump + rollback
+            if (crash_handler_) crash_handler_(global_err_mask);
+            if (rollback_handler_) rollback_handler_();
+            return false;
         }
 
         // ---- Parity flip + step increment ----
@@ -195,6 +233,12 @@ private:
 
     // Time state
     TimeStepManager time_step_;
+
+    // Halo / crash / rollback callbacks
+    std::function<void(int)>      halo_begin_;
+    std::function<void()>         halo_end_;
+    std::function<void(uint64_t)> crash_handler_;
+    std::function<void()>         rollback_handler_;
 };
 
 } // namespace opencal::lbm::pipeline
