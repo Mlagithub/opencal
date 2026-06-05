@@ -19,6 +19,9 @@ public:
      * @param step The current simulation step number.
      */
     virtual void execute(int current_parity, Index step) = 0;
+
+    /// Stability error mask from the underlying dynamics (0 if not a collision sweep).
+    virtual uint64_t last_error_mask() const { return 0; }
 };
 
 } // namespace opencal::lbm::core

@@ -12,8 +12,8 @@ namespace opencal::lbm::pipeline {
 /**
  * @brief Adapter sweep for collision-streaming on a batch of nodes.
  *
- * The Scheduler creates two instances: one for inner nodes (Phase B2)
- * and one for outer nodes (Phase B3).
+ * Processes all nodes via collide_and_stream_batch (serial, non-templated).
+ * For backend-parallel execution, use BackendDynamicsSweep<Backend>.
  */
 class DynamicsSweep : public core::ISweep {
 public:
@@ -24,8 +24,39 @@ public:
         dynamics_.collide_and_stream_batch(indices_, current_parity);
     }
 
-    /// Expose underlying dynamics' error mask for Scheduler aggregation.
-    uint64_t last_error_mask() const { return dynamics_.last_error_mask(); }
+    uint64_t last_error_mask() const override { return dynamics_.last_error_mask(); }
+
+protected:
+    core::IDynamics& dynamics_;
+    std::span<const core::Index> indices_;
+};
+
+// =============================================================================
+// BackendDynamicsSweep — backend-parallel collision sweep
+// =============================================================================
+
+/**
+ * @brief Backend-parallel collision sweep for inner/outer nodes.
+ *
+ * Uses Backend::execute() to parallelise per-node collision via
+ * IDynamics::collide_one().  The Backend template parameter enables
+ * compile-time dispatch to CpuSerial (debug) or CpuOmp (release).
+ *
+ * @tparam Backend  Execution policy (CpuSerial, CpuOmp, future CpuTbb, GpuCuda).
+ */
+template <typename Backend>
+class BackendDynamicsSweep : public core::ISweep {
+public:
+    BackendDynamicsSweep(core::IDynamics& dynamics, std::span<const core::Index> indices)
+        : dynamics_(dynamics), indices_(indices) {}
+
+    void execute(int current_parity, core::Index /*step*/) override {
+        Backend::execute(indices_, [this, current_parity](core::Index idx) {
+            dynamics_.collide_one(idx, current_parity);
+        });
+    }
+
+    uint64_t last_error_mask() const override { return dynamics_.last_error_mask(); }
 
 private:
     core::IDynamics& dynamics_;

@@ -56,22 +56,23 @@ public:
         std::span<const core::Index> indices, int current_parity) override
     {
         err_mask_ = 0;
+        for (core::Index idx : indices) collide_one(idx, current_parity);
+    }
 
-        for (core::Index idx : indices) {
-            // Fetch per-node force from ForceField (if active)
-            core::Vector<core::real_t, Lattice::D> F;
-            if (force_field_ && force_field_->active()) {
-                auto F3 = force_field_->force(idx);
-                for (int d = 0; d < Lattice::D; ++d) F[d] = F3[d];
-            } else {
-                for (int d = 0; d < Lattice::D; ++d) F[d] = body_force_[d];
-            }
-
-            gather_then_collapse<Lattice>(
-                pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_, F,
-                per_x_, per_y_, per_z_);
+    /// Per-node collision — direct gather_then_collapse (no span overhead).
+    /// This is the hot path called by BackendDynamicsSweep::execute.
+    void collide_one(core::Index idx, int current_parity) override {
+        core::Vector<core::real_t, Lattice::D> F;
+        if (force_field_ && force_field_->active()) {
+            auto F3 = force_field_->force(idx);
+            for (int d = 0; d < Lattice::D; ++d) F[d] = F3[d];
+        } else {
+            for (int d = 0; d < Lattice::D; ++d) F[d] = body_force_[d];
         }
+        gather_then_collapse<Lattice>(
+            pdfs_, macro_, idx, current_parity,
+            Nx_, Ny_, Nz_, *this, err_mask_, F,
+            per_x_, per_y_, per_z_);
     }
 
     // =========================================================================

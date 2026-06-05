@@ -6,7 +6,6 @@
 #include <OpenCAL/core/interfaces/IObserver.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
-#include <OpenCAL/pipeline/sweeps.hpp>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -136,16 +135,13 @@ public:
 
         // ---- Stability reduction ----
         // Aggregate error masks from all collision dynamics sweeps.
-        // Each IDynamics accumulates its own mask during collision;
-        // the Scheduler OR-s them into global_err_mask here.
         uint64_t global_err_mask = 0;
-        for (auto& sweep : inner_dynamics_sweeps_) {
-            if (auto* ds = dynamic_cast<DynamicsSweep*>(sweep.get()))
-                global_err_mask |= ds->last_error_mask();
-        }
+        for (auto& sweep : inner_dynamics_sweeps_)
+            global_err_mask |= sweep->last_error_mask();
+        for (auto& sweep : outer_collision_sweeps_)
+            global_err_mask |= sweep->last_error_mask();
         if (global_err_mask) {
-            // TODO: trigger CrashDump + rollback / abort
-            return false;
+            return false;  // TODO: trigger CrashDump + rollback
         }
 
         // ---- Parity flip + step increment ----

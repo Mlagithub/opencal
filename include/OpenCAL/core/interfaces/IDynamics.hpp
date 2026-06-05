@@ -43,6 +43,14 @@ public:
     virtual void collide_and_stream_batch(
         std::span<const Index> indices, int current_parity) = 0;
 
+    /// Per-node collision entry point for backend-parallel execution.
+    /// Default delegates to collide_and_stream_batch with a single-element span.
+    /// Override for direct gather_then_collapse call (avoids span construction).
+    virtual void collide_one(Index idx, int current_parity) {
+        const Index arr[1] = {idx};
+        collide_and_stream_batch(std::span<const Index>(arr, 1), current_parity);
+    }
+
     // =========================================================================
     // Level 2: Optional pre/post collision hooks (default: no-op)
     // =========================================================================
