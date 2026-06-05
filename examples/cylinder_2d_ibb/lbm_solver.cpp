@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
@@ -13,6 +12,7 @@
 #include <OpenCAL/boundaries/inlet_outlet/outflow/convective_outflow.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/preprocessing/link_detector.hpp>
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/pipeline/simulation_builder.hpp>
 #include <memory>
@@ -144,20 +144,23 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 9. Main loop
-        io::Exporter vtk(*macro, Nx, Ny);
+        // 9. Main loop — unified output
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(5000);
 
         for (core::Index step = 0; step < max_steps; ++step) {
             sim.scheduler->execute_step();
             if (step % log_interval == 0) {
-                vtk.write_vtk(args.output_dir() + "/ibb_step_" +
-                              std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           dx_val, dx_val, dx_val);
                 kp::io::message("Step " + std::to_string(step));
             }
         }
-        vtk.write_vtk(args.output_dir() + "/ibb_final.vtk", true);
+        obs_out.write_vti_snapshot("field", *macro, max_steps, Nx, Ny, Nz,
+                                   dx_val, dx_val, dx_val);
+        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");
 
     } catch (const std::exception& e) {

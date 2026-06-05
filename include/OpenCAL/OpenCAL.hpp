@@ -102,6 +102,7 @@
 #include "observers/momentum_exchange_force.hpp"
 #include "observers/time_averaged_field.hpp"
 #include "observers/cutting_plane.hpp"
+#include "observers/observer_output.hpp"
 
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"
@@ -113,11 +114,15 @@
 #include "preprocessing/box_builder.hpp"
 #include "preprocessing/preprocessing_pipeline.hpp"
 
-// I/O — export, config, logging, cli
+// I/O — export, config, logging, cli, checkpoint, crash dump
 #include "io/exporter.hpp"
+#include "io/vtk_xml.hpp"
 #include "io/config.hpp"
 #include "io/cli_args.hpp"
 #include "io/logger.hpp"
+#include "io/checkpoint.hpp"
+#include "io/crash_dump.hpp"
+#include "io/async_export.hpp"
 
 namespace OpenCAL {
     // Convenience typedefs and wrappers can be added here in future sprints.

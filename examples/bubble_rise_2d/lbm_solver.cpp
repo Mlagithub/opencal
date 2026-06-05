@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 
@@ -16,6 +15,7 @@
 
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
 
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/point_probe.hpp>
 
 #include <OpenCAL/pipeline/simulation_builder.hpp>
@@ -154,8 +154,9 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // 9. Main loop
-        io::Exporter vtk(*macro, Nx, Ny, Nz, dx[0], dx[1], dx[2]);
+        // 9. Main loop — unified output
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps    = cfg.get_or<paramweave::ExecutionMaxstepsKey>(10000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(500);
 
@@ -189,8 +190,8 @@ int main(int argc, char* argv[]) {
                 kp::io::message("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " bubble_y=" + std::to_string(bubble_y));
-                vtk.write_vtk(args.output_dir() + "/bubble_step_"
-                              + std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           dx[0], dx[1], dx[2]);
             }
         }
 

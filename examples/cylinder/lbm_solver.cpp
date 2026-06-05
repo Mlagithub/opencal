@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
@@ -10,6 +9,7 @@
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
 #include <OpenCAL/boundaries/inlet_outlet/velocity_inlet/nee.hpp>
 #include <OpenCAL/boundaries/inlet_outlet/outflow/convective_outflow.hpp>
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/pipeline/simulation_builder.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
@@ -124,16 +124,17 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D3Q19>(
                         q, 1.0, core::Vector<core::real_t, 3>{0,0,0});
 
-        // 9. Main loop
-        io::Exporter vtk(*macro, Nx, Ny, Nz, dx[0], dx[1], dx[2]);
+        // 9. Main loop — unified output
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(200);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(20);
 
         for (core::Index step = 0; step <= max_steps; ++step) {
             if (step > 0) sim.scheduler->execute_step();
             if (step % log_interval == 0) {
-                vtk.write_vtk(args.output_dir() + "/cyl_step_" +
-                              std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           dx[0], dx[1], dx[2]);
                 kp::io::message("Step " + std::to_string(step));
             }
         }

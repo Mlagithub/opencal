@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
@@ -10,6 +9,7 @@
 #include <OpenCAL/dynamics/relaxation/trt.hpp>
 #include <OpenCAL/dynamics/relaxation/mrt.hpp>
 #include <OpenCAL/pipeline/simulation_builder.hpp>
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/kinetic_energy.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
 #include <string>
@@ -111,19 +111,22 @@ int main(int argc, char* argv[]) {
         }
         kp::io::message("Initialized Taylor-Green vortex (u0=" + std::to_string(u0) + ")");
 
-        // 8. Main loop
-        io::Exporter vtk(*macro, Nx, Ny);
+        // 8. Main loop — unified output
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(2000);
 
         for (core::Index step = 0; step < max_steps; ++step) {
             sim.scheduler->execute_step();
             if (step % 200 == 0) {
-                vtk.write_vtk(args.output_dir() + "/tg_step_" +
-                              std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           1.0, 1.0, 1.0);
                 kp::io::message("Step " + std::to_string(step));
             }
         }
-        vtk.write_vtk(args.output_dir() + "/tg_final.vtk", true);
+        obs_out.write_vti_snapshot("field", *macro, max_steps, Nx, Ny, Nz,
+                                   1.0, 1.0, 1.0);
+        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");
 
     } catch (const std::exception& e) {

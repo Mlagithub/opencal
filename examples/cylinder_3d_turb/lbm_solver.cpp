@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
@@ -27,6 +26,7 @@
 #include <OpenCAL/boundaries/inlet_outlet/outflow/convective_outflow.hpp>
 
 // Phase 6 observers
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
@@ -219,29 +219,21 @@ int main(int argc, char* argv[]) {
         }
 
         // =========================================================================
-        // 10. Main loop
+        // 10. Main loop — unified output
         // =========================================================================
-        io::Exporter vtk(*macro, Nx, Ny, Nz, dx[0], dx[1], dx[2]);
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(500);
 
         kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
         for (core::Index step = 0; step <= max_steps; ++step) {
-            if (step > 0) {
-                sim.scheduler->execute_step();
-
-                // Feed Cl to Strouhal observer
-                if (step % 10 == 0 && !cyl_indices.empty()) {
-                    // The ForceCoefficients observer writes Cl to its CSV;
-                    // StrouhalNumber reads from its internal Cl history
-                    // via push_cl(). For simplicity, compute Cl from MEM here.
-                }
-            }
+            if (step > 0) sim.scheduler->execute_step();
 
             if (step % log_interval == 0) {
-                vtk.write_vtk(args.output_dir() + "/cyl3d_step_" +
-                              std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           dx[0], dx[1], dx[2]);
 
                 core::real_t ek = 0.0;
                 for (core::Index i = 0; i < num_nodes; ++i) {

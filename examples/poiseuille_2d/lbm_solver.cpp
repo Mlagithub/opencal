@@ -1,7 +1,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/io/exporter.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
@@ -10,6 +9,7 @@
 #include <OpenCAL/pipeline/simulation_builder.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/line_probe.hpp>
 #include <OpenCAL/observers/mass_flow_rate.hpp>
 #include <string>
@@ -119,8 +119,9 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 7. Main loop
-        io::Exporter vtk(*macro, Nx, Ny, Nz, dx_val, dx_val, dx_val);
+        // 7. Main loop — unified output
+        observers::ObserverOutput obs_out(args.output_dir());
+        obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
 
@@ -131,13 +132,15 @@ int main(int argc, char* argv[]) {
                 break;
             }
             if (step % log_interval == 0) {
-                vtk.write_vtk(args.output_dir() + "/poiseuille_step_" +
-                              std::to_string(step) + ".vtk", true);
+                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                                           dx_val, dx_val, dx_val);
                 kp::io::message("Step " + std::to_string(step) +
                                 " max diff: " + std::to_string(conv->last_max_diff()));
             }
         }
-        vtk.write_vtk(args.output_dir() + "/poiseuille_final.vtk", true);
+        obs_out.write_vti_snapshot("field", *macro, max_steps, Nx, Ny, Nz,
+                                   dx_val, dx_val, dx_val);
+        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");
 
     } catch (const std::exception& e) {
