@@ -55,6 +55,10 @@
 #include "dynamics/thermal/thermal_bgk.hpp"
 #include "dynamics/thermal/thermal_boundary.hpp"
 
+// Dynamics — multiphase (Shan-Chen)
+#include "dynamics/multiphase/eos.hpp"
+#include "dynamics/multiphase/shan_chen.hpp"
+
 // Dynamics — force schemes
 #include "dynamics/force/guo.hpp"
 #include "dynamics/force/edm.hpp"
@@ -97,6 +101,7 @@
 #include "observers/strouhal_number.hpp"
 #include "observers/momentum_exchange_force.hpp"
 #include "observers/time_averaged_field.hpp"
+#include "observers/cutting_plane.hpp"
 
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"

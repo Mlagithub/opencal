@@ -1,0 +1,32 @@
+# 2D Bubble Rise — Shan-Chen Multiphase Flow
+#
+# A light bubble rises through a dense fluid under gravity.
+# Validation: terminal velocity vs bubble diameter (Eötvös / Morton).
+
+Domain:
+  Dx: 1.0
+
+Physics:
+  Re: 50.0
+  L0: 1.0
+  U0: 0.01
+  Nu: 0.001
+
+Execution:
+  MaxSteps: 10000
+  LogInterval: 500
+
+Zones:
+  # Symmetric walls (matching thickness on both sides)
+  - name: "walls_left"
+    geometry: { type: "Box", min: [-0.5, -0.5, 0.0], max: [0.5, 200.5, 0.0] }
+    boundary: "BounceBack"
+  - name: "walls_right"
+    geometry: { type: "Box", min: [100.5, -0.5, 0.0], max: [101.0, 200.5, 0.0] }
+    boundary: "BounceBack"
+  - name: "walls_bottom"
+    geometry: { type: "Box", min: [-0.5, -0.5, 0.0], max: [101.0, 0.5, 0.0] }
+    boundary: "BounceBack"
+  - name: "walls_top"
+    geometry: { type: "Box", min: [-0.5, 200.5, 0.0], max: [101.0, 201.0, 0.0] }
+    boundary: "BounceBack"

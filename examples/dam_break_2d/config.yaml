@@ -1,0 +1,40 @@
+# 2D Dam Break — Shan-Chen Multiphase Flow
+#
+# A column of dense fluid (left half) collapses under gravity.
+# Validation: front position x(t) ∝ √t (early) and free surface shape.
+#
+# Reference: Martin & Moyce (1952), Phil. Trans. R. Soc. A 244, 312.
+
+Domain:
+  Dx: 1.0
+
+Physics:
+  Re: 100.0
+  L0: 1.0
+  U0: 0.01
+  Nu: 0.001
+
+Execution:
+  MaxSteps: 5000
+  LogInterval: 200
+
+Zones:
+  # Left wall (no-slip)
+  - name: "left_wall"
+    geometry: { type: "Box", min: [-0.5, 0.0, 0.0], max: [0.5, 100.0, 0.0] }
+    boundary: "BounceBack"
+
+  # Right wall (no-slip)
+  - name: "right_wall"
+    geometry: { type: "Box", min: [200.5, 0.0, 0.0], max: [201.0, 100.0, 0.0] }
+    boundary: "BounceBack"
+
+  # Bottom wall (no-slip)
+  - name: "bottom_wall"
+    geometry: { type: "Box", min: [0.0, -0.5, 0.0], max: [200.0, 0.5, 0.0] }
+    boundary: "BounceBack"
+
+  # Top (open ceiling — defines domain height)
+  - name: "ceiling"
+    geometry: { type: "Box", min: [0.0, 100.5, 0.0], max: [200.0, 101.0, 0.0] }
+    boundary: "BounceBack"

@@ -1,0 +1,203 @@
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/io/config.hpp>
+#include <OpenCAL/io/cli_args.hpp>
+#include <OpenCAL/io/exporter.hpp>
+
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+
+#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/domain/force_field.hpp>
+
+#include <OpenCAL/dynamics/relaxation/bgk.hpp>
+#include <OpenCAL/dynamics/multiphase/eos.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen.hpp>
+
+#include <OpenCAL/boundaries/wall/bounce_back.hpp>
+
+#include <OpenCAL/observers/point_probe.hpp>
+#include <OpenCAL/observers/cutting_plane.hpp>
+
+#include <OpenCAL/pipeline/simulation_builder.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+
+#include <memory>
+#include <string>
+#include <cmath>
+#include <filesystem>
+
+int main(int argc, char* argv[]) {
+    using namespace opencal::lbm;
+
+    io::CliArgs args(argc, argv);
+    if (args.help()) { args.print_help(); return 0; }
+
+    try {
+        // 1. Config
+        io::LBMConfig cfg;
+        cfg.load(args.config_path());
+        std::filesystem::create_directories(args.output_dir());
+        io::init_lbm_logger(args.output_dir() + "/dam_break.log");
+        kp::io::message("=== Phase 8: 2D Dam Break (Shan-Chen Multiphase) ===");
+
+        // 2. Grid
+        float dx_val = static_cast<float>(cfg.get_or<paramweave::DomainDxKey>(1.0f));
+        core::Index Nx, Ny, Nz;
+        core::Vector<float, 3> domain_min;
+        cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
+        core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
+        core::Index num_nodes = Nx * Ny * Nz;
+        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+
+        // 3. Physics
+        double tau     = 0.8;
+        double omega   = 1.0 / tau;
+        double G       = -5.0;
+        double gravity = -5e-6;  // negative = downward in y
+
+        double rho_liquid = 1.8;
+        double rho_vapor  = 0.2;
+
+        kp::io::message("tau=" + std::to_string(tau) + " G=" + std::to_string(G)
+                        + " g=" + std::to_string(gravity));
+
+        // 4. Preprocessing
+        preprocessing::PreprocessingPipeline pp;
+        pp.set_domain(Nx, Ny, Nz, domain_min, dx);
+        for (const auto& z : cfg.zones())
+            pp.add_zone(z.name(), z.create_indicator(),
+                        z.node_flag(), z.boundary_kind(), z.velocity());
+        auto prep = pp.execute();
+        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size())
+                        + " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
+
+        // 5. Fields
+        using Lattice = core::lattice::D2Q9;
+        auto pdfs   = std::make_shared<domain::PdfField<Lattice>>(num_nodes);
+        auto macro  = std::make_shared<domain::MacroField>(num_nodes);
+
+        // 6. Dynamics
+        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<Lattice>>(
+            *pdfs, *macro, omega, Nx, Ny, Nz, false, false, false);
+
+        dynamics::multiphase::ShanChenEOS sc_eos(1.0);
+
+        auto sc_dyn = std::make_shared<dynamics::multiphase::ShanChenDynamics<
+            Lattice, dynamics::multiphase::ShanChenEOS>>(
+            *pdfs, *macro, prep.flag_field, Nx, Ny, Nz, *bgk, sc_eos, G);
+
+        sc_dyn->set_gravity(static_cast<core::real_t>(gravity), 1);
+
+        core::real_t psi_l = sc_eos.psi(static_cast<core::real_t>(rho_liquid));
+        core::real_t psi_v = sc_eos.psi(static_cast<core::real_t>(rho_vapor));
+        sc_dyn->set_wall_psi(0.5 * (psi_l + psi_v));
+
+        kp::io::message("Dynamics: Shan-Chen G=" + std::to_string(G)
+                        + " wall_psi=" + std::to_string(sc_dyn->wall_psi()));
+
+        // 7. SimulationBuilder
+        pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        builder.with_omega(omega)
+               .with_grid(Nx, Ny, Nz)
+               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
+               .with_force_field(true)
+               .with_dynamics(sc_dyn);
+
+        for (const auto& zd : prep.zones) {
+            auto indices = prep.index_lists.get_nodes(zd.flag_type);
+            if (indices.empty()) continue;
+            if (zd.boundary_kind == "BounceBack") {
+                builder.with_boundary_processor(
+                    std::make_shared<boundaries::wall::BounceBack<Lattice>>(
+                        *pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+            }
+        }
+
+        // Observer: probe at mid-height to track front
+        core::Index probe_idx = (Ny / 4) * Nx + (Nx / 2);
+        builder.with_periodic_observer(
+            std::make_shared<observers::PointProbe>(
+                *macro, probe_idx, 50, args.output_dir() + "/front_probe.csv"), 50);
+
+        // Cutting plane
+        auto cplane = std::make_shared<observers::CuttingPlane>(
+            *macro, Nx, Ny, Nz, 100, args.output_dir() + "/mid_plane.csv", 1, Ny / 2);
+        builder.with_periodic_observer(cplane, 100);
+
+        auto sim = builder.build();
+
+        bgk->set_force_field(sim.force_field.get());
+        sc_dyn->set_force_field(sim.force_field.get());
+
+        // 8. Initialize: left half liquid column (smooth interface)
+        int interface_x = Nx / 2;
+        int interface_y = Ny * 3 / 4;
+        double W = 4.0;
+
+        for (core::Index iy = 0; iy < Ny; ++iy) {
+            for (core::Index ix = 0; ix < Nx; ++ix) {
+                core::Index idx = iy * Nx + ix;
+                double dx_v = static_cast<double>(static_cast<int>(ix) - interface_x);
+                double dy_v = static_cast<double>(static_cast<int>(iy) - interface_y);
+                double dist = (dx_v > 0) ? dx_v : -dy_v;
+                double smooth = 0.5 * (1.0 - std::tanh(dist / W));
+
+                core::real_t rho_init = static_cast<core::real_t>(
+                    rho_vapor + (rho_liquid - rho_vapor) * smooth);
+
+                for (int q = 0; q < Lattice::Q; ++q) {
+                    pdfs->f(idx, q, 0) = pdfs->f(idx, q, 1) =
+                        dynamics::compute_feq<Lattice>(q, rho_init,
+                            core::Vector<core::real_t, 2>{0, 0});
+                }
+                macro->rho(idx) = rho_init;
+            }
+        }
+
+        // 9. Main loop
+        io::Exporter vtk(*macro, Nx, Ny, Nz, dx[0], dx[1], dx[2]);
+        auto max_steps    = cfg.get_or<paramweave::ExecutionMaxstepsKey>(5000);
+        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(200);
+
+        kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
+
+        for (core::Index step = 0; step < max_steps; ++step) {
+            // Gravity applied inside pre_collision_hook — no manual set
+            sim.scheduler->execute_step();
+
+            if (step % log_interval == 0) {
+                // Track front position: rightmost liquid node at mid-height
+                core::Index front_x = 0;
+                core::Index scan_y = Ny / 4;
+                for (core::Index ix = 0; ix < Nx; ++ix) {
+                    core::Index idx = scan_y * Nx + ix;
+                    double mid = 0.5 * (rho_liquid + rho_vapor);
+                    if (macro->rho(idx) > mid) front_x = ix;
+                }
+
+                double ek = 0.0;
+                for (core::Index i = 0; i < num_nodes; ++i) {
+                    double u2 = macro->ux(i)*macro->ux(i) + macro->uy(i)*macro->uy(i);
+                    ek += 0.5 * macro->rho(i) * u2;
+                }
+
+                vtk.write_vtk(args.output_dir() + "/dam_step_"
+                              + std::to_string(step) + ".vtk", true);
+                cplane->write_snapshot(args.output_dir() + "/plane_step_"
+                              + std::to_string(step) + ".csv", step, 0);
+
+                kp::io::message("Step " + std::to_string(step)
+                                + " KE=" + std::to_string(ek)
+                                + " front_x=" + std::to_string(front_x));
+
+            }
+        }
+
+        kp::io::message("Done.");
+    } catch (const std::exception& e) {
+        kp::io::error(e.what());
+        return 1;
+    }
+    return 0;
+}
