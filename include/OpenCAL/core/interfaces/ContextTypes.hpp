@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Subdomain/block topology query utility with zero virtual function overhead.
@@ -50,4 +50,4 @@ struct NodeContext {
     int phase_id{0}; // Reserved for future multiphase flows
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

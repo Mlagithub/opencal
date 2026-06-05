@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <functional>
 
-namespace opencal::lbm::pipeline {
+namespace opencal::pipeline {
 
 /**
  * @brief Coordinates the main LBM iteration loop with a three-phase schedule.
@@ -241,4 +241,4 @@ private:
     std::function<void()>         rollback_handler_;
 };
 
-} // namespace opencal::lbm::pipeline
+} // namespace opencal::pipeline

@@ -1,6 +1,6 @@
 #pragma once
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 /**
  * @brief Global Signed Distance Field (SDF) for IBM and related methods.
@@ -13,4 +13,4 @@ class DistanceField {
     // TODO: Phase 9+ or future milestone
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

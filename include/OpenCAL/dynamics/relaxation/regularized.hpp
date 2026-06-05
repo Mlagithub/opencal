@@ -10,8 +10,9 @@
 #include <array>
 #include <span>
 #include <cstdint>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::dynamics::relaxation {
+namespace opencal::dynamics::relaxation {
 
 /**
  * @brief Regularized LBM collision operator (Latt & Chopard 2006).
@@ -168,6 +169,17 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IDynamics,
+            domain::PdfField<Lattice>&, domain::MacroField&,
+            core::real_t,
+            core::Index, core::Index, core::Index
+        >::instance().regist("Regularized", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
+            return std::make_unique<RegularizedDynamics>(p, m, omega, Nx, Ny, Nz);
+        });
+    }();
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     domain::MacroField& macro_;
@@ -178,4 +190,4 @@ private:
     uint64_t err_mask_ = 0;
 };
 
-} // namespace opencal::lbm::dynamics::relaxation
+} // namespace opencal::dynamics::relaxation

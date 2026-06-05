@@ -7,7 +7,7 @@
 #include <memory>
 #include <limits>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 /**
  * @brief Bounding Volume Hierarchy for fast triangle intersection queries.
@@ -210,4 +210,4 @@ private:
     std::vector<int> tri_indices_;
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

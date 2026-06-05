@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Represents the physical nature of a lattice node.
@@ -37,4 +37,4 @@ enum class NodeFlag : uint8_t {
     COUNT
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

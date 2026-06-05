@@ -7,7 +7,7 @@
 #include <vector>
 #include <bit>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Exporter for macroscopic fields (e.g. to VTK format).
@@ -193,4 +193,4 @@ private:
     std::string case_name_ = "output";
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

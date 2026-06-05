@@ -11,7 +11,7 @@
 #include <memory>
 #include <any>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 // =============================================================================
 // ZoneDescriptor — pure POD passed from preprocessing to SimulationBuilder.
@@ -34,6 +34,8 @@ struct ZoneDescriptor {
     std::string boundary_kind;              ///< "BounceBack" | "VelocityInlet" | "ZeroGradientOutlet" | ...
     core::Vector<float, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
     core::real_t density = 1.0;             ///< Target density (for pressure BC)
+    int wall_dir = 1;                       ///< Direction from boundary to interior (+1 or -1)
+    int wall_axis = 0;                      ///< Axis of boundary (0=x, 1=y, 2=z)
 };
 
 // =============================================================================
@@ -119,10 +121,12 @@ public:
         core::NodeFlag flag_type,
         const std::string& boundary_kind,
         core::Vector<float, 3> velocity = {0, 0, 0},
-        core::real_t density = 1.0)
+        core::real_t density = 1.0,
+        int wall_dir = 1,
+        int wall_axis = 0)
     {
         zones_.push_back({name, std::move(indicator), flag_type,
-                          boundary_kind, velocity, density});
+                          boundary_kind, velocity, density, wall_dir, wall_axis});
         return *this;
     }
 
@@ -190,7 +194,9 @@ public:
                 zs.flag_type,
                 zs.boundary_kind,
                 zs.velocity,
-                zs.density
+                zs.density,
+                zs.wall_dir,
+                zs.wall_axis
             });
         }
 
@@ -209,8 +215,10 @@ private:
         std::string boundary_kind;
         core::Vector<float, 3> velocity;
         core::real_t density;
+        int wall_dir = 1;
+        int wall_axis = 0;
     };
     std::vector<ZoneSpec> zones_;
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

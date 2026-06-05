@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::pipeline {
+namespace opencal::pipeline {
 
 /**
  * @brief Manages time-step state — parity toggle and monotonic step counter.
@@ -32,4 +32,4 @@ private:
     core::Index step_;
 };
 
-} // namespace opencal::lbm::pipeline
+} // namespace opencal::pipeline

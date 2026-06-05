@@ -4,7 +4,7 @@
 #include <OpenCAL/core/lattice/make_opp.hpp>
 #include <array>
 
-namespace opencal::lbm::core::lattice {
+namespace opencal::core::lattice {
 
 struct D3Q7 {
     static constexpr int D = 3;
@@ -23,4 +23,4 @@ struct D3Q7 {
     OPENCAL_MAKE_OPP_3D(D3Q7, cx, cy, cz)
 };
 
-} // namespace opencal::lbm::core::lattice
+} // namespace opencal::core::lattice

@@ -9,7 +9,7 @@
 #include <span>
 #include <optional>
 
-namespace opencal::lbm::boundaries::wall {
+namespace opencal::boundaries::wall {
 
 /**
  * @brief Specular (free-slip) reflection boundary condition.
@@ -128,4 +128,4 @@ private:
     int wall_sign_;   // +1 or -1 (reserved for future normal-based reflection)
 };
 
-} // namespace opencal::lbm::boundaries::wall
+} // namespace opencal::boundaries::wall

@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include <OpenCAL/domain/indexing.hpp>
 
-using namespace opencal::lbm;
+using namespace opencal;
 
 TEST(IndexingTest, CoordToIndex2D) {
     // 4x3 grid

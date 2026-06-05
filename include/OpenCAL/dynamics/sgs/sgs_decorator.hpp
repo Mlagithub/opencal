@@ -14,7 +14,7 @@
 #include <cmath>
 #include <type_traits>
 
-namespace opencal::lbm::dynamics::sgs {
+namespace opencal::dynamics::sgs {
 
 /**
  * @brief Compile-time SGS turbulence decorator for LBM collision operators.
@@ -203,4 +203,4 @@ private:
     uint64_t err_mask_ = 0;
 };
 
-} // namespace opencal::lbm::dynamics::sgs
+} // namespace opencal::dynamics::sgs

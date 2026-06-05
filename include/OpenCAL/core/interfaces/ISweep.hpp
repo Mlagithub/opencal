@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Base interface for all execution units (Sweeps) in the LBM pipeline.
@@ -24,4 +24,4 @@ public:
     virtual uint64_t last_error_mask() const { return 0; }
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

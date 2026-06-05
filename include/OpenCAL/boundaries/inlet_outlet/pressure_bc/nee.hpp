@@ -4,7 +4,7 @@
 #include <OpenCAL/domain/field.hpp>
 #include <span>
 
-namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc {
+namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
 /**
  * @brief NEE-based pressure boundary condition.
@@ -33,4 +33,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc
+} // namespace opencal::boundaries::inlet_outlet::pressure_bc

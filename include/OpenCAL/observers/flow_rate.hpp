@@ -5,8 +5,10 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <span>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /// Computes volumetric / mass flow rate on a designated plane.
 /// Sums rho * (u dot n) * dA over face nodes at inlet / outlet planes.
@@ -20,6 +22,20 @@ public:
         : CsvTimeSeriesObserver(filepath, interval, {"mass_flow", "vol_flow"})
         , macro_(macro), face_nodes_(face_nodes.begin(), face_nodes.end())
         , normal_(normal), face_area_(face_area) {}
+
+    explicit FlowRateObserver(const core::FlowRateConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"mass_flow", "vol_flow"})
+        , macro_(*cfg.macro), face_nodes_(cfg.node_list)
+        , normal_(cfg.normal), face_area_(cfg.face_area) {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("FlowRate", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::FlowRateConfig&>(base);
+                return std::make_unique<FlowRateObserver>(cfg);
+            });
+    }();
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) override {
@@ -41,4 +57,4 @@ private:
     core::real_t face_area_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

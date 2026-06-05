@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::communication {
+namespace opencal::communication {
 
 /**
  * @brief Coordinates domain decomposition topologies across parallel processes.
@@ -21,4 +21,4 @@ private:
     core::Index nx_, ny_, nz_;
 };
 
-} // namespace opencal::lbm::communication
+} // namespace opencal::communication

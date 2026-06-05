@@ -1,6 +1,6 @@
 #pragma once
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /// LBM incompressible flow reference density (ρ₀)
 inline constexpr double RHO_0 = 1.0;
@@ -14,4 +14,4 @@ inline constexpr double DEFAULT_U_LBM = 0.05;
 /// Speed of sound upper bound (= 1/√3); Mach number must not exceed this ceiling
 inline constexpr double MAX_U_LBM = 0.5773502691896258;
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

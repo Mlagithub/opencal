@@ -3,7 +3,7 @@
 #include "types.hpp"
 #include <assertor/assertor.h>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 struct PhysicalParams {
     real_t length;          // Characteristic length (m)
@@ -60,4 +60,4 @@ inline LatticeParams convert_to_lattice(const PhysicalParams& phys,
     return lbm;
 }
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

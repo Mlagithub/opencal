@@ -7,7 +7,7 @@
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <array>
 
-namespace opencal::lbm::dynamics {
+namespace opencal::dynamics {
 
 /**
  * @brief Moment-space transform matrices for D2Q9 (orthogonal D'Humières basis).
@@ -301,4 +301,4 @@ struct MomentTransform<core::lattice::D3Q27> {
     }
 };
 
-} // namespace opencal::lbm::dynamics
+} // namespace opencal::dynamics

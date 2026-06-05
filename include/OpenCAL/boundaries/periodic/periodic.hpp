@@ -5,7 +5,7 @@
 #include <vector>
 #include <span>
 
-namespace opencal::lbm::boundaries::periodic {
+namespace opencal::boundaries::periodic {
 
 /**
  * @brief Periodic boundary condition — copies populations across domain edges.
@@ -50,4 +50,4 @@ private:
     std::vector<core::Index> source_map_;
 };
 
-} // namespace opencal::lbm::boundaries::periodic
+} // namespace opencal::boundaries::periodic

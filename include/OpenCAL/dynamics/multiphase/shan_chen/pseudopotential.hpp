@@ -5,7 +5,7 @@
 #include <cmath>
 #include <algorithm>
 
-namespace opencal::lbm::dynamics::multiphase {
+namespace opencal::dynamics::multiphase {
 
 /**
  * @brief Equations of state (EOS) for Shan-Chen multiphase LBM.
@@ -211,4 +211,4 @@ struct PengRobinsonEOS {
     static constexpr core::real_t cs_sq() { return 1.0 / 3.0; }
 };
 
-} // namespace opencal::lbm::dynamics::multiphase
+} // namespace opencal::dynamics::multiphase

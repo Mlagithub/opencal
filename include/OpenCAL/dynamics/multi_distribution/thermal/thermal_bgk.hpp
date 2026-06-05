@@ -14,7 +14,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace opencal::lbm::dynamics::thermal {
+namespace opencal::dynamics::thermal {
 
 /**
  * @brief BGK collision operator for the thermal advection-diffusion LBM.
@@ -134,4 +134,4 @@ private:
     uint64_t err_mask_ = 0;
 };
 
-} // namespace opencal::lbm::dynamics::thermal
+} // namespace opencal::dynamics::thermal

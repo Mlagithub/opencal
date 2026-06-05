@@ -5,7 +5,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <array>
 
-namespace opencal::lbm::dynamics::force {
+namespace opencal::dynamics::force {
 
 /**
  * @brief Simple velocity-shift force scheme.
@@ -42,4 +42,4 @@ struct VelocityShiftForce {
     }
 };
 
-} // namespace opencal::lbm::dynamics::force
+} // namespace opencal::dynamics::force

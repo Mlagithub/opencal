@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
-namespace opencal::lbm::dynamics {
+namespace opencal::dynamics {
 
 /**
  * @brief Computes the equilibrium distribution function (f^eq_i) for generic dimensions.
@@ -37,4 +37,4 @@ inline core::real_t compute_feq(int i, core::real_t rho, const core::Vector<core
     return Lattice::w[i] * rho * (1.0 + term1 + term2 - term3);
 }
 
-} // namespace opencal::lbm::dynamics
+} // namespace opencal::dynamics

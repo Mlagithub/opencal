@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <span>
 
-namespace opencal::lbm::backend {
+namespace opencal::backend {
 
 struct Hip {
     static_assert(sizeof(core::real_t) == 0,
@@ -11,4 +11,4 @@ struct Hip {
         "Use CpuSerial or CpuOmp for now.");
 };
 
-} // namespace opencal::lbm::backend
+} // namespace opencal::backend

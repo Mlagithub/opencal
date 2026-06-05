@@ -7,7 +7,7 @@
 #include <map>
 #include <utility>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 class BlockForest {
 public:
@@ -63,4 +63,4 @@ private:
     std::unordered_map<core::Index, std::vector<core::Index>> children_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

@@ -4,7 +4,7 @@
 #include <OpenCAL/core/lattice/make_opp.hpp>
 #include <array>
 
-namespace opencal::lbm::core::lattice {
+namespace opencal::core::lattice {
 
 struct D2Q5 {
     static constexpr int D = 2;
@@ -22,4 +22,4 @@ struct D2Q5 {
     OPENCAL_MAKE_OPP(D2Q5, cx, cy)
 };
 
-} // namespace opencal::lbm::core::lattice
+} // namespace opencal::core::lattice

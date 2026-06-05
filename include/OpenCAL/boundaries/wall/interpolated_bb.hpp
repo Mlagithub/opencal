@@ -7,7 +7,7 @@
 #include <vector>
 #include <unordered_map>
 
-namespace opencal::lbm::boundaries::wall {
+namespace opencal::boundaries::wall {
 
 /**
  * @brief Bouzidi interpolated bounce-back for curved boundaries.
@@ -90,4 +90,4 @@ private:
     std::unordered_map<core::Index, std::vector<core::SurfaceData>> links_;
 };
 
-} // namespace opencal::lbm::boundaries::wall
+} // namespace opencal::boundaries::wall

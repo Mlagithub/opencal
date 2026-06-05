@@ -4,7 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <array>
 
-namespace opencal::lbm::dynamics::force {
+namespace opencal::dynamics::force {
 
 /**
  * @brief Guo forcing scheme for LBM (Guo, Zheng & Shi 2002).
@@ -105,4 +105,4 @@ struct GuoForceScheme {
     }
 };
 
-} // namespace opencal::lbm::dynamics::force
+} // namespace opencal::dynamics::force

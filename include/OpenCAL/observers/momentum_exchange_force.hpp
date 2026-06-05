@@ -5,8 +5,10 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <vector>
 #include <string>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Observer that computes aerodynamic force on solid boundaries
@@ -41,6 +43,22 @@ public:
           pdfs_(pdfs), boundary_indices_(std::move(boundary_indices))
     {}
 
+    explicit MomentumExchangeForce(const core::MomentumExchangeConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                                {"ForceX", "ForceY", "ForceZ"}),
+          pdfs_(*static_cast<const domain::PdfField<Lattice>*>(cfg.pdfs)), 
+          boundary_indices_(cfg.boundary_indices)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("MomentumExchangeForce", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::MomentumExchangeConfig&>(base);
+                return std::make_unique<MomentumExchangeForce>(cfg);
+            });
+    }();
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
         core::Vector<core::real_t, 3> force;
@@ -71,4 +89,4 @@ private:
 template <typename Lattice>
 using DragForce = MomentumExchangeForce<Lattice>;
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

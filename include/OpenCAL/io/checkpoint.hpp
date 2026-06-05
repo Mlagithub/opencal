@@ -16,7 +16,7 @@
 #include <algorithm>
 #include <iomanip>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Checkpoint / Restart manager for long-running LBM simulations.
@@ -385,4 +385,4 @@ private:
     int keep_count_;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

@@ -8,8 +8,10 @@
 #include <vector>
 #include <span>
 #include <optional>
+#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
-namespace opencal::lbm::boundaries::wall {
+namespace opencal::boundaries::wall {
 
 /**
  * @brief Standard Half-Way Bounce-Back boundary condition for rigid no-slip walls.
@@ -56,6 +58,17 @@ public:
         }
     }
 
+    // 自注册（三行）—— 零额外文件，紧挨类定义
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IBoundaryProcessor,
+            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
+            core::Index, core::Index, core::Index
+        >::instance().regist("BounceBack", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+            return std::make_unique<BounceBack>(p, ff, idx, Nx, Ny, Nz);
+        });
+    }();
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
@@ -63,4 +76,4 @@ private:
     core::Index Nx_, Ny_, Nz_;
 };
 
-} // namespace opencal::lbm::boundaries::wall
+} // namespace opencal::boundaries::wall

@@ -8,8 +8,10 @@
 #include <string>
 #include <fstream>
 #include <cmath>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Time-averaged field observer for RANS statistics.
@@ -71,6 +73,35 @@ public:
         num_nodes_ = Nx_ * Ny_ * Nz_;
         allocate_accumulators();
     }
+
+    explicit TimeAveragedField(const core::TimeAveragedFieldConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                                {"MeanK", "MaxReynoldsStress", "SampleCount"}),
+          macro_(*cfg.macro),
+          Nx_(cfg.Nx), Ny_(cfg.Ny), Nz_(cfg.Nz != 0 ? cfg.Nz : 1),
+          start_step_(cfg.start_step),
+          prefix_("") // Assuming prefix can be handled or output_path is sufficient for prefix? Wait, TimeAveragedField uses prefix_ for outputting multiple files. output_path is the CSV file. If prefix is not in config, we can extract prefix from output_path.
+    {
+        // Extract prefix from output_path (e.g. "out/stats.csv" -> "out/stats_")
+        auto pos = cfg.output_path.find_last_of('.');
+        if (pos != std::string::npos) {
+            prefix_ = cfg.output_path.substr(0, pos) + "_";
+        } else {
+            prefix_ = cfg.output_path + "_";
+        }
+
+        num_nodes_ = Nx_ * Ny_ * Nz_;
+        allocate_accumulators();
+    }
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("TimeAveragedField", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::TimeAveragedFieldConfig&>(base);
+                return std::make_unique<TimeAveragedField>(cfg);
+            });
+    }();
 
     ~TimeAveragedField() override {
         finalize();
@@ -253,4 +284,4 @@ private:
     mutable core::Index sample_count_ = 0;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

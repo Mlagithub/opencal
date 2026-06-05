@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <vector>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Single-component scalar field (temperature, concentration, etc.).
@@ -42,4 +42,4 @@ private:
     std::vector<core::real_t> data_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

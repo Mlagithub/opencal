@@ -15,7 +15,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 // =============================================================================
 // ZoneConfig — typed zone definition, no YAML dependency
@@ -147,6 +147,48 @@ public:
 
     /// Typed zone definitions.
     const std::vector<ZoneConfig>& zones() const { return zones_; }
+
+    std::string dynamics() const {
+        auto phys = param_.view().subobj("Physics");
+        if (phys.has_value()) return get_str(*phys, "Dynamics", "BGK");
+        return "BGK";
+    }
+
+    std::string sgs() const {
+        auto phys = param_.view().subobj("Physics");
+        if (phys.has_value()) return get_str(*phys, "Sgs", "None");
+        return "None";
+    }
+
+    std::string backend() const {
+        auto exec = param_.view().subobj("Execution");
+        if (exec.has_value()) return get_str(*exec, "Backend", "CpuSerial");
+        return "CpuSerial";
+    }
+
+    std::string force() const {
+        auto phys = param_.view().subobj("Physics");
+        if (phys.has_value()) return get_str(*phys, "Force", "None");
+        return "None";
+    }
+
+    std::vector<std::string> observers() const {
+        std::vector<std::string> obs;
+        auto exec = param_.view().subobj("Execution");
+        if (!exec.has_value()) return obs;
+        auto list = exec->subobj("Observers");
+        if (!list.has_value()) return obs;
+        auto arr = list->array_view();
+        if (!arr.has_value()) return obs;
+        for (size_t i = 0; i < arr->size(); ++i) {
+            auto elem = list->at(i);
+            if (elem.has_value()) {
+                auto s = elem->get_string();
+                if (s.has_value()) obs.push_back(*s);
+            }
+        }
+        return obs;
+    }
 
     /**
      * @brief Compute grid dimensions from zone geometry bounds and dx.
@@ -320,4 +362,4 @@ private:
     std::vector<ZoneConfig> zones_;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

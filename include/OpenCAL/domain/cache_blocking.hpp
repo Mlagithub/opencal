@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <algorithm>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Cache-blocking sub-block shape (3D brick).
@@ -89,4 +89,4 @@ private:
     }
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

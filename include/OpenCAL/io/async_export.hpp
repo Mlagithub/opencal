@@ -14,7 +14,7 @@
 #include <atomic>
 #include <memory>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Asynchronous background I/O thread pool for non-blocking export.
@@ -137,4 +137,4 @@ private:
     int pending_;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

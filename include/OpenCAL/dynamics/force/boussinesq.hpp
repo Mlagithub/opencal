@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-namespace opencal::lbm::dynamics::force {
+namespace opencal::dynamics::force {
 
 /**
  * @brief Boussinesq buoyancy force for thermal convection.
@@ -67,4 +67,4 @@ private:
     int gravity_dir_;
 };
 
-} // namespace opencal::lbm::dynamics::force
+} // namespace opencal::dynamics::force

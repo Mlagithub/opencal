@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <iomanip>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Unified output manager for all observers.
@@ -174,4 +174,4 @@ private:
     std::map<std::string, Channel> channels_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

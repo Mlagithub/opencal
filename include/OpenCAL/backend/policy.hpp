@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <span>
 
-namespace opencal::lbm::backend {
+namespace opencal::backend {
 
 /**
  * @brief Placeholder concept documentation for Execution Policies.
@@ -18,4 +18,4 @@ namespace opencal::lbm::backend {
  */
 struct ExecutionPolicy {};
 
-} // namespace opencal::lbm::backend
+} // namespace opencal::backend

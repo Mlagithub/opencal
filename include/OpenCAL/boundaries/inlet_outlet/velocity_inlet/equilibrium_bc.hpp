@@ -7,7 +7,7 @@
 #include <vector>
 #include <span>
 
-namespace opencal::lbm::boundaries {
+namespace opencal::boundaries {
 
 /**
  * @brief Simple Dirichlet boundary condition setting distributions to equilibrium.
@@ -110,4 +110,4 @@ private:
     core::Index Nx_, Ny_, Nz_;
 };
 
-} // namespace opencal::lbm::boundaries
+} // namespace opencal::boundaries

@@ -4,7 +4,7 @@
 #include <OpenCAL/domain/indexing.hpp>
 #include <optional>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Unified neighbor-index lookup for LBM lattice directions.
@@ -78,4 +78,4 @@ inline std::optional<core::Index> neighbor_index(
     }
 }
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

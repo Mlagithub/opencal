@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Base interface for all LBM boundary conditions.
@@ -23,4 +23,4 @@ public:
     virtual void apply(int parity) = 0;
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

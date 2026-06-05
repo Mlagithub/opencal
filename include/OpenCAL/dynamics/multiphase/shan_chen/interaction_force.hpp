@@ -16,7 +16,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace opencal::lbm::dynamics::multiphase {
+namespace opencal::dynamics::multiphase {
 
 /**
  * @brief Shan-Chen pseudopotential multiphase LBM dynamics.
@@ -202,4 +202,4 @@ private:
     mutable std::vector<core::real_t> psi_;
 };
 
-} // namespace opencal::lbm::dynamics::multiphase
+} // namespace opencal::dynamics::multiphase

@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <span>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Three-level interface for LBM collision models (dynamics).
@@ -81,4 +81,4 @@ public:
     virtual uint64_t last_error_mask() const { return 0; }
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

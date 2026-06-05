@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 /**
  * @brief Create an IGeometryIndicator from a YAML geometry node.
@@ -61,4 +61,4 @@ inline std::shared_ptr<IGeometryIndicator> create_indicator(const YAML::Node& ge
     throw std::runtime_error("Unknown geometry type: " + type);
 }
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

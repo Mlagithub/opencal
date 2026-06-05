@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 /**
  * @brief Abstract geometry indicator: answers "is point inside this geometry?"
@@ -206,4 +206,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

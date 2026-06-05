@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <array>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Precomputed linear-index offsets for fast neighbor access.
@@ -59,4 +59,4 @@ struct NeighborOffsets {
     }
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

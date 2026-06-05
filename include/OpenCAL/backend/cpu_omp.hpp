@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <span>
 
-namespace opencal::lbm::backend {
+namespace opencal::backend {
 
 /**
  * @brief An OpenMP parallel execution backend.
@@ -36,4 +36,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::backend
+} // namespace opencal::backend

@@ -8,7 +8,7 @@
 #include <vector>
 #include <span>
 
-namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc {
+namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
 /**
  * @brief Anti-Bounce-Back boundary condition for pressure (density) boundaries.
@@ -87,4 +87,4 @@ private:
     core::real_t rho_target_;
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc
+} // namespace opencal::boundaries::inlet_outlet::pressure_bc

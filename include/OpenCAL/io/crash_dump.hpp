@@ -15,7 +15,7 @@
 #include <sstream>
 #include <ctime>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Crash dump — emergency state export on stability violation.
@@ -185,4 +185,4 @@ private:
     std::string crash_root_;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

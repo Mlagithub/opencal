@@ -18,7 +18,7 @@
 #include <filesystem>
 
 int main(int argc, char* argv[]) {
-    using namespace opencal::lbm;
+    using namespace opencal;
 
     // 0. Parse CLI
     io::CliArgs args(argc, argv);

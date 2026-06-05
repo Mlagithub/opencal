@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
-namespace opencal::lbm::dynamics {
+namespace opencal::dynamics {
 
 /**
  * @brief Computes macroscopic density from distribution functions.
@@ -48,4 +48,4 @@ inline core::Vector<core::real_t, Lattice::D> compute_velocity(const PdfAccessor
     return j;
 }
 
-} // namespace opencal::lbm::dynamics
+} // namespace opencal::dynamics

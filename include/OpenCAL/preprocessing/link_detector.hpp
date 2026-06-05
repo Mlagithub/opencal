@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <cmath>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 /// @brief CutLink is now an alias for the unified core::SurfaceData contract.
 /// Kept for backward compatibility; prefer core::SurfaceData in new code.
@@ -207,4 +207,4 @@ private:
     core::Vector<float, 3> dmin_, dx_;
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

@@ -4,7 +4,7 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 
-using namespace opencal::lbm;
+using namespace opencal;
 
 TEST(NeighborIndexTest, D2Q9_InteriorAllInBounds) {
     // 5x5 grid, center node (2,2)=12

@@ -6,8 +6,10 @@
 #include <OpenCAL/core/constants.hpp>
 #include <vector>
 #include <string>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Computes aerodynamic force coefficients Cd, Cl, Cs from MEM force.
@@ -47,6 +49,27 @@ public:
           flow_dir_(flow_dir), q_(0.5 * core::RHO_0 * ref_velocity * ref_velocity * ref_area)
     {}
 
+    explicit ForceCoefficients(const core::ForceCoefficientsConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                                {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"}),
+          pdfs_(*static_cast<const domain::PdfField<Lattice>*>(cfg.pdfs)),
+          boundary_indices_(cfg.boundary_indices),
+          q_(0.5 * core::RHO_0 * cfg.ref_vel * cfg.ref_vel * cfg.ref_area)
+    {
+        for (int i = 0; i < Lattice::D; ++i) {
+            flow_dir_[i] = cfg.flow_dir[i];
+        }
+    }
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("ForceCoefficients", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::ForceCoefficientsConfig&>(base);
+                return std::make_unique<ForceCoefficients>(cfg);
+            });
+    }();
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
         // Compute total force via MEM
@@ -83,4 +106,4 @@ private:
     core::real_t q_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

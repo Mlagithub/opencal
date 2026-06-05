@@ -4,8 +4,10 @@
 #include <OpenCAL/domain/field.hpp>
 #include <string>
 #include <vector>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Probes macroscopic values at a specific grid index and writes to CSV.
@@ -28,6 +30,21 @@ public:
           macro_(macro), probe_idx_(probe_idx)
     {}
 
+    explicit PointProbe(const core::PointProbeConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                                {"Density", "VelocityX", "VelocityY", "VelocityZ"}),
+          macro_(*cfg.macro), probe_idx_(cfg.probe_idx)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("PointProbe", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::PointProbeConfig&>(base);
+                return std::make_unique<PointProbe>(cfg);
+            });
+    }();
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
         return {
@@ -43,4 +60,4 @@ private:
     core::Index probe_idx_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

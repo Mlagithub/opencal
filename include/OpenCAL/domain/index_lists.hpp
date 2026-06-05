@@ -8,7 +8,7 @@
 #include <span>
 #include <cassert>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Organizes lattice node indices into contiguous lists grouped by
@@ -191,4 +191,4 @@ private:
     std::vector<core::Index> outer_list_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

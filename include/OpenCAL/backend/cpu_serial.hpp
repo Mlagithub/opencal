@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <span>
 
-namespace opencal::lbm::backend {
+namespace opencal::backend {
 
 /**
  * @brief A generic serial execution backend.
@@ -43,4 +43,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::backend
+} // namespace opencal::backend

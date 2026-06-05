@@ -9,8 +9,10 @@
 #include <vector>
 #include <string>
 #include <fstream>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Cutting plane observer — exports a 2D slice of a 3D field.
@@ -52,6 +54,25 @@ public:
     {
         build_indices();
     }
+
+    explicit CuttingPlane(const core::CuttingPlaneConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                                build_columns()),
+          macro_(*cfg.macro),
+          Nx_(cfg.Nx), Ny_(cfg.Ny), Nz_(cfg.Nz),
+          plane_axis_(cfg.plane_axis), plane_pos_(cfg.plane_pos)
+    {
+        build_indices();
+    }
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("CuttingPlane", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::CuttingPlaneConfig&>(base);
+                return std::make_unique<CuttingPlane>(cfg);
+            });
+    }();
 
     /**
      * @brief Write the full cutting plane as a single snapshot CSV.
@@ -134,4 +155,4 @@ private:
     std::vector<core::Index> plane_indices_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

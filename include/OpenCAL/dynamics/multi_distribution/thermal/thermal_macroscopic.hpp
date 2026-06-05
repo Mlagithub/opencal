@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::dynamics::thermal {
+namespace opencal::dynamics::thermal {
 
 /**
  * @brief Compute macroscopic temperature from thermal distributions.
@@ -24,4 +24,4 @@ inline core::real_t compute_temperature(const PdfAccessor& g)
     return T;
 }
 
-} // namespace opencal::lbm::dynamics::thermal
+} // namespace opencal::dynamics::thermal

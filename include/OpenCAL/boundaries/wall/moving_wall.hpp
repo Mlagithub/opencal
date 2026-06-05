@@ -9,8 +9,10 @@
 #include <vector>
 #include <span>
 #include <optional>
+#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
-namespace opencal::lbm::boundaries::wall {
+namespace opencal::boundaries::wall {
 
 /**
  * @brief Momentum-augmented half-way bounce-back for moving no-slip walls.
@@ -79,6 +81,21 @@ public:
         }
     }
 
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IBoundaryProcessor,
+            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
+            core::Index, core::Index, core::Index
+        >::instance().regist("MovingWall", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+            core::Vector<core::real_t, Lattice::D> bc_vel{};
+            for (int d = 0; d < Lattice::D && d < 3; ++d) {
+                bc_vel[d] = static_cast<core::real_t>(zd.velocity[d]);
+            }
+            return std::make_unique<MovingWall>(p, m, ff, idx, bc_vel, Nx, Ny, Nz);
+        });
+    }();
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     domain::MacroField& macro_;
@@ -88,4 +105,4 @@ private:
     core::Index Nx_, Ny_, Nz_;
 };
 
-} // namespace opencal::lbm::boundaries::wall
+} // namespace opencal::boundaries::wall

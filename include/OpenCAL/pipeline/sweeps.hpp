@@ -7,7 +7,7 @@
 #include <memory>
 #include <span>
 
-namespace opencal::lbm::pipeline {
+namespace opencal::pipeline {
 
 /**
  * @brief Adapter sweep for collision-streaming on a batch of nodes.
@@ -148,4 +148,4 @@ private:
     core::NodeFlag flag_{};
 };
 
-} // namespace opencal::lbm::pipeline
+} // namespace opencal::pipeline

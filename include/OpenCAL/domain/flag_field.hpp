@@ -5,7 +5,7 @@
 #include <vector>
 #include <cstdint>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Per-node classification field using the NodeFlag enum.
@@ -44,4 +44,4 @@ private:
     core::Index size_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

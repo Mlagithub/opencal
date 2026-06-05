@@ -6,8 +6,10 @@
 #include <string>
 #include <cmath>
 #include <algorithm>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Estimates the Strouhal number from lift coefficient time series.
@@ -39,6 +41,21 @@ public:
           ref_len_(ref_length), ref_vel_(ref_velocity),
           window_size_(window_size)
     {}
+
+    explicit StrouhalNumber(const core::StrouhalNumberConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"StrouhalNumber"}),
+          ref_len_(cfg.ref_length), ref_vel_(cfg.ref_vel),
+          window_size_(cfg.window_size)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("StrouhalNumber", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::StrouhalNumberConfig&>(base);
+                return std::make_unique<StrouhalNumber>(cfg);
+            });
+    }();
 
     /// Feed a Cl value.  Called from a Cd/Cl observer or manually.
     void push_cl(core::real_t cl) {
@@ -82,4 +99,4 @@ private:
     mutable std::vector<core::real_t> cl_history_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

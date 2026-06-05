@@ -8,8 +8,10 @@
 #include <vector>
 #include <span>
 #include <algorithm>
+#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
-namespace opencal::lbm::boundaries::inlet_outlet::outflow {
+namespace opencal::boundaries::inlet_outlet::outflow {
 
 /**
  * @brief Convective outflow boundary condition.
@@ -94,6 +96,17 @@ public:
         }
     }
 
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IBoundaryProcessor,
+            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
+            core::Index, core::Index, core::Index
+        >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, Nx, Ny, Nz, zd.wall_dir, zd.wall_axis);
+        });
+    }();
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     domain::MacroField& macro_;
@@ -104,4 +117,4 @@ private:
     int wall_axis_;
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::outflow
+} // namespace opencal::boundaries::inlet_outlet::outflow

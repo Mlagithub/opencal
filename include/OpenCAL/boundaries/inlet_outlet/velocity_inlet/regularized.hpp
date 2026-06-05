@@ -4,7 +4,7 @@
 #include <OpenCAL/domain/field.hpp>
 #include <span>
 
-namespace opencal::lbm::boundaries::inlet_outlet::velocity_inlet {
+namespace opencal::boundaries::inlet_outlet::velocity_inlet {
 
 /**
  * @brief Regularized velocity inlet boundary condition.
@@ -34,4 +34,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::velocity_inlet
+} // namespace opencal::boundaries::inlet_outlet::velocity_inlet

@@ -4,7 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <vector>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Optional per-node force field (SoA layout).
@@ -79,4 +79,4 @@ private:
     bool active_ = false;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

@@ -12,7 +12,7 @@
 #include <cstring>
 #include <map>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 namespace detail {
 
@@ -263,4 +263,4 @@ private:
     std::vector<Piece> pieces_;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

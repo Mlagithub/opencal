@@ -6,8 +6,10 @@
 #include <OpenCAL/core/constants.hpp>
 #include <vector>
 #include <string>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Monitors total kinetic energy E_k = ½ ∫ ρ|u|² dV.
@@ -37,6 +39,20 @@ public:
           macro_(macro)
     {}
 
+    explicit KineticEnergy(const core::MacroObserverConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"KineticEnergy"}),
+          macro_(*cfg.macro)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("KineticEnergy", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::MacroObserverConfig&>(base);
+                return std::make_unique<KineticEnergy>(cfg);
+            });
+    }();
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
         core::real_t ek = 0.0;
@@ -57,4 +73,4 @@ private:
     const domain::MacroField& macro_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

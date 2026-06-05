@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace opencal::lbm::dynamics::relaxation {
+namespace opencal::dynamics::relaxation {
 
 // ============================================================================
 // Error mask bit definitions for stability guard reporting
@@ -173,4 +173,4 @@ inline void gather_then_collapse(
     }
 }
 
-} // namespace opencal::lbm::dynamics::relaxation
+} // namespace opencal::dynamics::relaxation

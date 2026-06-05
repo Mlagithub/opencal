@@ -9,6 +9,7 @@
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <memory>
 
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
@@ -18,7 +19,7 @@
 #include <OpenCAL/boundaries/inlet_outlet/outflow/convective_outflow.hpp>
 #include <OpenCAL/boundaries/inlet_outlet/outflow/zero_gradient.hpp>
 
-namespace opencal::lbm::pipeline {
+namespace opencal::pipeline {
 
 template <typename Lattice>
 struct SimulationAssembly {
@@ -105,6 +106,38 @@ public:
         flag_field_ = std::make_shared<domain::FlagField>(result.flag_field);
         index_lists_ = std::make_shared<domain::IndexLists>(result.index_lists);
         return with_zones(result.zones);
+    }
+
+    SimulationBuilder& with_yaml_config(const io::LBMConfig& config) {
+        std::string dyn_name = config.dynamics();
+        double tau = 1.0 / config.get_or<paramweave::PhysicsNuKey>(0.1);
+        double omega = 1.0 / tau;
+
+        auto dyn = core::ComponentFactory<core::IDynamics,
+            domain::PdfField<Lattice>&, domain::MacroField&,
+            core::real_t, core::Index, core::Index, core::Index
+        >::instance().create(dyn_name, *pdfs_, *macro_, omega, Nx_, Ny_, Nz_);
+
+        if (dyn) {
+            std::string sgs_name = config.sgs();
+            if (sgs_name != "None" && !sgs_name.empty()) {
+                auto sgs_dyn = core::ComponentFactory<core::IDynamics,
+                    domain::PdfField<Lattice>&, domain::MacroField&,
+                    core::real_t, core::Index, core::Index, core::Index
+                >::instance().create(sgs_name, *pdfs_, *macro_, omega, Nx_, Ny_, Nz_);
+                if (sgs_dyn) {
+                    dynamics_ = std::move(sgs_dyn);
+                } else {
+                    dynamics_ = std::move(dyn);
+                }
+            } else {
+                dynamics_ = std::move(dyn);
+            }
+        }
+        
+        // TODO: Factory integration for Force and Observers
+        
+        return *this;
     }
 
     SimulationAssembly<Lattice> build() {
@@ -210,47 +243,17 @@ private:
 
         const auto& bk = zd.boundary_kind;
 
-        if (bk == "BounceBack") {
-            return std::make_shared<boundaries::wall::BounceBack<Lattice>>(
-                *pdfs_, *flag_field_, indices, Nx_, Ny_, Nz_);
-        }
+        auto bc = core::ComponentFactory<core::IBoundaryProcessor,
+            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
+            core::Index, core::Index, core::Index
+        >::instance().create(bk, *pdfs_, *macro_, *flag_field_, indices, zd, Nx_, Ny_, Nz_);
 
-        core::Vector<core::real_t, Lattice::D> bc_vel{};
-        for (int d = 0; d < Lattice::D && d < 3; ++d) {
-            bc_vel[d] = static_cast<core::real_t>(zd.velocity[d]);
-        }
+        if (bc) return bc;
 
-        if (bk == "MovingWall") {
-            return std::make_shared<boundaries::wall::MovingWall<Lattice>>(
-                *pdfs_, *macro_, *flag_field_, indices, bc_vel, Nx_, Ny_, Nz_);
-        }
-
-        // Default: wall_dir=1 (toward interior), wall_axis=0 (x-axis)
-        if (bk == "VelocityInlet") {
-            return std::make_shared<
-                boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<Lattice>>(
-                *pdfs_, *macro_, *flag_field_, indices, bc_vel,
-                Nx_, Ny_, Nz_, /*wall_dir=*/1, /*wall_axis=*/0);
-        }
-
-        // Default: wall_dir=-1 (toward interior from outlet), wall_axis=0
-        if (bk == "ConvectiveOutflow" || bk == "Outflow") {
-            return std::make_shared<
-                boundaries::inlet_outlet::outflow::ConvectiveOutflow<Lattice>>(
-                *pdfs_, *macro_, *flag_field_, indices,
-                Nx_, Ny_, Nz_, /*wall_dir=*/-1, /*wall_axis=*/0);
-        }
-
-        // Default normal: (-1, 0, 0)
-        if (bk == "ZeroGradient" || bk == "ZeroGradientOutlet") {
-            return std::make_shared<
-                boundaries::inlet_outlet::outflow::ZeroGradientOutlet<Lattice>>(
-                *pdfs_, indices, /*dir_x=*/-1, /*dir_y=*/0, /*dir_z=*/0,
-                Nx_, Ny_, Nz_);
-        }
-
+        // If not found, return nullptr. You can also print available options here.
         return nullptr;
     }
 };
 
-} // namespace opencal::lbm::pipeline
+} // namespace opencal::pipeline

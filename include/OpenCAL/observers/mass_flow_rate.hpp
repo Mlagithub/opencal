@@ -6,8 +6,10 @@
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 #include <string>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Monitors mass flow rate ṁ = ∫ ρ u·n dA across a specified plane.
@@ -38,6 +40,21 @@ public:
           plane_nodes_(std::move(plane_nodes)), normal_dir_(normal_dir)
     {}
 
+    explicit MassFlowRate(const core::MassFlowRateConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"MassFlowRate"}),
+          macro_(*cfg.macro), flag_field_(*cfg.flag_field),
+          plane_nodes_(cfg.node_list), normal_dir_(cfg.normal_dir)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("MassFlowRate", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::MassFlowRateConfig&>(base);
+                return std::make_unique<MassFlowRate>(cfg);
+            });
+    }();
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
         core::real_t mfr = 0.0;
@@ -64,4 +81,4 @@ private:
     int normal_dir_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

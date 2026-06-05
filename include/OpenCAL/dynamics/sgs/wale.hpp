@@ -4,7 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <cmath>
 
-namespace opencal::lbm::dynamics::sgs {
+namespace opencal::dynamics::sgs {
 
 /**
  * @brief Wall-Adapting Local Eddy-viscosity (WALE) SGS model.
@@ -132,4 +132,4 @@ private:
     core::real_t Cw2_delta2_;  // precomputed (C_w · Δ)²
 };
 
-} // namespace opencal::lbm::dynamics::sgs
+} // namespace opencal::dynamics::sgs

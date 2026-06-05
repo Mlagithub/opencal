@@ -6,8 +6,10 @@
 #include <span>
 #include <vector>
 #include <algorithm>
+#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
-namespace opencal::lbm::boundaries::inlet_outlet::outflow {
+namespace opencal::boundaries::inlet_outlet::outflow {
 
 template <typename Lattice>
 class ZeroGradientOutlet : public core::IBoundaryProcessor {
@@ -40,6 +42,20 @@ public:
         }
     }
 
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IBoundaryProcessor,
+            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
+            core::Index, core::Index, core::Index
+        >::instance().regist("ZeroGradientOutlet", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+            int dx = (zd.wall_axis == 0) ? zd.wall_dir : 0;
+            int dy = (zd.wall_axis == 1) ? zd.wall_dir : 0;
+            int dz = (zd.wall_axis == 2) ? zd.wall_dir : 0;
+            return std::make_unique<ZeroGradientOutlet>(p, idx, dx, dy, dz, Nx, Ny, Nz);
+        });
+    }();
+
 private:
     domain::PdfField<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
@@ -47,4 +63,4 @@ private:
     core::Index Nx_, Ny_, Nz_;
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::outflow
+} // namespace opencal::boundaries::inlet_outlet::outflow

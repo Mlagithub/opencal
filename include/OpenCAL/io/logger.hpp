@@ -4,7 +4,7 @@
 #include <assertor/assertor.h>
 #include <string>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Initialize the global LBM logging and exception handling framework.
@@ -36,7 +36,7 @@ inline void init_lbm_logger(const std::string& log_filepath = "opencal_lbm.log",
     kp::io::message("OpenCAL LBM Logger initialized. File:", log_filepath);
 }
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io
 
 // Safety guard macros have been extracted to core/safety_guards.hpp
 // (Constraint A: hot-path headers must not depend on io/).

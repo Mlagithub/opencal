@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <array>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Per-link surface intersection data for curved boundaries.
@@ -33,4 +33,4 @@ struct SurfaceData {
     real_t area_weight{1.0};                       // Face area weight (for force integration)
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core

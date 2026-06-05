@@ -5,7 +5,7 @@
 #include <OpenCAL/core/safety_guards.hpp>
 #include <vector>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Memory container for macroscopic fields (density, velocity).
@@ -131,4 +131,4 @@ private:
     std::vector<core::real_t> f_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

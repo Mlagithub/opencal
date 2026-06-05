@@ -14,7 +14,7 @@
 #include <omp.h>
 #endif
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 class Voxelizer {
 public:
@@ -172,4 +172,4 @@ private:
     const BVH* bvh_;
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

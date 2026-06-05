@@ -5,8 +5,10 @@
 #include <vector>
 #include <string>
 #include <sstream>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Samples macroscopic values along a line of grid points.
@@ -32,6 +34,20 @@ public:
         : CsvTimeSeriesObserver(filepath, interval, build_columns(line_nodes.size())),
           macro_(macro), line_nodes_(std::move(line_nodes))
     {}
+
+    explicit LineProbe(const core::NodeListObserverConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, build_columns(cfg.node_list.size())),
+          macro_(*cfg.macro), line_nodes_(cfg.node_list)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("LineProbe", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::NodeListObserverConfig&>(base);
+                return std::make_unique<LineProbe>(cfg);
+            });
+    }();
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
@@ -61,4 +77,4 @@ private:
     std::vector<core::Index> line_nodes_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

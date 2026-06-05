@@ -6,7 +6,7 @@
 #include <vector>
 #include <map>
 
-namespace opencal::lbm::boundaries {
+namespace opencal::boundaries {
 
 /**
  * @brief Manages lifecycle and execution order of all boundary processors.
@@ -39,4 +39,4 @@ private:
     std::vector<Entry> entries_;
 };
 
-} // namespace opencal::lbm::boundaries
+} // namespace opencal::boundaries

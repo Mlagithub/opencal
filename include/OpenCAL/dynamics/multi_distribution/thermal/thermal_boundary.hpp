@@ -13,7 +13,7 @@
 #include <span>
 #include <optional>
 
-namespace opencal::lbm::dynamics::thermal {
+namespace opencal::dynamics::thermal {
 
 /**
  * @brief Dirichlet (isothermal) boundary for thermal ADE-LBM.
@@ -79,4 +79,4 @@ private:
     core::real_t T_wall_;
 };
 
-} // namespace opencal::lbm::dynamics::thermal
+} // namespace opencal::dynamics::thermal

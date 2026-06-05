@@ -4,7 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <cmath>
 
-namespace opencal::lbm::dynamics::sgs {
+namespace opencal::dynamics::sgs {
 
 /**
  * @brief Smagorinsky subgrid-scale (SGS) turbulence model.
@@ -73,4 +73,4 @@ private:
     core::real_t Cs2_delta2_;  // precomputed (C_s · Δ)²
 };
 
-} // namespace opencal::lbm::dynamics::sgs
+} // namespace opencal::dynamics::sgs

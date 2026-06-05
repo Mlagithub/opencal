@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::communication {
+namespace opencal::communication {
 
 /**
  * @brief Manages non-blocking boundary exchanges (Halo layers) between domain partitions.
@@ -26,4 +26,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::communication
+} // namespace opencal::communication

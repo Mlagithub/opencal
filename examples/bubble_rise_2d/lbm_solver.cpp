@@ -27,7 +27,7 @@
 #include <filesystem>
 
 int main(int argc, char* argv[]) {
-    using namespace opencal::lbm;
+    using namespace opencal;
 
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }

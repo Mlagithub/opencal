@@ -7,7 +7,7 @@
 #include <cmath>
 #include <vector>
 
-namespace opencal::lbm::pipeline {
+namespace opencal::pipeline {
 
 /**
  * @brief Periodic Observer that checks steady-state convergence of the
@@ -82,4 +82,4 @@ private:
     mutable std::vector<core::Vector<core::real_t, Lattice::D>> prev_u_;
 };
 
-} // namespace opencal::lbm::pipeline
+} // namespace opencal::pipeline

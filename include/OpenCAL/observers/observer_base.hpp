@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Common base class for CSV time-series observers.
@@ -71,4 +71,4 @@ protected:
     mutable std::ofstream out_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

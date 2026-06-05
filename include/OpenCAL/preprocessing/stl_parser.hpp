@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <cstdint>
 
-namespace opencal::lbm::preprocessing {
+namespace opencal::preprocessing {
 
 struct Triangle {
     core::Vector<float, 3> normal;
@@ -73,4 +73,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::preprocessing
+} // namespace opencal::preprocessing

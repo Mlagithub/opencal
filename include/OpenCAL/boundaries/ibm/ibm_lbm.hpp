@@ -4,7 +4,7 @@
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 
-namespace opencal::lbm::boundaries::ibm {
+namespace opencal::boundaries::ibm {
 
 /**
  * @brief Immersed Boundary Method — body-force coupling.
@@ -34,4 +34,4 @@ public:
     }
 };
 
-} // namespace opencal::lbm::boundaries::ibm
+} // namespace opencal::boundaries::ibm

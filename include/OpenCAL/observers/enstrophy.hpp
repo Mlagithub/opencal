@@ -6,8 +6,10 @@
 #include <vector>
 #include <string>
 #include <cmath>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::observers {
+namespace opencal::observers {
 
 /**
  * @brief Monitors total enstrophy ℰ = ½∫|ω|² dV.
@@ -25,6 +27,20 @@ public:
         : CsvTimeSeriesObserver(filepath, interval, {"Enstrophy"}),
           macro_(macro), Nx_(Nx), Ny_(Ny)
     {}
+
+    explicit Enstrophy(const core::EnstrophyConfig& cfg)
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"Enstrophy"}),
+          macro_(*cfg.macro), Nx_(cfg.Nx), Ny_(cfg.Ny)
+    {}
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
+            .regist("Enstrophy", [](const core::ObserverConfig& base) {
+                auto& cfg = static_cast<const core::EnstrophyConfig&>(base);
+                return std::make_unique<Enstrophy>(cfg);
+            });
+    }();
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
@@ -51,4 +67,4 @@ private:
     core::Index Nx_, Ny_;
 };
 
-} // namespace opencal::lbm::observers
+} // namespace opencal::observers

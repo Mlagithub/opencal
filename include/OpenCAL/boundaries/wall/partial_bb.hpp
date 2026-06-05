@@ -9,7 +9,7 @@
 #include <span>
 #include <optional>
 
-namespace opencal::lbm::boundaries::wall {
+namespace opencal::boundaries::wall {
 
 /**
  * @brief Partial bounce-back (partial slip) boundary condition.
@@ -135,4 +135,4 @@ private:
     int wall_axis_;
 };
 
-} // namespace opencal::lbm::boundaries::wall
+} // namespace opencal::boundaries::wall

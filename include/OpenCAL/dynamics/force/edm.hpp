@@ -5,7 +5,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <array>
 
-namespace opencal::lbm::dynamics::force {
+namespace opencal::dynamics::force {
 
 /**
  * @brief Exact Difference Method (EDM) forcing scheme.
@@ -91,4 +91,4 @@ struct EdmForceScheme {
     }
 };
 
-} // namespace opencal::lbm::dynamics::force
+} // namespace opencal::dynamics::force

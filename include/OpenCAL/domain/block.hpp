@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <cassert>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 class BlockDomain {
 public:
@@ -43,4 +43,4 @@ private:
     int halo_radius_;
 };
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

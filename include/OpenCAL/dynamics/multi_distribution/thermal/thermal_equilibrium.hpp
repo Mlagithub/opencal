@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
-namespace opencal::lbm::dynamics::thermal {
+namespace opencal::dynamics::thermal {
 
 /**
  * @brief Equilibrium distribution for the thermal ADE-LBM.
@@ -37,4 +37,4 @@ inline core::real_t compute_geq(int i, core::real_t T,
     return ThermalLattice::w[i] * T * (1.0 + cu / ThermalLattice::cs_sq);
 }
 
-} // namespace opencal::lbm::dynamics::thermal
+} // namespace opencal::dynamics::thermal

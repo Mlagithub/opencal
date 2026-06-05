@@ -7,7 +7,7 @@
 #include <iostream>
 #include <filesystem>
 
-namespace opencal::lbm::io {
+namespace opencal::io {
 
 /**
  * @brief Minimal command-line argument parser for LBM solvers.
@@ -99,4 +99,4 @@ private:
     bool help_ = false;
 };
 
-} // namespace opencal::lbm::io
+} // namespace opencal::io

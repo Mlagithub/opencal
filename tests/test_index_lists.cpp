@@ -3,7 +3,7 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 
-using namespace opencal::lbm;
+using namespace opencal;
 
 TEST(IndexListsTest, NodeFlagCount) {
     EXPECT_EQ(static_cast<size_t>(core::NodeFlag::COUNT), 9);

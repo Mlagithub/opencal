@@ -5,7 +5,7 @@
 #include <vector>
 #include <span>
 
-namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc {
+namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
 /**
  * @brief Zou-He pressure (density) boundary condition for D2Q9.
@@ -113,4 +113,4 @@ private:
     core::real_t rho_target_;
 };
 
-} // namespace opencal::lbm::boundaries::inlet_outlet::pressure_bc
+} // namespace opencal::boundaries::inlet_outlet::pressure_bc

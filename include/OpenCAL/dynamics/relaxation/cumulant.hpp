@@ -11,8 +11,9 @@
 #include <span>
 #include <cstdint>
 #include <cmath>
+#include <OpenCAL/core/component_factory.hpp>
 
-namespace opencal::lbm::dynamics::relaxation {
+namespace opencal::dynamics::relaxation {
 
 /**
  * @brief Cumulant LBM collision operator.
@@ -93,6 +94,17 @@ public:
     }
 
     uint64_t last_error_mask() const override { return err_mask_; }
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IDynamics,
+            domain::PdfField<Lattice>&, domain::MacroField&,
+            core::real_t,
+            core::Index, core::Index, core::Index
+        >::instance().regist("Cumulant", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
+            return std::make_unique<CumulantDynamics>(p, m, 1.0 / omega, Nx, Ny, Nz);
+        });
+    }();
 
 private:
     // =========================================================================
@@ -345,4 +357,4 @@ private:
     uint64_t err_mask_ = 0;
 };
 
-} // namespace opencal::lbm::dynamics::relaxation
+} // namespace opencal::dynamics::relaxation

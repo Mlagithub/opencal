@@ -5,7 +5,7 @@
 #include <vector>
 #include <span>
 
-namespace opencal::lbm::boundaries {
+namespace opencal::boundaries {
 
 /**
  * @brief Zou-He Velocity Boundary Condition for D2Q9 (West Inlet / Flow pointing East).
@@ -116,4 +116,4 @@ private:
     core::Index Nx_, Ny_;
 };
 
-} // namespace opencal::lbm::boundaries
+} // namespace opencal::boundaries

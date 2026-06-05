@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::lbm::domain {
+namespace opencal::domain {
 
 /**
  * @brief Convert a 1D flat index to 2D (x, y) coordinates.
@@ -57,4 +57,4 @@ inline core::Index coord_to_index(core::Index x, core::Index y, core::Index z,
     return z * (Nx * Ny) + y * Nx + x;
 }
 
-} // namespace opencal::lbm::domain
+} // namespace opencal::domain

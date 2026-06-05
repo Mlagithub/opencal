@@ -9,7 +9,7 @@
 #include <iomanip>
 #include <stdexcept>
 
-namespace opencal::lbm::core {
+namespace opencal::core {
 
 /**
  * @brief Professional fixed-size D-dimensional numerical vector.
@@ -361,4 +361,4 @@ struct Vector {
     }
 };
 
-} // namespace opencal::lbm::core
+} // namespace opencal::core
