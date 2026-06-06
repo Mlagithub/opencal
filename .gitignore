@@ -93,3 +93,6 @@ CMakeLists.txt.user*
 
 *.md
 !doc/*.md
+
+
+*.js

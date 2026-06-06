@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dynamic CSV Observer</title>
+    <!-- Local libraries (no CDN) -->
+    <script src="libs/echarts.min.js"></script>
+    <script src="libs/papaparse.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: rgba(30, 41, 59, 0.7);
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent: #3b82f6;
+            --accent-hover: #60a5fa;
+            --border: rgba(255, 255, 255, 0.1);
+            --error-bg: rgba(239, 68, 68, 0.15);
+            --error-border: rgba(239, 68, 68, 0.4);
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            background-image:
+                radial-gradient(at 0% 0%, hsla(253,16%,7%,1) 0, transparent 50%),
+                radial-gradient(at 50% 0%, hsla(225,39%,30%,0.2) 0, transparent 50%),
+                radial-gradient(at 100% 0%, hsla(339,49%,30%,0.2) 0, transparent 50%);
+            background-attachment: fixed;
+        }
+
+        .container {
+            width: 95%;
+            max-width: 1400px;
+            margin: 2rem 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1.5rem;
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1);
+            flex-wrap: wrap;
+            gap: 1rem;
+        }
+
+        .title-group h1 {
+            margin: 0;
+            font-size: 1.5rem;
+            font-weight: 600;
+            background: linear-gradient(to right, #60a5fa, #a78bfa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .title-group p {
+            margin: 0.25rem 0 0 0;
+            color: var(--text-muted);
+            font-size: 0.8rem;
+        }
+        .title-group p .last-update {
+            color: #60a5fa;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .controls {
+            display: flex;
+            gap: 0.75rem;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        input[type="text"], input[type="number"], select {
+            background: rgba(15, 23, 42, 0.6);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+            font-size: 0.875rem;
+        }
+
+        input:focus, select:focus {
+            border-color: var(--accent);
+        }
+
+        button {
+            background: var(--accent);
+            color: white;
+            border: none;
+            padding: 0.5rem 1.25rem;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.875rem;
+            font-family: inherit;
+        }
+
+        button:hover { background: var(--accent-hover); }
+        button:active { transform: scale(0.98); }
+
+        .btn-outline {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--border);
+        }
+        .btn-outline:hover {
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        .chart-container {
+            flex-grow: 1;
+            min-height: 700px;
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 1.5rem;
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1);
+            position: relative;
+        }
+
+        #main-chart {
+            width: 100%;
+            height: 100%;
+            min-height: 650px;
+        }
+
+        /* Status indicator */
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: #ef4444;
+            margin-right: 8px;
+            transition: background-color 0.3s, box-shadow 0.3s;
+        }
+        .status-dot.active {
+            background-color: #22c55e;
+            box-shadow: 0 0 10px #22c55e;
+        }
+
+        /* Error banner */
+        .error-banner {
+            display: none;
+            background: var(--error-bg);
+            border: 1px solid var(--error-border);
+            color: #fca5a5;
+            padding: 0.75rem 1rem;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            align-items: center;
+            gap: 0.75rem;
+        }
+        .error-banner.visible { display: flex; }
+        .error-banner .retry-btn {
+            background: rgba(239, 68, 68, 0.3);
+            border: 1px solid rgba(239, 68, 68, 0.5);
+            color: #fca5a5;
+            padding: 0.25rem 0.75rem;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-family: inherit;
+            white-space: nowrap;
+        }
+        .error-banner .retry-btn:hover { background: rgba(239, 68, 68, 0.5); }
+
+        /* Data window hint */
+        .window-hint {
+            display: none;
+            color: #f59e0b;
+            font-size: 0.75rem;
+            margin-left: 0.5rem;
+        }
+        .window-hint.visible { display: inline; }
+
+        /* Tooltip small label */
+        .small-label {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+
+        @media (max-width: 768px) {
+            .header { flex-direction: column; align-items: flex-start; }
+            .controls { width: 100%; }
+            .chart-container { min-height: 400px; }
+            #main-chart { min-height: 350px; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Error banner (top) -->
+        <div id="error-banner" class="error-banner" role="alert">
+            <span id="error-msg"></span>
+            <button class="retry-btn" id="error-retry-btn">Retry</button>
+        </div>
+
+        <div class="header">
+            <div class="title-group">
+                <h1><span id="status-indicator" class="status-dot"></span>Dynamic CSV Observer</h1>
+                <p>
+                    Real-time telemetry visualization
+                    <span class="small-label">Last update: <span class="last-update" id="last-update">—</span></span>
+                    <span class="window-hint" id="window-hint">(data windowed)</span>
+                </p>
+            </div>
+            <div class="controls">
+                <!-- Data Source -->
+                <div style="display: flex; align-items: center; gap: 0.5rem; background: rgba(0,0,0,0.2); padding: 0.3rem 0.5rem; border-radius: 10px;">
+                    <button id="scan-folder-btn" class="btn-outline" title="Select a local folder to scan for CSVs">
+                        📁 Scan Folder
+                    </button>
+                    <select id="csv-select" style="display: none; width: 180px;">
+                        <option value="">-- Select File --</option>
+                    </select>
+                    <input type="text" id="csv-path" value="observer.csv" placeholder="e.g., outputs/data.csv" style="width: 150px;">
+                </div>
+
+                <!-- View Mode -->
+                <div>
+                    <label for="view-mode" class="small-label">View:</label>
+                    <select id="view-mode">
+                        <option value="merged">Merged</option>
+                        <option value="split">Split</option>
+                    </select>
+                </div>
+
+                <!-- Y-Axis -->
+                <div>
+                    <label for="y-axis-type" class="small-label">Y:</label>
+                    <select id="y-axis-type">
+                        <option value="value">Linear</option>
+                        <option value="log">Log</option>
+                    </select>
+                </div>
+
+                <!-- Max Points -->
+                <div>
+                    <label for="max-points" class="small-label" title="Window size (0 = unlimited)">Window:</label>
+                    <input type="number" id="max-points" value="5000" min="0" step="500" style="width: 65px;">
+                </div>
+
+                <!-- Refresh Rate -->
+                <div>
+                    <label for="refresh-rate" class="small-label">Rate(ms):</label>
+                    <input type="number" id="refresh-rate" value="500" min="100" step="100" style="width: 65px;">
+                </div>
+
+                <button id="export-csv-btn" class="btn-outline" title="Export current data as CSV">⬇ CSV</button>
+
+                <button id="toggle-btn">
+                    <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347c-.75.412-1.667-.13-1.667-.986V5.653z"></path></svg>
+                    Start
+                </button>
+            </div>
+        </div>
+
+        <div class="chart-container" id="chart-container">
+            <div id="main-chart" role="img" aria-label="CSV data chart"></div>
+        </div>
+    </div>
+
+    <script>
+    // =========================================================================
+    // Minimal idb-keyval — IndexedDB get/set for directory handle persistence
+    // =========================================================================
+    const idbStore = (() => {
+        const DB_NAME = 'csv-viewer-db', STORE = 'kv';
+        let dbPromise = null;
+        function open() {
+            if (dbPromise) return dbPromise;
+            return dbPromise = new Promise((resolve, reject) => {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+        return {
+            async get(key) {
+                const db = await open();
+                return new Promise((resolve, reject) => {
+                    const tx = db.transaction(STORE, 'readonly');
+                    const req = tx.objectStore(STORE).get(key);
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => reject(req.error);
+                });
+            },
+            async set(key, val) {
+                const db = await open();
+                return new Promise((resolve, reject) => {
+                    const tx = db.transaction(STORE, 'readwrite');
+                    const req = tx.objectStore(STORE).put(val, key);
+                    req.onsuccess = () => resolve();
+                    req.onerror = () => reject(req.error);
+                });
+            }
+        };
+    })();
+
+    // =========================================================================
+    // State
+    // =========================================================================
+    const chartDom = document.getElementById('main-chart');
+    const myChart = echarts.init(chartDom, 'dark', { renderer: 'canvas' });
+
+    const els = {
+        toggleBtn:       document.getElementById('toggle-btn'),
+        statusDot:       document.getElementById('status-indicator'),
+        refreshRate:     document.getElementById('refresh-rate'),
+        csvPath:         document.getElementById('csv-path'),
+        viewMode:        document.getElementById('view-mode'),
+        yAxisType:       document.getElementById('y-axis-type'),
+        maxPoints:       document.getElementById('max-points'),
+        scanFolderBtn:   document.getElementById('scan-folder-btn'),
+        csvSelect:       document.getElementById('csv-select'),
+        lastUpdate:      document.getElementById('last-update'),
+        windowHint:      document.getElementById('window-hint'),
+        errorBanner:     document.getElementById('error-banner'),
+        errorMsg:        document.getElementById('error-msg'),
+        errorRetry:      document.getElementById('error-retry-btn'),
+        exportCsvBtn:    document.getElementById('export-csv-btn'),
+    };
+
+    let intervalId = null;
+    let isTracking = false;
+    let hasInitialData = false;    // true after first successful load
+    let globalDirHandle = null;
+    let fileHandlesMap = new Map();
+    let abortController = null;
+    let lastCsvData = null;
+    let lastCsvFields = null;
+    let consecutiveErrors = 0;
+    const MAX_CONSECUTIVE_ERRORS = 5;
+
+    // =========================================================================
+    // Persistence helpers
+    // =========================================================================
+    const LS_KEYS = ['csvViewerPath','csvViewerRate','csvViewMode',
+                     'csvYAxisType','csvViewerTracking','csvSelectedFile',
+                     'csvMaxPoints'];
+
+    function restoreState() {
+        const get = (k, def) => localStorage.getItem(k) ?? def;
+        els.csvPath.value   = get('csvViewerPath', 'observer.csv');
+        els.refreshRate.value = get('csvViewerRate', '500');
+        els.viewMode.value  = get('csvViewMode', 'merged');
+        els.yAxisType.value = get('csvYAxisType', 'value');
+        els.maxPoints.value = get('csvMaxPoints', '5000');
+    }
+    function saveState() {
+        localStorage.setItem('csvViewerPath', els.csvPath.value);
+        localStorage.setItem('csvViewerRate', els.refreshRate.value);
+        localStorage.setItem('csvViewMode', els.viewMode.value);
+        localStorage.setItem('csvYAxisType', els.yAxisType.value);
+        localStorage.setItem('csvMaxPoints', els.maxPoints.value);
+        localStorage.setItem('csvViewerTracking', isTracking ? 'true' : 'false');
+    }
+
+    restoreState();
+    [els.csvPath, els.refreshRate, els.viewMode, els.yAxisType, els.maxPoints].forEach(el =>
+        el.addEventListener('change', () => {
+            saveState();
+            updateWindowHint();
+            if (isTracking) fetchAndUpdateData();
+        })
+    );
+
+    // =========================================================================
+    // Error / loading UI
+    // =========================================================================
+    function showError(msg) {
+        els.errorMsg.textContent = msg;
+        els.errorBanner.classList.add('visible');
+        consecutiveErrors++;
+        if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+            stopTracking();
+            els.errorMsg.textContent = msg + ' (Tracking stopped after ' + MAX_CONSECUTIVE_ERRORS + ' consecutive errors.)';
+        }
+    }
+    function hideError() {
+        els.errorBanner.classList.remove('visible');
+        consecutiveErrors = 0;
+    }
+    function updateLastUpdateTime() {
+        const now = new Date();
+        els.lastUpdate.textContent = now.toLocaleTimeString();
+    }
+    function updateWindowHint() {
+        const max = parseInt(els.maxPoints.value) || 0;
+        els.windowHint.classList.toggle('visible', max > 0);
+    }
+    updateWindowHint();
+
+    els.errorRetry.addEventListener('click', () => {
+        hideError();
+        if (!isTracking) startTracking(); else fetchAndUpdateData();
+    });
+
+    // =========================================================================
+    // ECharts config
+    // =========================================================================
+    const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#eab308'];
+    let lastLayoutHash = "";
+
+    function createSeries(name, data, colorIndex, xAxisIndex, yAxisIndex) {
+        const color = colors[colorIndex % colors.length];
+        return {
+            name, type: 'line', smooth: true, symbol: 'none',
+            xAxisIndex, yAxisIndex,
+            lineStyle: { width: 2 },
+            itemStyle: { color },
+            areaStyle: {
+                color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                    { offset: 0, color: color + '40' },
+                    { offset: 1, color: color + '00' }
+                ])
+            },
+            data
+        };
+    }
+
+    function applyMaxPoints(xData, seriesDataList) {
+        const max = parseInt(els.maxPoints.value) || 0;
+        if (max <= 0 || xData.length <= max) return { xData, seriesDataList };
+        const start = xData.length - max;
+        return {
+            xData: xData.slice(start),
+            seriesDataList: seriesDataList.map(arr => arr.slice(start))
+        };
+    }
+
+    // Track which fields were auto-hidden (all-zero on first sight).
+    // Once a field shows non-zero data it's removed from this set; the user
+    // can also toggle it back on via the legend at any time.
+    let autoHiddenFields = new Set();
+
+    /// Return true if all values in `arr` are zero (or very close to it).
+    function isAllZero(arr) {
+        for (let i = 0; i < arr.length; i++) {
+            if (Math.abs(arr[i]) > 1e-30) return false;
+        }
+        return true;
+    }
+
+    /// Read which series are currently visible from ECharts legend state.
+    function getLegendVisibility(allFields) {
+        try {
+            const sel = (myChart.getOption().legend || [{}])[0].selected || {};
+            return allFields.filter(f => sel[f] !== false);
+        } catch (_) { return allFields; }
+    }
+
+    /// Rebuild the full chart option.  Called on first data, view-mode change,
+    /// legend toggle, or when the set of visible curves changes.
+    function rebuildChartAtLayout(xData, yAxisFields, seriesDataList, forceLegendSel) {
+        const viewMode = els.viewMode.value;
+        const yAxisType = els.yAxisType.value;
+
+        // Determine legend selection: preserve ECharts current state, then
+        // apply auto-hide overrides.  forceLegendSel wins over everything.
+        let currentSel = {};
+        try { currentSel = (myChart.getOption().legend || [{}])[0].selected || {}; } catch (_) {}
+        const legendSelected = {};
+        yAxisFields.forEach(f => {
+            // 1) Base: preserve whatever ECharts currently has (handles user toggles)
+            if (f in currentSel) legendSelected[f] = currentSel[f];
+            // 2) Auto-hidden fields stay deselected UNLESS user explicitly toggled them ON
+            if (autoHiddenFields.has(f) && currentSel[f] !== true) legendSelected[f] = false;
+             // 3) forceLegendSel wins (from legendselectchanged event params)
+            if (forceLegendSel && f in forceLegendSel) legendSelected[f] = forceLegendSel[f];
+        });
+
+        const visibleFields = getLegendVisibility(yAxisFields);
+        const nVis = visibleFields.length || 1;
+
+        let option = {
+            backgroundColor: 'transparent',
+            animation: false,
+            tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: 'rgba(15,23,42,0.9)', textStyle: { color: '#fff' } },
+            legend: {
+                data: yAxisFields, selected: legendSelected,
+                textStyle: { color: '#94a3b8' }, top: 0, type: 'scroll'
+            },
+            toolbox: { feature: { dataZoom: { yAxisIndex: 'none' }, restore: {}, saveAsImage: {} } },
+            dataZoom: [
+                { type: 'inside', xAxisIndex: 'all' },
+                { type: 'slider', xAxisIndex: 'all', bottom: 10, textStyle: { color: '#94a3b8' } }
+            ],
+            grid: [], xAxis: [], yAxis: [], series: []
+        };
+
+        if (viewMode === 'merged' || yAxisFields.length === 1) {
+            // Merged: single grid, all series share axes — ECharts auto-scales hidden series
+            option.grid.push({ left: '3%', right: '4%', bottom: '10%', top: '12%', containLabel: true });
+            option.xAxis.push({ type: 'category', data: xData, axisLine: { lineStyle: { color: '#475569' } } });
+            option.yAxis.push({ type: yAxisType, scale: true, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)', type: 'dashed' } } });
+            yAxisFields.forEach((field, i) => {
+                option.series.push(createSeries(field, seriesDataList[i], i, 0, 0));
+            });
+        } else {
+            // Split: only render grids/axes for VISIBLE series so they fill the space
+            const topPct = 6, bottomPct = 4;
+            const avail = 100 - topPct - bottomPct;
+            const gap = 3;                     // % gap between adjacent grids
+            const totalGap = gap * (nVis - 1);
+            const eachH = (avail - totalGap) / nVis;
+
+            // Build a mapping: orig field index -> visible index (0-based)
+            const visMap = new Map();
+            yAxisFields.forEach((f, i) => {
+                if (legendSelected[f] !== false) visMap.set(i, visMap.size);
+            });
+
+            yAxisFields.forEach((field, i) => {
+                const vi = visMap.get(i);
+                const hidden = (vi === undefined);
+
+                const gridTop = hidden ? 100 : topPct + vi * (eachH + gap);
+                const gridH   = hidden ? 0   : eachH;
+
+                option.grid.push({
+                    top: `${gridTop}%`, height: `${gridH}%`,
+                    left: '5%', right: '5%', containLabel: true
+                });
+                option.xAxis.push({
+                    type: 'category', data: xData, gridIndex: i,
+                    show: !hidden && (vi === nVis - 1),
+                    axisLine: { lineStyle: { color: '#475569' } }
+                });
+                option.yAxis.push({
+                    type: yAxisType, scale: true, gridIndex: i, name: field,
+                    nameTextStyle: { color: '#94a3b8', align: 'left', padding: [0,0,0,10] },
+                    splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)', type: 'dashed' } }
+                });
+                option.series.push(createSeries(field, seriesDataList[i], i, i, i));
+            });
+        }
+
+        myChart.setOption(option, true);
+    }
+
+    // When the user clicks a legend item, rebuild the layout so hidden grids
+    // disappear and remaining ones expand to fill the space.
+    let _rebuilding = false;  // guard against setOption → legendselectchanged loop
+    myChart.on('legendselectchanged', function () {
+        if (_rebuilding || !lastCsvData || !lastCsvFields) return;
+        _rebuilding = true;
+        updateChart(lastCsvData, lastCsvFields);
+        _rebuilding = false;
+    });
+
+    function updateChart(data, fields) {
+        if (!data || data.length === 0 || !fields || fields.length < 2) return;
+
+        const xAxisField = fields[0];
+        const yAxisFields = fields.slice(1);
+        let xData = data.map(row => row[xAxisField]);
+        let seriesDataList = yAxisFields.map(field => data.map(row => row[field]));
+        const { xData: wx, seriesDataList: wsd } = applyMaxPoints(xData, seriesDataList);
+        xData = wx; seriesDataList = wsd;
+
+        const viewMode = els.viewMode.value;
+        const yAxisType = els.yAxisType.value;
+
+        // -- Auto-hide all-zero curves --
+        const wasAutoHidden = new Set(autoHiddenFields);
+        yAxisFields.forEach((field, i) => {
+            if (isAllZero(seriesDataList[i])) {
+                if (!autoHiddenFields.has(field)) autoHiddenFields.add(field);
+            } else {
+                autoHiddenFields.delete(field);
+            }
+        });
+        // Fields that just got non-zero data: force them visible
+        const newlyVisible = {};
+        wasAutoHidden.forEach(f => { if (!autoHiddenFields.has(f)) newlyVisible[f] = true; });
+
+        // Determine whether layout must be rebuilt.
+        const visibleFields = getLegendVisibility(yAxisFields);
+        const currentLayoutHash = `${viewMode}-${yAxisType}-${fields.join(',')}-${[...autoHiddenFields].sort().join(',')}-${visibleFields.join(',')}`;
+
+        if (currentLayoutHash !== lastLayoutHash) {
+            rebuildChartAtLayout(xData, yAxisFields, seriesDataList,
+                Object.keys(newlyVisible).length ? newlyVisible : null);
+            lastLayoutHash = currentLayoutHash;
+        } else {
+            // Layout unchanged: fast data-only update, preserving zoom & legend state
+            let updateOption = { xAxis: [], series: [] };
+            if (viewMode === 'merged' || yAxisFields.length === 1) {
+                updateOption.xAxis.push({ data: xData });
+                yAxisFields.forEach((field, i) => {
+                    updateOption.series.push({ data: seriesDataList[i] });
+                });
+            } else {
+                yAxisFields.forEach((field, i) => {
+                    updateOption.xAxis.push({ data: xData });
+                    updateOption.series.push({ data: seriesDataList[i] });
+                });
+            }
+            myChart.setOption(updateOption, false);
+        }
+    }
+
+    // =========================================================================
+    // Data fetching with abort + retry
+    // =========================================================================
+    async function fetchAndUpdateData() {
+        // Abort any in-flight request
+        if (abortController) abortController.abort();
+        abortController = new AbortController();
+        const signal = abortController.signal;
+
+        // Only show loading indicator on very first load; subsequent polls are silent
+        if (!hasInitialData) {
+            myChart.showLoading({ text: 'loading...', color: '#60a5fa', maskColor: 'rgba(15, 23, 42, 0.3)' });
+        }
+
+        let csvText = "";
+        try {
+            if (globalDirHandle && els.csvSelect.value && fileHandlesMap.has(els.csvSelect.value)) {
+                const fileHandle = fileHandlesMap.get(els.csvSelect.value);
+                const file = await fileHandle.getFile();
+                csvText = await file.text();
+            } else {
+                const csvPath = els.csvPath.value;
+                if (!csvPath) { myChart.hideLoading(); return; }
+                const response = await fetch(`${csvPath}?t=${new Date().getTime()}`, { signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                csvText = await response.text();
+            }
+
+            hideError();
+            Papa.parse(csvText, {
+                header: true, dynamicTyping: true, skipEmptyLines: true,
+                complete: (results) => {
+                    if (signal.aborted) return;
+                    lastCsvData = results.data;
+                    lastCsvFields = results.meta.fields;
+                    updateChart(results.data, results.meta.fields);
+                    updateLastUpdateTime();
+                    myChart.hideLoading();
+                    hasInitialData = true;
+                },
+                error: (err) => {
+                    if (signal.aborted) return;
+                    myChart.hideLoading();
+                    throw new Error('Parse error: ' + err.message);
+                }
+            });
+        } catch (error) {
+            if (signal.aborted) { myChart.hideLoading(); return; }
+            myChart.hideLoading();
+            showError(error.message || 'Unknown fetch error');
+        }
+    }
+
+    // =========================================================================
+    // CSV Export
+    // =========================================================================
+    els.exportCsvBtn.addEventListener('click', () => {
+        if (!lastCsvData || !lastCsvFields) {
+            alert('No data available. Start tracking to load data first.');
+            return;
+        }
+        const csvText = Papa.unparse({ fields: lastCsvFields, data: lastCsvData });
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'export_' + new Date().toISOString().replace(/[:.]/g, '-') + '.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+    });
+
+    // =========================================================================
+    // Tracking control
+    // =========================================================================
+    function stopTracking() {
+        clearInterval(intervalId);
+        if (abortController) { abortController.abort(); abortController = null; }
+        isTracking = false;
+        hasInitialData = false;
+        myChart.hideLoading();
+        els.toggleBtn.innerHTML = '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347c-.75.412-1.667-.13-1.667-.986V5.653z"></path></svg> Start';
+        els.toggleBtn.style.backgroundColor = 'var(--accent)';
+        els.statusDot.classList.remove('active');
+        saveState();
+    }
+
+    function startTracking() {
+        const rate = parseInt(els.refreshRate.value) || 500;
+        hideError();
+        fetchAndUpdateData();
+        intervalId = setInterval(fetchAndUpdateData, rate);
+        isTracking = true;
+        els.toggleBtn.innerHTML = '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25v13.5m-7.5-13.5v13.5"></path></svg> Stop';
+        els.toggleBtn.style.backgroundColor = '#ef4444';
+        els.statusDot.classList.add('active');
+        saveState();
+    }
+
+    els.toggleBtn.addEventListener('click', () => isTracking ? stopTracking() : startTracking());
+
+    els.csvPath.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') {
+            if (!isTracking) startTracking(); else fetchAndUpdateData();
+        }
+    });
+
+    // =========================================================================
+    // Folder scanning (File System Access API)
+    // =========================================================================
+    async function verifyPermission(fileHandle) {
+        const options = { mode: 'read' };
+        return (await fileHandle.queryPermission(options)) === 'granted';
+    }
+
+    async function requestPermission(fileHandle) {
+        const options = { mode: 'read' };
+        return (await fileHandle.requestPermission(options)) === 'granted';
+    }
+
+    async function scanDirectoryRecursively(dirHandle, path = '') {
+        let files = [];
+        for await (const entry of dirHandle.values()) {
+            if (entry.kind === 'file' && entry.name.endsWith('.csv')) {
+                files.push({ name: path + entry.name, handle: entry });
+            } else if (entry.kind === 'directory') {
+                const nested = await scanDirectoryRecursively(entry, path + entry.name + '/');
+                files.push(...nested);
+            }
+        }
+        return files;
+    }
+
+    async function populateDropdownFromHandle(handle) {
+        fileHandlesMap.clear();
+        els.csvSelect.innerHTML = '<option value="">-- Select File --</option>';
+        const files = await scanDirectoryRecursively(handle);
+
+        files.forEach(f => {
+            fileHandlesMap.set(f.name, f.handle);
+            const opt = document.createElement('option');
+            opt.value = f.name;
+            opt.textContent = f.name;
+            els.csvSelect.appendChild(opt);
+        });
+
+        if (fileHandlesMap.size > 0) {
+            els.csvSelect.style.display = 'block';
+            els.csvPath.style.display = 'none';
+            els.scanFolderBtn.style.background = '#22c55e';
+            els.scanFolderBtn.textContent = '📁 Folder Loaded';
+
+            const savedFile = localStorage.getItem('csvSelectedFile');
+            if (savedFile && fileHandlesMap.has(savedFile)) {
+                els.csvSelect.value = savedFile;
+            } else {
+                els.csvSelect.selectedIndex = 1;
+                localStorage.setItem('csvSelectedFile', els.csvSelect.value);
+            }
+            if (isTracking) fetchAndUpdateData();
+        } else {
+            alert("No .csv files found in the selected folder or subfolders.");
+        }
+    }
+
+    els.scanFolderBtn.addEventListener('click', async () => {
+        try {
+            if (els.scanFolderBtn.dataset.needsRestore === "true") {
+                const granted = await requestPermission(globalDirHandle);
+                if (granted) {
+                    els.scanFolderBtn.dataset.needsRestore = "false";
+                    await populateDropdownFromHandle(globalDirHandle);
+                }
+                return;
+            }
+
+            if (!window.showDirectoryPicker) {
+                alert("Your browser does not support the File System Access API.");
+                return;
+            }
+            globalDirHandle = await window.showDirectoryPicker();
+            await idbStore.set('csvDirHandle', globalDirHandle);
+            await populateDropdownFromHandle(globalDirHandle);
+        } catch (err) {
+            console.log("Directory picker cancelled or failed", err);
+        }
+    });
+
+    els.csvSelect.addEventListener('change', () => {
+        localStorage.setItem('csvSelectedFile', els.csvSelect.value);
+        if (isTracking) fetchAndUpdateData();
+    });
+
+    // =========================================================================
+    // ResizeObserver — handles iframe, sidebar, and window resize
+    // =========================================================================
+    const chartContainer = document.getElementById('chart-container');
+    if (window.ResizeObserver) {
+        new ResizeObserver(() => myChart.resize()).observe(chartContainer);
+    }
+    // Fallback for very old browsers
+    window.addEventListener('resize', () => myChart.resize());
+
+    // =========================================================================
+    // Init
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', async () => {
+        if (localStorage.getItem('csvViewerTracking') === 'true') {
+            startTracking();
+        }
+
+        try {
+            const handle = await idbStore.get('csvDirHandle');
+            if (handle) {
+                globalDirHandle = handle;
+                const hasPerm = await verifyPermission(handle);
+                if (hasPerm) {
+                    await populateDropdownFromHandle(handle);
+                } else {
+                    els.scanFolderBtn.textContent = '🔓 Restore Access';
+                    els.scanFolderBtn.style.background = '#f59e0b';
+                    els.scanFolderBtn.dataset.needsRestore = "true";
+                }
+            }
+        } catch (e) {
+            console.log("Failed to load directory handle from IndexedDB", e);
+        }
+    });
+    </script>
+</body>
+</html>
