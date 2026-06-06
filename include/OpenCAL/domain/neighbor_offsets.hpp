@@ -36,13 +36,38 @@ struct NeighborOffsets {
      * Must be called once during initialization.  The result is used
      * in the hot path as:
      *   pdfs.f(idx + offsets.gather_offset[i], i, parity)
+     *
+     * @tparam PdfViewT  PdfView-compatible type carrying nx(), ny(), nz().
      */
-    static NeighborOffsets compute(core::Index Nx, core::Index Ny,
-                                   core::Index Nz = 1) {
+    template <typename PdfViewT>
+    static NeighborOffsets compute(const PdfViewT& pdfs) {
+        const core::Index Nx = pdfs.nx();
+        const core::Index Ny = pdfs.ny();
+        const core::Index Nz = pdfs.nz();
         NeighborOffsets off;
         for (int i = 0; i < Lattice::Q; ++i) {
             // In the Pull scheme, we read f_i from x - c_i.
             // The offset along -c_i = -(cx[i] + cy[i]*Nx + cz[i]*Nx*Ny)
+            core::Index d = 0;
+            if constexpr (Lattice::D == 2) {
+                d = static_cast<core::Index>(
+                    -(Lattice::cx[i] + Lattice::cy[i] * static_cast<int>(Nx)));
+            } else {
+                d = static_cast<core::Index>(
+                    -(Lattice::cx[i]
+                    + Lattice::cy[i] * static_cast<int>(Nx)
+                    + Lattice::cz[i] * static_cast<int>(Nx * Ny)));
+            }
+            off.gather_offset[i] = d;
+        }
+        return off;
+    }
+
+    /// Convenience overload accepting raw grid dimensions (e.g., for tests).
+    static NeighborOffsets compute(core::Index Nx, core::Index Ny,
+                                   core::Index Nz = 1) {
+        NeighborOffsets off;
+        for (int i = 0; i < Lattice::Q; ++i) {
             core::Index d = 0;
             if constexpr (Lattice::D == 2) {
                 d = static_cast<core::Index>(

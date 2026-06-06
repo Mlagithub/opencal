@@ -51,16 +51,11 @@ public:
     /**
      * @param pdfs, macro  Fields.
      * @param tau          Relaxation time (shear viscosity).
-     * @param Nx,Ny,Nz     Grid dimensions.
      */
     CumulantDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
-                     core::real_t tau,
-                     core::Index Nx, core::Index Ny, core::Index Nz = 1,
-                     bool per_x = false, bool per_y = false, bool per_z = false)
-        : pdfs_(pdfs), macro_(macro),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
-          per_x_(per_x), per_y_(per_y), per_z_(per_z)
+                     core::real_t tau)
+        : pdfs_(pdfs), macro_(macro)
     {
         omega_nu_ = 1.0 / tau;       // shear viscosity rate
         omega_bulk_ = 1.19;           // bulk viscosity rate
@@ -75,8 +70,8 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, core::Vector<core::real_t, Lattice::D>{}, *this, err_mask_,
-                per_x_, per_y_, per_z_);
+                *this, err_mask_,
+                core::Vector<core::real_t, Lattice::D>{});
         }
     }
 
@@ -99,10 +94,9 @@ public:
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t,
-            core::Index, core::Index, core::Index
-        >::instance().regist("Cumulant", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<CumulantDynamics>(p, m, 1.0 / omega, Nx, Ny, Nz);
+            core::real_t
+        >::instance().regist("Cumulant", [](auto& p, auto& m, auto omega) {
+            return std::make_unique<CumulantDynamics>(p, m, 1.0 / omega);
         });
     }();
 
@@ -351,8 +345,6 @@ private:
 
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_;
-    bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::real_t omega_nu_, omega_bulk_, omega_3_, omega_4_;
     uint64_t err_mask_ = 0;
 };

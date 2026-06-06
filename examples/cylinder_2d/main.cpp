@@ -63,16 +63,17 @@ int main(int argc, char* argv[]) {
 
         // 5. Fields & dynamics
         pipeline::SimulationBuilder<core::lattice::D3Q19> builder(num_nodes);
+        builder.with_grid(Nx, Ny, Nz)
+               .with_periodic(false, false, true);  // per_z: infinite cylinder
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D3Q19>>(
-            pdfs, macro, omega, Nx, Ny, Nz,
-            false, false, true);  // per_z=true: periodic in z (infinite cylinder)
+            pdfs, macro, omega);
 
         // 6. SimulationBuilder
-        
-        builder.with_omega(omega).with_grid(Nx, Ny, Nz)
+
+        builder.with_omega(omega)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(bgk);
 
@@ -83,7 +84,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<core::lattice::D3Q19>>(
-                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices));
             } else if (zd.boundary_kind == "VelocityInlet") {
                 core::Vector<core::real_t, 3> ut{
                     static_cast<core::real_t>(zd.velocity[0]),
@@ -92,12 +93,12 @@ int main(int argc, char* argv[]) {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<core::lattice::D3Q19>>(
                         pdfs, macro, prep.flag_field, indices,
-                        ut, Nx, Ny, Nz, 1, 0));   // wall_dir=+1 (east), axis=x
+                        ut, 1, 0));   // wall_dir=+1 (east), axis=x
             } else if (zd.boundary_kind == "ZeroGradientOutlet" || zd.boundary_kind == "ConvectiveOutlet") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<core::lattice::D3Q19>>(
                         pdfs, macro, prep.flag_field, indices,
-                        Nx, Ny, Nz, -1, 0));      // wall_dir=-1 (west into domain), axis=x
+                        -1, 0));      // wall_dir=-1 (west into domain), axis=x
             }
         }
 
@@ -148,8 +149,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx[0], dx[1], dx[2]);
+                obs_out.write_vti_snapshot("field", macro, step);
                 kp::io::message("Step " + std::to_string(step));
             }
         }

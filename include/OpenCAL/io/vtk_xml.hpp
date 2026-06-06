@@ -89,9 +89,9 @@ inline void write_vtk_binary(std::ostream& out, const float* data,
 class VtkXmlWriter {
 public:
     VtkXmlWriter(const std::string& filepath,
-                 core::Index Nx, core::Index Ny, core::Index Nz,
+                 const domain::MacroView& macro,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath), Nx_(Nx), Ny_(Ny), Nz_(Nz), num_points_(Nx * Ny * Nz),
+        : filepath_(filepath), macro_(macro), num_points_(macro.num_nodes()),
           dx_(dx), dy_(dy), dz_(dz)
     {}
 
@@ -135,14 +135,14 @@ public:
             << "<VTKFile type=\"ImageData\" version=\"1.0\""
             << " byte_order=\"BigEndian\""
             << " header_type=\"UInt32\">\n"
-            << "  <ImageData WholeExtent=\"0 " << (Nx_ - 1)
-            << " 0 " << (Ny_ - 1)
-            << " 0 " << (Nz_ - 1) << "\""
+            << "  <ImageData WholeExtent=\"0 " << (macro_.nx() - 1)
+            << " 0 " << (macro_.ny() - 1)
+            << " 0 " << (macro_.nz() - 1) << "\""
             << " Origin=\"0 0 0\""
             << " Spacing=\"" << dx_ << " " << dy_ << " " << dz_ << "\">\n"
-            << "    <Piece Extent=\"0 " << (Nx_ - 1)
-            << " 0 " << (Ny_ - 1)
-            << " 0 " << (Nz_ - 1) << "\">\n"
+            << "    <Piece Extent=\"0 " << (macro_.nx() - 1)
+            << " 0 " << (macro_.ny() - 1)
+            << " 0 " << (macro_.nz() - 1) << "\">\n"
             << "      <PointData";
 
         if (!scalars_.empty()) {
@@ -212,7 +212,8 @@ private:
     struct VEntry { std::string name; const core::real_t* ux, *uy, *uz; };
 
     std::string filepath_;
-    core::Index Nx_, Ny_, Nz_, num_points_;
+    const domain::MacroView& macro_;
+    core::Index num_points_;
     double dx_, dy_, dz_;
     std::vector<SEntry> scalars_;
     std::vector<VEntry> vectors_;

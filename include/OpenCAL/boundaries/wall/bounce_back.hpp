@@ -32,18 +32,16 @@ class BounceBack : public core::IBoundaryProcessor {
 public:
     BounceBack(domain::PdfView<Lattice>& pdfs,
                const domain::FlagField& flag_field,
-               std::span<const core::Index> indices,
-               core::Index Nx, core::Index Ny, core::Index Nz = 1)
+               std::span<const core::Index> indices)
         : pdfs_(pdfs), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz)
+          indices_(indices.begin(), indices.end())
     {}
 
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 auto opt_neighbor = domain::neighbor_index<Lattice>(
-                    idx, i, Nx_, Ny_, Nz_);
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 if (!opt_neighbor) continue;
 
@@ -64,8 +62,8 @@ public:
             domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("BounceBack", [](auto& p, [[maybe_unused]] auto& m, auto& ff, auto idx, [[maybe_unused]] auto& zd, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<BounceBack>(p, ff, idx, Nx, Ny, Nz);
+        >::instance().regist("BounceBack", [](auto& p, [[maybe_unused]] auto& m, auto& ff, auto idx, [[maybe_unused]] auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
+            return std::make_unique<BounceBack>(p, ff, idx);
         });
     }();
 
@@ -73,7 +71,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    core::Index Nx_, Ny_, Nz_;
 };
 
 } // namespace opencal::boundaries::wall

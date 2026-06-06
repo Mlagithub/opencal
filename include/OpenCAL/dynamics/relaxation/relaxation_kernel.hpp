@@ -53,10 +53,11 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  * @param macro      MacroView (write ρ, u).
  * @param idx        Current node flat index.
  * @param parity     Current time-step parity for reading.
- * @param Nx,Ny,Nz   Grid dimensions.
  * @param relax_op   Collision operator's relax function.
  * @param[out] err_mask  Accumulated stability bitmask (OR-ed, not overwritten).
  * @param force      Per-node body force (read from ForceView in collide_and_stream).
+ *
+ * Grid dimensions and periodicity are queried from PdfView.
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
@@ -64,17 +65,20 @@ inline void gather_then_collapse(
     domain::MacroView& macro,
     core::Index idx,
     int parity,
-    core::Index Nx,
-    core::Index Ny,
-    core::Index Nz,
     const RelaxOp& relax_op,
     uint64_t& err_mask,
-    const core::Vector<core::real_t, Lattice::D>& force = {},
-    bool per_x = false, bool per_y = false, bool per_z = false)
+    const core::Vector<core::real_t, Lattice::D>& force = {})
 {
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
     const int next_parity = 1 - parity;
+
+    const core::Index Nx = pdfs.nx();
+    const core::Index Ny = pdfs.ny();
+    const core::Index Nz = pdfs.nz();
+    const bool per_x = pdfs.per_x();
+    const bool per_y = pdfs.per_y();
+    const bool per_z = pdfs.per_z();
 
     // =========================================================================
     // Phase 1: GATHER — pull f_i from each neighbor at x - c_i

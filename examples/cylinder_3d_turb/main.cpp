@@ -122,27 +122,29 @@ int main(int argc, char* argv[]) {
         const double Cs = 0.12;  // Smagorinsky constant
 
         pipeline::SimulationBuilder<Lattice, backend::CpuOmp> builder(num_nodes);
+        builder.with_grid(Nx, Ny, Nz)
+               .with_periodic(false, false, true);  // per_z: periodic span
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         if (use_sgs) {
             dynamics::sgs::SmagorinskySgs smag(Cs);
             auto sgs_dyn = std::make_shared<dynamics::sgs::SgsDecorator<Lattice, dynamics::sgs::SmagorinskySgs>>(
-                pdfs, macro, tau, Nx, Ny, Nz, smag, false, false, true);
+                pdfs, macro, tau, smag);
             dynamics = sgs_dyn;
             kp::io::message("Collision: SgsDecorator(BGK) + Smagorinsky (Cs=" + std::to_string(Cs) + ")");
         } else {
             // For high-Re without SGS, use Regularized for stability
             dynamics = std::make_shared<dynamics::relaxation::RegularizedDynamics<Lattice>>(
-                pdfs, macro, omega, Nx, Ny, Nz, false, false, true);
+                pdfs, macro, omega);
             kp::io::message("Collision: Regularized (no SGS)");
         }
 
         // =========================================================================
         // 7. SimulationBuilder
         // =========================================================================
-        
-        builder.with_omega(omega).with_grid(Nx, Ny, Nz)
+
+        builder.with_omega(omega)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(dynamics);
 
@@ -153,7 +155,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<Lattice>>(
-                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices));
             } else if (zd.boundary_kind == "VelocityInlet") {
                 core::Vector<core::real_t, 3> ut{
                     static_cast<core::real_t>(zd.velocity[0]),
@@ -162,12 +164,12 @@ int main(int argc, char* argv[]) {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<Lattice>>(
                         pdfs, macro, prep.flag_field, indices,
-                        ut, Nx, Ny, Nz, 1, 0));
+                        ut, 1, 0));
             } else if (zd.boundary_kind == "ConvectiveOutlet" || zd.boundary_kind == "ZeroGradientOutlet" || zd.boundary_kind == "ConvectiveOutflow") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<Lattice>>(
                         pdfs, macro, prep.flag_field, indices,
-                        Nx, Ny, Nz, -1, 0));
+                        -1, 0));
             }
         }
 
@@ -201,7 +203,7 @@ int main(int argc, char* argv[]) {
         // Time-averaged field for RANS statistics (start after transient)
         core::Index avg_start = 20000; // Start averaging after flow develops
         auto time_avg = std::make_shared<observers::TimeAveragedField>(
-            macro, Nx, Ny, Nz, 100, avg_start,
+            macro, 100, avg_start,
             args.output_dir() + "/rans_stats.csv",
             args.output_dir() + "/");
         builder.with_periodic_observer(time_avg, 100);
@@ -247,8 +249,7 @@ int main(int argc, char* argv[]) {
             }
 
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx[0], dx[1], dx[2]);
+                obs_out.write_vti_snapshot("field", macro, step);
 
                 core::real_t ek = 0.0;
                 for (core::Index i = 0; i < num_nodes; ++i) {

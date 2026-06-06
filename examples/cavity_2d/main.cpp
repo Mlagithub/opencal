@@ -66,15 +66,16 @@ int main(int argc, char* argv[]) {
 
         // 3. Fields and dynamics
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        builder.with_grid(Nx, Ny);
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-            pdfs, macro, omega, Nx, Ny);
+            pdfs, macro, omega);
 
         // 4. SimulationBuilder
-        
-        builder.with_omega(omega).with_grid(Nx, Ny)
+
+        builder.with_omega(omega)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(bgk);
 
@@ -85,14 +86,14 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
-                        pdfs, prep.flag_field, indices, Nx, Ny));
+                        pdfs, prep.flag_field, indices));
             } else if (zd.boundary_kind == "MovingWall") {
                 core::Vector<core::real_t, 2> wu{
                     static_cast<core::real_t>(zd.velocity[0]),
                     static_cast<core::real_t>(zd.velocity[1])};
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::MovingWall<core::lattice::D2Q9>>(
-                        pdfs, macro, prep.flag_field, indices, wu, Nx, Ny));
+                        pdfs, macro, prep.flag_field, indices, wu));
             }
         }
 
@@ -136,14 +137,12 @@ int main(int argc, char* argv[]) {
                 break;
             }
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx_val, dx_val, dx_val);
+                obs_out.write_vti_snapshot("field", macro, step);
                 kp::io::message("Step " + std::to_string(step) +
                                 " residual: " + std::to_string(sim.residual()));
             }
         }
-        obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,
-                                   dx_val, dx_val, dx_val);
+        obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, Re, tau);
         kp::io::message("Done.");
 

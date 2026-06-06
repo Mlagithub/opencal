@@ -38,15 +38,12 @@ public:
      * @param pdfs, macro  Fields.
      * @param tau          Relaxation time (for shear viscosity, ω⁺ = 1/τ).
      * @param lambda       Magic parameter Λ. Default 3/16 for no-slip.
-     * @param Nx,Ny,Nz     Grid dimensions.
      */
     TrtDynamics(domain::PdfView<Lattice>& pdfs,
                 domain::MacroView& macro,
                 core::real_t tau,
-                core::Index Nx, core::Index Ny, core::Index Nz = 1,
                 core::real_t lambda = 3.0 / 16.0)
-        : pdfs_(pdfs), macro_(macro),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz)
+        : pdfs_(pdfs), macro_(macro)
     {
         omega_plus_  = 1.0 / tau;
         // ω⁻ from Λ: Λ = (1/ω⁺ - 1/2)(1/ω⁻ - 1/2)
@@ -62,7 +59,7 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_);
+                *this, err_mask_);
         }
     }
 
@@ -99,17 +96,15 @@ public:
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t,
-            core::Index, core::Index, core::Index
-        >::instance().regist("TRT", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<TrtDynamics>(p, m, 1.0 / omega, Nx, Ny, Nz);
+            core::real_t
+        >::instance().regist("TRT", [](auto& p, auto& m, auto omega) {
+            return std::make_unique<TrtDynamics>(p, m, 1.0 / omega);
         });
     }();
 
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_;
     core::real_t omega_plus_, omega_minus_;
     uint64_t err_mask_ = 0;
 };

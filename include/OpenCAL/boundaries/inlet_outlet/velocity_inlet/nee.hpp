@@ -47,11 +47,10 @@ public:
                      const domain::FlagField& flag_field,
                      std::span<const core::Index> indices,
                      const core::Vector<core::real_t, Lattice::D>& u_target,
-                     core::Index Nx, core::Index Ny, core::Index Nz,
                      int wall_dir, int wall_axis)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          u_target_(u_target), Nx_(Nx), Ny_(Ny), Nz_(Nz),
+          u_target_(u_target),
           wall_dir_(wall_dir), wall_axis_(wall_axis)
     {}
 
@@ -81,7 +80,7 @@ public:
         for (core::Index idx : indices_) {
             // Find adjacent interior fluid node
             auto opt_adj = domain::neighbor_index<Lattice>(
-                idx, interior_dir, Nx_, Ny_, Nz_);
+                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
             if (!opt_adj) continue;
 
             core::Index adj = *opt_adj;
@@ -115,12 +114,12 @@ public:
             domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("VelocityInlet", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+        >::instance().regist("VelocityInlet", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
             core::Vector<core::real_t, Lattice::D> bc_vel{};
             for (int d = 0; d < Lattice::D && d < 3; ++d) {
                 bc_vel[d] = static_cast<core::real_t>(zd.velocity[d]);
             }
-            return std::make_unique<NeeVelocityInlet>(p, m, ff, idx, bc_vel, Nx, Ny, Nz, zd.wall_dir, zd.wall_axis);
+            return std::make_unique<NeeVelocityInlet>(p, m, ff, idx, bc_vel, zd.wall_dir, zd.wall_axis);
         });
     }();
 
@@ -130,7 +129,6 @@ private:
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Vector<core::real_t, Lattice::D> u_target_;
-    core::Index Nx_, Ny_, Nz_;
     int wall_dir_;
     int wall_axis_;
 };

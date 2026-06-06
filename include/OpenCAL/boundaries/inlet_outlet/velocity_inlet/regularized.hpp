@@ -23,8 +23,7 @@ public:
     RegularizedVelocityInlet(domain::PdfView<Lattice>& /*pdfs*/,
                              domain::MacroView& /*macro*/,
                              std::span<const core::Index> /*indices*/,
-                             core::Vector<core::real_t, Lattice::D> /*u_target*/,
-                             core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/ = 1)
+                             core::Vector<core::real_t, Lattice::D> /*u_target*/)
     {
         // TODO: Phase 5+ implementation
     }

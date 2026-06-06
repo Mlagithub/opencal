@@ -105,8 +105,8 @@ public:
 
     /// Unified VTK ImageData snapshot.
     bool write_vti_snapshot(const std::string& channel,
+                            const domain::MacroView& macro,
                             core::Index step,
-                            core::Index Nx, core::Index Ny, core::Index Nz,
                             double dx, double dy, double dz,
                             const std::vector<domain::AnyFieldView>& fields)
     {
@@ -114,7 +114,7 @@ public:
         fname << output_dir_ << "/" << channel << "_step_"
               << std::setw(8) << std::setfill('0') << step << ".vti";
 
-        io::VtkXmlWriter vti(fname.str(), Nx, Ny, Nz, dx, dy, dz);
+        io::VtkXmlWriter vti(fname.str(), macro, dx, dy, dz);
         for (const auto& field : fields) {
             vti.add_field(field);
         }
@@ -122,12 +122,10 @@ public:
         return vti.write();
     }
 
-    /// Legacy overload for backward compatibility
+    /// Primary user-facing overload: macro field + optional temperature.
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroView& macro,
                             core::Index step,
-                            core::Index Nx, core::Index Ny, core::Index Nz,
-                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
                             const domain::ScalarView* temperature = nullptr)
     {
         std::vector<domain::AnyFieldView> fields;
@@ -135,7 +133,8 @@ public:
         if (temperature) {
             fields.push_back(domain::AnyFieldView(*temperature));
         }
-        return write_vti_snapshot(channel, step, Nx, Ny, Nz, dx, dy, dz, fields);
+        return write_vti_snapshot(channel, macro, step,
+                                  1.0, 1.0, 1.0, fields);
     }
 
     // =========================================================================

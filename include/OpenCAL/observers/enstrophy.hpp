@@ -22,15 +22,14 @@ namespace opencal::observers {
 class Enstrophy : public CsvTimeSeriesObserver {
 public:
     Enstrophy(const domain::MacroView& macro,
-              core::Index Nx, core::Index Ny,
               core::Index interval, const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"Enstrophy"}),
-          macro_(macro), Nx_(Nx), Ny_(Ny)
+          macro_(macro)
     {}
 
     explicit Enstrophy(const core::EnstrophyConfig& cfg)
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"Enstrophy"}),
-          macro_(*cfg.macro), Nx_(cfg.Nx), Ny_(cfg.Ny)
+          macro_(*cfg.macro)
     {}
 
     // 自注册
@@ -44,13 +43,14 @@ public:
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
+        core::Index Nx = macro_.nx(), Ny = macro_.ny();
         core::real_t ens = 0.0;
-        for (core::Index y = 1; y < Ny_ - 1; ++y) {
-            for (core::Index x = 1; x < Nx_ - 1; ++x) {
-                core::Index ip = y * Nx_ + (x + 1);
-                core::Index im = y * Nx_ + (x - 1);
-                core::Index jp = (y + 1) * Nx_ + x;
-                core::Index jm = (y - 1) * Nx_ + x;
+        for (core::Index y = 1; y < Ny - 1; ++y) {
+            for (core::Index x = 1; x < Nx - 1; ++x) {
+                core::Index ip = y * Nx + (x + 1);
+                core::Index im = y * Nx + (x - 1);
+                core::Index jp = (y + 1) * Nx + x;
+                core::Index jm = (y - 1) * Nx + x;
 
                 core::real_t dvdx = (macro_.uy(ip) - macro_.uy(im)) * 0.5;
                 core::real_t dudy = (macro_.ux(jp) - macro_.ux(jm)) * 0.5;
@@ -63,7 +63,6 @@ protected:
 
 private:
     const domain::MacroView& macro_;
-    core::Index Nx_, Ny_;
 };
 
 } // namespace opencal::observers

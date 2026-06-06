@@ -65,36 +65,34 @@ class ZeroGradientOutlet : public core::IBoundaryProcessor {
 public:
     ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
                        std::span<const core::Index> indices,
-                       int dir_x, int dir_y, int dir_z,
-                       core::Index Nx, core::Index Ny, core::Index Nz = 1)
+                       int dir_x, int dir_y, int dir_z)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
-          dir_x_(dir_x), dir_y_(dir_y), dir_z_(dir_z),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz) {}
+          dir_x_(dir_x), dir_y_(dir_y), dir_z_(dir_z) {}
 
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             // Compute inner neighbor by stepping one cell inward
             core::Index x, y, z = 0;
             if constexpr (Lattice::D == 2) {
-                x = idx % Nx_;
-                y = idx / Nx_;
+                x = idx % pdfs_.nx();
+                y = idx / pdfs_.nx();
             } else {
-                core::Index plane = Nx_ * Ny_;
+                core::Index plane = pdfs_.nx() * pdfs_.ny();
                 z = idx / plane;
                 core::Index rem = idx % plane;
-                y = rem / Nx_;
-                x = rem % Nx_;
+                y = rem / pdfs_.nx();
+                x = rem % pdfs_.nx();
             }
 
-            int nx = std::clamp(static_cast<int>(x) - dir_x_, 0, static_cast<int>(Nx_) - 1);
-            int ny = std::clamp(static_cast<int>(y) - dir_y_, 0, static_cast<int>(Ny_) - 1);
-            int nz = std::clamp(static_cast<int>(z) - dir_z_, 0, static_cast<int>(Nz_) - 1);
+            int nx = std::clamp(static_cast<int>(x) - dir_x_, 0, static_cast<int>(pdfs_.nx()) - 1);
+            int ny = std::clamp(static_cast<int>(y) - dir_y_, 0, static_cast<int>(pdfs_.ny()) - 1);
+            int nz = std::clamp(static_cast<int>(z) - dir_z_, 0, static_cast<int>(pdfs_.nz()) - 1);
 
             core::Index inner_idx;
             if constexpr (Lattice::D == 2) {
-                inner_idx = ny * Nx_ + nx;
+                inner_idx = ny * pdfs_.nx() + nx;
             } else {
-                inner_idx = nz * (Nx_ * Ny_) + ny * Nx_ + nx;
+                inner_idx = nz * (pdfs_.nx() * pdfs_.ny()) + ny * pdfs_.nx() + nx;
             }
 
             for (int i = 0; i < Lattice::Q; ++i) {
@@ -107,7 +105,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
     int dir_x_, dir_y_, dir_z_;
-    core::Index Nx_, Ny_, Nz_;
 };
 
 } // namespace opencal::boundaries

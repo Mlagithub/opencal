@@ -54,11 +54,9 @@ public:
     SpecularReflection(domain::PdfView<Lattice>& pdfs,
                        const domain::FlagField& flag_field,
                        std::span<const core::Index> indices,
-                       core::Index Nx, core::Index Ny, core::Index Nz,
                        int wall_axis, int wall_sign = 0)
         : pdfs_(pdfs), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           wall_axis_(wall_axis), wall_sign_(wall_sign)
     {}
 
@@ -66,7 +64,7 @@ public:
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 auto opt_neighbor = domain::neighbor_index<Lattice>(
-                    idx, i, Nx_, Ny_, Nz_);
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 if (!opt_neighbor) continue;
 
@@ -123,7 +121,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    core::Index Nx_, Ny_, Nz_;
     int wall_axis_;   // 0=x, 1=y, 2=z
     int wall_sign_;   // +1 or -1 (reserved for future normal-based reflection)
 };

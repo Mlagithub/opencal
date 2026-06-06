@@ -41,17 +41,12 @@ public:
     /**
      * @param pdfs, macro  Fields.
      * @param omega        Relaxation frequency (1 / τ).
-     * @param Nx,Ny,Nz     Grid dimensions.
      */
     RegularizedDynamics(domain::PdfView<Lattice>& pdfs,
                         domain::MacroView& macro,
                         core::real_t omega,
-                        core::Index Nx, core::Index Ny, core::Index Nz = 1,
-                        bool per_x = false, bool per_y = false, bool per_z = false,
                         core::Vector<core::real_t, Lattice::D> body_force = {})
         : pdfs_(pdfs), macro_(macro), omega_(omega),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
-          per_x_(per_x), per_y_(per_y), per_z_(per_z),
           body_force_(body_force)
     {}
 
@@ -66,9 +61,8 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_,
-                core::Vector<core::real_t, Lattice::D>{},
-                per_x_, per_y_, per_z_);
+                *this, err_mask_,
+                core::Vector<core::real_t, Lattice::D>{});
         }
     }
 
@@ -173,10 +167,9 @@ public:
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t,
-            core::Index, core::Index, core::Index
-        >::instance().regist("Regularized", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<RegularizedDynamics>(p, m, omega, Nx, Ny, Nz);
+            core::real_t
+        >::instance().regist("Regularized", [](auto& p, auto& m, auto omega) {
+            return std::make_unique<RegularizedDynamics>(p, m, omega);
         });
     }();
 
@@ -184,8 +177,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     core::real_t omega_;
-    core::Index Nx_, Ny_, Nz_;
-    bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::Vector<core::real_t, Lattice::D> body_force_{};
     uint64_t err_mask_ = 0;
 };

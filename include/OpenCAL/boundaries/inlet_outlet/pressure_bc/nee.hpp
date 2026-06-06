@@ -22,8 +22,7 @@ public:
     NeePressureBC(domain::PdfView<Lattice>& /*pdfs*/,
                   domain::MacroView& /*macro*/,
                   std::span<const core::Index> /*indices*/,
-                  core::real_t /*rho_target*/,
-                  core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/ = 1)
+                  core::real_t /*rho_target*/)
     {
         // TODO: Phase 5+ implementation
     }

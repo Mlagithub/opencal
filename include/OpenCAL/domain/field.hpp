@@ -10,21 +10,44 @@ namespace opencal::domain {
 
 /**
  * @brief View for macroscopic fields (density, velocity).
+ *
+ * Carries grid dimensions and periodicity flags so that downstream
+ * code (BCs, collision, IO) can query Nx/Ny/Nz directly from the View
+ * instead of receiving them as separate parameters.
  */
 class MacroView {
 public:
-    explicit MacroView(FieldStorage& storage)
+    explicit MacroView(FieldStorage& storage,
+                       core::Index nx = 0, core::Index ny = 0, core::Index nz = 1,
+                       bool per_x = false, bool per_y = false, bool per_z = false)
         : rho_(storage.component(0))
         , ux_(storage.component(1))
         , uy_(storage.component(2))
         , uz_(storage.component(3))
         , num_nodes_(storage.num_nodes())
+        , nx_(nx), ny_(ny), nz_(nz)
+        , per_x_(per_x), per_y_(per_y), per_z_(per_z)
     {}
 
-    MacroView(core::real_t* rho, core::real_t* ux, core::real_t* uy, core::real_t* uz, core::Index num_nodes)
-        : rho_(rho), ux_(ux), uy_(uy), uz_(uz), num_nodes_(num_nodes) {}
+    MacroView(core::real_t* rho, core::real_t* ux, core::real_t* uy, core::real_t* uz,
+              core::Index num_nodes,
+              core::Index nx = 0, core::Index ny = 0, core::Index nz = 1,
+              bool per_x = false, bool per_y = false, bool per_z = false)
+        : rho_(rho), ux_(ux), uy_(uy), uz_(uz), num_nodes_(num_nodes)
+        , nx_(nx), ny_(ny), nz_(nz)
+        , per_x_(per_x), per_y_(per_y), per_z_(per_z)
+    {}
 
     core::Index num_nodes() const { return num_nodes_; }
+
+    // ---- Topology queries ----
+    core::Index nx() const { return nx_; }
+    core::Index ny() const { return ny_; }
+    core::Index nz() const { return nz_; }
+    bool per_x() const { return per_x_; }
+    bool per_y() const { return per_y_; }
+    bool per_z() const { return per_z_; }
+    bool is_3d() const { return nz_ > 1; }
 
     // Hot path
     inline core::real_t& rho(core::Index idx) { return rho_[idx]; }
@@ -35,7 +58,7 @@ public:
 
     inline core::real_t& uy(core::Index idx) { return uy_[idx]; }
     inline const core::real_t& uy(core::Index idx) const { return uy_[idx]; }
-    
+
     inline core::real_t& uz(core::Index idx) { return uz_[idx]; }
     inline const core::real_t& uz(core::Index idx) const { return uz_[idx]; }
 
@@ -92,12 +115,17 @@ private:
     core::real_t* uy_;
     core::real_t* uz_;
     core::Index num_nodes_;
+    core::Index nx_, ny_, nz_;
+    bool per_x_, per_y_, per_z_;
 };
 
 /**
  * @brief Non-owning view for particle distribution functions (f_i).
- * 
- * To avoid deep copies between time steps, a ping-pong buffer approach 
+ *
+ * Carries grid dimensions and periodicity flags.  The neighbor()
+ * member function replaces the free function neighbor_index().
+ *
+ * To avoid deep copies between time steps, a ping-pong buffer approach
  * is used natively through a 'parity' integer (0 or 1).
  */
 template <typename Lattice, size_t BlockSize = 0>
@@ -105,13 +133,32 @@ class PdfView {
 public:
     static constexpr size_t block_size = BlockSize;
 
-    explicit PdfView(FieldStorage& storage)
-        : data_(storage.data()), num_nodes_(storage.num_nodes()) {}
+    explicit PdfView(FieldStorage& storage,
+                     core::Index nx = 0, core::Index ny = 0, core::Index nz = 1,
+                     bool per_x = false, bool per_y = false, bool per_z = false)
+        : data_(storage.data()), num_nodes_(storage.num_nodes())
+        , nx_(nx), ny_(ny), nz_(nz)
+        , per_x_(per_x), per_y_(per_y), per_z_(per_z)
+    {}
 
-    PdfView(core::real_t* data, core::Index num_nodes)
-        : data_(data), num_nodes_(num_nodes) {}
+    PdfView(core::real_t* data, core::Index num_nodes,
+            core::Index nx = 0, core::Index ny = 0, core::Index nz = 1,
+            bool per_x = false, bool per_y = false, bool per_z = false)
+        : data_(data), num_nodes_(num_nodes)
+        , nx_(nx), ny_(ny), nz_(nz)
+        , per_x_(per_x), per_y_(per_y), per_z_(per_z)
+    {}
 
     core::Index num_nodes() const { return num_nodes_; }
+
+    // ---- Topology queries ----
+    core::Index nx() const { return nx_; }
+    core::Index ny() const { return ny_; }
+    core::Index nz() const { return nz_; }
+    bool per_x() const { return per_x_; }
+    bool per_y() const { return per_y_; }
+    bool per_z() const { return per_z_; }
+    bool is_3d() const { return nz_ > 1; }
 
     // Hot path
     inline core::real_t& f(core::Index idx, int q, int parity) {
@@ -148,6 +195,8 @@ public:
 private:
     core::real_t* data_;
     core::Index num_nodes_;
+    core::Index nx_, ny_, nz_;
+    bool per_x_, per_y_, per_z_;
 };
 
 } // namespace opencal::domain

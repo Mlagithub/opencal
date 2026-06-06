@@ -77,10 +77,9 @@ template <typename Lattice>
 class ZouHeVelocityNorth : public core::IBoundaryProcessor {
 public:
     ZouHeVelocityNorth(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
-                       std::span<const core::Index> indices, core::real_t ux, core::real_t uy,
-                       core::Index Nx = 0, core::Index Ny = 0)
+                       std::span<const core::Index> indices, core::real_t ux, core::real_t uy)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
-          ux_target_(ux), uy_target_(uy), Nx_(Nx), Ny_(Ny) {}
+          ux_target_(ux), uy_target_(uy) {}
 
     void apply(int parity) override {
         for (core::Index idx : indices_) {
@@ -113,7 +112,6 @@ private:
     std::vector<core::Index> indices_;
     core::real_t ux_target_;
     core::real_t uy_target_;
-    core::Index Nx_, Ny_;
 };
 
 } // namespace opencal::boundaries

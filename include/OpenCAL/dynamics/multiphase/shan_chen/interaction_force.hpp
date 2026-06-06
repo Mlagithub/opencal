@@ -40,12 +40,10 @@ public:
     ShanChenDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
                      const domain::FlagField& flag_field,
-                     core::Index Nx, core::Index Ny, core::Index Nz,
                      dynamics::relaxation::BgkDynamics<Lattice>& bgk_dyn,
                      const EOS& eos,
                      core::real_t G)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           bgk_(bgk_dyn), eos_(eos), G_(G)
     {}
 
@@ -115,7 +113,7 @@ public:
                 if (cx == 0 && cy == 0 && cz == 0) continue;
 
                 auto opt_nb = domain::neighbor_index<Lattice>(
-                    idx, i, Nx_, Ny_, Nz_);
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 core::real_t psi_nb = 0.0;
                 if (opt_nb) {
@@ -189,7 +187,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
-    core::Index Nx_, Ny_, Nz_;
     dynamics::relaxation::BgkDynamics<Lattice>& bgk_;
     EOS eos_;
     core::real_t G_;

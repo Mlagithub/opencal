@@ -15,9 +15,9 @@ namespace opencal::io {
  */
 class Exporter {
 public:
-    Exporter(const domain::MacroView& macro, core::Index Nx, core::Index Ny, core::Index Nz = 1,
+    Exporter(const domain::MacroView& macro,
              float dx = 1.0f, float dy = 1.0f, float dz = 1.0f)
-        : macro_(macro), Nx_(Nx), Ny_(Ny), Nz_(Nz), dx_(dx), dy_(dy), dz_(dz) {}
+        : macro_(macro), dx_(dx), dy_(dy), dz_(dz) {}
 
     /**
      * @brief Writes a legacy VTK file (Structured Points).
@@ -111,7 +111,7 @@ private:
             << "OpenCAL LBM Macroscopic Field\n"
             << (use_binary ? "BINARY\n" : "ASCII\n")
             << "DATASET STRUCTURED_POINTS\n"
-            << "DIMENSIONS " << Nx_ << " " << Ny_ << " " << Nz_ << "\n"
+            << "DIMENSIONS " << macro_.nx() << " " << macro_.ny() << " " << macro_.nz() << "\n"
             << "ORIGIN 0 0 0\n"
             << "SPACING " << dx_ << " " << dy_ << " " << dz_ << "\n"
             << "POINT_DATA " << macro_.num_nodes() << "\n";
@@ -184,7 +184,6 @@ private:
     }
 
     const domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_;
     float dx_, dy_, dz_;
 
     // Data descriptor storage

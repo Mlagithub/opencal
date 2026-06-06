@@ -76,17 +76,18 @@ int main(int argc, char* argv[]) {
         using Lattice = core::lattice::D2Q9;
         // 6. Dynamics
         pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        builder.with_grid(Nx, Ny, Nz);
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<Lattice>>(
-            pdfs, macro, omega, Nx, Ny, Nz, false, false, false);
+            pdfs, macro, omega);
 
         dynamics::multiphase::ShanChenEOS sc_eos(1.0);
 
         auto sc_dyn = std::make_shared<dynamics::multiphase::ShanChenDynamics<
             Lattice, dynamics::multiphase::ShanChenEOS>>(
-            pdfs, macro, prep.flag_field, Nx, Ny, Nz, *bgk, sc_eos, G);
+            pdfs, macro, prep.flag_field, *bgk, sc_eos, G);
 
         // Set gravity INSIDE pre_collision_hook (survives ForceView::clear)
         sc_dyn->set_gravity(static_cast<core::real_t>(gravity), 1);
@@ -101,9 +102,8 @@ int main(int argc, char* argv[]) {
                         + " wall_psi=" + std::to_string(wall_psi));
 
         // 7. SimulationBuilder
-        
+
         builder.with_omega(omega)
-               .with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_force_field(true)
                .with_dynamics(sc_dyn);
@@ -114,7 +114,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<Lattice>>(
-                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices));
             }
         }
 
@@ -202,8 +202,7 @@ int main(int argc, char* argv[]) {
                 kp::io::message("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " bubble_y=" + std::to_string(bubble_y));
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx[0], dx[1], dx[2]);
+                obs_out.write_vti_snapshot("field", macro, step);
             }
         }
 

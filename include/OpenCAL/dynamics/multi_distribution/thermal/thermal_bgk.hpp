@@ -49,14 +49,10 @@ public:
     ThermalBgkDynamics(domain::PdfView<ThermalLattice>& g_pdfs,
                        domain::ScalarView& temperature,
                        const domain::MacroView& fluid_macro,
-                       core::real_t omega_T,
-                       core::Index Nx, core::Index Ny, core::Index Nz = 1,
-                       bool per_x = false, bool per_y = false, bool per_z = false)
+                       core::real_t omega_T)
         : g_pdfs_(g_pdfs), temperature_(temperature),
           fluid_macro_(fluid_macro),
-          omega_T_(omega_T),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
-          per_x_(per_x), per_y_(per_y), per_z_(per_z)
+          omega_T_(omega_T)
     {}
 
     void collide_and_stream_batch(
@@ -75,7 +71,9 @@ public:
             for (int i = 0; i < Q; ++i) {
                 int gather_dir = ThermalLattice::opp[i];
                 auto opt_neighbor = domain::neighbor_index<ThermalLattice>(
-                    idx, gather_dir, Nx_, Ny_, Nz_, per_x_, per_y_, per_z_);
+                    idx, gather_dir,
+                    g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
+                    g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
 
                 if (opt_neighbor) {
                     g_in[i] = g_pdfs_.f(*opt_neighbor, i, current_parity);
@@ -129,8 +127,6 @@ private:
     domain::ScalarView& temperature_;
     const domain::MacroView& fluid_macro_;
     core::real_t omega_T_;
-    core::Index Nx_, Ny_, Nz_;
-    bool per_x_ = false, per_y_ = false, per_z_ = false;
     uint64_t err_mask_ = 0;
 };
 

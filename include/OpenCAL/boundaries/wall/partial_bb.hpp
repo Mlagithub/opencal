@@ -50,12 +50,10 @@ public:
     PartialBB(domain::PdfView<Lattice>& pdfs,
               const domain::FlagField& flag_field,
               std::span<const core::Index> indices,
-              core::Index Nx, core::Index Ny, core::Index Nz,
               core::real_t alpha,
               int wall_axis)
         : pdfs_(pdfs), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           alpha_(alpha), one_minus_alpha_(1.0 - alpha),
           wall_axis_(wall_axis)
     {}
@@ -64,7 +62,7 @@ public:
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 auto opt_neighbor = domain::neighbor_index<Lattice>(
-                    idx, i, Nx_, Ny_, Nz_);
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 if (!opt_neighbor) continue;
 
@@ -129,7 +127,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    core::Index Nx_, Ny_, Nz_;
     core::real_t alpha_;
     core::real_t one_minus_alpha_;
     int wall_axis_;

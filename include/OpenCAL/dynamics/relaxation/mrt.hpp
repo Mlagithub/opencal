@@ -31,17 +31,14 @@ public:
     /**
      * @param pdfs, macro  Fields.
      * @param tau          Relaxation time (for shear viscosity).
-     * @param Nx,Ny,Nz     Grid dimensions.
      *
      * Other relaxation rates are set to standard values:
      *   s_e=1.19, s_ε=1.4, s_q = 8(2-s_ν)/(8-s_ν)
      */
     MrtDynamics(domain::PdfView<Lattice>& pdfs,
                 domain::MacroView& macro,
-                core::real_t tau,
-                core::Index Nx, core::Index Ny, core::Index Nz = 1)
-        : pdfs_(pdfs), macro_(macro),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz)
+                core::real_t tau)
+        : pdfs_(pdfs), macro_(macro)
     {
         core::real_t s_nu = 1.0 / tau;
         s_[0] = 0.0;         // ρ — conserved
@@ -62,7 +59,7 @@ public:
         for (core::Index idx : indices) {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_);
+                *this, err_mask_);
         }
     }
 
@@ -89,10 +86,9 @@ public:
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t,
-            core::Index, core::Index, core::Index
-        >::instance().regist("MRT", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<MrtDynamics>(p, m, 1.0 / omega, Nx, Ny, Nz);
+            core::real_t
+        >::instance().regist("MRT", [](auto& p, auto& m, auto omega) {
+            return std::make_unique<MrtDynamics>(p, m, 1.0 / omega);
         });
     }();
 
@@ -103,7 +99,6 @@ private:
 
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_;
     core::real_t s_[Lattice::Q];
     uint64_t err_mask_ = 0;
 };

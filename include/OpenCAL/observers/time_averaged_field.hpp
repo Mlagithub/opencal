@@ -58,7 +58,6 @@ public:
      * @param prefix     Prefix for spatial field output files.
      */
     TimeAveragedField(const domain::MacroView& macro,
-                      core::Index Nx, core::Index Ny, core::Index Nz,
                       core::Index interval,
                       core::Index start_step,
                       const std::string& filepath,
@@ -66,11 +65,10 @@ public:
         : CsvTimeSeriesObserver(filepath, interval,
                                 {"MeanK", "MaxReynoldsStress", "SampleCount"}),
           macro_(macro),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz != 0 ? Nz : 1),
           start_step_(start_step),
           prefix_(prefix)
     {
-        num_nodes_ = Nx_ * Ny_ * Nz_;
+        num_nodes_ = macro_.nx() * macro_.ny() * macro_.nz();
         allocate_accumulators();
     }
 
@@ -78,7 +76,6 @@ public:
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
                                 {"MeanK", "MaxReynoldsStress", "SampleCount"}),
           macro_(*cfg.macro),
-          Nx_(cfg.Nx), Ny_(cfg.Ny), Nz_(cfg.Nz != 0 ? cfg.Nz : 1),
           start_step_(cfg.start_step),
           prefix_("") // Assuming prefix can be handled or output_path is sufficient for prefix? Wait, TimeAveragedField uses prefix_ for outputting multiple files. output_path is the CSV file. If prefix is not in config, we can extract prefix from output_path.
     {
@@ -90,7 +87,7 @@ public:
             prefix_ = cfg.output_path + "_";
         }
 
-        num_nodes_ = Nx_ * Ny_ * Nz_;
+        num_nodes_ = macro_.nx() * macro_.ny() * macro_.nz();
         allocate_accumulators();
     }
 
@@ -207,10 +204,10 @@ private:
         if (!out.is_open()) return;
 
         out << "x,y,z,ux,uy,uz\n";
-        for (core::Index iz = 0; iz < Nz_; ++iz) {
-            for (core::Index iy = 0; iy < Ny_; ++iy) {
-                for (core::Index ix = 0; ix < Nx_; ++ix) {
-                    core::Index idx = iz * Nx_ * Ny_ + iy * Nx_ + ix;
+        for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+            for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+                for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                    core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
                     out << ix << "," << iy << "," << iz << ","
                         << mean_ux_[idx] << "," << mean_uy_[idx] << ","
                         << mean_uz_[idx] << "\n";
@@ -229,10 +226,10 @@ private:
         core::real_t inv_n = (n > 1) ? (1.0 / (n - 1.0)) : 0.0;
 
         out << "x,y,z,Rxx,Ryy,Rzz,Rxy,Rxz,Ryz,k\n";
-        for (core::Index iz = 0; iz < Nz_; ++iz) {
-            for (core::Index iy = 0; iy < Ny_; ++iy) {
-                for (core::Index ix = 0; ix < Nx_; ++ix) {
-                    core::Index idx = iz * Nx_ * Ny_ + iy * Nx_ + ix;
+        for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+            for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+                for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                    core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
                     core::real_t Rxx = Ruu_[idx] * inv_n;
                     core::real_t Ryy = Rvv_[idx] * inv_n;
                     core::real_t Rzz = Rww_[idx] * inv_n;
@@ -258,10 +255,10 @@ private:
         if (!out.is_open()) return;
 
         out << "x,y,z,rho,p\n";
-        for (core::Index iz = 0; iz < Nz_; ++iz) {
-            for (core::Index iy = 0; iy < Ny_; ++iy) {
-                for (core::Index ix = 0; ix < Nx_; ++ix) {
-                    core::Index idx = iz * Nx_ * Ny_ + iy * Nx_ + ix;
+        for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+            for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+                for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                    core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
                     out << ix << "," << iy << "," << iz << ","
                         << mean_rho_[idx] << ","
                         << cs_sq * mean_rho_[idx] << "\n";
@@ -271,7 +268,7 @@ private:
     }
 
     const domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_, num_nodes_;
+    core::Index num_nodes_;
     core::Index start_step_;
     std::string prefix_;
 

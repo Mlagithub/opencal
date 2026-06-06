@@ -43,12 +43,10 @@ public:
                        domain::ScalarView& temperature,
                        const domain::FlagField& flag_field,
                        std::span<const core::Index> indices,
-                       core::Index Nx, core::Index Ny, core::Index Nz,
                        core::real_t T_wall)
         : g_pdfs_(g_pdfs), temperature_(temperature),
           flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           T_wall_(T_wall)
     {}
 
@@ -75,7 +73,6 @@ private:
     domain::ScalarView& temperature_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    core::Index Nx_, Ny_, Nz_;
     core::real_t T_wall_;
 };
 

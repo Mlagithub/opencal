@@ -59,12 +59,11 @@ public:
      * @brief Perform emergency state dump.
      *
      * @param pdfs       Distribution field.
-     * @param macro      Macroscopic field.
+     * @param macro      Macroscopic field (carries grid dims).
      * @param flag_field Flag field.
      * @param step       Current simulation step.
      * @param parity     Current parity (0 or 1).
      * @param err_mask   Stability violation bitmask.
-     * @param Nx,Ny,Nz   Grid dimensions.
      * @param temperature Optional temperature field.
      * @param force_field Optional force field.
      */
@@ -72,7 +71,6 @@ public:
               const domain::MacroView& macro,
               const domain::FlagField& flag_field,
               core::Index step, int parity, uint64_t err_mask,
-              core::Index Nx, core::Index Ny, core::Index Nz,
               const domain::ScalarView* temperature = nullptr,
               const domain::ForceView* force_field = nullptr)
     {
@@ -112,7 +110,7 @@ public:
                 << "Timestamp: " << std::put_time(&tm_buf, "%Y-%m-%d %H:%M:%S") << "\n"
                 << "Step:      " << step << "\n"
                 << "Parity:    " << parity << "\n"
-                << "Grid:      " << Nx << " x " << Ny << " x " << Nz << " (" << N << " nodes)\n"
+                << "Grid:      " << macro.nx() << " x " << macro.ny() << " x " << macro.nz() << " (" << N << " nodes)\n"
                 << "ErrorMask: 0x" << std::hex << err_mask << std::dec << "\n"
                 << "  Bit 0 (neg ρ):   " << ((err_mask & 1) ? "YES" : "no") << "\n"
                 << "  Bit 1 (NaN ρ):   " << ((err_mask & 2) ? "YES" : "no") << "\n"
@@ -135,7 +133,7 @@ public:
 
         // 3. Macro VTK for ParaView visualization
         {
-            VtkXmlWriter vti(dir + "/macro.vti", Nx, Ny, Nz);
+            VtkXmlWriter vti(dir + "/macro.vti", macro);
             vti.add_scalar("density", macro.rho_data());
             vti.add_vector("velocity", macro.ux_data(), macro.uy_data(), macro.uz_data());
             vti.set_field_data("Step", step);
@@ -165,12 +163,14 @@ public:
 
             core::Index count = std::min<core::Index>(50,
                 static_cast<core::Index>(bad.size()));
+            const core::Index cnx = macro.nx();
+            const core::Index cny = macro.ny();
             for (core::Index k = 0; k < count; ++k) {
                 core::Index i = bad[k].second;
-                core::Index x = i % Nx;
-                core::Index yz = i / Nx;
-                core::Index y = yz % Ny;
-                core::Index z = yz / Ny;
+                core::Index x = i % cnx;
+                core::Index yz = i / cnx;
+                core::Index y = yz % cny;
+                core::Index z = yz / cny;
                 out << i << "," << x << "," << y << "," << z << ","
                     << macro.rho(i) << "," << macro.ux(i) << ","
                     << macro.uy(i) << "," << macro.uz(i) << ","

@@ -35,21 +35,18 @@ class CuttingPlane : public CsvTimeSeriesObserver {
 public:
     /**
      * @param macro         Macroscopic field (read-only).
-     * @param Nx,Ny,Nz      Grid dimensions.
      * @param interval      Sampling interval.
      * @param filepath      Output CSV path.
      * @param plane_axis    Axis normal to the plane: 0=x, 1=y, 2=z.
      * @param plane_pos     Grid index of the plane along plane_axis.
      */
     CuttingPlane(const domain::MacroView& macro,
-                 core::Index Nx, core::Index Ny, core::Index Nz,
                  core::Index interval,
                  const std::string& filepath,
                  int plane_axis, core::Index plane_pos)
         : CsvTimeSeriesObserver(filepath, interval,
                                 build_columns()),
           macro_(macro),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           plane_axis_(plane_axis), plane_pos_(plane_pos)
     {
         build_indices();
@@ -59,7 +56,6 @@ public:
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
                                 build_columns()),
           macro_(*cfg.macro),
-          Nx_(cfg.Nx), Ny_(cfg.Ny), Nz_(cfg.Nz),
           plane_axis_(cfg.plane_axis), plane_pos_(cfg.plane_pos)
     {
         build_indices();
@@ -89,10 +85,10 @@ public:
         out << "x,y,z,rho,ux,uy,uz\n";
         for (core::Index idx : plane_indices_) {
             core::Index ix, iy, iz;
-            if (Nz_ > 1) {
-                domain::index_to_coord(idx, Nx_, Ny_, ix, iy, iz);
+            if (macro_.nz() > 1) {
+                domain::index_to_coord(idx, macro_.nx(), macro_.ny(), ix, iy, iz);
             } else {
-                domain::index_to_coord(idx, Nx_, ix, iy);
+                domain::index_to_coord(idx, macro_.nx(), ix, iy);
                 iz = 0;
             }
             out << ix << "," << iy << "," << iz << ","
@@ -129,27 +125,26 @@ private:
     void build_indices() {
         if (plane_axis_ == 0) {
             // Constant-x plane
-            core::Index ix = std::min(plane_pos_, Nx_ - 1);
-            for (core::Index iz = 0; iz < Nz_; ++iz)
-                for (core::Index iy = 0; iy < Ny_; ++iy)
-                    plane_indices_.push_back(iz * Nx_ * Ny_ + iy * Nx_ + ix);
+            core::Index ix = std::min(plane_pos_, macro_.nx() - 1);
+            for (core::Index iz = 0; iz < macro_.nz(); ++iz)
+                for (core::Index iy = 0; iy < macro_.ny(); ++iy)
+                    plane_indices_.push_back(iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix);
         } else if (plane_axis_ == 1) {
             // Constant-y plane
-            core::Index iy = std::min(plane_pos_, Ny_ - 1);
-            for (core::Index iz = 0; iz < Nz_; ++iz)
-                for (core::Index ix = 0; ix < Nx_; ++ix)
-                    plane_indices_.push_back(iz * Nx_ * Ny_ + iy * Nx_ + ix);
+            core::Index iy = std::min(plane_pos_, macro_.ny() - 1);
+            for (core::Index iz = 0; iz < macro_.nz(); ++iz)
+                for (core::Index ix = 0; ix < macro_.nx(); ++ix)
+                    plane_indices_.push_back(iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix);
         } else {
             // Constant-z plane
-            core::Index iz = std::min(plane_pos_, Nz_ - 1);
-            for (core::Index iy = 0; iy < Ny_; ++iy)
-                for (core::Index ix = 0; ix < Nx_; ++ix)
-                    plane_indices_.push_back(iz * Nx_ * Ny_ + iy * Nx_ + ix);
+            core::Index iz = std::min(plane_pos_, macro_.nz() - 1);
+            for (core::Index iy = 0; iy < macro_.ny(); ++iy)
+                for (core::Index ix = 0; ix < macro_.nx(); ++ix)
+                    plane_indices_.push_back(iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix);
         }
     }
 
     const domain::MacroView& macro_;
-    core::Index Nx_, Ny_, Nz_;
     int plane_axis_;
     core::Index plane_pos_;
     std::vector<core::Index> plane_indices_;

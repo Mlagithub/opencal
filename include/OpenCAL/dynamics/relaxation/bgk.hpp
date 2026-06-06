@@ -33,20 +33,15 @@ template <typename Lattice>
 class BgkDynamics : public core::IDynamics {
 public:
     /**
-     * @param pdfs   Distribution function field.
+     * @param pdfs   Distribution function field (carries grid dims & periodicity).
      * @param macro  Macroscopic field.
      * @param omega  Relaxation frequency (1 / tau).
-     * @param Nx,Ny,Nz  Grid dimensions (for neighbor_index lookup).
      */
     BgkDynamics(domain::PdfView<Lattice>& pdfs,
                 domain::MacroView& macro,
                 core::real_t omega,
-                core::Index Nx, core::Index Ny, core::Index Nz = 1,
-                bool per_x = false, bool per_y = false, bool per_z = false,
                 core::Vector<core::real_t, Lattice::D> body_force = {})
         : pdfs_(pdfs), macro_(macro), omega_(omega),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
-          per_x_(per_x), per_y_(per_y), per_z_(per_z),
           body_force_(body_force)
     {}
 
@@ -76,8 +71,7 @@ public:
         } else {
             gather_then_collapse<Lattice>(
                 pdfs_, macro_, idx, current_parity,
-                Nx_, Ny_, Nz_, *this, err_mask_, F,
-                per_x_, per_y_, per_z_);
+                *this, err_mask_, F);
         }
     }
 
@@ -134,10 +128,9 @@ public:
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t,
-            core::Index, core::Index, core::Index
-        >::instance().regist("BGK", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<BgkDynamics>(p, m, omega, Nx, Ny, Nz);
+            core::real_t
+        >::instance().regist("BGK", [](auto& p, auto& m, auto omega) {
+            return std::make_unique<BgkDynamics>(p, m, omega);
         });
     }();
 
@@ -145,8 +138,6 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     core::real_t omega_;
-    core::Index Nx_, Ny_, Nz_;
-    bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::Vector<core::real_t, Lattice::D> body_force_{};
     const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;

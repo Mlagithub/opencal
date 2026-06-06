@@ -55,21 +55,23 @@ int main(int argc, char* argv[]) {
         }
 
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        builder.with_grid(Nx, Ny)
+               .with_periodic(true, true);  // fully periodic domain
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         std::shared_ptr<core::IDynamics> dyn;
         if (model == 2) {
             dyn = std::make_shared<dynamics::relaxation::MrtDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, tau, Nx, Ny, Nz);
+                pdfs, macro, tau);
             kp::io::message("Collision: MRT");
         } else if (model == 1) {
             dyn = std::make_shared<dynamics::relaxation::TrtDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, tau, Nx, Ny, Nz);
+                pdfs, macro, tau);
             kp::io::message("Collision: TRT");
         } else {
             dyn = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, omega, Nx, Ny, Nz, true, true);
+                pdfs, macro, omega);
             kp::io::message("Collision: BGK");
         }
 
@@ -79,8 +81,8 @@ int main(int argc, char* argv[]) {
             ils->add_node(i, core::NodeFlag::FLUID);
 
         // 6. SimulationBuilder (no boundaries — all periodic)
-        
-        builder.with_omega(omega).with_grid(Nx, Ny)
+
+        builder.with_omega(omega)
                .with_index_lists(ils).with_dynamics(dyn);
 
         // Observers
@@ -88,7 +90,7 @@ int main(int argc, char* argv[]) {
             std::make_shared<observers::KineticEnergy>(macro, 50,
                 args.output_dir() + "/kinetic_energy.csv"), 50);
         builder.with_periodic_observer(
-            std::make_shared<observers::Enstrophy>(macro, Nx, Ny, 50,
+            std::make_shared<observers::Enstrophy>(macro, 50,
                 args.output_dir() + "/enstrophy.csv"), 50);
 
         builder.with_convergence_from_config(cfg);
@@ -131,13 +133,11 @@ int main(int argc, char* argv[]) {
                 break;
             }
             if (step % 200 == 0) {
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           1.0, 1.0, 1.0);
+                obs_out.write_vti_snapshot("field", macro, step);
                 kp::io::message("Step " + std::to_string(step));
             }
         }
-        obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,
-                                   1.0, 1.0, 1.0);
+        obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");
 

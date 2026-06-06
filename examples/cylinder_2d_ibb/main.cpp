@@ -78,18 +78,16 @@ int main(int argc, char* argv[]) {
         kp::io::message("Re=" + std::to_string(Re) + " D=" + std::to_string(D) +
                         " tau=" + std::to_string(tau));
 
-        // 5. SimulationBuilder
-        
-
-        // 6. Fields & dynamics
+        // 5. Fields & dynamics
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        builder.with_grid(Nx, Ny);
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-            pdfs, macro, omega, Nx, Ny);
+            pdfs, macro, omega);
 
-        builder.with_omega(omega).with_grid(Nx, Ny)
+        builder.with_omega(omega)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(bgk);
 
@@ -98,13 +96,13 @@ int main(int argc, char* argv[]) {
         if (!bounce_indices.empty())
             builder.with_boundary_processor(
                 std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
-                    pdfs, prep.flag_field, bounce_indices, Nx, Ny));
+                    pdfs, prep.flag_field, bounce_indices));
 
         // InterpolatedBB for curved cylinder
         if (!links_by_wall.empty())
             builder.with_boundary_processor(
                 std::make_shared<boundaries::wall::InterpolatedBB<core::lattice::D2Q9>>(
-                    pdfs, Nx, Ny, Nz, links_by_wall));
+                    pdfs, links_by_wall));
 
         // NEE inlet
         auto inlet_indices = prep.index_lists.inlet_velocity();
@@ -113,7 +111,7 @@ int main(int argc, char* argv[]) {
             builder.with_boundary_processor(
                 std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<core::lattice::D2Q9>>(
                     pdfs, macro, prep.flag_field, inlet_indices,
-                    ut, Nx, Ny, Nz, 1, 0));
+                    ut, 1, 0));
         }
 
         // Convective outlet
@@ -122,7 +120,7 @@ int main(int argc, char* argv[]) {
             builder.with_boundary_processor(
                 std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<core::lattice::D2Q9>>(
                     pdfs, macro, prep.flag_field, outlet_indices,
-                    Nx, Ny, Nz, -1, 0));
+                    -1, 0));
 
         // 7. Force coefficients on cylinder
         auto cyl_indices = std::vector<core::Index>(
@@ -167,13 +165,11 @@ int main(int argc, char* argv[]) {
                 break;
             }
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx_val, dx_val, dx_val);
+                obs_out.write_vti_snapshot("field", macro, step);
                 kp::io::message("Step " + std::to_string(step));
             }
         }
-        obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,
-                                   dx_val, dx_val, dx_val);
+        obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");
 

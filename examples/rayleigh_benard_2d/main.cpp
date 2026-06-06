@@ -101,8 +101,9 @@ int main(int argc, char* argv[]) {
         using ThermalLattice  = core::lattice::D2Q5;
 
         auto g_storage = std::make_shared<domain::FieldStorage>(num_nodes, 2 * ThermalLattice::Q);
-        auto g_pdfs = domain::PdfView<ThermalLattice>(*g_storage);
-        
+        auto g_pdfs = domain::PdfView<ThermalLattice>(*g_storage, Nx, Ny, Nz,
+                                                       true, false, false);
+
         auto t_storage = std::make_shared<domain::FieldStorage>(num_nodes, 1, T_ref);
         auto temperature = domain::ScalarView(*t_storage);
 
@@ -110,23 +111,23 @@ int main(int argc, char* argv[]) {
         // 6. Dynamics
         // =====================================================================
         pipeline::SimulationBuilder<FluidLattice> builder(num_nodes);
+        builder.with_grid(Nx, Ny, Nz)
+               .with_periodic(true, false, false);  // periodic in x
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
         auto fluid_dyn = std::make_shared<dynamics::relaxation::BgkDynamics<FluidLattice>>(
-            pdfs, macro, omega, Nx, Ny, Nz, true, false, false);
+            pdfs, macro, omega);
 
         auto thermal_dyn = std::make_shared<dynamics::thermal::ThermalBgkDynamics<
             ThermalLattice, FluidLattice>>(
-            g_pdfs, temperature, macro, omega_T, Nx, Ny, Nz,
-            true, false, false);
+            g_pdfs, temperature, macro, omega_T);
 
         // =====================================================================
         // 7. SimulationBuilder
         // =====================================================================
-        
+
         builder.with_omega(omega)
-               .with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_force_field(true)
                .with_dynamics(fluid_dyn);
@@ -138,7 +139,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<FluidLattice>>(
-                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices));
             }
         }
 
@@ -171,10 +172,10 @@ int main(int argc, char* argv[]) {
 
         auto thermal_bottom = std::make_shared<dynamics::thermal::ThermalDirichletBC<ThermalLattice>>(
             g_pdfs, temperature, prep.flag_field,
-            std::span<const core::Index>(bottom_nodes), Nx, Ny, Nz, T_hot);
+            std::span<const core::Index>(bottom_nodes), T_hot);
         auto thermal_top = std::make_shared<dynamics::thermal::ThermalDirichletBC<ThermalLattice>>(
             g_pdfs, temperature, prep.flag_field,
-            std::span<const core::Index>(top_nodes), Nx, Ny, Nz, T_cold);
+            std::span<const core::Index>(top_nodes), T_cold);
 
         sim.scheduler->add_boundary_sweep(
             std::make_shared<pipeline::BoundarySweep>(thermal_bottom));
@@ -283,8 +284,7 @@ int main(int argc, char* argv[]) {
                                 + " KE=" + std::to_string(ek)
                                 + " |u|max=" + std::to_string(std::sqrt(max_u2))
                                 + " Nu=" + std::to_string(Nu));
-                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
-                                           dx_val, dx_val, dx_val);
+                obs_out.write_vti_snapshot("field", macro, step);
             }
         }
 

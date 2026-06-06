@@ -61,8 +61,10 @@ public:
         : num_nodes_(num_nodes)
         , pdf_storage_(std::make_shared<domain::FieldStorage>(num_nodes, 2 * Lattice::Q))
         , macro_storage_(std::make_shared<domain::FieldStorage>(num_nodes, 4))
-        , pdfs_(*pdf_storage_)
-        , macro_(*macro_storage_)
+        , pdfs_(pdf_storage_->data(), num_nodes, Nx_, Ny_, Nz_, per_x_, per_y_, per_z_)
+        , macro_(macro_storage_->component(0), macro_storage_->component(1),
+                 macro_storage_->component(2), macro_storage_->component(3),
+                 num_nodes, Nx_, Ny_, Nz_, per_x_, per_y_, per_z_)
     {
         index_lists_ = std::make_shared<domain::IndexLists>();
         scheduler_ = std::make_unique<Scheduler>();
@@ -71,7 +73,16 @@ public:
     SimulationBuilder& with_omega(core::real_t omega) { omega_ = omega; return *this; }
 
     SimulationBuilder& with_grid(core::Index Nx, core::Index Ny, core::Index Nz = 1) {
-        Nx_ = Nx; Ny_ = Ny; Nz_ = Nz; return *this;
+        Nx_ = Nx; Ny_ = Ny; Nz_ = Nz;
+        rebuild_views();  // Views now carry correct dimensions
+        return *this;
+    }
+
+    /// Set periodicity flags.  Must be called after with_grid().
+    SimulationBuilder& with_periodic(bool per_x, bool per_y, bool per_z = false) {
+        per_x_ = per_x; per_y_ = per_y; per_z_ = per_z;
+        rebuild_views();
+        return *this;
     }
 
     SimulationBuilder& with_flag_field(std::shared_ptr<domain::FlagField> ff) {
@@ -86,7 +97,7 @@ public:
         need_force_field_ = needed;
         if (needed && !force_storage_) {
             force_storage_ = std::make_shared<domain::FieldStorage>(num_nodes_, 3);
-            force_field_.emplace(*force_storage_);
+            force_field_.emplace(*force_storage_, Nx_, Ny_, Nz_, per_x_, per_y_, per_z_);
         }
         return *this;
     }
@@ -149,16 +160,16 @@ public:
 
         auto dyn = core::ComponentFactory<core::IDynamics,
             domain::PdfView<Lattice>, domain::MacroView,
-            core::real_t, core::Index, core::Index, core::Index
-        >::instance().create(dyn_name, pdfs_, macro_, omega, Nx_, Ny_, Nz_);
+            core::real_t
+        >::instance().create(dyn_name, pdfs_, macro_, omega);
 
         if (dyn) {
             std::string sgs_name = config.sgs();
             if (sgs_name != "None" && !sgs_name.empty()) {
                 auto sgs_dyn = core::ComponentFactory<core::IDynamics,
                     domain::PdfView<Lattice>, domain::MacroView,
-                    core::real_t, core::Index, core::Index, core::Index
-                >::instance().create(sgs_name, pdfs_, macro_, omega, Nx_, Ny_, Nz_);
+                    core::real_t
+                >::instance().create(sgs_name, pdfs_, macro_, omega);
                 if (sgs_dyn) {
                     dynamics_ = std::move(sgs_dyn);
                 } else {
@@ -303,8 +314,21 @@ public:
 private:
     core::Index num_nodes_;
     core::Index Nx_ = 0, Ny_ = 0, Nz_ = 1;
+    bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::real_t omega_ = 0.0;
     bool need_force_field_ = false;
+
+    /// Reconstruct Views with the current dimensions and periodicity flags.
+    void rebuild_views() {
+        pdfs_ = domain::PdfView<Lattice>(*pdf_storage_, Nx_, Ny_, Nz_,
+                                          per_x_, per_y_, per_z_);
+        macro_ = domain::MacroView(*macro_storage_, Nx_, Ny_, Nz_,
+                                    per_x_, per_y_, per_z_);
+        if (force_field_) {
+            force_field_.emplace(*force_storage_, Nx_, Ny_, Nz_,
+                                 per_x_, per_y_, per_z_);
+        }
+    }
 
     std::shared_ptr<domain::FieldStorage> pdf_storage_;
     std::shared_ptr<domain::FieldStorage> macro_storage_;
@@ -345,9 +369,8 @@ private:
 
         auto bc = core::ComponentFactory<core::IBoundaryProcessor,
             domain::PdfView<Lattice>, domain::MacroView, const domain::FlagField&,
-            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
-            core::Index, core::Index, core::Index
-        >::instance().create(bk, pdfs_, macro_, *flag_field_, indices, zd, Nx_, Ny_, Nz_);
+            std::span<const core::Index>, const preprocessing::ZoneDescriptor&
+        >::instance().create(bk, pdfs_, macro_, *flag_field_, indices, zd);
 
         if (bc) return bc;
         return nullptr;

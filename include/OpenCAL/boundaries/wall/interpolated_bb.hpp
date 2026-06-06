@@ -39,9 +39,8 @@ public:
      * @param cut_links  Per-wall-node cut-link data from LinkDetector.
      */
     InterpolatedBB(domain::PdfView<Lattice>& pdfs,
-                   core::Index Nx, core::Index Ny, core::Index Nz,
                    const std::unordered_map<core::Index, std::vector<core::SurfaceData>>& cut_links)
-        : pdfs_(pdfs), Nx_(Nx), Ny_(Ny), Nz_(Nz), links_(cut_links)
+        : pdfs_(pdfs), links_(cut_links)
     {}
 
     void apply(int parity) override {
@@ -61,7 +60,7 @@ public:
                     // (direction i goes from wall → fluid,
                     //  so fluid + c_i is deeper into the fluid domain)
                     auto opt_ff = domain::neighbor_index<Lattice>(
-                        fluid, i, Nx_, Ny_, Nz_);
+                        fluid, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
                     core::real_t f_opp_ff = opt_ff
                         ? pdfs_.f(*opt_ff, Lattice::opp[i], parity)
                         : f_opp_fluid;  // fallback to fluid value
@@ -86,7 +85,6 @@ public:
 
 private:
     domain::PdfView<Lattice>& pdfs_;
-    core::Index Nx_, Ny_, Nz_;
     std::unordered_map<core::Index, std::vector<core::SurfaceData>> links_;
 };
 

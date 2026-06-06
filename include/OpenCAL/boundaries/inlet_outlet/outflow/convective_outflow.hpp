@@ -46,11 +46,9 @@ public:
                       domain::MacroView& macro,
                       const domain::FlagField& flag_field,
                       std::span<const core::Index> indices,
-                      core::Index Nx, core::Index Ny, core::Index Nz,
                       int wall_dir, int wall_axis)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz),
           wall_dir_(wall_dir), wall_axis_(wall_axis)
     {}
 
@@ -78,7 +76,7 @@ public:
 
         for (core::Index idx : indices_) {
             auto opt_adj = domain::neighbor_index<Lattice>(
-                idx, interior_dir, Nx_, Ny_, Nz_);
+                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
             if (!opt_adj || flag_field_.get_flag(*opt_adj) != core::NodeFlag::FLUID) {
                 continue;
             }
@@ -102,8 +100,8 @@ public:
             domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
-            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, Nx, Ny, Nz, zd.wall_dir, zd.wall_axis);
+        >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
+            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, zd.wall_dir, zd.wall_axis);
         });
     }();
 
@@ -112,7 +110,6 @@ private:
     domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    core::Index Nx_, Ny_, Nz_;
     int wall_dir_;
     int wall_axis_;
 };

@@ -34,18 +34,17 @@ public:
                domain::MacroView& macro,
                const domain::FlagField& flag_field,
                std::span<const core::Index> indices,
-               const core::Vector<core::real_t, Lattice::D>& wall_u,
-               core::Index Nx, core::Index Ny, core::Index Nz = 1)
+               const core::Vector<core::real_t, Lattice::D>& wall_u)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          wall_u_(wall_u), Nx_(Nx), Ny_(Ny), Nz_(Nz)
+          wall_u_(wall_u)
     {}
 
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 auto opt_neighbor = domain::neighbor_index<Lattice>(
-                    idx, i, Nx_, Ny_, Nz_);
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 if (!opt_neighbor) continue;
 
@@ -87,12 +86,12 @@ public:
             domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("MovingWall", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+        >::instance().regist("MovingWall", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
             core::Vector<core::real_t, Lattice::D> bc_vel{};
             for (int d = 0; d < Lattice::D && d < 3; ++d) {
                 bc_vel[d] = static_cast<core::real_t>(zd.velocity[d]);
             }
-            return std::make_unique<MovingWall>(p, m, ff, idx, bc_vel, Nx, Ny, Nz);
+            return std::make_unique<MovingWall>(p, m, ff, idx, bc_vel);
         });
     }();
 
@@ -102,7 +101,6 @@ private:
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Vector<core::real_t, Lattice::D> wall_u_;
-    core::Index Nx_, Ny_, Nz_;
 };
 
 } // namespace opencal::boundaries::wall
