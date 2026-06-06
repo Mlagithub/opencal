@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/force_field.hpp>

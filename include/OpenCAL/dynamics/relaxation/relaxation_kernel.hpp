@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>

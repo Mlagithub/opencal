@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 
 namespace opencal::boundaries::ibm {

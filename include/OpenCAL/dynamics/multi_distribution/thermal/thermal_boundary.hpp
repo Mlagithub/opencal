@@ -3,10 +3,9 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>

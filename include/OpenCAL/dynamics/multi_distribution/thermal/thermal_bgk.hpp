@@ -4,8 +4,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>

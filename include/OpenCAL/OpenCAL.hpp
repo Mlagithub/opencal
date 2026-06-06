@@ -21,7 +21,7 @@
 #include "core/interfaces/ContextTypes.hpp"
 
 // Domain — field containers, grid topology, index lists
-#include "domain/field.hpp"
+#include "domain/field_view.hpp"
 #include "domain/flag_field.hpp"
 #include "domain/force_field.hpp"
 #include "domain/block.hpp"
@@ -30,7 +30,6 @@
 #include "domain/neighbor_index.hpp"
 #include "domain/neighbor_offsets.hpp"
 #include "domain/index_lists.hpp"
-#include "domain/scalar_field.hpp"
 #include "domain/cache_blocking.hpp"
 
 // Dynamics — collision operators, equilibrium, macroscopic

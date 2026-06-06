@@ -1,8 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <fstream>
@@ -111,7 +110,21 @@ public:
     }
 
     void add_field(domain::AnyFieldView field, const std::string& prefix = "") {
+        std::vector<bool> grouped(field.num_components(), false);
+
+        // 1) Vector groups: combine x/y/z components into a single multi-component array
+        for (int g = 0; g < field.num_vec_groups(); ++g) {
+            domain::VecGroupInfo vg = field.vec_group(g);
+            const core::real_t* uz_ptr = (vg.z_idx >= 0) ? field.data(vg.z_idx) : nullptr;
+            add_vector(vg.name, field.data(vg.x_idx), field.data(vg.y_idx), uz_ptr);
+            grouped[vg.x_idx] = true;
+            grouped[vg.y_idx] = true;
+            if (vg.z_idx >= 0) grouped[vg.z_idx] = true;
+        }
+
+        // 2) Remaining ungrouped components → scalars
         for (int c = 0; c < field.num_components(); ++c) {
+            if (grouped[c]) continue;
             std::string name = prefix + field.name(c);
             add_scalar(name, field.data(c));
         }
@@ -180,7 +193,7 @@ public:
             for (core::Index i = 0; i < num_points_; ++i) {
                 fbuf[i * 3 + 0] = static_cast<float>(v.ux[i]);
                 fbuf[i * 3 + 1] = static_cast<float>(v.uy[i]);
-                fbuf[i * 3 + 2] = static_cast<float>(v.uz[i]);
+                fbuf[i * 3 + 2] = v.uz ? static_cast<float>(v.uz[i]) : 0.0f;
             }
             detail::write_vtk_binary(out, fbuf.data(), num_points_ * 3);
             out << "\n        </DataArray>\n";

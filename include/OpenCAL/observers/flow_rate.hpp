@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/observers/observer_base.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <span>

@@ -4,7 +4,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/safety_guards.hpp>

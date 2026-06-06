@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <vector>
 #include <unordered_map>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IObserver.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <cmath>

@@ -3,8 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <fstream>
 #include <string>

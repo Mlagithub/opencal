@@ -4,10 +4,9 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <fstream>

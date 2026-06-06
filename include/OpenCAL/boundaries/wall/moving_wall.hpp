@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/math/vector.hpp>

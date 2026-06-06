@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <span>
 
 namespace opencal::boundaries::inlet_outlet::velocity_inlet {

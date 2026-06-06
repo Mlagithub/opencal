@@ -4,7 +4,6 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <span>
 #include <vector>

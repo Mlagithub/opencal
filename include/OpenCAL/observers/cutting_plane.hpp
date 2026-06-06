@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/observers/observer_base.hpp>
-#include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/indexing.hpp>
 #include <OpenCAL/core/math/vector.hpp>
