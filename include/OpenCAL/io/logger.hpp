@@ -59,8 +59,10 @@ inline void init_runtime(const std::string& log_filepath = "opencal_lbm.log",
     core::init_assert_policy();
 
     // 2. Log file rotation
+    kp::io::message.clear_file_sinks();
     kp::io::message.attach_file_sink(log_filepath, true);
     kp::io::message.configure_file_rotation(max_file_size, max_files);
+    kp::io::error.clear_file_sinks();
     kp::io::error.attach_file_sink(log_filepath, true);
     kp::io::error.configure_file_rotation(max_file_size, max_files);
 
