@@ -126,7 +126,6 @@
 #include "preprocessing/distance_field.hpp"
 #include "preprocessing/indicator_factory.hpp"
 #include "preprocessing/voxelizer.hpp"
-#include "preprocessing/box_builder.hpp"
 #include "preprocessing/preprocessing_pipeline.hpp"
 
 // I/O — export, config, logging, cli, checkpoint, crash dump

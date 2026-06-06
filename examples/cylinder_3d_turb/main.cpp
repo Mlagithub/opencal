@@ -1,40 +1,16 @@
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/io/config.hpp>
-#include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/core/lattice/D3Q19.hpp>
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/backend/cpu_omp.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
 // Phase 6 collision models
-#include <OpenCAL/dynamics/relaxation/regularized.hpp>
-#include <OpenCAL/dynamics/relaxation/central_moment.hpp>
-#include <OpenCAL/dynamics/relaxation/cumulant.hpp>
 
 // Phase 6 SGS models
-#include <OpenCAL/dynamics/sgs/smagorinsky.hpp>
-#include <OpenCAL/dynamics/sgs/wale.hpp>
-#include <OpenCAL/dynamics/sgs/sgs_decorator.hpp>
 
 // Phase 6 boundary conditions
-#include <OpenCAL/boundaries/wall/specular_reflection.hpp>
-#include <OpenCAL/boundaries/wall/partial_bb.hpp>
 
 // Existing boundary conditions
-#include <OpenCAL/boundaries/wall/bounce_back.hpp>
-#include <OpenCAL/boundaries/inlet_outlet/velocity_inlet/nee.hpp>
-#include <OpenCAL/boundaries/inlet_outlet/outflow/convective_outflow.hpp>
 
 // Phase 6 observers
-#include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/time_averaged_field.hpp>
-#include <OpenCAL/observers/force_coefficients.hpp>
-#include <OpenCAL/observers/strouhal_number.hpp>
 
 // Pipeline
-#include <OpenCAL/pipeline/simulation_builder.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <memory>
 #include <string>

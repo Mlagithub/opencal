@@ -14,6 +14,7 @@
 #include <OpenCAL/core/component_factory.hpp>
 #include <memory>
 #include <optional>
+#include <OpenCAL/io/config.hpp>
 
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>

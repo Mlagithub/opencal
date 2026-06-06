@@ -1,7 +1,5 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
 using namespace opencal;
 

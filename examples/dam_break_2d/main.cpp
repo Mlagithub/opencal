@@ -1,26 +1,10 @@
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/io/config.hpp>
-#include <OpenCAL/io/cli_args.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
-#include <OpenCAL/core/lattice/D2Q9.hpp>
 
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/domain/force_field.hpp>
 
-#include <OpenCAL/dynamics/relaxation/bgk.hpp>
-#include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential.hpp>
-#include <OpenCAL/dynamics/multiphase/shan_chen/interaction_force.hpp>
 
-#include <OpenCAL/boundaries/wall/bounce_back.hpp>
 
-#include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/point_probe.hpp>
-#include <OpenCAL/observers/cutting_plane.hpp>
 
-#include <OpenCAL/pipeline/simulation_builder.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <memory>
 #include <string>

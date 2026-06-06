@@ -27,10 +27,19 @@ endif()
 # Core engine library target
 # Core engine library target
 file(GLOB_RECURSE OPENCAL_HEADERS "include/*.hpp")
-add_library(OpenCAL++ INTERFACE)
+add_library(OpenCAL++ STATIC
+    src/preprocessing/stl_parser.cpp
+    src/preprocessing/bvh.cpp
+    src/preprocessing/link_detector.cpp
+    src/io/exporter.cpp
+    src/io/checkpoint.cpp
+    src/io/crash_dump.cpp
+    src/observers/observer_output.cpp
+    src/config/config.cpp
+)
 add_custom_target(OpenCAL++_Headers SOURCES ${OPENCAL_HEADERS})
 
-target_include_directories(OpenCAL++ INTERFACE 
+target_include_directories(OpenCAL++ PUBLIC 
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
@@ -38,9 +47,9 @@ target_include_directories(OpenCAL++ INTERFACE
 # OpenMP Integration
 find_package(OpenMP REQUIRED)
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(OpenCAL++ INTERFACE OpenMP::OpenMP_CXX)
+    target_link_libraries(OpenCAL++ PUBLIC OpenMP::OpenMP_CXX)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_link_options(OpenCAL++ INTERFACE ${OpenMP_CXX_FLAGS})
+        target_link_options(OpenCAL++ PUBLIC ${OpenMP_CXX_FLAGS})
     endif()
 endif()
 
@@ -52,7 +61,7 @@ add_subdirectory(contrib/googletest)
 add_subdirectory(contrib/paramweave)
 add_subdirectory(contrib/assertor)
 # logStream is implicitly brought in by assertor to avoid duplicate target exports
-target_link_libraries(OpenCAL++ INTERFACE assertor::assertor)
+target_link_libraries(OpenCAL++ PUBLIC assertor::assertor)
 
 # LBM Parameters Schema Code Generation
 set(LBM_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/schema/lbm_parameters.yaml")
@@ -78,7 +87,7 @@ target_include_directories(OpenCAL_LBM_Config PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(OpenCAL_LBM_Config PUBLIC ParamWeave::paramweave)
-target_link_libraries(OpenCAL++ INTERFACE OpenCAL_LBM_Config)
+target_link_libraries(OpenCAL++ PUBLIC OpenCAL_LBM_Config)
 
 # Enable testing
 enable_testing()

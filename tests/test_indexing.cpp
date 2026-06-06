@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
 using namespace opencal;
 

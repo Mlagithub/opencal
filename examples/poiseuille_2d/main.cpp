@@ -1,16 +1,4 @@
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/io/config.hpp>
-#include <OpenCAL/io/cli_args.hpp>
-#include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/dynamics/relaxation/bgk.hpp>
-#include <OpenCAL/boundaries/wall/bounce_back.hpp>
-#include <OpenCAL/pipeline/simulation_builder.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
-#include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/line_probe.hpp>
-#include <OpenCAL/observers/mass_flow_rate.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 #include <string>
 #include <memory>
 #include <vector>

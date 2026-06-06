@@ -1,29 +1,10 @@
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/io/config.hpp>
-#include <OpenCAL/io/cli_args.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
-#include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D2Q5.hpp>
 
-#include <OpenCAL/domain/field.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/domain/force_field.hpp>
-#include <OpenCAL/domain/scalar_field.hpp>
 
-#include <OpenCAL/dynamics/relaxation/bgk.hpp>
-#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
-#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_boundary.hpp>
-#include <OpenCAL/dynamics/force/boussinesq.hpp>
 
-#include <OpenCAL/boundaries/wall/bounce_back.hpp>
 
-#include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/point_probe.hpp>
 
-#include <OpenCAL/pipeline/simulation_builder.hpp>
-#include <OpenCAL/pipeline/sweeps.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <memory>
 #include <string>

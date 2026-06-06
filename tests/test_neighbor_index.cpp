@@ -1,8 +1,5 @@
 #include <gtest/gtest.h>
-#include <OpenCAL/domain/neighbor_index.hpp>
-#include <OpenCAL/domain/neighbor_offsets.hpp>
-#include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/OpenCAL.hpp>
 
 using namespace opencal;
 

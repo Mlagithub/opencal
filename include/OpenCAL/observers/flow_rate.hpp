@@ -38,7 +38,7 @@ public:
     }();
 
 protected:
-    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) override {
+    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
         core::real_t mass_flow = 0.0, vol_flow = 0.0;
         for (auto idx : face_nodes_) {
             core::real_t rho = macro_.rho(idx);
