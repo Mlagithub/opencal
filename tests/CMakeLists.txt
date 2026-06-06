@@ -3,6 +3,7 @@ add_executable(opencal_tests
     test_indexing.cpp
     test_neighbor_index.cpp
     test_index_lists.cpp
+    test_moment_transform.cpp
 )
 
 target_link_libraries(opencal_tests
