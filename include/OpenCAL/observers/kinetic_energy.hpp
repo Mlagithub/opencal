@@ -12,26 +12,12 @@
 namespace opencal::observers {
 
 /**
- * @brief Monitors total kinetic energy E_k = ½ ∫ ρ|u|² dV.
- *
- * Kinetic energy is a critical health diagnostic for LBM simulations:
- *   - Gradual decay / steady-state plateau → normal operation
- *   - Sudden exponential growth → divergence precursor
- *   - Non-physical oscillations → boundary condition mismatch
- *
- * The computation iterates over ALL nodes (not just fluid) to detect
- * spurious kinetic energy in boundary/solid nodes.  Sampling every
- * 100 steps adds negligible overhead (< 0.1% of total runtime).
+ * @brief Monitors total kinetic energy E_k = 1/2 * integral(rho * |u|^2) dV.
  *
  * Output CSV columns: Step, KineticEnergy
  */
 class KineticEnergy : public CsvTimeSeriesObserver {
 public:
-    /**
-     * @param macro     Macroscopic field (read-only).
-     * @param interval  Sample every N steps.
-     * @param filepath  Output CSV path.
-     */
     KineticEnergy(const domain::MacroView& macro,
                   core::Index interval,
                   const std::string& filepath)
@@ -44,7 +30,7 @@ public:
           macro_(*cfg.macro)
     {}
 
-    // 自注册
+    // self-registration
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
             .regist("KineticEnergy", [](const core::ObserverConfig& base) {
@@ -54,20 +40,7 @@ public:
     }();
 
 protected:
-    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
-        core::real_t ek = 0.0;
-
-        for (core::Index i = 0; i < macro_.num_nodes(); ++i) {
-            core::real_t rho = macro_.rho(i);
-            core::real_t ux = macro_.ux(i);
-            core::real_t uy = macro_.uy(i);
-            core::real_t uz = macro_.uz(i);
-
-            ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz);
-        }
-
-        return {ek};
-    }
+    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
     const domain::MacroView& macro_;

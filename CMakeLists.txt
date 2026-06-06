@@ -31,10 +31,26 @@ add_library(OpenCAL++ STATIC
     src/preprocessing/stl_parser.cpp
     src/preprocessing/bvh.cpp
     src/preprocessing/link_detector.cpp
+    src/preprocessing/voxelizer.cpp
+    src/preprocessing/preprocessing_pipeline.cpp
+    src/preprocessing/indicator_factory.cpp
     src/io/exporter.cpp
     src/io/checkpoint.cpp
     src/io/crash_dump.cpp
+    src/io/vtk_xml.cpp
+    src/io/cli_args.cpp
+    src/pipeline/scheduler.cpp
+    src/pipeline/convergence_monitor.cpp
     src/observers/observer_output.cpp
+    src/observers/time_averaged_field.cpp
+    src/observers/cutting_plane.cpp
+    src/observers/kinetic_energy.cpp
+    src/observers/enstrophy.cpp
+    src/observers/mass_flow_rate.cpp
+    src/observers/flow_rate.cpp
+    src/observers/point_probe.cpp
+    src/observers/line_probe.cpp
+    src/observers/strouhal_number.cpp
     src/config/config.cpp
 )
 add_custom_target(OpenCAL++_Headers SOURCES ${OPENCAL_HEADERS})

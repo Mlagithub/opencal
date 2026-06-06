@@ -11,7 +11,6 @@
 namespace opencal::observers {
 
 /// Computes volumetric / mass flow rate on a designated plane.
-/// Sums rho * (u dot n) * dA over face nodes at inlet / outlet planes.
 class FlowRateObserver : public CsvTimeSeriesObserver {
 public:
     FlowRateObserver(const std::string& filepath, core::Index interval,
@@ -28,7 +27,7 @@ public:
         , macro_(*cfg.macro), face_nodes_(cfg.node_list)
         , normal_(cfg.normal), face_area_(cfg.face_area) {}
 
-    // 自注册
+    // self-registration
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
             .regist("FlowRate", [](const core::ObserverConfig& base) {
@@ -38,17 +37,7 @@ public:
     }();
 
 protected:
-    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
-        core::real_t mass_flow = 0.0, vol_flow = 0.0;
-        for (auto idx : face_nodes_) {
-            core::real_t rho = macro_.rho(idx);
-            core::Vector<core::real_t, 3> u = macro_.template velocity<3>(idx);
-            core::real_t un = u[0]*normal_[0] + u[1]*normal_[1] + u[2]*normal_[2];
-            mass_flow += rho * un * face_area_;
-            vol_flow += un * face_area_;
-        }
-        return {mass_flow, vol_flow};
-    }
+    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
     const domain::MacroView& macro_;

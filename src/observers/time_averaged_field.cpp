@@ -1,0 +1,188 @@
+#include <OpenCAL/observers/time_averaged_field.hpp>
+
+namespace opencal::observers {
+
+TimeAveragedField::TimeAveragedField(const domain::MacroView& macro,
+                  core::Index interval,
+                  core::Index start_step,
+                  const std::string& filepath,
+                  const std::string& prefix)
+    : CsvTimeSeriesObserver(filepath, interval,
+                            {"MeanK", "MaxReynoldsStress", "SampleCount"}),
+      macro_(macro),
+      start_step_(start_step),
+      prefix_(prefix)
+{
+    num_nodes_ = macro_.nx() * macro_.ny() * macro_.nz();
+    allocate_accumulators();
+}
+
+TimeAveragedField::TimeAveragedField(const core::TimeAveragedFieldConfig& cfg)
+    : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
+                            {"MeanK", "MaxReynoldsStress", "SampleCount"}),
+      macro_(*cfg.macro),
+      start_step_(cfg.start_step),
+      prefix_("")
+{
+    // Extract prefix from output_path (e.g. "out/stats.csv" -> "out/stats_")
+    auto pos = cfg.output_path.find_last_of('.');
+    if (pos != std::string::npos) {
+        prefix_ = cfg.output_path.substr(0, pos) + "_";
+    } else {
+        prefix_ = cfg.output_path + "_";
+    }
+
+    num_nodes_ = macro_.nx() * macro_.ny() * macro_.nz();
+    allocate_accumulators();
+}
+
+void TimeAveragedField::finalize() const {
+    if (sample_count_ == 0) return;
+    write_mean_velocity();
+    write_reynolds_stress();
+    write_mean_density();
+}
+
+std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*parity*/) const {
+    // Only start averaging after start_step_
+    if (step < start_step_) {
+        return {0.0, 0.0, 0.0};
+    }
+
+    ++sample_count_;
+    core::real_t inv_n = 1.0 / static_cast<core::real_t>(sample_count_);
+
+    core::real_t total_k = 0.0;
+    core::real_t max_R = 0.0;
+
+    for (core::Index idx = 0; idx < num_nodes_; ++idx) {
+        core::real_t rho = macro_.rho(idx);
+        core::real_t ux = macro_.ux(idx);
+        core::real_t uy = macro_.uy(idx);
+        core::real_t uz = macro_.uz(idx);
+
+        // Update running mean (Welford's online algorithm)
+        core::real_t delta_ux = ux - mean_ux_[idx];
+        core::real_t delta_uy = uy - mean_uy_[idx];
+        core::real_t delta_uz = uz - mean_uz_[idx];
+        core::real_t delta_rho = rho - mean_rho_[idx];
+
+        mean_ux_[idx]  += delta_ux  * inv_n;
+        mean_uy_[idx]  += delta_uy  * inv_n;
+        mean_uz_[idx]  += delta_uz  * inv_n;
+        mean_rho_[idx] += delta_rho * inv_n;
+
+        // Update M2 for Reynolds stresses (Welford's parallel algorithm)
+        core::real_t delta_ux_new = ux - mean_ux_[idx];
+        core::real_t delta_uy_new = uy - mean_uy_[idx];
+        core::real_t delta_uz_new = uz - mean_uz_[idx];
+
+        Ruu_[idx] += delta_ux * delta_ux_new;
+        Rvv_[idx] += delta_uy * delta_uy_new;
+        Rww_[idx] += delta_uz * delta_uz_new;
+        Ruv_[idx] += delta_ux * delta_uy_new;
+        Ruw_[idx] += delta_ux * delta_uz_new;
+        Rvw_[idx] += delta_uy * delta_uz_new;
+
+        // Compute current estimate of turbulent kinetic energy
+        core::real_t n = static_cast<core::real_t>(sample_count_);
+        if (n > 1) {
+            core::real_t n_inv = 1.0 / (n - 1.0);
+            core::real_t k_local = 0.5 * (Ruu_[idx] + Rvv_[idx] + Rww_[idx]) * n_inv;
+            total_k += k_local;
+
+            core::real_t R_max = std::max({std::abs(Ruu_[idx]), std::abs(Rvv_[idx]),
+                std::abs(Rww_[idx]), std::abs(Ruv_[idx]),
+                std::abs(Ruw_[idx]), std::abs(Rvw_[idx])}) * n_inv;
+            if (R_max > max_R) max_R = R_max;
+        }
+    }
+
+    return {total_k, max_R, static_cast<core::real_t>(sample_count_)};
+}
+
+void TimeAveragedField::allocate_accumulators() {
+    mean_ux_.resize(num_nodes_, 0.0);
+    mean_uy_.resize(num_nodes_, 0.0);
+    mean_uz_.resize(num_nodes_, 0.0);
+    mean_rho_.resize(num_nodes_, 0.0);
+
+    Ruu_.resize(num_nodes_, 0.0);
+    Rvv_.resize(num_nodes_, 0.0);
+    Rww_.resize(num_nodes_, 0.0);
+    Ruv_.resize(num_nodes_, 0.0);
+    Ruw_.resize(num_nodes_, 0.0);
+    Rvw_.resize(num_nodes_, 0.0);
+}
+
+void TimeAveragedField::write_mean_velocity() const {
+    if (prefix_.empty()) return;
+    std::string fname = prefix_ + "mean_velocity.csv";
+    std::ofstream out(fname);
+    if (!out.is_open()) return;
+
+    out << "x,y,z,ux,uy,uz\n";
+    for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+        for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+            for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
+                out << ix << "," << iy << "," << iz << ","
+                    << mean_ux_[idx] << "," << mean_uy_[idx] << ","
+                    << mean_uz_[idx] << "\n";
+            }
+        }
+    }
+}
+
+void TimeAveragedField::write_reynolds_stress() const {
+    if (prefix_.empty()) return;
+    std::string fname = prefix_ + "reynolds_stress.csv";
+    std::ofstream out(fname);
+    if (!out.is_open()) return;
+
+    core::real_t n = static_cast<core::real_t>(sample_count_);
+    core::real_t inv_n = (n > 1) ? (1.0 / (n - 1.0)) : 0.0;
+
+    out << "x,y,z,Rxx,Ryy,Rzz,Rxy,Rxz,Ryz,k\n";
+    for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+        for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+            for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
+                core::real_t Rxx = Ruu_[idx] * inv_n;
+                core::real_t Ryy = Rvv_[idx] * inv_n;
+                core::real_t Rzz = Rww_[idx] * inv_n;
+                core::real_t Rxy = Ruv_[idx] * inv_n;
+                core::real_t Rxz = Ruw_[idx] * inv_n;
+                core::real_t Ryz = Rvw_[idx] * inv_n;
+                core::real_t k = 0.5 * (Rxx + Ryy + Rzz);
+
+                out << ix << "," << iy << "," << iz << ","
+                    << Rxx << "," << Ryy << "," << Rzz << ","
+                    << Rxy << "," << Rxz << "," << Ryz << ","
+                    << k << "\n";
+            }
+        }
+    }
+}
+
+void TimeAveragedField::write_mean_density() const {
+    if (prefix_.empty()) return;
+    constexpr core::real_t cs_sq = 1.0 / 3.0;
+    std::string fname = prefix_ + "mean_density.csv";
+    std::ofstream out(fname);
+    if (!out.is_open()) return;
+
+    out << "x,y,z,rho,p\n";
+    for (core::Index iz = 0; iz < macro_.nz(); ++iz) {
+        for (core::Index iy = 0; iy < macro_.ny(); ++iy) {
+            for (core::Index ix = 0; ix < macro_.nx(); ++ix) {
+                core::Index idx = iz * macro_.nx() * macro_.ny() + iy * macro_.nx() + ix;
+                out << ix << "," << iy << "," << iz << ","
+                    << mean_rho_[idx] << ","
+                    << cs_sq * mean_rho_[idx] << "\n";
+            }
+        }
+    }
+}
+
+} // namespace opencal::observers

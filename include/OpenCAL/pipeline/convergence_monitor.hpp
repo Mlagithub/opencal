@@ -56,90 +56,7 @@ public:
         snapshot_velocity(prev_u_.data());
     }
 
-    void process(core::Index step, int /*parity*/) const override {
-        if (step % interval_ != 0) return;
-
-        // Warmup: update snapshot but skip residual computation.
-        // This avoids the stationary→startup spike (denominator ~epsilon)
-        // from polluting the peak estimate in Trend mode.
-        if (step < warmup_steps_) {
-            snapshot_velocity(prev_u_.data());
-            return;
-        }
-
-        core::real_t max_diff = 0.0;
-        core::real_t max_vel  = 1e-12;  // floor to avoid division by zero
-
-        const core::Index N = macro_.num_nodes();
-
-        for (core::Index i = 0; i < N; ++i) {
-            // Read current velocity (scalar components, no Vector allocation)
-            core::real_t ux = macro_.ux(i);
-            core::real_t uy = macro_.uy(i);
-            core::real_t uz = (dim_ >= 3) ? macro_.uz(i) : 0.0;
-
-            // Current velocity L2 norm
-            core::real_t vel_sq = ux*ux + uy*uy;
-            if (dim_ >= 3) vel_sq += uz*uz;
-            core::real_t vel_norm = std::sqrt(vel_sq);
-            if (vel_norm > max_vel) max_vel = vel_norm;
-
-            // Difference from previous snapshot (stride steps ago)
-            core::real_t dux = ux - prev_u_[i];
-            core::real_t duy = uy - prev_u_[static_cast<size_t>(N) + i];
-            core::real_t duz = (dim_ >= 3)
-                ? uz - prev_u_[static_cast<size_t>(2) * N + i] : 0.0;
-
-            core::real_t diff_sq = dux*dux + duy*duy;
-            if (dim_ >= 3) diff_sq += duz*duz;
-            core::real_t diff = std::sqrt(diff_sq);
-            if (diff > max_diff) max_diff = diff;
-
-            // Update snapshot
-            prev_u_[i] = ux;
-            prev_u_[static_cast<size_t>(N) + i] = uy;
-            if (dim_ >= 3) prev_u_[static_cast<size_t>(2) * N + i] = uz;
-        }
-
-        residual_ = max_diff / max_vel;
-        last_raw_diff_ = max_diff;
-
-        // ---- Divergence guard: detect NaN, Inf, or unrealistic velocities ----
-        // LBM velocities must stay well below lattice sound speed cs ≈ 0.577.
-        // A velocity > 100 or NaN/Inf indicates numerical blowup.
-        // In that case, reset all convergence state — we must not falsely
-        // declare convergence on a garbage field.
-        if (std::isnan(max_vel) || std::isinf(max_vel) ||
-            std::isnan(max_diff) || std::isinf(max_diff) ||
-            max_vel > 100.0) {
-            diverged_ = true;
-            converged_ = false;
-            below_streak_ = 0;
-            peak_residual_ = 0.0;
-            // Still update the snapshot so we don't re-detect on the next check
-            return;
-        }
-
-        // Convergence decision
-        if (mode_ == Mode::Absolute) {
-            converged_ = (residual_ < tolerance_);
-        } else {
-            // Trend mode: peak is tracked from the first post-warmup check.
-            // Convergence is declared when the residual stays below
-            // factor × peak for consecutive_checks_ consecutive checks.
-            // This is more robust than strict monotonicity, which resets
-            // on plateaus or minor numerical oscillations.
-            if (residual_ > peak_residual_) peak_residual_ = residual_;
-
-            if (residual_ < factor_ * peak_residual_)
-                below_streak_++;
-            else
-                below_streak_ = 0;
-
-            converged_ = (static_cast<int>(below_streak_) >= consecutive_checks_);
-        }
-        last_residual_ = residual_;
-    }
+    void process(core::Index step, int /*parity*/) const override;
 
     // ---- Queries ----
 
@@ -179,14 +96,7 @@ public:
 
 private:
     /// Write current velocity field into the flat buffer.
-    void snapshot_velocity(core::real_t* buf) const {
-        const core::Index N = macro_.num_nodes();
-        for (core::Index i = 0; i < N; ++i) {
-            buf[i] = macro_.ux(i);
-            buf[static_cast<size_t>(N) + i] = macro_.uy(i);
-            if (dim_ >= 3) buf[static_cast<size_t>(2) * N + i] = macro_.uz(i);
-        }
-    }
+    void snapshot_velocity(core::real_t* buf) const;
 
     domain::MacroView macro_;
     int dim_;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
+#include <cstdint>
 
 namespace opencal::core {
 

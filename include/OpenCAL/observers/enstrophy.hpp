@@ -12,10 +12,9 @@
 namespace opencal::observers {
 
 /**
- * @brief Monitors total enstrophy ℰ = ½∫|ω|² dV.
+ * @brief Monitors total enstrophy E = 1/2 * integral(|omega|^2) dV.
  *
- * For 2D: ω = ∂v/∂x - ∂u/∂y. Computed via central differences.
- * For Taylor-Green vortex, ℰ decays as exp(-4νk²t).
+ * For 2D: omega = dv/dx - du/dy. Computed via central differences.
  *
  * Output CSV: Step, Enstrophy
  */
@@ -32,7 +31,7 @@ public:
           macro_(*cfg.macro)
     {}
 
-    // 自注册
+    // self-registration
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
             .regist("Enstrophy", [](const core::ObserverConfig& base) {
@@ -42,24 +41,7 @@ public:
     }();
 
 protected:
-    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override {
-        core::Index Nx = macro_.nx(), Ny = macro_.ny();
-        core::real_t ens = 0.0;
-        for (core::Index y = 1; y < Ny - 1; ++y) {
-            for (core::Index x = 1; x < Nx - 1; ++x) {
-                core::Index ip = y * Nx + (x + 1);
-                core::Index im = y * Nx + (x - 1);
-                core::Index jp = (y + 1) * Nx + x;
-                core::Index jm = (y - 1) * Nx + x;
-
-                core::real_t dvdx = (macro_.uy(ip) - macro_.uy(im)) * 0.5;
-                core::real_t dudy = (macro_.ux(jp) - macro_.ux(jm)) * 0.5;
-                core::real_t w = dvdx - dudy;
-                ens += 0.5 * w * w;
-            }
-        }
-        return {ens};
-    }
+    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
     const domain::MacroView& macro_;

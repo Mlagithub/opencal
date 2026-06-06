@@ -3,6 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/flag_field.hpp>
 #include <string>
 #include <vector>
 #include <optional>
