@@ -63,12 +63,9 @@ public:
                 core::real_t rho = macro_.rho(fluid_idx);
 
                 // c_i · u_w — dot product for the direction being SET at the wall
-                core::real_t cu =
-                    static_cast<core::real_t>(Lattice::cx[i]) * wall_u_[0] +
-                    static_cast<core::real_t>(Lattice::cy[i]) * wall_u_[1];
-                if constexpr (Lattice::D >= 3) {
-                    cu += static_cast<core::real_t>(Lattice::cz[i]) * wall_u_[2];
-                }
+                core::real_t cu = 0;
+                for (int d = 0; d < Lattice::D; ++d)
+                    cu += static_cast<core::real_t>(Lattice::c[i][d]) * wall_u_[d];
 
                 // Momentum correction
                 core::real_t correction =

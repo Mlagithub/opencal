@@ -79,10 +79,8 @@ protected:
                 core::real_t f_in  = pdfs_.f(idx, i, parity);
                 core::real_t f_out = pdfs_.f(idx, Lattice::opp[i], parity);
                 core::real_t diff = f_in + f_out;
-                F[0] += diff * static_cast<core::real_t>(Lattice::cx[i]);
-                F[1] += diff * static_cast<core::real_t>(Lattice::cy[i]);
-                if constexpr (Lattice::D >= 3)
-                    F[2] += diff * static_cast<core::real_t>(Lattice::cz[i]);
+                for (int d = 0; d < Lattice::D; ++d)
+                    F[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
             }
         }
 

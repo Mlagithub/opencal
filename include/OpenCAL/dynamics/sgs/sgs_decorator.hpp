@@ -113,26 +113,20 @@ public:
 
         // Step 1: Compute f_eq and non-equilibrium stress Π_{αβ}^neq
         std::array<core::real_t, Q> feq;
-        core::real_t Pi_xx = 0, Pi_yy = 0, Pi_zz = 0;
-        core::real_t Pi_xy = 0, Pi_xz = 0, Pi_yz = 0;
+        core::real_t Pi[3][3] = {};
 
         for (int i = 0; i < Q; ++i) {
             feq[i] = compute_feq<Lattice>(i, rho, u_eq);
             core::real_t f_neq = f_in[i] - feq[i];
-            core::real_t cx = static_cast<core::real_t>(Lattice::cx[i]);
-            core::real_t cy = static_cast<core::real_t>(Lattice::cy[i]);
-
-            Pi_xx += cx * cx * f_neq;
-            Pi_yy += cy * cy * f_neq;
-            Pi_xy += cx * cy * f_neq;
-
-            if constexpr (D >= 3) {
-                core::real_t cz = static_cast<core::real_t>(Lattice::cz[i]);
-                Pi_zz += cz * cz * f_neq;
-                Pi_xz += cx * cz * f_neq;
-                Pi_yz += cy * cz * f_neq;
+            for (int a = 0; a < D; ++a) {
+                core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
+                for (int b = 0; b < D; ++b) {
+                    Pi[a][b] += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
+                }
             }
         }
+        core::real_t Pi_xx = Pi[0][0], Pi_yy = Pi[1][1], Pi_zz = Pi[2][2];
+        core::real_t Pi_xy = Pi[0][1], Pi_xz = Pi[0][2], Pi_yz = Pi[1][2];
 
         // Step 2: Estimate strain rate from non-equilibrium stress
         // S_{αβ} ≈ -Π_{αβ}^neq / (2 ρ cs² τ₀)

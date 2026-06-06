@@ -32,14 +32,14 @@ struct Vector {
     /**
      * @brief Default constructor, initializes elements to zero (similar to deal.II / libMesh NumericVector).
      */
-    Vector() noexcept {
-        zero();
+    constexpr Vector() noexcept {
+        for (int i = 0; i < D; ++i) data[i] = static_cast<T>(0);
     }
 
     /**
      * @brief Construct from initializer list.
      */
-    Vector(std::initializer_list<T> list) noexcept {
+    constexpr Vector(std::initializer_list<T> list) noexcept {
         int idx = 0;
         for (auto val : list) {
             if (idx >= D) break;
@@ -97,8 +97,8 @@ struct Vector {
     /**
      * @brief Set all elements to zero (similar to libMesh NumericVector::zero).
      */
-    void zero() noexcept {
-        data.fill(static_cast<T>(0));
+    constexpr void zero() noexcept {
+        for (int i = 0; i < D; ++i) data[i] = static_cast<T>(0);
     }
 
     /**

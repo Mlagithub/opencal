@@ -34,8 +34,8 @@ inline std::optional<core::Index> neighbor_index(
         core::Index x, y;
         index_to_coord(idx, Nx, x, y);
 
-        int nx = static_cast<int>(x) + Lattice::cx[direction];
-        int ny = static_cast<int>(y) + Lattice::cy[direction];
+        int nx = static_cast<int>(x) + Lattice::c[direction][0];
+        int ny = static_cast<int>(y) + Lattice::c[direction][1];
 
         if (per_x) {
             nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);
@@ -53,9 +53,9 @@ inline std::optional<core::Index> neighbor_index(
         core::Index x, y, z;
         index_to_coord(idx, Nx, Ny, x, y, z);
 
-        int nx = static_cast<int>(x) + Lattice::cx[direction];
-        int ny = static_cast<int>(y) + Lattice::cy[direction];
-        int nz = static_cast<int>(z) + Lattice::cz[direction];
+        int nx = static_cast<int>(x) + Lattice::c[direction][0];
+        int ny = static_cast<int>(y) + Lattice::c[direction][1];
+        int nz = static_cast<int>(z) + Lattice::c[direction][2];
 
         if (per_x) {
             nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);

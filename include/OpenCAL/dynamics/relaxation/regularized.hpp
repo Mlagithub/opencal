@@ -102,54 +102,35 @@ public:
         }
 
         // Step 2: Compute non-equilibrium stress tensor Π_{αβ}^neq
-        core::real_t Pi_xx = 0, Pi_yy = 0, Pi_zz = 0;
-        core::real_t Pi_xy = 0, Pi_xz = 0, Pi_yz = 0;
+        core::real_t Pi[3][3] = {};
 
         for (int i = 0; i < Q; ++i) {
             core::real_t f_neq = f_in[i] - feq[i];
-            core::real_t cx = static_cast<core::real_t>(Lattice::cx[i]);
-            core::real_t cy = static_cast<core::real_t>(Lattice::cy[i]);
-
-            Pi_xx += cx * cx * f_neq;
-            Pi_yy += cy * cy * f_neq;
-            Pi_xy += cx * cy * f_neq;
-
-            if constexpr (D >= 3) {
-                core::real_t cz = static_cast<core::real_t>(Lattice::cz[i]);
-                Pi_zz += cz * cz * f_neq;
-                Pi_xz += cx * cz * f_neq;
-                Pi_yz += cy * cz * f_neq;
+            for (int a = 0; a < D; ++a) {
+                core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
+                for (int b = 0; b < D; ++b) {
+                    Pi[a][b] += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
+                }
             }
         }
-
         // Step 3: Reconstruct f_i^neq via Hermite projection and relax
         std::array<core::real_t, Q> f_out;
         core::real_t one_minus_omega = 1.0 - omega_;
 
         for (int i = 0; i < Q; ++i) {
-            core::real_t cx = static_cast<core::real_t>(Lattice::cx[i]);
-            core::real_t cy = static_cast<core::real_t>(Lattice::cy[i]);
-
-            // Traceless Hermite tensor: Q_{i,αβ} = c_{iα}·c_{iβ} - cs²·δ_{αβ}
-            core::real_t Q_xx = cx * cx - cs_sq;
-            core::real_t Q_yy = cy * cy - cs_sq;
-            core::real_t Q_xy = cx * cy;
-
-            core::real_t f_neq;
-            if constexpr (D == 2) {
-                // In 2D: Π_neq trace constraint gives Q_zz contribution
-                // Use full contraction over available dimensions
-                f_neq = Lattice::w[i] * half_w_inv_cs4 *
-                    (Q_xx * Pi_xx + Q_yy * Pi_yy + 2.0 * Q_xy * Pi_xy);
-            } else {
-                core::real_t cz = static_cast<core::real_t>(Lattice::cz[i]);
-                core::real_t Q_zz = cz * cz - cs_sq;
-                core::real_t Q_xz = cx * cz;
-                core::real_t Q_yz = cy * cz;
-                f_neq = Lattice::w[i] * half_w_inv_cs4 *
-                    (Q_xx * Pi_xx + Q_yy * Pi_yy + Q_zz * Pi_zz
-                     + 2.0 * (Q_xy * Pi_xy + Q_xz * Pi_xz + Q_yz * Pi_yz));
+            // D-parameterized Hermite reconstruction:
+            // f_neq = w_i / (2·cs⁴) · Σ_{α,β} (c_{iα}c_{iβ} - cs²·δ_{αβ}) · Π_{αβ}^neq
+            core::real_t sum = 0;
+            for (int a = 0; a < D; ++a) {
+                core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
+                for (int b = 0; b < D; ++b) {
+                    core::real_t cb = static_cast<core::real_t>(Lattice::c[i][b]);
+                    core::real_t Q_ab = ca * cb;
+                    if (a == b) Q_ab -= cs_sq;
+                    sum += Q_ab * Pi[a][b];
+                }
             }
+            core::real_t f_neq = Lattice::w[i] * half_w_inv_cs4 * sum;
 
             f_out[i] = feq[i] + one_minus_omega * f_neq;
         }

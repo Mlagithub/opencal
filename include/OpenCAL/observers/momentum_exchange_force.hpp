@@ -69,11 +69,8 @@ protected:
                 core::real_t f_out = pdfs_.f(idx, Lattice::opp[i], parity);
                 core::real_t diff = f_in + f_out;  // Ladd (1994) convention
 
-                force[0] += diff * static_cast<core::real_t>(Lattice::cx[i]);
-                force[1] += diff * static_cast<core::real_t>(Lattice::cy[i]);
-                if constexpr (Lattice::D >= 3) {
-                    force[2] += diff * static_cast<core::real_t>(Lattice::cz[i]);
-                }
+                for (int d = 0; d < Lattice::D; ++d)
+                    force[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
             }
         }
 

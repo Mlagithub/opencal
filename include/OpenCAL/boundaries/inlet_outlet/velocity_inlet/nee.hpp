@@ -60,19 +60,19 @@ public:
         int interior_dir = -1;
         for (int d = 0; d < Lattice::Q; ++d) {
             if constexpr (Lattice::D == 2) {
-                if (wall_axis_ == 0 && Lattice::cx[d] == wall_dir_ && Lattice::cy[d] == 0)
+                if (wall_axis_ == 0 && Lattice::c[d][0] == wall_dir_ && Lattice::c[d][1] == 0)
                     { interior_dir = d; break; }
-                if (wall_axis_ == 1 && Lattice::cy[d] == wall_dir_ && Lattice::cx[d] == 0)
+                if (wall_axis_ == 1 && Lattice::c[d][1] == wall_dir_ && Lattice::c[d][0] == 0)
                     { interior_dir = d; break; }
             } else {
-                if (wall_axis_ == 0 && Lattice::cx[d] == wall_dir_
-                    && Lattice::cy[d] == 0 && Lattice::cz[d] == 0)
+                if (wall_axis_ == 0 && Lattice::c[d][0] == wall_dir_
+                    && Lattice::c[d][1] == 0 && Lattice::c[d][2] == 0)
                     { interior_dir = d; break; }
-                if (wall_axis_ == 1 && Lattice::cy[d] == wall_dir_
-                    && Lattice::cx[d] == 0 && Lattice::cz[d] == 0)
+                if (wall_axis_ == 1 && Lattice::c[d][1] == wall_dir_
+                    && Lattice::c[d][0] == 0 && Lattice::c[d][2] == 0)
                     { interior_dir = d; break; }
-                if (wall_axis_ == 2 && Lattice::cz[d] == wall_dir_
-                    && Lattice::cx[d] == 0 && Lattice::cy[d] == 0)
+                if (wall_axis_ == 2 && Lattice::c[d][2] == wall_dir_
+                    && Lattice::c[d][0] == 0 && Lattice::c[d][1] == 0)
                     { interior_dir = d; break; }
             }
         }

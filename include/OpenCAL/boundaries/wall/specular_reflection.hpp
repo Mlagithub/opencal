@@ -92,26 +92,22 @@ private:
      * tangential components.
      */
     int reflect_direction(int i) const {
-        int cx = Lattice::cx[i];
-        int cy = Lattice::cy[i];
-        int cz = (Lattice::D >= 3) ? Lattice::cz[i] : 0;
+        core::Vector<int, Lattice::D> c_reflected = Lattice::c[i];
 
         // Flip the wall-normal component
-        switch (wall_axis_) {
-            case 0: cx = -cx; break;  // x-normal wall
-            case 1: cy = -cy; break;  // y-normal wall
-            case 2: cz = -cz; break;  // z-normal wall
-        }
+        if (wall_axis_ >= 0 && wall_axis_ < Lattice::D)
+            c_reflected[wall_axis_] = -c_reflected[wall_axis_];
 
-        // Find the direction index matching (cx, cy, cz)
+        // Find the direction index matching c_reflected
         for (int d = 0; d < Lattice::Q; ++d) {
-            if (Lattice::cx[d] == cx && Lattice::cy[d] == cy) {
-                if constexpr (Lattice::D >= 3) {
-                    if (Lattice::cz[d] == cz) return d;
-                } else {
-                    return d;
+            bool match = true;
+            for (int dim = 0; dim < Lattice::D; ++dim) {
+                if (Lattice::c[d][dim] != c_reflected[dim]) {
+                    match = false;
+                    break;
                 }
             }
+            if (match) return d;
         }
 
         // Fallback: use opposite direction (bounce-back)

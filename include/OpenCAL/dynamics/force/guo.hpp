@@ -54,23 +54,15 @@ struct GuoForceScheme {
         core::real_t prefactor = (1.0 - 0.5 * omega);  // (1 - ω/2)
 
         for (int i = 0; i < Q; ++i) {
-            core::real_t cx = static_cast<core::real_t>(Lattice::cx[i]);
-            core::real_t cy = static_cast<core::real_t>(Lattice::cy[i]);
-
-            // (c_i - u)·F
-            core::real_t c_minus_u_dot_F = (cx - u[0]) * F[0] + (cy - u[1]) * F[1];
-
-            // c_i·u
-            core::real_t cu = cx * u[0] + cy * u[1];
-
-            // c_i·F
-            core::real_t cF = cx * F[0] + cy * F[1];
-
-            if constexpr (D >= 3) {
-                core::real_t cz = static_cast<core::real_t>(Lattice::cz[i]);
-                c_minus_u_dot_F += (cz - u[2]) * F[2];
-                cu += cz * u[2];
-                cF += cz * F[2];
+            // Compute c_i·u, c_i·F, and (c_i - u)·F in one D-parameterized pass
+            core::real_t cu = 0.0;
+            core::real_t cF = 0.0;
+            core::real_t c_minus_u_dot_F = 0.0;
+            for (int d = 0; d < D; ++d) {
+                core::real_t cd = static_cast<core::real_t>(Lattice::c[i][d]);
+                cu += cd * u[d];
+                cF += cd * F[d];
+                c_minus_u_dot_F += (cd - u[d]) * F[d];
             }
 
             // S_i = (1 - ω/2) · w_i · [(c_i-u)·F/cs² + (c_i·u)(c_i·F)/cs⁴]

@@ -18,11 +18,9 @@ namespace opencal::dynamics {
  */
 template <typename Lattice>
 inline core::real_t compute_feq(int i, core::real_t rho, const core::Vector<core::real_t, Lattice::D>& u) {
-    core::real_t cu = static_cast<core::real_t>(Lattice::cx[i]) * u[0] +
-                      static_cast<core::real_t>(Lattice::cy[i]) * u[1];
-    
-    if constexpr (Lattice::D >= 3) {
-        cu += static_cast<core::real_t>(Lattice::cz[i]) * u[2];
+    core::real_t cu = 0.0;
+    for (int d = 0; d < Lattice::D; ++d) {
+        cu += static_cast<core::real_t>(Lattice::c[i][d]) * u[d];
     }
     
     core::real_t u_sq = 0.0;

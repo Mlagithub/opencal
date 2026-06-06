@@ -106,11 +106,11 @@ public:
             core::Vector<core::real_t, D> F{};
 
             for (int i = 0; i < Q; ++i) {
-                int cx = Lattice::cx[i];
-                int cy = Lattice::cy[i];
-                int cz = 0;
-                if constexpr (D >= 3) { cz = Lattice::cz[i]; }
-                if (cx == 0 && cy == 0 && cz == 0) continue;
+                // Skip rest direction
+                bool is_rest = true;
+                for (int d = 0; d < D; ++d)
+                    if (Lattice::c[i][d] != 0) { is_rest = false; break; }
+                if (is_rest) continue;
 
                 auto opt_nb = domain::neighbor_index<Lattice>(
                     idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
@@ -120,19 +120,14 @@ public:
                     psi_nb = psi_[*opt_nb];
                 }
 
-                core::real_t w = Lattice::w[i];
-                F[0] -= G_ * psi_x * w * psi_nb * static_cast<core::real_t>(cx);
-                F[1] -= G_ * psi_x * w * psi_nb * static_cast<core::real_t>(cy);
-                if constexpr (D >= 3) {
-                    F[2] -= G_ * psi_x * w * psi_nb * static_cast<core::real_t>(cz);
-                }
+                core::real_t coeff = G_ * psi_x * Lattice::w[i] * psi_nb;
+                for (int d = 0; d < D; ++d)
+                    F[d] -= coeff * static_cast<core::real_t>(Lattice::c[i][d]);
             }
 
             // Step 2: Add gravity (uniform body force, applied HERE so
             // it survives the scheduler's ForceView::clear())
-            if (gravity_dir_ == 0)      F[0] += gravity_;
-            else if (gravity_dir_ == 1) F[1] += gravity_;
-            else if constexpr (D >= 3)  F[2] += gravity_;
+            if (gravity_dir_ < D) F[gravity_dir_] += gravity_;
 
             core::Vector<core::real_t, 3> F3;
             F3[0] = static_cast<core::real_t>(F[0]);

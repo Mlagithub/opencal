@@ -27,11 +27,9 @@ template <typename ThermalLattice>
 inline core::real_t compute_geq(int i, core::real_t T,
                                  const core::Vector<core::real_t, ThermalLattice::D>& u)
 {
-    core::real_t cu = static_cast<core::real_t>(ThermalLattice::cx[i]) * u[0]
-                    + static_cast<core::real_t>(ThermalLattice::cy[i]) * u[1];
-
-    if constexpr (ThermalLattice::D >= 3) {
-        cu += static_cast<core::real_t>(ThermalLattice::cz[i]) * u[2];
+    core::real_t cu = 0;
+    for (int d = 0; d < ThermalLattice::D; ++d) {
+        cu += static_cast<core::real_t>(ThermalLattice::c[i][d]) * u[d];
     }
 
     return ThermalLattice::w[i] * T * (1.0 + cu / ThermalLattice::cs_sq);

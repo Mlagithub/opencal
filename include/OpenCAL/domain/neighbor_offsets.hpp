@@ -47,18 +47,15 @@ struct NeighborOffsets {
         NeighborOffsets off;
         for (int i = 0; i < Lattice::Q; ++i) {
             // In the Pull scheme, we read f_i from x - c_i.
-            // The offset along -c_i = -(cx[i] + cy[i]*Nx + cz[i]*Nx*Ny)
+            // The offset along -c_i = -(c[0] + c[1]*Nx + c[2]*Nx*Ny)
+            core::Index N[] = {Nx, Ny, Nz};
             core::Index d = 0;
-            if constexpr (Lattice::D == 2) {
-                d = static_cast<core::Index>(
-                    -(Lattice::cx[i] + Lattice::cy[i] * static_cast<int>(Nx)));
-            } else {
-                d = static_cast<core::Index>(
-                    -(Lattice::cx[i]
-                    + Lattice::cy[i] * static_cast<int>(Nx)
-                    + Lattice::cz[i] * static_cast<int>(Nx * Ny)));
+            core::Index stride = 1;
+            for (int dim = 0; dim < Lattice::D; ++dim) {
+                d += static_cast<core::Index>(Lattice::c[i][dim]) * stride;
+                stride *= N[dim];
             }
-            off.gather_offset[i] = d;
+            off.gather_offset[i] = -d;
         }
         return off;
     }
@@ -68,17 +65,14 @@ struct NeighborOffsets {
                                    core::Index Nz = 1) {
         NeighborOffsets off;
         for (int i = 0; i < Lattice::Q; ++i) {
+            core::Index N[] = {Nx, Ny, Nz};
             core::Index d = 0;
-            if constexpr (Lattice::D == 2) {
-                d = static_cast<core::Index>(
-                    -(Lattice::cx[i] + Lattice::cy[i] * static_cast<int>(Nx)));
-            } else {
-                d = static_cast<core::Index>(
-                    -(Lattice::cx[i]
-                    + Lattice::cy[i] * static_cast<int>(Nx)
-                    + Lattice::cz[i] * static_cast<int>(Nx * Ny)));
+            core::Index stride = 1;
+            for (int dim = 0; dim < Lattice::D; ++dim) {
+                d += static_cast<core::Index>(Lattice::c[i][dim]) * stride;
+                stride *= N[dim];
             }
-            off.gather_offset[i] = d;
+            off.gather_offset[i] = -d;
         }
         return off;
     }

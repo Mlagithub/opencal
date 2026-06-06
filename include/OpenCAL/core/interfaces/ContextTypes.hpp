@@ -17,15 +17,15 @@ struct TopologyQuery {
      */
     template <typename Lattice>
     inline Index neighbor_index(Index current_idx, int direction) const {
-        int cx = Lattice::cx[direction];
-        int cy = Lattice::cy[direction];
+        int cx = Lattice::c[direction][0];
+        int cy = Lattice::c[direction][1];
         
         if constexpr (Lattice::D == 2) {
             int nx = static_cast<int>(current_idx % Nx) + cx;
             int ny = static_cast<int>(current_idx / Nx) + cy;
             return static_cast<Index>(ny * Nx + nx);
         } else {
-            int cz = Lattice::cz[direction];
+            int cz = Lattice::c[direction][2];
             int plane = Nx * Ny;
             int z = static_cast<int>(current_idx / plane);
             int rem = static_cast<int>(current_idx % plane);

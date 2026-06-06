@@ -124,8 +124,8 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t fi = f_in[i];
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
             real_t cx2 = cx * cx, cy2 = cy * cy;
 
             k00 += fi;
@@ -204,8 +204,8 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t feq = compute_feq<Lattice>(i, rho, u);
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
 
             real_t Qxx = cx * cx - cs_sq;
             real_t Qyy = cy * cy - cs_sq;
@@ -242,9 +242,9 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t fi = f_in[i];
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
-            real_t cz = static_cast<real_t>(Lattice::cz[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
+            real_t cz = static_cast<real_t>(Lattice::c[i][2]);
 
             kx += fi * cx;
             ky += fi * cy;
@@ -322,9 +322,9 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t feq = compute_feq<Lattice>(i, rho, u);
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
-            real_t cz = static_cast<real_t>(Lattice::cz[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
+            real_t cz = static_cast<real_t>(Lattice::c[i][2]);
 
             real_t Qxx = cx * cx - cs_sq;
             real_t Qyy = cy * cy - cs_sq;

@@ -63,7 +63,7 @@ TEST(NeighborOffsetsTest, D2Q9_InteriorCorrectness) {
         core::Index ox, oy;
         domain::index_to_coord(idx, 10, ox, oy);
         // nei should be at (ox - cx[i], oy - cy[i])
-        EXPECT_EQ(static_cast<int>(x), static_cast<int>(ox) - core::lattice::D2Q9::cx[i]);
-        EXPECT_EQ(static_cast<int>(y), static_cast<int>(oy) - core::lattice::D2Q9::cy[i]);
+        EXPECT_EQ(static_cast<int>(x), static_cast<int>(ox) - core::lattice::D2Q9::c[i][0]);
+        EXPECT_EQ(static_cast<int>(y), static_cast<int>(oy) - core::lattice::D2Q9::c[i][1]);
     }
 }

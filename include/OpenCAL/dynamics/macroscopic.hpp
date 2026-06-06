@@ -37,10 +37,8 @@ inline core::Vector<core::real_t, Lattice::D> compute_velocity(const PdfAccessor
     
     for (int i = 0; i < Lattice::Q; ++i) {
         core::real_t fi = f(i);
-        j[0] += fi * static_cast<core::real_t>(Lattice::cx[i]);
-        j[1] += fi * static_cast<core::real_t>(Lattice::cy[i]);
-        if constexpr (Lattice::D >= 3) {
-            j[2] += fi * static_cast<core::real_t>(Lattice::cz[i]);
+        for (int d = 0; d < Lattice::D; ++d) {
+            j[d] += fi * static_cast<core::real_t>(Lattice::c[i][d]);
         }
     }
     

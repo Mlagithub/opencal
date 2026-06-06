@@ -241,7 +241,7 @@ struct MomentTransform<core::lattice::D3Q27> {
         real_t qx=0,qy=0,qz=0, mxxy=0,mxyy=0,mxxz=0,mxzz=0,myyz=0,myzz=0,mxyz=0;
 
         for (int i = 0; i < Q; ++i) {
-            int cx=Lattice::cx[i], cy=Lattice::cy[i], cz=Lattice::cz[i];
+            int cx=Lattice::c[i][0], cy=Lattice::c[i][1], cz=Lattice::c[i][2];
             real_t fi=f[i]; int c2=cx*cx+cy*cy+cz*cz;
             mx+=fi*cx; my+=fi*cy; mz+=fi*cz;
             me+=fi*(3*c2-2); meps+=fi*((9*c2*c2-15*c2+2)*0.5);
@@ -273,7 +273,7 @@ struct MomentTransform<core::lattice::D3Q27> {
         real_t pyy=-0.5*pxx+m[13]/3.0, pzz=-0.5*pxx-m[13]/3.0;
 
         for (int i=0; i<Q; ++i) {
-            int cx=Lattice::cx[i], cy=Lattice::cy[i], cz=Lattice::cz[i];
+            int cx=Lattice::c[i][0], cy=Lattice::c[i][1], cz=Lattice::c[i][2];
             real_t cu=cx*jx+cy*jy+cz*jz;
             real_t feq=Lattice::w[i]*(rho+inv_cs2*cu+0.5*inv_cs4*cu*cu*inv_rho-0.5*inv_cs2*rho*(jx*jx+jy*jy+jz*jz)*inv_rho*inv_rho);
 

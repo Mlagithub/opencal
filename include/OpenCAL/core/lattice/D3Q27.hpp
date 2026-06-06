@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/lattice/make_opp.hpp>
+#include <OpenCAL/core/math/vector.hpp>
 #include <array>
 
 namespace opencal::core::lattice {
@@ -11,9 +12,14 @@ struct D3Q27 {
     static constexpr int Q = 27;
     static constexpr real_t cs_sq = 1.0 / 3.0;
 
-    static constexpr std::array<int, Q> cx = { 0, 1,-1, 0, 0, 0, 0, 1,-1, 1,-1, 1,-1, 1,-1, 0, 0, 0, 0, 1,-1, 1,-1, 1,-1, 1,-1 };
-    static constexpr std::array<int, Q> cy = { 0, 0, 0, 1,-1, 0, 0, 1, 1,-1,-1, 0, 0, 0, 0, 1,-1, 1,-1, 1, 1,-1,-1, 1, 1,-1,-1 };
-    static constexpr std::array<int, Q> cz = { 0, 0, 0, 0, 0, 1,-1, 0, 0, 0, 0, 1, 1,-1,-1, 1, 1,-1,-1, 1, 1, 1, 1,-1,-1,-1,-1 };
+    static constexpr std::array<core::Vector<int, 3>, 27> c = {{
+        { 0, 0, 0}, { 1, 0, 0}, {-1, 0, 0}, { 0, 1, 0}, { 0,-1, 0}, { 0, 0, 1}, { 0, 0,-1},
+        { 1, 1, 0}, {-1, 1, 0}, { 1,-1, 0}, {-1,-1, 0},
+        { 1, 0, 1}, {-1, 0, 1}, { 1, 0,-1}, {-1, 0,-1},
+        { 0, 1, 1}, { 0,-1, 1}, { 0, 1,-1}, { 0,-1,-1},
+        { 1, 1, 1}, {-1, 1, 1}, { 1,-1, 1}, {-1,-1, 1},
+        { 1, 1,-1}, {-1, 1,-1}, { 1,-1,-1}, {-1,-1,-1}
+    }};
 
     static constexpr std::array<real_t, Q> w = {
         8.0/27.0,
@@ -24,7 +30,7 @@ struct D3Q27 {
         1.0/216.0, 1.0/216.0, 1.0/216.0, 1.0/216.0
     };
 
-    OPENCAL_MAKE_OPP_3D(D3Q27, cx, cy, cz)
+    OPENCAL_MAKE_OPP(c)
 };
 
 } // namespace opencal::core::lattice

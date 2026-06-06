@@ -123,36 +123,25 @@ public:
         for (core::Index idx : fluid) {
             bool all_in_bounds = true;
 
-            // Compute coordinates once
-            core::Index x, y, z = 0;
-            if constexpr (Lattice::D == 2) {
-                x = idx % Nx;
-                y = idx / Nx;
-            } else {
-                core::Index plane = Nx * Ny;
-                z = idx / plane;
-                core::Index rem = idx % plane;
-                y = rem / Nx;
-                x = rem % Nx;
+            // D-parameterized coordinate decomposition (row-major)
+            core::Index coords[3] = {};
+            core::Index rem = idx;
+            core::Index N_dims[] = {Nx, Ny, Nz};
+            for (int d = 0; d < Lattice::D; ++d) {
+                coords[d] = rem % N_dims[d];
+                rem /= N_dims[d];
             }
 
             for (int i = 0; i < Lattice::Q; ++i) {
-                int nx = static_cast<int>(x) + Lattice::cx[i];
-                int ny = static_cast<int>(y) + Lattice::cy[i];
-
-                if (nx < 0 || nx >= static_cast<int>(Nx) ||
-                    ny < 0 || ny >= static_cast<int>(Ny)) {
-                    all_in_bounds = false;
-                    break;
-                }
-
-                if constexpr (Lattice::D >= 3) {
-                    int nz = static_cast<int>(z) + Lattice::cz[i];
-                    if (nz < 0 || nz >= static_cast<int>(Nz)) {
+                int N_dims_arr[] = {static_cast<int>(Nx), static_cast<int>(Ny), static_cast<int>(Nz)};
+                for (int d = 0; d < Lattice::D; ++d) {
+                    int nc = static_cast<int>(coords[d]) + Lattice::c[i][d];
+                    if (nc < 0 || nc >= N_dims_arr[d]) {
                         all_in_bounds = false;
                         break;
                     }
                 }
+                if (!all_in_bounds) break;
             }
 
             if (all_in_bounds) {

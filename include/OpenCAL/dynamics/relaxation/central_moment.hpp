@@ -58,11 +58,7 @@ public:
         s_e_   = 1.19;      // energy (bulk viscosity)
         s_eps_ = 1.4;       // energy square
         s_q_   = 1.2;       // heat flux
-        if constexpr (Lattice::D == 2) {
-            s_nu_bulk_ = s_nu_;  // same as shear for 2D
-        } else {
-            s_nu_bulk_ = s_nu_;  // 3D: set same as shear
-        }
+        s_nu_bulk_ = s_nu_;
     }
 
     void collide_and_stream_batch(
@@ -134,8 +130,8 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t fi = f_in[i];
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
 
             k00 += fi;
             k10 += fi * cx;
@@ -172,8 +168,8 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t feq = compute_feq<Lattice>(i, rho, u);
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
             real_t Qxx = cx * cx - cs_sq;
             real_t Qyy = cy * cy - cs_sq;
             real_t Qxy = cx * cy;
@@ -207,9 +203,9 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t fi = f_in[i];
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
-            real_t cz = static_cast<real_t>(Lattice::cz[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
+            real_t cz = static_cast<real_t>(Lattice::c[i][2]);
 
             kxx += fi * cx * cx;
             kyy += fi * cy * cy;
@@ -273,9 +269,9 @@ private:
 
         for (int i = 0; i < Q; ++i) {
             real_t feq = compute_feq<Lattice>(i, rho, u);
-            real_t cx = static_cast<real_t>(Lattice::cx[i]);
-            real_t cy = static_cast<real_t>(Lattice::cy[i]);
-            real_t cz = static_cast<real_t>(Lattice::cz[i]);
+            real_t cx = static_cast<real_t>(Lattice::c[i][0]);
+            real_t cy = static_cast<real_t>(Lattice::c[i][1]);
+            real_t cz = static_cast<real_t>(Lattice::c[i][2]);
 
             real_t Qxx = cx * cx - cs_sq;
             real_t Qyy = cy * cy - cs_sq;

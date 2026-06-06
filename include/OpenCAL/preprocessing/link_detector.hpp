@@ -70,8 +70,8 @@ public:
                 if constexpr (Lattice::D == 2) {
                     core::Index x, y;
                     domain::index_to_coord(idx, Nx_, x, y);
-                    int nx = static_cast<int>(x) + Lattice::cx[i];
-                    int ny = static_cast<int>(y) + Lattice::cy[i];
+                    int nx = static_cast<int>(x) + Lattice::c[i][0];
+                    int ny = static_cast<int>(y) + Lattice::c[i][1];
                     if (nx >= 0 && nx < static_cast<int>(Nx_) &&
                         ny >= 0 && ny < static_cast<int>(Ny_)) {
                         neighbor = domain::coord_to_index(
@@ -82,9 +82,9 @@ public:
                 } else {
                     core::Index x, y, z;
                     domain::index_to_coord(idx, Nx_, Ny_, x, y, z);
-                    int nx = static_cast<int>(x) + Lattice::cx[i];
-                    int ny = static_cast<int>(y) + Lattice::cy[i];
-                    int nz = static_cast<int>(z) + Lattice::cz[i];
+                    int nx = static_cast<int>(x) + Lattice::c[i][0];
+                    int ny = static_cast<int>(y) + Lattice::c[i][1];
+                    int nz = static_cast<int>(z) + Lattice::c[i][2];
                     if (nx >= 0 && nx < static_cast<int>(Nx_) &&
                         ny >= 0 && ny < static_cast<int>(Ny_) &&
                         nz >= 0 && nz < static_cast<int>(Nz_)) {
