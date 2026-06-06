@@ -47,7 +47,7 @@ public:
      * Note: wall_axis is used for the specular reflection component.
      * The bounce-back component uses opp[i] regardless of wall orientation.
      */
-    PartialBB(domain::PdfField<Lattice>& pdfs,
+    PartialBB(domain::PdfView<Lattice>& pdfs,
               const domain::FlagField& flag_field,
               std::span<const core::Index> indices,
               core::Index Nx, core::Index Ny, core::Index Nz,
@@ -126,7 +126,7 @@ private:
         return Lattice::opp[i];
     }
 
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Index Nx_, Ny_, Nz_;

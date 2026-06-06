@@ -30,7 +30,7 @@ public:
      * @param interval    Check convergence every N steps.
      * @param tolerance   Max velocity difference threshold.
      */
-    explicit ConvergenceMonitor(domain::MacroField& macro,
+    explicit ConvergenceMonitor(domain::MacroView& macro,
                                 core::Index interval = 100,
                                 core::real_t tolerance = 1e-6)
         : macro_(macro), interval_(interval), tolerance_(tolerance),
@@ -74,7 +74,7 @@ public:
     core::Index interval() const { return interval_; }
 
 private:
-    domain::MacroField& macro_;
+    domain::MacroView& macro_;
     core::Index interval_;
     core::real_t tolerance_;
     mutable bool converged_;

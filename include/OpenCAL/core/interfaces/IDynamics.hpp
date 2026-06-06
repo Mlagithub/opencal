@@ -60,7 +60,7 @@ public:
     virtual bool needs_pre_collision_hook() const { return false; }
 
     /// Pre-collision scan (Phase A).  E.g. compute Shan-Chen interaction
-    /// force from neighbor densities and write to ForceField.
+    /// force from neighbor densities and write to ForceView.
     virtual void pre_collision_hook(
         std::span<const Index> /*indices*/, int /*parity*/) {}
 

@@ -40,8 +40,8 @@ public:
      * @param lambda       Magic parameter Λ. Default 3/16 for no-slip.
      * @param Nx,Ny,Nz     Grid dimensions.
      */
-    TrtDynamics(domain::PdfField<Lattice>& pdfs,
-                domain::MacroField& macro,
+    TrtDynamics(domain::PdfView<Lattice>& pdfs,
+                domain::MacroView& macro,
                 core::real_t tau,
                 core::Index Nx, core::Index Ny, core::Index Nz = 1,
                 core::real_t lambda = 3.0 / 16.0)
@@ -69,7 +69,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int Q = Lattice::Q;
         std::array<core::real_t, Q> f_out;
@@ -98,7 +98,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("TRT", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
@@ -107,8 +107,8 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_;
     core::real_t omega_plus_, omega_minus_;
     uint64_t err_mask_ = 0;

@@ -46,9 +46,6 @@ int main(int argc, char* argv[]) {
                         " nu=" + std::to_string(nu));
 
         // 3. Fields
-        auto pdfs = std::make_shared<domain::PdfField<core::lattice::D2Q9>>(num_nodes);
-        auto macro = std::make_shared<domain::MacroField>(num_nodes);
-
         // 4. Choose collision model: 0=BGK, 1=TRT, 2=MRT
         int model = 0;
         for (int i = 1; i < argc; ++i) {
@@ -57,18 +54,22 @@ int main(int argc, char* argv[]) {
             if (a == "--mrt") model = 2;
         }
 
+        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        auto pdfs = builder.pdfs();
+        auto macro = builder.macro();
+
         std::shared_ptr<core::IDynamics> dyn;
         if (model == 2) {
             dyn = std::make_shared<dynamics::relaxation::MrtDynamics<core::lattice::D2Q9>>(
-                *pdfs, *macro, tau, Nx, Ny, Nz);
+                pdfs, macro, tau, Nx, Ny, Nz);
             kp::io::message("Collision: MRT");
         } else if (model == 1) {
             dyn = std::make_shared<dynamics::relaxation::TrtDynamics<core::lattice::D2Q9>>(
-                *pdfs, *macro, tau, Nx, Ny, Nz);
+                pdfs, macro, tau, Nx, Ny, Nz);
             kp::io::message("Collision: TRT");
         } else {
             dyn = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-                *pdfs, *macro, omega, Nx, Ny, Nz, true, true);
+                pdfs, macro, omega, Nx, Ny, Nz, true, true);
             kp::io::message("Collision: BGK");
         }
 
@@ -78,16 +79,16 @@ int main(int argc, char* argv[]) {
             ils->add_node(i, core::NodeFlag::FLUID);
 
         // 6. SimulationBuilder (no boundaries — all periodic)
-        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        
         builder.with_omega(omega).with_grid(Nx, Ny)
                .with_index_lists(ils).with_dynamics(dyn);
 
         // Observers
         builder.with_periodic_observer(
-            std::make_shared<observers::KineticEnergy>(*macro, 50,
+            std::make_shared<observers::KineticEnergy>(macro, 50,
                 args.output_dir() + "/kinetic_energy.csv"), 50);
         builder.with_periodic_observer(
-            std::make_shared<observers::Enstrophy>(*macro, Nx, Ny, 50,
+            std::make_shared<observers::Enstrophy>(macro, Nx, Ny, 50,
                 args.output_dir() + "/enstrophy.csv"), 50);
 
         auto sim = builder.build();
@@ -104,8 +105,8 @@ int main(int argc, char* argv[]) {
                 core::Vector<core::real_t, 2> u{ux, uy};
                 for (int q = 0; q < core::lattice::D2Q9::Q; ++q) {
                     core::real_t feq = dynamics::compute_feq<core::lattice::D2Q9>(q, 1.0, u);
-                    pdfs->f(idx, q, 0) = feq;
-                    pdfs->f(idx, q, 1) = feq;
+                    pdfs.f(idx, q, 0) = feq;
+                    pdfs.f(idx, q, 1) = feq;
                 }
             }
         }
@@ -116,15 +117,15 @@ int main(int argc, char* argv[]) {
         obs_out.register_vti("field");
         auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(2000);
 
-        for (core::Index step = 0; step < max_steps; ++step) {
+        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (step % 200 == 0) {
-                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            1.0, 1.0, 1.0);
                 kp::io::message("Step " + std::to_string(step));
             }
         }
-        obs_out.write_vti_snapshot("field", *macro, max_steps, Nx, Ny, Nz,
+        obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,
                                    1.0, 1.0, 1.0);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");

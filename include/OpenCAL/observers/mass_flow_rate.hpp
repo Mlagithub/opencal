@@ -29,7 +29,7 @@ public:
      * @param interval    Sample every N steps.
      * @param filepath    Output CSV.
      */
-    MassFlowRate(const domain::MacroField& macro,
+    MassFlowRate(const domain::MacroView& macro,
                  const domain::FlagField& flag_field,
                  std::vector<core::Index> plane_nodes,
                  int normal_dir,
@@ -75,7 +75,7 @@ protected:
     }
 
 private:
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> plane_nodes_;
     int normal_dir_;

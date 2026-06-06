@@ -25,10 +25,10 @@ namespace opencal::boundaries::periodic {
 template <typename Lattice>
 class Periodic : public core::IBoundaryProcessor {
 public:
-    /// @param pdfs      PdfField.
+    /// @param pdfs      PdfView.
     /// @param indices   Nodes at one boundary that should copy from `source_map`.
     /// @param source_map  Map from local node index → source node index on opposite face.
-    Periodic(domain::PdfField<Lattice>& pdfs,
+    Periodic(domain::PdfView<Lattice>& pdfs,
              std::span<const core::Index> indices,
              std::vector<core::Index> source_map)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
@@ -45,7 +45,7 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
     std::vector<core::Index> source_map_;
 };

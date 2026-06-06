@@ -58,8 +58,8 @@ public:
      * @param Nx,Ny,Nz     Grid dimensions.
      * @param sgs_model    SGS model instance.
      */
-    SgsDecorator(domain::PdfField<Lattice>& pdfs,
-                 domain::MacroField& macro,
+    SgsDecorator(domain::PdfView<Lattice>& pdfs,
+                 domain::MacroView& macro,
                  core::real_t tau,
                  core::Index Nx, core::Index Ny, core::Index Nz,
                  const SgsModel& sgs_model = SgsModel{},
@@ -106,7 +106,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
@@ -193,8 +193,8 @@ public:
     const SgsModel& sgs_model() const { return sgs_; }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::real_t tau0_;
     core::Index Nx_, Ny_, Nz_;
     SgsModel sgs_;

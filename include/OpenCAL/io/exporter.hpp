@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/domain/field.hpp>
+#include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <fstream>
 #include <string>
@@ -14,7 +15,7 @@ namespace opencal::io {
  */
 class Exporter {
 public:
-    Exporter(const domain::MacroField& macro, core::Index Nx, core::Index Ny, core::Index Nz = 1,
+    Exporter(const domain::MacroView& macro, core::Index Nx, core::Index Ny, core::Index Nz = 1,
              float dx = 1.0f, float dy = 1.0f, float dz = 1.0f)
         : macro_(macro), Nx_(Nx), Ny_(Ny), Nz_(Nz), dx_(dx), dy_(dy), dz_(dz) {}
 
@@ -52,6 +53,18 @@ public:
                     const core::real_t* c1,
                     const core::real_t* c2) {
         vectors_.push_back({name, c0, c1, c2});
+    }
+
+    /**
+     * @brief Register any generic field for export.
+     * 
+     * Components are exported as individual scalars.
+     */
+    void add_field(domain::AnyFieldView field, const std::string& prefix = "") {
+        for (int c = 0; c < field.num_components(); ++c) {
+            std::string name = prefix + field.name(c);
+            add_scalar(name, field.data(c));
+        }
     }
 
     /**
@@ -170,7 +183,7 @@ private:
         }
     }
 
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_;
     float dx_, dy_, dz_;
 

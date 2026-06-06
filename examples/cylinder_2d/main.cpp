@@ -62,14 +62,16 @@ int main(int argc, char* argv[]) {
         kp::io::message("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau));
 
         // 5. Fields & dynamics
-        auto pdfs = std::make_shared<domain::PdfField<core::lattice::D3Q19>>(num_nodes);
-        auto macro = std::make_shared<domain::MacroField>(num_nodes);
+        pipeline::SimulationBuilder<core::lattice::D3Q19> builder(num_nodes);
+        auto pdfs = builder.pdfs();
+        auto macro = builder.macro();
+
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D3Q19>>(
-            *pdfs, *macro, omega, Nx, Ny, Nz,
+            pdfs, macro, omega, Nx, Ny, Nz,
             false, false, true);  // per_z=true: periodic in z (infinite cylinder)
 
         // 6. SimulationBuilder
-        pipeline::SimulationBuilder<core::lattice::D3Q19> builder(num_nodes);
+        
         builder.with_omega(omega).with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(bgk);
@@ -81,7 +83,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<core::lattice::D3Q19>>(
-                        *pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
             } else if (zd.boundary_kind == "VelocityInlet") {
                 core::Vector<core::real_t, 3> ut{
                     static_cast<core::real_t>(zd.velocity[0]),
@@ -89,12 +91,12 @@ int main(int argc, char* argv[]) {
                     static_cast<core::real_t>(zd.velocity[2])};
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<core::lattice::D3Q19>>(
-                        *pdfs, *macro, prep.flag_field, indices,
+                        pdfs, macro, prep.flag_field, indices,
                         ut, Nx, Ny, Nz, 1, 0));   // wall_dir=+1 (east), axis=x
             } else if (zd.boundary_kind == "ZeroGradientOutlet" || zd.boundary_kind == "ConvectiveOutlet") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<core::lattice::D3Q19>>(
-                        *pdfs, *macro, prep.flag_field, indices,
+                        pdfs, macro, prep.flag_field, indices,
                         Nx, Ny, Nz, -1, 0));      // wall_dir=-1 (west into domain), axis=x
             }
         }
@@ -110,7 +112,7 @@ int main(int argc, char* argv[]) {
             core::real_t A  = D * 0.1f;    // frontal area (span × diameter)
             builder.with_periodic_observer(
                 std::make_shared<observers::ForceCoefficients<core::lattice::D3Q19>>(
-                    *pdfs, cyl_indices, 10,
+                    pdfs, cyl_indices, 10,
                     args.output_dir() + "/force_coeffs.csv",
                     flow_dir, A, static_cast<core::real_t>(u_lbm)), 10);
         }
@@ -120,7 +122,7 @@ int main(int argc, char* argv[]) {
         // 8. Initialize PDFs
         for (core::Index i = 0; i < num_nodes; ++i)
             for (int q = 0; q < core::lattice::D3Q19::Q; ++q)
-                pdfs->f(i, q, 0) = pdfs->f(i, q, 1) =
+                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
                     dynamics::compute_feq<core::lattice::D3Q19>(
                         q, 1.0, core::Vector<core::real_t, 3>{0,0,0});
 
@@ -133,7 +135,7 @@ int main(int argc, char* argv[]) {
         for (core::Index step = 0; step <= max_steps; ++step) {
             if (step > 0) sim.scheduler->execute_step();
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx[0], dx[1], dx[2]);
                 kp::io::message("Step " + std::to_string(step));
             }

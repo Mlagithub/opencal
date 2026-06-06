@@ -34,11 +34,11 @@ template <typename Lattice>
 class InterpolatedBB : public core::IBoundaryProcessor {
 public:
     /**
-     * @param pdfs       PdfField.
+     * @param pdfs       PdfView.
      * @param Nx,Ny,Nz   Grid dimensions.
      * @param cut_links  Per-wall-node cut-link data from LinkDetector.
      */
-    InterpolatedBB(domain::PdfField<Lattice>& pdfs,
+    InterpolatedBB(domain::PdfView<Lattice>& pdfs,
                    core::Index Nx, core::Index Ny, core::Index Nz,
                    const std::unordered_map<core::Index, std::vector<core::SurfaceData>>& cut_links)
         : pdfs_(pdfs), Nx_(Nx), Ny_(Ny), Nz_(Nz), links_(cut_links)
@@ -85,7 +85,7 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     core::Index Nx_, Ny_, Nz_;
     std::unordered_map<core::Index, std::vector<core::SurfaceData>> links_;
 };

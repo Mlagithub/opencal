@@ -63,15 +63,16 @@ int main(int argc, char* argv[]) {
                         " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
         // 3. Fields and dynamics — periodic in x, body force driven
-        auto pdfs = std::make_shared<domain::PdfField<core::lattice::D2Q9>>(num_nodes);
-        auto macro = std::make_shared<domain::MacroField>(num_nodes);
-
         core::Vector<core::real_t, 2> body_force{1.0e-6, 0.0};
+        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        auto pdfs = builder.pdfs();
+        auto macro = builder.macro();
+
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-            *pdfs, *macro, omega, Nx, Ny, Nz, true, false, false, body_force);
+            pdfs, macro, omega, Nx, Ny, Nz, true, false, false, body_force);
 
         // 4. SimulationBuilder
-        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
+        
         builder.with_omega(omega).with_grid(Nx, Ny)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
                .with_dynamics(bgk);
@@ -82,7 +83,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
-                        *pdfs, prep.flag_field, indices, Nx, Ny));
+                        pdfs, prep.flag_field, indices, Nx, Ny));
             }
         }
 
@@ -94,7 +95,7 @@ int main(int argc, char* argv[]) {
 
         builder.with_periodic_observer(
             std::make_shared<observers::LineProbe>(
-                *macro, center_line, 2000,
+                macro, center_line, 2000,
                 args.output_dir() + "/centerline_profile.csv"), 2000);
 
         // Mass flow rate at mid-plane
@@ -103,11 +104,11 @@ int main(int argc, char* argv[]) {
             mid_plane.push_back(y * Nx + Nx / 2);
         builder.with_periodic_observer(
             std::make_shared<observers::MassFlowRate>(
-                *macro, prep.flag_field, mid_plane, 0, 500,
+                macro, prep.flag_field, mid_plane, 0, 500,
                 args.output_dir() + "/mass_flow_rate.csv"), 500);
 
         auto conv = std::make_shared<pipeline::ConvergenceMonitor<core::lattice::D2Q9>>(
-            *macro, 500, 1e-6);
+            macro, 500, 1e-6);
         builder.with_periodic_observer(conv, 500);
 
         auto sim = builder.build();
@@ -115,7 +116,7 @@ int main(int argc, char* argv[]) {
         // 6. Initialize PDFs
         for (core::Index i = 0; i < num_nodes; ++i)
             for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
-                pdfs->f(i, q, 0) = pdfs->f(i, q, 1) =
+                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
@@ -125,20 +126,20 @@ int main(int argc, char* argv[]) {
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
 
-        for (core::Index step = 0; step < max_steps; ++step) {
+        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (conv->has_converged() && step > 2000) {
                 kp::io::message("Converged at step " + std::to_string(step));
                 break;
             }
             if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx_val, dx_val, dx_val);
                 kp::io::message("Step " + std::to_string(step) +
                                 " max diff: " + std::to_string(conv->last_max_diff()));
             }
         }
-        obs_out.write_vti_snapshot("field", *macro, max_steps, Nx, Ny, Nz,
+        obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,
                                    dx_val, dx_val, dx_val);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
         kp::io::message("Done.");

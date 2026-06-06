@@ -20,7 +20,7 @@ namespace opencal::boundaries {
 template <typename Lattice>
 class EquilibriumVelocity : public core::IBoundaryProcessor {
 public:
-    EquilibriumVelocity(domain::PdfField<Lattice>& pdfs, domain::MacroField& macro,
+    EquilibriumVelocity(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
                         std::span<const core::Index> indices,
                         core::real_t rho_target, core::Vector<core::real_t, Lattice::D> u_target)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
@@ -39,8 +39,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t rho_target_;
     core::Vector<core::real_t, Lattice::D> u_target_;
@@ -63,7 +63,7 @@ private:
 template <typename Lattice>
 class ZeroGradientOutlet : public core::IBoundaryProcessor {
 public:
-    ZeroGradientOutlet(domain::PdfField<Lattice>& pdfs,
+    ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
                        std::span<const core::Index> indices,
                        int dir_x, int dir_y, int dir_z,
                        core::Index Nx, core::Index Ny, core::Index Nz = 1)
@@ -104,7 +104,7 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
     int dir_x_, dir_y_, dir_z_;
     core::Index Nx_, Ny_, Nz_;

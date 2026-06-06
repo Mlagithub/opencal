@@ -29,12 +29,12 @@ template <typename Lattice>
 class MomentumExchangeForce : public CsvTimeSeriesObserver {
 public:
     /**
-     * @param pdfs              PdfField (read-only).
+     * @param pdfs              PdfView (read-only).
      * @param boundary_indices  List of boundary node indices for MEM integration.
      * @param interval          Sample every N steps.
      * @param filepath          Output CSV path.
      */
-    MomentumExchangeForce(const domain::PdfField<Lattice>& pdfs,
+    MomentumExchangeForce(const domain::PdfView<Lattice>& pdfs,
                           std::vector<core::Index> boundary_indices,
                           core::Index interval,
                           const std::string& filepath)
@@ -46,7 +46,7 @@ public:
     explicit MomentumExchangeForce(const core::MomentumExchangeConfig& cfg)
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
                                 {"ForceX", "ForceY", "ForceZ"}),
-          pdfs_(*static_cast<const domain::PdfField<Lattice>*>(cfg.pdfs)), 
+          pdfs_(*static_cast<const domain::PdfView<Lattice>*>(cfg.pdfs)), 
           boundary_indices_(cfg.boundary_indices)
     {}
 
@@ -81,7 +81,7 @@ protected:
     }
 
 private:
-    const domain::PdfField<Lattice>& pdfs_;
+    const domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> boundary_indices_;
 };
 

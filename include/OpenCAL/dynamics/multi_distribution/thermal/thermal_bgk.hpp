@@ -46,9 +46,9 @@ public:
      * @param omega_T     Thermal relaxation frequency (1/τ_T).
      * @param Nx,Ny,Nz    Grid dimensions.
      */
-    ThermalBgkDynamics(domain::PdfField<ThermalLattice>& g_pdfs,
-                       domain::ScalarField& temperature,
-                       const domain::MacroField& fluid_macro,
+    ThermalBgkDynamics(domain::PdfView<ThermalLattice>& g_pdfs,
+                       domain::ScalarView& temperature,
+                       const domain::MacroView& fluid_macro,
                        core::real_t omega_T,
                        core::Index Nx, core::Index Ny, core::Index Nz = 1,
                        bool per_x = false, bool per_y = false, bool per_z = false)
@@ -125,9 +125,9 @@ public:
     }
 
 private:
-    domain::PdfField<ThermalLattice>& g_pdfs_;
-    domain::ScalarField& temperature_;
-    const domain::MacroField& fluid_macro_;
+    domain::PdfView<ThermalLattice>& g_pdfs_;
+    domain::ScalarView& temperature_;
+    const domain::MacroView& fluid_macro_;
     core::real_t omega_T_;
     core::Index Nx_, Ny_, Nz_;
     bool per_x_ = false, per_y_ = false, per_z_ = false;

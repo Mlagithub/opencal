@@ -39,8 +39,8 @@ public:
      * @param Nx,Ny,Nz     Grid dimensions.
      * @param T_wall       Wall temperature.
      */
-    ThermalDirichletBC(domain::PdfField<ThermalLattice>& g_pdfs,
-                       domain::ScalarField& temperature,
+    ThermalDirichletBC(domain::PdfView<ThermalLattice>& g_pdfs,
+                       domain::ScalarView& temperature,
                        const domain::FlagField& flag_field,
                        std::span<const core::Index> indices,
                        core::Index Nx, core::Index Ny, core::Index Nz,
@@ -71,8 +71,8 @@ public:
     core::real_t T_wall() const { return T_wall_; }
 
 private:
-    domain::PdfField<ThermalLattice>& g_pdfs_;
-    domain::ScalarField& temperature_;
+    domain::PdfView<ThermalLattice>& g_pdfs_;
+    domain::ScalarView& temperature_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Index Nx_, Ny_, Nz_;

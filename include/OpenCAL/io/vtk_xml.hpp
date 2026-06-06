@@ -3,6 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/scalar_field.hpp>
+#include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <fstream>
 #include <sstream>
@@ -90,8 +91,8 @@ public:
     VtkXmlWriter(const std::string& filepath,
                  core::Index Nx, core::Index Ny, core::Index Nz,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath), Nx_(Nx), Ny_(Ny), Nz_(Nz),
-          dx_(dx), dy_(dy), dz_(dz), num_points_(Nx * Ny * Nz)
+        : filepath_(filepath), Nx_(Nx), Ny_(Ny), Nz_(Nz), num_points_(Nx * Ny * Nz),
+          dx_(dx), dy_(dy), dz_(dz)
     {}
 
     void add_scalar(const std::string& name,
@@ -107,6 +108,13 @@ public:
                     const core::real_t* uz)
     {
         vectors_.push_back({name, ux, uy, uz});
+    }
+
+    void add_field(domain::AnyFieldView field, const std::string& prefix = "") {
+        for (int c = 0; c < field.num_components(); ++c) {
+            std::string name = prefix + field.name(c);
+            add_scalar(name, field.data(c));
+        }
     }
 
     template <typename T>

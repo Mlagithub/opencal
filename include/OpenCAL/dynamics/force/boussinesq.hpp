@@ -22,12 +22,12 @@ namespace opencal::dynamics::force {
  * The implementation uses the formal "Boussinesq" name for accuracy.
  *
  * Implements ISweep directly — runs in Phase A (pre-collision),
- * AFTER scheduler's ForceField::clear(), so the force survives.
+ * AFTER scheduler's ForceView::clear(), so the force survives.
  */
 class BoussinesqForce : public core::ISweep {
 public:
-    BoussinesqForce(const domain::ScalarField& temperature,
-                    domain::ForceField& force_field,
+    BoussinesqForce(const domain::ScalarView& temperature,
+                    domain::ForceView& force_field,
                     std::span<const core::Index> fluid_nodes,
                     core::real_t g_beta,
                     core::real_t T_ref,
@@ -59,8 +59,8 @@ public:
     core::real_t T_ref() const { return T_ref_; }
 
 private:
-    const domain::ScalarField& temperature_;
-    domain::ForceField& force_field_;
+    const domain::ScalarView& temperature_;
+    domain::ForceView& force_field_;
     std::vector<core::Index> fluid_nodes_;
     core::real_t g_beta_;
     core::real_t T_ref_;

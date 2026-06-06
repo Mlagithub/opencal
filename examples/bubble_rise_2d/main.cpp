@@ -74,20 +74,21 @@ int main(int argc, char* argv[]) {
 
         // 5. Fields
         using Lattice = core::lattice::D2Q9;
-        auto pdfs   = std::make_shared<domain::PdfField<Lattice>>(num_nodes);
-        auto macro  = std::make_shared<domain::MacroField>(num_nodes);
-
         // 6. Dynamics
+        pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        auto pdfs = builder.pdfs();
+        auto macro = builder.macro();
+
         auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<Lattice>>(
-            *pdfs, *macro, omega, Nx, Ny, Nz, false, false, false);
+            pdfs, macro, omega, Nx, Ny, Nz, false, false, false);
 
         dynamics::multiphase::ShanChenEOS sc_eos(1.0);
 
         auto sc_dyn = std::make_shared<dynamics::multiphase::ShanChenDynamics<
             Lattice, dynamics::multiphase::ShanChenEOS>>(
-            *pdfs, *macro, prep.flag_field, Nx, Ny, Nz, *bgk, sc_eos, G);
+            pdfs, macro, prep.flag_field, Nx, Ny, Nz, *bgk, sc_eos, G);
 
-        // Set gravity INSIDE pre_collision_hook (survives ForceField::clear)
+        // Set gravity INSIDE pre_collision_hook (survives ForceView::clear)
         sc_dyn->set_gravity(static_cast<core::real_t>(gravity), 1);
 
         // Set wall wetting: neutral (midpoint of liquid/vapor ψ)
@@ -100,7 +101,7 @@ int main(int argc, char* argv[]) {
                         + " wall_psi=" + std::to_string(wall_psi));
 
         // 7. SimulationBuilder
-        pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        
         builder.with_omega(omega)
                .with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
@@ -113,7 +114,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<Lattice>>(
-                        *pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
             }
         }
 
@@ -121,12 +122,12 @@ int main(int argc, char* argv[]) {
         core::Index center_idx = (Ny / 2) * Nx + (Nx / 2);
         builder.with_periodic_observer(
             std::make_shared<observers::PointProbe>(
-                *macro, center_idx, 100, args.output_dir() + "/bubble_probe.csv"), 100);
+                macro, center_idx, 100, args.output_dir() + "/bubble_probe.csv"), 100);
 
         auto sim = builder.build();
 
-        bgk->set_force_field(sim.force_field.get());
-        sc_dyn->set_force_field(sim.force_field.get());
+        bgk->set_force_field(sim.force_field ? &sim.force_field.value() : nullptr);
+        sc_dyn->set_force_field(sim.force_field ? &sim.force_field.value() : nullptr);
 
         // 8. Initialize: dense liquid everywhere, smooth circular bubble
         int bubble_cx = Nx / 2;
@@ -146,11 +147,11 @@ int main(int argc, char* argv[]) {
                     rho_vapor + (rho_liquid - rho_vapor) * smooth);
 
                 for (int q = 0; q < Lattice::Q; ++q) {
-                    pdfs->f(idx, q, 0) = pdfs->f(idx, q, 1) =
+                    pdfs.f(idx, q, 0) = pdfs.f(idx, q, 1) =
                         dynamics::compute_feq<Lattice>(q, rho_init,
                             core::Vector<core::real_t, 2>{0, 0});
                 }
-                macro->rho(idx) = rho_init;
+                macro.rho(idx) = rho_init;
             }
         }
 
@@ -162,7 +163,7 @@ int main(int argc, char* argv[]) {
 
         kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
-        for (core::Index step = 0; step < max_steps; ++step) {
+        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             // Gravity is applied INSIDE pre_collision_hook — no manual set needed!
             sim.scheduler->execute_step();
 
@@ -172,8 +173,8 @@ int main(int argc, char* argv[]) {
                 for (core::Index iy = 0; iy < Ny; ++iy) {
                     for (core::Index ix = 0; ix < Nx; ++ix) {
                         core::Index idx = iy * Nx + ix;
-                        if (macro->rho(idx) < T_ref) {
-                            double mass_defect = T_ref - macro->rho(idx);
+                        if (macro.rho(idx) < T_ref) {
+                            double mass_defect = T_ref - macro.rho(idx);
                             cy_sum += static_cast<double>(iy) * mass_defect;
                             mass_sum += mass_defect;
                         }
@@ -183,14 +184,14 @@ int main(int argc, char* argv[]) {
 
                 double ek = 0.0;
                 for (core::Index i = 0; i < num_nodes; ++i) {
-                    double u2 = macro->ux(i)*macro->ux(i) + macro->uy(i)*macro->uy(i);
-                    ek += 0.5 * macro->rho(i) * u2;
+                    double u2 = macro.ux(i)*macro.ux(i) + macro.uy(i)*macro.uy(i);
+                    ek += 0.5 * macro.rho(i) * u2;
                 }
 
                 kp::io::message("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " bubble_y=" + std::to_string(bubble_y));
-                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx[0], dx[1], dx[2]);
             }
         }

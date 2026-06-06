@@ -24,8 +24,8 @@ namespace opencal::boundaries::inlet_outlet::pressure_bc {
 template <typename Lattice>
 class ZouHePressureWest : public core::IBoundaryProcessor {
 public:
-    ZouHePressureWest(domain::PdfField<Lattice>& pdfs,
-                      domain::MacroField& macro,
+    ZouHePressureWest(domain::PdfView<Lattice>& pdfs,
+                      domain::MacroView& macro,
                       std::span<const core::Index> indices,
                       core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
@@ -60,8 +60,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t rho_target_;
 };
@@ -72,8 +72,8 @@ private:
 template <typename Lattice>
 class ZouHePressureEast : public core::IBoundaryProcessor {
 public:
-    ZouHePressureEast(domain::PdfField<Lattice>& pdfs,
-                      domain::MacroField& macro,
+    ZouHePressureEast(domain::PdfView<Lattice>& pdfs,
+                      domain::MacroView& macro,
                       std::span<const core::Index> indices,
                       core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
@@ -107,8 +107,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t rho_target_;
 };

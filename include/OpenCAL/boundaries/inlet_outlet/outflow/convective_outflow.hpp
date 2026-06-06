@@ -42,8 +42,8 @@ public:
      * @param wall_dir   Direction from outlet to interior (-1 for an east outlet).
      * @param wall_axis  Axis of the outlet face: 0=x, 1=y, 2=z.
      */
-    ConvectiveOutflow(domain::PdfField<Lattice>& pdfs,
-                      domain::MacroField& macro,
+    ConvectiveOutflow(domain::PdfView<Lattice>& pdfs,
+                      domain::MacroView& macro,
                       const domain::FlagField& flag_field,
                       std::span<const core::Index> indices,
                       core::Index Nx, core::Index Ny, core::Index Nz,
@@ -99,7 +99,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
         >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
@@ -108,8 +108,8 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Index Nx_, Ny_, Nz_;

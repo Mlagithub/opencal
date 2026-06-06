@@ -51,7 +51,7 @@ public:
      *
      * Example: for a bottom wall (y=0), use wall_axis=1, wall_sign=-1.
      */
-    SpecularReflection(domain::PdfField<Lattice>& pdfs,
+    SpecularReflection(domain::PdfView<Lattice>& pdfs,
                        const domain::FlagField& flag_field,
                        std::span<const core::Index> indices,
                        core::Index Nx, core::Index Ny, core::Index Nz,
@@ -120,7 +120,7 @@ private:
         return Lattice::opp[i];
     }
 
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Index Nx_, Ny_, Nz_;

@@ -57,7 +57,7 @@ public:
      * @param filepath   Output CSV path (for time series of k, max u, etc.).
      * @param prefix     Prefix for spatial field output files.
      */
-    TimeAveragedField(const domain::MacroField& macro,
+    TimeAveragedField(const domain::MacroView& macro,
                       core::Index Nx, core::Index Ny, core::Index Nz,
                       core::Index interval,
                       core::Index start_step,
@@ -270,7 +270,7 @@ private:
         }
     }
 
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_, num_nodes_;
     core::Index start_step_;
     std::string prefix_;

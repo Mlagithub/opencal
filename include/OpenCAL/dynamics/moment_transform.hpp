@@ -78,9 +78,6 @@ struct MomentTransform<core::lattice::D2Q9> {
     static array_t to_populations(const array_t& m) {
         array_t f{};
         const real_t inv36 = 1.0 / 36.0;
-        const real_t inv12 = 1.0 / 12.0;
-        const real_t inv6  = 1.0 / 6.0;
-        const real_t inv4  = 1.0 / 4.0;
         const real_t inv9  = 1.0 / 9.0;
 
         // f[0] = ( 4*m0 - 4*m1 + 4*m2) / 9

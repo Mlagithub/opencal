@@ -27,7 +27,7 @@ public:
      * @param interval   Sample every N steps.
      * @param filepath   Output CSV.
      */
-    LineProbe(const domain::MacroField& macro,
+    LineProbe(const domain::MacroView& macro,
               std::vector<core::Index> line_nodes,
               core::Index interval,
               const std::string& filepath)
@@ -73,7 +73,7 @@ private:
         return cols;
     }
 
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     std::vector<core::Index> line_nodes_;
 };
 

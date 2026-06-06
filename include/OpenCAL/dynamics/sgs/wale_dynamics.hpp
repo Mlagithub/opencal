@@ -9,8 +9,8 @@ namespace opencal::dynamics::sgs {
 template <typename Lattice>
 class WaleDynamics : public SgsDecorator<Lattice, WaleSgs> {
 public:
-    WaleDynamics(domain::PdfField<Lattice>& pdfs,
-                 domain::MacroField& macro,
+    WaleDynamics(domain::PdfView<Lattice>& pdfs,
+                 domain::MacroView& macro,
                  core::real_t tau,
                  core::Index Nx, core::Index Ny, core::Index Nz = 1)
         : SgsDecorator<Lattice, WaleSgs>(pdfs, macro, tau, Nx, Ny, Nz, WaleSgs{}) {}
@@ -18,7 +18,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("Wale", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {

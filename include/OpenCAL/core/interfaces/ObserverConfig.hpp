@@ -18,9 +18,9 @@ struct ObserverConfig {
     virtual ~ObserverConfig() = default;
 };
 
-// ── 需要 MacroField 的 Observer ──
+// ── 需要 MacroView 的 Observer ──
 struct MacroObserverConfig : ObserverConfig {
-    const domain::MacroField* macro = nullptr;
+    const domain::MacroView* macro = nullptr;
 };
 
 struct GridObserverConfig : MacroObserverConfig {
@@ -42,7 +42,7 @@ struct CuttingPlaneConfig : GridObserverConfig {
     core::Index plane_pos = 0;
 };
 
-// ── 基于 PdfField 的 Observer ──
+// ── 基于 PdfView 的 Observer ──
 struct PdfObserverConfig : ObserverConfig {
     const void* pdfs = nullptr;  // 类型擦除，lambda 内部 static_cast
 };

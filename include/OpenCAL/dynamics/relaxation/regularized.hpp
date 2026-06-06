@@ -43,8 +43,8 @@ public:
      * @param omega        Relaxation frequency (1 / τ).
      * @param Nx,Ny,Nz     Grid dimensions.
      */
-    RegularizedDynamics(domain::PdfField<Lattice>& pdfs,
-                        domain::MacroField& macro,
+    RegularizedDynamics(domain::PdfView<Lattice>& pdfs,
+                        domain::MacroView& macro,
                         core::real_t omega,
                         core::Index Nx, core::Index Ny, core::Index Nz = 1,
                         bool per_x = false, bool per_y = false, bool per_z = false,
@@ -87,7 +87,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
@@ -172,7 +172,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("Regularized", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
@@ -181,8 +181,8 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::real_t omega_;
     core::Index Nx_, Ny_, Nz_;
     bool per_x_ = false, per_y_ = false, per_z_ = false;

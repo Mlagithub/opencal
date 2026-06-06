@@ -18,7 +18,7 @@ namespace opencal::boundaries {
 template <typename Lattice>
 class ZouHeVelocityWest : public core::IBoundaryProcessor {
 public:
-    ZouHeVelocityWest(domain::PdfField<Lattice>& pdfs, domain::MacroField& macro,
+    ZouHeVelocityWest(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
                       std::span<const core::Index> indices, core::real_t ux, core::real_t uy)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
           ux_target_(ux), uy_target_(uy) {}
@@ -58,8 +58,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t ux_target_;
     core::real_t uy_target_;
@@ -76,7 +76,7 @@ private:
 template <typename Lattice>
 class ZouHeVelocityNorth : public core::IBoundaryProcessor {
 public:
-    ZouHeVelocityNorth(domain::PdfField<Lattice>& pdfs, domain::MacroField& macro,
+    ZouHeVelocityNorth(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
                        std::span<const core::Index> indices, core::real_t ux, core::real_t uy,
                        core::Index Nx = 0, core::Index Ny = 0)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
@@ -108,8 +108,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t ux_target_;
     core::real_t uy_target_;

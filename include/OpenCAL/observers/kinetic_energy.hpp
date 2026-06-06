@@ -32,7 +32,7 @@ public:
      * @param interval  Sample every N steps.
      * @param filepath  Output CSV path.
      */
-    KineticEnergy(const domain::MacroField& macro,
+    KineticEnergy(const domain::MacroView& macro,
                   core::Index interval,
                   const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"KineticEnergy"}),
@@ -70,7 +70,7 @@ protected:
     }
 
 private:
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
 };
 
 } // namespace opencal::observers

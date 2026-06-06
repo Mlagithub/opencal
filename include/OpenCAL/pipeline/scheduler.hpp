@@ -80,8 +80,8 @@ public:
         periodic_observers_.push_back({std::move(observer), interval});
     }
 
-    /// Set the optional ForceField reference (cleared each step before Phase A).
-    void set_force_field(domain::ForceField* force_field) {
+    /// Set the optional ForceView reference (cleared each step before Phase A).
+    void set_force_field(domain::ForceView* force_field) {
         force_field_ = force_field;
     }
 
@@ -136,8 +136,10 @@ public:
         const core::Index step = time_step_.step();
 
         // ---- Clear force field at the start of each step ----
-        if (force_field_ && force_field_->active()) {
-            force_field_->clear();
+        if (force_field_) {
+            std::fill_n(force_field_->fx_data(), force_field_->num_nodes(), 0.0);
+            std::fill_n(force_field_->fy_data(), force_field_->num_nodes(), 0.0);
+            std::fill_n(force_field_->fz_data(), force_field_->num_nodes(), 0.0);
         }
 
         // ---- Phase A: Pre-collision ----
@@ -229,7 +231,7 @@ private:
     std::vector<PeriodicObserver> periodic_observers_;
 
     // Force field (owned by SimulationAssembly, referenced here)
-    domain::ForceField* force_field_ = nullptr;
+    domain::ForceView* force_field_ = nullptr;
 
     // Time state
     TimeStepManager time_step_;

@@ -6,11 +6,13 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/core/component_factory.hpp>
 #include <memory>
+#include <optional>
 
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
@@ -23,11 +25,16 @@ namespace opencal::pipeline {
 
 template <typename Lattice>
 struct SimulationAssembly {
-    std::shared_ptr<domain::PdfField<Lattice>> pdfs;
-    std::shared_ptr<domain::MacroField> macro;
+    std::shared_ptr<domain::FieldStorage> pdf_storage;
+    std::shared_ptr<domain::FieldStorage> macro_storage;
+    std::shared_ptr<domain::FieldStorage> force_storage;
+
+    domain::PdfView<Lattice> pdfs;
+    domain::MacroView macro;
+    std::optional<domain::ForceView> force_field;
+
     std::shared_ptr<domain::FlagField> flag_field;
     std::shared_ptr<domain::IndexLists> index_lists;
-    std::shared_ptr<domain::ForceField> force_field;
     std::unique_ptr<Scheduler> scheduler;
 };
 
@@ -36,9 +43,11 @@ class SimulationBuilder {
 public:
     explicit SimulationBuilder(core::Index num_nodes)
         : num_nodes_(num_nodes)
+        , pdf_storage_(std::make_shared<domain::FieldStorage>(num_nodes, 2 * Lattice::Q))
+        , macro_storage_(std::make_shared<domain::FieldStorage>(num_nodes, 4))
+        , pdfs_(*pdf_storage_)
+        , macro_(*macro_storage_)
     {
-        pdfs_ = std::make_shared<domain::PdfField<Lattice>>(num_nodes);
-        macro_ = std::make_shared<domain::MacroField>(num_nodes);
         index_lists_ = std::make_shared<domain::IndexLists>();
         scheduler_ = std::make_unique<Scheduler>();
     }
@@ -58,8 +67,17 @@ public:
     }
 
     SimulationBuilder& with_force_field(bool needed = true) {
-        need_force_field_ = needed; return *this;
+        need_force_field_ = needed;
+        if (needed && !force_storage_) {
+            force_storage_ = std::make_shared<domain::FieldStorage>(num_nodes_, 3);
+            force_field_.emplace(*force_storage_);
+        }
+        return *this;
     }
+
+    domain::PdfView<Lattice> pdfs() const { return pdfs_; }
+    domain::MacroView macro() const { return macro_; }
+    domain::ForceView force() const { return force_field_.value(); }
 
     SimulationBuilder& with_dynamics(std::shared_ptr<core::IDynamics> dyn) {
         dynamics_ = std::move(dyn); return *this;
@@ -114,17 +132,17 @@ public:
         double omega = 1.0 / tau;
 
         auto dyn = core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>, domain::MacroView,
             core::real_t, core::Index, core::Index, core::Index
-        >::instance().create(dyn_name, *pdfs_, *macro_, omega, Nx_, Ny_, Nz_);
+        >::instance().create(dyn_name, pdfs_, macro_, omega, Nx_, Ny_, Nz_);
 
         if (dyn) {
             std::string sgs_name = config.sgs();
             if (sgs_name != "None" && !sgs_name.empty()) {
                 auto sgs_dyn = core::ComponentFactory<core::IDynamics,
-                    domain::PdfField<Lattice>&, domain::MacroField&,
+                    domain::PdfView<Lattice>, domain::MacroView,
                     core::real_t, core::Index, core::Index, core::Index
-                >::instance().create(sgs_name, *pdfs_, *macro_, omega, Nx_, Ny_, Nz_);
+                >::instance().create(sgs_name, pdfs_, macro_, omega, Nx_, Ny_, Nz_);
                 if (sgs_dyn) {
                     dynamics_ = std::move(sgs_dyn);
                 } else {
@@ -141,11 +159,6 @@ public:
     }
 
     SimulationAssembly<Lattice> build() {
-        if (need_force_field_) {
-            force_field_ = std::make_shared<domain::ForceField>();
-            force_field_->allocate(num_nodes_);
-            scheduler_->set_force_field(force_field_.get());
-        }
 
         if (Nx_ > 0 && Ny_ > 0) {
             index_lists_->template build_inner_outer_lattice<Lattice>(Nx_, Ny_, Nz_);
@@ -197,14 +210,17 @@ public:
         for (auto& [obs, interval] : periodic_observers_)
             scheduler_->add_periodic_observer(std::move(obs), interval);
 
-        SimulationAssembly<Lattice> assembly;
-        assembly.pdfs = pdfs_;
-        assembly.macro = macro_;
-        assembly.flag_field = flag_field_;
-        assembly.index_lists = index_lists_;
-        assembly.force_field = force_field_;
-        assembly.scheduler = std::move(scheduler_);
-        return assembly;
+        return SimulationAssembly<Lattice>{
+            pdf_storage_,
+            macro_storage_,
+            force_storage_,
+            pdfs_,
+            macro_,
+            force_field_,
+            flag_field_,
+            index_lists_,
+            std::move(scheduler_)
+        };
     }
 
 private:
@@ -213,11 +229,16 @@ private:
     core::real_t omega_ = 0.0;
     bool need_force_field_ = false;
 
-    std::shared_ptr<domain::PdfField<Lattice>> pdfs_;
-    std::shared_ptr<domain::MacroField> macro_;
+    std::shared_ptr<domain::FieldStorage> pdf_storage_;
+    std::shared_ptr<domain::FieldStorage> macro_storage_;
+    std::shared_ptr<domain::FieldStorage> force_storage_;
+
+    domain::PdfView<Lattice> pdfs_;
+    domain::MacroView macro_;
+    std::optional<domain::ForceView> force_field_;
+
     std::shared_ptr<domain::FlagField> flag_field_;
     std::shared_ptr<domain::IndexLists> index_lists_;
-    std::shared_ptr<domain::ForceField> force_field_;
     std::unique_ptr<Scheduler> scheduler_;
     std::shared_ptr<core::IDynamics> dynamics_;
 
@@ -235,7 +256,6 @@ private:
     std::vector<std::shared_ptr<core::IObserver>> observers_;
     std::vector<PeriodicObserverEntry> periodic_observers_;
 
-    /// Factory: creates an IBoundaryProcessor from a ZoneDescriptor.
     std::shared_ptr<core::IBoundaryProcessor> make_boundary(
         const preprocessing::ZoneDescriptor& zd) {
         auto indices = index_lists_->get_nodes(zd.flag_type);
@@ -244,14 +264,12 @@ private:
         const auto& bk = zd.boundary_kind;
 
         auto bc = core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            domain::PdfView<Lattice>, domain::MacroView, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().create(bk, *pdfs_, *macro_, *flag_field_, indices, zd, Nx_, Ny_, Nz_);
+        >::instance().create(bk, pdfs_, macro_, *flag_field_, indices, zd, Nx_, Ny_, Nz_);
 
         if (bc) return bc;
-
-        // If not found, return nullptr. You can also print available options here.
         return nullptr;
     }
 };

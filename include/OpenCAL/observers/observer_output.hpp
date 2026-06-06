@@ -5,6 +5,7 @@
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/scalar_field.hpp>
+#include <OpenCAL/domain/any_field_view.hpp>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -102,27 +103,39 @@ public:
         out << "\n";
     }
 
-    /// Write a VTK ImageData snapshot.
+    /// Unified VTK ImageData snapshot.
     bool write_vti_snapshot(const std::string& channel,
-                            const domain::MacroField& macro,
                             core::Index step,
                             core::Index Nx, core::Index Ny, core::Index Nz,
-                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
-                            const domain::ScalarField* temperature = nullptr)
+                            double dx, double dy, double dz,
+                            const std::vector<domain::AnyFieldView>& fields)
     {
-        // File naming: channel_step_00000100.vti
         std::ostringstream fname;
         fname << output_dir_ << "/" << channel << "_step_"
               << std::setw(8) << std::setfill('0') << step << ".vti";
 
         io::VtkXmlWriter vti(fname.str(), Nx, Ny, Nz, dx, dy, dz);
-        vti.add_scalar("density", macro.rho_data());
-        vti.add_vector("velocity", macro.ux_data(), macro.uy_data(), macro.uz_data());
-        if (temperature) {
-            vti.add_scalar("temperature", temperature->data());
+        for (const auto& field : fields) {
+            vti.add_field(field);
         }
         vti.set_field_data("Step", step);
         return vti.write();
+    }
+
+    /// Legacy overload for backward compatibility
+    bool write_vti_snapshot(const std::string& channel,
+                            const domain::MacroView& macro,
+                            core::Index step,
+                            core::Index Nx, core::Index Ny, core::Index Nz,
+                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
+                            const domain::ScalarView* temperature = nullptr)
+    {
+        std::vector<domain::AnyFieldView> fields;
+        fields.push_back(domain::AnyFieldView(macro));
+        if (temperature) {
+            fields.push_back(domain::AnyFieldView(*temperature));
+        }
+        return write_vti_snapshot(channel, step, Nx, Ny, Nz, dx, dy, dz, fields);
     }
 
     // =========================================================================

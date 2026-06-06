@@ -29,7 +29,7 @@ namespace opencal::dynamics::multiphase {
  * Wall wetting is controlled via wall_psi (pseudopotential assigned
  * to solid nodes).  Gravity is applied as a uniform body force added
  * to the total force vector DURING the pre_collision_hook (so it
- * survives the scheduler's ForceField::clear()).
+ * survives the scheduler's ForceView::clear()).
  *
  * @tparam Lattice  Fluid lattice descriptor (D2Q9, D3Q19, D3Q27).
  * @tparam EOS      Equation of state (ShanChenEOS, CarnahanStarlingEOS, etc.).
@@ -37,8 +37,8 @@ namespace opencal::dynamics::multiphase {
 template <typename Lattice, typename EOS>
 class ShanChenDynamics : public core::IDynamics {
 public:
-    ShanChenDynamics(domain::PdfField<Lattice>& pdfs,
-                     domain::MacroField& macro,
+    ShanChenDynamics(domain::PdfView<Lattice>& pdfs,
+                     domain::MacroView& macro,
                      const domain::FlagField& flag_field,
                      core::Index Nx, core::Index Ny, core::Index Nz,
                      dynamics::relaxation::BgkDynamics<Lattice>& bgk_dyn,
@@ -75,15 +75,15 @@ public:
 
     /**
      * @brief Compute Shan-Chen interparticle force, wall interaction,
-     *        and gravity — write to ForceField.
+     *        and gravity — write to ForceView.
      *
-     * Runs AFTER scheduler's ForceField::clear() in Phase A,
+     * Runs AFTER scheduler's ForceView::clear() in Phase A,
      * so the written force survives to be consumed by Phase B collision.
      */
     void pre_collision_hook(
         std::span<const core::Index> indices, int /*parity*/) override
     {
-        if (!force_field_ || !force_field_->active()) return;
+        if (!force_field_) return;
 
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
@@ -131,7 +131,7 @@ public:
             }
 
             // Step 2: Add gravity (uniform body force, applied HERE so
-            // it survives the scheduler's ForceField::clear())
+            // it survives the scheduler's ForceView::clear())
             if (gravity_dir_ == 0)      F[0] += gravity_;
             else if (gravity_dir_ == 1) F[1] += gravity_;
             else if constexpr (D >= 3)  F[2] += gravity_;
@@ -154,7 +154,7 @@ public:
     // Configuration
     // =========================================================================
 
-    void set_force_field(domain::ForceField* ff) { force_field_ = ff; }
+    void set_force_field(domain::ForceView* ff) { force_field_ = ff; }
     void set_G(core::real_t G) { G_ = G; }
     core::real_t G() const { return G_; }
 
@@ -186,15 +186,15 @@ private:
         }
     }
 
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
     core::Index Nx_, Ny_, Nz_;
     dynamics::relaxation::BgkDynamics<Lattice>& bgk_;
     EOS eos_;
     core::real_t G_;
 
-    domain::ForceField* force_field_ = nullptr;
+    domain::ForceView* force_field_ = nullptr;
     core::real_t wall_psi_ = 0.0;       ///< pseudopotential at solid walls
     core::real_t gravity_ = 0.0;         ///< uniform body force magnitude
     int gravity_dir_ = 1;                ///< 0=x, 1=y (default: downward)

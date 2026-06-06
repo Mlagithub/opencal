@@ -53,8 +53,8 @@ public:
      * @param tau          Relaxation time (shear viscosity).
      * @param Nx,Ny,Nz     Grid dimensions.
      */
-    CumulantDynamics(domain::PdfField<Lattice>& pdfs,
-                     domain::MacroField& macro,
+    CumulantDynamics(domain::PdfView<Lattice>& pdfs,
+                     domain::MacroView& macro,
                      core::real_t tau,
                      core::Index Nx, core::Index Ny, core::Index Nz = 1,
                      bool per_x = false, bool per_y = false, bool per_z = false)
@@ -83,7 +83,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
         constexpr int D = Lattice::D;
         if constexpr (D == 2) {
@@ -98,7 +98,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("Cumulant", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
@@ -349,8 +349,8 @@ private:
         return f_out;
     }
 
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_;
     bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::real_t omega_nu_, omega_bulk_, omega_3_, omega_4_;

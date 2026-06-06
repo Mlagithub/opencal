@@ -37,9 +37,9 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  *   compute_macro(f_in) → (rho, u)
  *   Stability guard (in registers, zero extra memory reads):
  *     err_mask |= (rho <= 0) | isnan(rho) | (|u|² >= cs²)
- *   Write macroscopic state to MacroField
+ *   Write macroscopic state to MacroView
  *   relax_op(f_in, rho, u) → f_out
- *   Write f_out to PdfField[next_parity]
+ *   Write f_out to PdfView[next_parity]
  *
  * @tparam Lattice    Lattice descriptor (D2Q9, D3Q19, D3Q27).
  * @tparam RelaxOp    Callable with signature:
@@ -49,19 +49,19 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  *         const Vector<real_t, D>& u,
  *         const Vector<real_t, D>& force) const;
  *
- * @param pdfs       PdfField (read from parity, write to 1-parity).
- * @param macro      MacroField (write ρ, u).
+ * @param pdfs       PdfView (read from parity, write to 1-parity).
+ * @param macro      MacroView (write ρ, u).
  * @param idx        Current node flat index.
  * @param parity     Current time-step parity for reading.
  * @param Nx,Ny,Nz   Grid dimensions.
  * @param relax_op   Collision operator's relax function.
  * @param[out] err_mask  Accumulated stability bitmask (OR-ed, not overwritten).
- * @param force      Per-node body force (read from ForceField in collide_and_stream).
+ * @param force      Per-node body force (read from ForceView in collide_and_stream).
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
-    domain::PdfField<Lattice>& pdfs,
-    domain::MacroField& macro,
+    domain::PdfView<Lattice>& pdfs,
+    domain::MacroView& macro,
     core::Index idx,
     int parity,
     core::Index Nx,
@@ -136,8 +136,8 @@ inline void gather_then_collapse(
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
-    domain::PdfField<Lattice>& pdfs,
-    domain::MacroField& macro,
+    domain::PdfView<Lattice>& pdfs,
+    domain::MacroView& macro,
     core::Index idx,
     int parity,
     const domain::NeighborOffsets<Lattice>& offsets,

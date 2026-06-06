@@ -28,7 +28,7 @@ template <typename Lattice>
 class ForceCoefficients : public CsvTimeSeriesObserver {
 public:
     /**
-     * @param pdfs              PdfField (read-only).
+     * @param pdfs              PdfView (read-only).
      * @param boundary_indices  Boundary nodes for MEM integration.
      * @param interval          Sample every N steps.
      * @param filepath          Output CSV.
@@ -36,7 +36,7 @@ public:
      * @param ref_area          Reference area (A_ref) for normalization.
      * @param ref_velocity      Reference velocity (U_ref, lattice units).
      */
-    ForceCoefficients(const domain::PdfField<Lattice>& pdfs,
+    ForceCoefficients(const domain::PdfView<Lattice>& pdfs,
                       std::vector<core::Index> boundary_indices,
                       core::Index interval,
                       const std::string& filepath,
@@ -52,7 +52,7 @@ public:
     explicit ForceCoefficients(const core::ForceCoefficientsConfig& cfg)
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
                                 {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"}),
-          pdfs_(*static_cast<const domain::PdfField<Lattice>*>(cfg.pdfs)),
+          pdfs_(*static_cast<const domain::PdfView<Lattice>*>(cfg.pdfs)),
           boundary_indices_(cfg.boundary_indices),
           q_(0.5 * core::RHO_0 * cfg.ref_vel * cfg.ref_vel * cfg.ref_area)
     {
@@ -100,7 +100,7 @@ protected:
     }
 
 private:
-    const domain::PdfField<Lattice>& pdfs_;
+    const domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> boundary_indices_;
     core::Vector<core::real_t, Lattice::D> flow_dir_;
     core::real_t q_;

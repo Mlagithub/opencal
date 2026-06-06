@@ -36,8 +36,8 @@ public:
      * Other relaxation rates are set to standard values:
      *   s_e=1.19, s_ε=1.4, s_q = 8(2-s_ν)/(8-s_ν)
      */
-    MrtDynamics(domain::PdfField<Lattice>& pdfs,
-                domain::MacroField& macro,
+    MrtDynamics(domain::PdfView<Lattice>& pdfs,
+                domain::MacroView& macro,
                 core::real_t tau,
                 core::Index Nx, core::Index Ny, core::Index Nz = 1)
         : pdfs_(pdfs), macro_(macro),
@@ -70,7 +70,7 @@ public:
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
         using MT = MomentTransform<Lattice>;
 
@@ -88,7 +88,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("MRT", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
@@ -101,8 +101,8 @@ private:
         return 8.0 * (2.0 - s_nu) / (8.0 - s_nu);
     }
 
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_;
     core::real_t s_[Lattice::Q];
     uint64_t err_mask_ = 0;

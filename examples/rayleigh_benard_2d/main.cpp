@@ -100,26 +100,31 @@ int main(int argc, char* argv[]) {
         using FluidLattice    = core::lattice::D2Q9;
         using ThermalLattice  = core::lattice::D2Q5;
 
-        auto pdfs        = std::make_shared<domain::PdfField<FluidLattice>>(num_nodes);
-        auto macro       = std::make_shared<domain::MacroField>(num_nodes);
-        auto g_pdfs      = std::make_shared<domain::PdfField<ThermalLattice>>(num_nodes);
-        auto temperature = std::make_shared<domain::ScalarField>(num_nodes, T_ref);
+        auto g_storage = std::make_shared<domain::FieldStorage>(num_nodes, 2 * ThermalLattice::Q);
+        auto g_pdfs = domain::PdfView<ThermalLattice>(*g_storage);
+        
+        auto t_storage = std::make_shared<domain::FieldStorage>(num_nodes, 1, T_ref);
+        auto temperature = domain::ScalarView(*t_storage);
 
         // =====================================================================
         // 6. Dynamics
         // =====================================================================
+        pipeline::SimulationBuilder<FluidLattice> builder(num_nodes);
+        auto pdfs = builder.pdfs();
+        auto macro = builder.macro();
+
         auto fluid_dyn = std::make_shared<dynamics::relaxation::BgkDynamics<FluidLattice>>(
-            *pdfs, *macro, omega, Nx, Ny, Nz, true, false, false);
+            pdfs, macro, omega, Nx, Ny, Nz, true, false, false);
 
         auto thermal_dyn = std::make_shared<dynamics::thermal::ThermalBgkDynamics<
             ThermalLattice, FluidLattice>>(
-            *g_pdfs, *temperature, *macro, omega_T, Nx, Ny, Nz,
+            g_pdfs, temperature, macro, omega_T, Nx, Ny, Nz,
             true, false, false);
 
         // =====================================================================
         // 7. SimulationBuilder
         // =====================================================================
-        pipeline::SimulationBuilder<FluidLattice> builder(num_nodes);
+        
         builder.with_omega(omega)
                .with_grid(Nx, Ny, Nz)
                .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
@@ -133,7 +138,7 @@ int main(int argc, char* argv[]) {
             if (zd.boundary_kind == "BounceBack") {
                 builder.with_boundary_processor(
                     std::make_shared<boundaries::wall::BounceBack<FluidLattice>>(
-                        *pdfs, prep.flag_field, indices, Nx, Ny, Nz));
+                        pdfs, prep.flag_field, indices, Nx, Ny, Nz));
             }
         }
 
@@ -141,12 +146,12 @@ int main(int argc, char* argv[]) {
         core::Index center_idx = (Ny / 2) * Nx + (Nx / 2);
         builder.with_periodic_observer(
             std::make_shared<observers::PointProbe>(
-                *macro, center_idx, 100, args.output_dir() + "/center_probe.csv"), 100);
+                macro, center_idx, 100, args.output_dir() + "/center_probe.csv"), 100);
 
         auto sim = builder.build();
 
-        // Connect ForceField to fluid dynamics (so BGK reads buoyancy)
-        fluid_dyn->set_force_field(sim.force_field.get());
+        // Connect ForceView to fluid dynamics (so BGK reads buoyancy)
+        fluid_dyn->set_force_field(sim.force_field ? &sim.force_field.value() : nullptr);
 
         // =====================================================================
         // 8. Thermal boundaries (identify by y-coordinate)
@@ -164,10 +169,10 @@ int main(int argc, char* argv[]) {
         }
 
         auto thermal_bottom = std::make_shared<dynamics::thermal::ThermalDirichletBC<ThermalLattice>>(
-            *g_pdfs, *temperature, prep.flag_field,
+            g_pdfs, temperature, prep.flag_field,
             std::span<const core::Index>(bottom_nodes), Nx, Ny, Nz, T_hot);
         auto thermal_top = std::make_shared<dynamics::thermal::ThermalDirichletBC<ThermalLattice>>(
-            *g_pdfs, *temperature, prep.flag_field,
+            g_pdfs, temperature, prep.flag_field,
             std::span<const core::Index>(top_nodes), Nx, Ny, Nz, T_cold);
 
         sim.scheduler->add_boundary_sweep(
@@ -192,7 +197,7 @@ int main(int argc, char* argv[]) {
         // 10. Boussinesq force
         // =====================================================================
         auto buoyancy = std::make_shared<dynamics::force::BoussinesqForce>(
-            *temperature, *sim.force_field,
+            temperature, *sim.force_field,
             std::span<const core::Index>(fluid_nodes),
             static_cast<core::real_t>(g_beta),
             static_cast<core::real_t>(T_ref), 1);
@@ -204,7 +209,7 @@ int main(int argc, char* argv[]) {
         // =====================================================================
         for (core::Index i = 0; i < num_nodes; ++i)
             for (int q = 0; q < FluidLattice::Q; ++q)
-                pdfs->f(i, q, 0) = pdfs->f(i, q, 1) =
+                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
                     dynamics::compute_feq<FluidLattice>(q, 1.0,
                         core::Vector<core::real_t, 2>{0, 0});
 
@@ -217,10 +222,10 @@ int main(int argc, char* argv[]) {
             for (core::Index ix = 0; ix < Nx; ++ix) {
                 core::Index idx = iy * Nx + ix;
                 double T_val = T_init + dist(rng);
-                temperature->value(idx) = static_cast<core::real_t>(T_val);
+                temperature.value(idx) = static_cast<core::real_t>(T_val);
                 core::Vector<core::real_t, 2> u0{0, 0};
                 for (int q = 0; q < ThermalLattice::Q; ++q)
-                    g_pdfs->f(idx, q, 0) = g_pdfs->f(idx, q, 1) =
+                    g_pdfs.f(idx, q, 0) = g_pdfs.f(idx, q, 1) =
                         dynamics::thermal::compute_geq<ThermalLattice>(
                             q, static_cast<core::real_t>(T_val), u0);
             }
@@ -242,7 +247,7 @@ int main(int argc, char* argv[]) {
                     if (prep.flag_field.get_flag(idx) != core::NodeFlag::FLUID) continue;
                     double y_frac = static_cast<double>(iy) / (Ny - 1.0);
                     double T_mean = T_cold + delta_T * (1.0 - y_frac);
-                    conv_flux += macro->uy(idx) * (temperature->value(idx) - T_mean);
+                    conv_flux += macro.uy(idx) * (temperature.value(idx) - T_mean);
                     n += 1.0;
                 }
             }
@@ -252,14 +257,14 @@ int main(int argc, char* argv[]) {
 
         kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
-        for (core::Index step = 0; step < max_steps; ++step) {
+        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
 
             if (step % log_interval == 0) {
                 double ek = 0.0, max_u2 = 0.0;
                 for (core::Index i = 0; i < num_nodes; ++i) {
-                    double u2 = macro->ux(i)*macro->ux(i) + macro->uy(i)*macro->uy(i);
-                    ek += 0.5 * macro->rho(i) * u2;
+                    double u2 = macro.ux(i)*macro.ux(i) + macro.uy(i)*macro.uy(i);
+                    ek += 0.5 * macro.rho(i) * u2;
                     if (u2 > max_u2) max_u2 = u2;
                 }
                 double Nu = compute_nu();
@@ -267,7 +272,7 @@ int main(int argc, char* argv[]) {
                                 + " KE=" + std::to_string(ek)
                                 + " |u|max=" + std::to_string(std::sqrt(max_u2))
                                 + " Nu=" + std::to_string(Nu));
-                obs_out.write_vti_snapshot("field", *macro, step, Nx, Ny, Nz,
+                obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx_val, dx_val, dx_val);
             }
         }

@@ -30,7 +30,7 @@ namespace opencal::boundaries::wall {
 template <typename Lattice>
 class BounceBack : public core::IBoundaryProcessor {
 public:
-    BounceBack(domain::PdfField<Lattice>& pdfs,
+    BounceBack(domain::PdfView<Lattice>& pdfs,
                const domain::FlagField& flag_field,
                std::span<const core::Index> indices,
                core::Index Nx, core::Index Ny, core::Index Nz = 1)
@@ -61,16 +61,16 @@ public:
     // 自注册（三行）—— 零额外文件，紧挨类定义
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("BounceBack", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+        >::instance().regist("BounceBack", [](auto& p, [[maybe_unused]] auto& m, auto& ff, auto idx, [[maybe_unused]] auto& zd, auto Nx, auto Ny, auto Nz) {
             return std::make_unique<BounceBack>(p, ff, idx, Nx, Ny, Nz);
         });
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Index Nx_, Ny_, Nz_;

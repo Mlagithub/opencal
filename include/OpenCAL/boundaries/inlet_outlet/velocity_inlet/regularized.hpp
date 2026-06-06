@@ -20,8 +20,8 @@ namespace opencal::boundaries::inlet_outlet::velocity_inlet {
 template <typename Lattice>
 class RegularizedVelocityInlet : public core::IBoundaryProcessor {
 public:
-    RegularizedVelocityInlet(domain::PdfField<Lattice>& /*pdfs*/,
-                             domain::MacroField& /*macro*/,
+    RegularizedVelocityInlet(domain::PdfView<Lattice>& /*pdfs*/,
+                             domain::MacroView& /*macro*/,
                              std::span<const core::Index> /*indices*/,
                              core::Vector<core::real_t, Lattice::D> /*u_target*/,
                              core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/ = 1)

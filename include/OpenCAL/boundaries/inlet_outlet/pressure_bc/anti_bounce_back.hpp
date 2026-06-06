@@ -30,8 +30,8 @@ namespace opencal::boundaries::inlet_outlet::pressure_bc {
 template <typename Lattice>
 class AntiBounceBackWest : public core::IBoundaryProcessor {
 public:
-    AntiBounceBackWest(domain::PdfField<Lattice>& pdfs,
-                       domain::MacroField& macro,
+    AntiBounceBackWest(domain::PdfView<Lattice>& pdfs,
+                       domain::MacroView& macro,
                        std::span<const core::Index> indices,
                        core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
@@ -81,8 +81,8 @@ public:
     }
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     std::vector<core::Index> indices_;
     core::real_t rho_target_;
 };

@@ -68,13 +68,13 @@ public:
      * @param temperature Optional temperature field.
      * @param force_field Optional force field.
      */
-    void dump(const domain::PdfField<Lattice>& pdfs,
-              const domain::MacroField& macro,
+    void dump(const domain::PdfView<Lattice>& pdfs,
+              const domain::MacroView& macro,
               const domain::FlagField& flag_field,
               core::Index step, int parity, uint64_t err_mask,
               core::Index Nx, core::Index Ny, core::Index Nz,
-              const domain::ScalarField* temperature = nullptr,
-              const domain::ForceField* force_field = nullptr)
+              const domain::ScalarView* temperature = nullptr,
+              const domain::ForceView* force_field = nullptr)
     {
         // Create crash directory with timestamp
         auto now = std::chrono::system_clock::now();

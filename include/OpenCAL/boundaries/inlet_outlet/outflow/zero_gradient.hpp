@@ -14,7 +14,7 @@ namespace opencal::boundaries::inlet_outlet::outflow {
 template <typename Lattice>
 class ZeroGradientOutlet : public core::IBoundaryProcessor {
 public:
-    ZeroGradientOutlet(domain::PdfField<Lattice>& pdfs,
+    ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
                        std::span<const core::Index> indices,
                        int dir_x, int dir_y, int dir_z,
                        core::Index Nx, core::Index Ny, core::Index Nz = 1)
@@ -45,10 +45,10 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
-        >::instance().regist("ZeroGradientOutlet", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
+        >::instance().regist("ZeroGradientOutlet", [](auto& p, [[maybe_unused]] auto& m, [[maybe_unused]] auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
             int dx = (zd.wall_axis == 0) ? zd.wall_dir : 0;
             int dy = (zd.wall_axis == 1) ? zd.wall_dir : 0;
             int dz = (zd.wall_axis == 2) ? zd.wall_dir : 0;
@@ -57,7 +57,7 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
+    domain::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
     int dir_x_, dir_y_, dir_z_;
     core::Index Nx_, Ny_, Nz_;

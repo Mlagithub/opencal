@@ -21,7 +21,7 @@ namespace opencal::observers {
  */
 class Enstrophy : public CsvTimeSeriesObserver {
 public:
-    Enstrophy(const domain::MacroField& macro,
+    Enstrophy(const domain::MacroView& macro,
               core::Index Nx, core::Index Ny,
               core::Index interval, const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"Enstrophy"}),
@@ -47,7 +47,6 @@ protected:
         core::real_t ens = 0.0;
         for (core::Index y = 1; y < Ny_ - 1; ++y) {
             for (core::Index x = 1; x < Nx_ - 1; ++x) {
-                core::Index i = y * Nx_ + x;
                 core::Index ip = y * Nx_ + (x + 1);
                 core::Index im = y * Nx_ + (x - 1);
                 core::Index jp = (y + 1) * Nx_ + x;
@@ -63,7 +62,7 @@ protected:
     }
 
 private:
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     core::Index Nx_, Ny_;
 };
 

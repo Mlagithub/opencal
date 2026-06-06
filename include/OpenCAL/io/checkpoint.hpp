@@ -22,17 +22,17 @@ namespace opencal::io {
  * @brief Checkpoint / Restart manager for long-running LBM simulations.
  *
  * Saves and restores complete simulation state:
- *   - PdfField (both parities, all Q populations)
- *   - MacroField (ρ, ux, uy, uz)
+ *   - PdfView (both parities, all Q populations)
+ *   - MacroView (ρ, ux, uy, uz)
  *   - FlagField (per-node classification)
  *   - TimeStepManager (parity + step counter)
- *   - Optional: ScalarField (temperature), ForceField
+ *   - Optional: ScalarView (temperature), ForceView
  *
  * Binary format (.ckpt):
  *   [Header: 64 bytes magic + version + field sizes]
- *   [PdfField parity 0: N * Q * sizeof(real_t)]
- *   [PdfField parity 1: N * Q * sizeof(real_t)]
- *   [MacroField: 4 * N * sizeof(real_t)]
+ *   [PdfView parity 0: N * Q * sizeof(real_t)]
+ *   [PdfView parity 1: N * Q * sizeof(real_t)]
+ *   [MacroView: 4 * N * sizeof(real_t)]
  *   [FlagField:  N * sizeof(uint8_t)]
  *   [TimeStep: step(8) + parity(4)]
  *   [Footer: 8 bytes checksum]
@@ -86,12 +86,12 @@ public:
      * @param force_field   Optional force field (nullptr = skip).
      * @return true on success.
      */
-    bool save(const domain::PdfField<Lattice>& pdfs,
-              const domain::MacroField& macro,
+    bool save(const domain::PdfView<Lattice>& pdfs,
+              const domain::MacroView& macro,
               const domain::FlagField& flag_field,
               const pipeline::TimeStepManager& time_step,
-              const domain::ScalarField* temperature = nullptr,
-              const domain::ForceField* force_field = nullptr)
+              const domain::ScalarView* temperature = nullptr,
+              const domain::ForceView* force_field = nullptr)
     {
         core::Index N = pdfs.num_nodes();
         core::Index step = time_step.step();
@@ -121,7 +121,7 @@ public:
         char pad[6] = {};
         out.write(pad, 6);
 
-        // --- PdfField: parity 0 then parity 1 ---
+        // --- PdfView: parity 0 then parity 1 ---
         for (int p = 0; p < 2; ++p) {
             for (int q = 0; q < Q; ++q) {
                 for (core::Index i = 0; i < N; ++i) {
@@ -131,7 +131,7 @@ public:
             }
         }
 
-        // --- MacroField ---
+        // --- MacroView ---
         for (core::Index i = 0; i < N; ++i) write_real(out, macro.rho(i));
         for (core::Index i = 0; i < N; ++i) write_real(out, macro.ux(i));
         for (core::Index i = 0; i < N; ++i) write_real(out, macro.uy(i));
@@ -143,13 +143,13 @@ public:
             out.write(reinterpret_cast<const char*>(&flag), 1);
         }
 
-        // --- Optional: ScalarField (temperature) ---
+        // --- Optional: ScalarView (temperature) ---
         if (has_temp) {
             for (core::Index i = 0; i < N; ++i)
                 write_real(out, temperature->value(i));
         }
 
-        // --- Optional: ForceField ---
+        // --- Optional: ForceView ---
         if (has_force) {
             for (core::Index i = 0; i < N; ++i) {
                 auto F = force_field->force(i);
@@ -187,13 +187,13 @@ public:
      * @param[out] force_field Optional (nullptr = skip).
      * @return true on success, false if no checkpoint found or checksum mismatch.
      */
-    bool restore(domain::PdfField<Lattice>& pdfs,
-                 domain::MacroField& macro,
+    bool restore(domain::PdfView<Lattice>& pdfs,
+                 domain::MacroView& macro,
                  domain::FlagField& flag_field,
                  pipeline::TimeStepManager& time_step,
                  core::Index& step,
-                 domain::ScalarField* temperature = nullptr,
-                 domain::ForceField* force_field = nullptr)
+                 domain::ScalarView* temperature = nullptr,
+                 domain::ForceView* force_field = nullptr)
     {
         auto cps = list();
         if (cps.empty()) {
@@ -210,13 +210,13 @@ public:
      * @brief Restore from a specific checkpoint file.
      */
     bool restore_from(const std::string& filepath,
-                      domain::PdfField<Lattice>& pdfs,
-                      domain::MacroField& macro,
+                      domain::PdfView<Lattice>& pdfs,
+                      domain::MacroView& macro,
                       domain::FlagField& flag_field,
                       pipeline::TimeStepManager& time_step,
                       core::Index& step,
-                      domain::ScalarField* temperature = nullptr,
-                      domain::ForceField* force_field = nullptr)
+                      domain::ScalarView* temperature = nullptr,
+                      domain::ForceView* force_field = nullptr)
     {
         std::ifstream in(filepath, std::ios::binary);
         if (!in.is_open()) {
@@ -254,7 +254,7 @@ public:
         in.read(reinterpret_cast<char*>(&has_force), 1);
         in.seekg(6, std::ios::cur);  // skip padding
 
-        // --- PdfField ---
+        // --- PdfView ---
         for (int p = 0; p < 2; ++p) {
             for (int q = 0; q < Q; ++q) {
                 for (core::Index i = 0; i < N; ++i) {
@@ -263,7 +263,7 @@ public:
             }
         }
 
-        // --- MacroField ---
+        // --- MacroView ---
         for (core::Index i = 0; i < N; ++i) macro.rho(i) = read_real(in);
         for (core::Index i = 0; i < N; ++i) macro.ux(i)  = read_real(in);
         for (core::Index i = 0; i < N; ++i) macro.uy(i)  = read_real(in);

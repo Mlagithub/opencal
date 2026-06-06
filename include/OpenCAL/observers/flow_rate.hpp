@@ -15,7 +15,7 @@ namespace opencal::observers {
 class FlowRateObserver : public CsvTimeSeriesObserver {
 public:
     FlowRateObserver(const std::string& filepath, core::Index interval,
-                     const domain::MacroField& macro,
+                     const domain::MacroView& macro,
                      std::span<const core::Index> face_nodes,
                      core::Vector<core::real_t, 3> normal,
                      core::real_t face_area)
@@ -51,7 +51,7 @@ protected:
     }
 
 private:
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     std::vector<core::Index> face_nodes_;
     core::Vector<core::real_t, 3> normal_;
     core::real_t face_area_;

@@ -42,8 +42,8 @@ public:
      * @param wall_dir   Direction from inlet to interior (+1 or -1 along an axis).
      * @param wall_axis  Axis of the inlet face: 0=x, 1=y, 2=z.
      */
-    NeeVelocityInlet(domain::PdfField<Lattice>& pdfs,
-                     domain::MacroField& macro,
+    NeeVelocityInlet(domain::PdfView<Lattice>& pdfs,
+                     domain::MacroView& macro,
                      const domain::FlagField& flag_field,
                      std::span<const core::Index> indices,
                      const core::Vector<core::real_t, Lattice::D>& u_target,
@@ -112,7 +112,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfField<Lattice>&, domain::MacroField&, const domain::FlagField&,
+            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
         >::instance().regist("VelocityInlet", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, auto Nx, auto Ny, auto Nz) {
@@ -125,8 +125,8 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Vector<core::real_t, Lattice::D> u_target_;

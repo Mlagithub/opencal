@@ -41,7 +41,7 @@ public:
      * @param plane_axis    Axis normal to the plane: 0=x, 1=y, 2=z.
      * @param plane_pos     Grid index of the plane along plane_axis.
      */
-    CuttingPlane(const domain::MacroField& macro,
+    CuttingPlane(const domain::MacroView& macro,
                  core::Index Nx, core::Index Ny, core::Index Nz,
                  core::Index interval,
                  const std::string& filepath,
@@ -148,7 +148,7 @@ private:
         }
     }
 
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     core::Index Nx_, Ny_, Nz_;
     int plane_axis_;
     core::Index plane_pos_;

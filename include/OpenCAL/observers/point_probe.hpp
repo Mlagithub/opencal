@@ -23,7 +23,7 @@ public:
      * @param interval   Sample every N steps.
      * @param filepath   Output CSV path.
      */
-    PointProbe(const domain::MacroField& macro, core::Index probe_idx,
+    PointProbe(const domain::MacroView& macro, core::Index probe_idx,
                core::Index interval, const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval,
                                 {"Density", "VelocityX", "VelocityY", "VelocityZ"}),
@@ -56,7 +56,7 @@ protected:
     }
 
 private:
-    const domain::MacroField& macro_;
+    const domain::MacroView& macro_;
     core::Index probe_idx_;
 };
 

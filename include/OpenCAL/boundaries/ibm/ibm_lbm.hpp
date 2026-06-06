@@ -22,9 +22,9 @@ namespace opencal::boundaries::ibm {
 template <typename Lattice>
 class IbmBoundary : public core::IBoundaryProcessor {
 public:
-    IbmBoundary(domain::PdfField<Lattice>& /*pdfs*/,
-                domain::MacroField& /*macro*/,
-                domain::ForceField& /*force*/)
+    IbmBoundary(domain::PdfView<Lattice>& /*pdfs*/,
+                domain::MacroView& /*macro*/,
+                domain::ForceView& /*force*/)
     {
         // TODO: Phase 9 or later milestone
     }

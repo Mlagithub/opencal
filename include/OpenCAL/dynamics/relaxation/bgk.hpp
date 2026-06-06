@@ -38,8 +38,8 @@ public:
      * @param omega  Relaxation frequency (1 / tau).
      * @param Nx,Ny,Nz  Grid dimensions (for neighbor_index lookup).
      */
-    BgkDynamics(domain::PdfField<Lattice>& pdfs,
-                domain::MacroField& macro,
+    BgkDynamics(domain::PdfView<Lattice>& pdfs,
+                domain::MacroView& macro,
                 core::real_t omega,
                 core::Index Nx, core::Index Ny, core::Index Nz = 1,
                 bool per_x = false, bool per_y = false, bool per_z = false,
@@ -64,7 +64,7 @@ public:
     /// Per-node collision — uses fast path (NeighborOffsets) when available.
     void collide_one(core::Index idx, int current_parity) override {
         core::Vector<core::real_t, Lattice::D> F;
-        if (force_field_ && force_field_->active()) {
+        if (force_field_) {
             auto F3 = force_field_->force(idx);
             for (int d = 0; d < Lattice::D; ++d) F[d] = F3[d];
         } else {
@@ -120,8 +120,8 @@ public:
         body_force_ = F;
     }
 
-    /// Set the per-node ForceField (used in preference to body_force_).
-    void set_force_field(const domain::ForceField* ff) {
+    /// Set the per-node ForceView (used in preference to body_force_).
+    void set_force_field(const domain::ForceView* ff) {
         force_field_ = ff;
     }
 
@@ -133,7 +133,7 @@ public:
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
-            domain::PdfField<Lattice>&, domain::MacroField&,
+            domain::PdfView<Lattice>&, domain::MacroView&,
             core::real_t,
             core::Index, core::Index, core::Index
         >::instance().regist("BGK", [](auto& p, auto& m, auto omega, auto Nx, auto Ny, auto Nz) {
@@ -142,13 +142,13 @@ public:
     }();
 
 private:
-    domain::PdfField<Lattice>& pdfs_;
-    domain::MacroField& macro_;
+    domain::PdfView<Lattice>& pdfs_;
+    domain::MacroView& macro_;
     core::real_t omega_;
     core::Index Nx_, Ny_, Nz_;
     bool per_x_ = false, per_y_ = false, per_z_ = false;
     core::Vector<core::real_t, Lattice::D> body_force_{};
-    const domain::ForceField* force_field_ = nullptr;
+    const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
     uint64_t err_mask_ = 0;
 };
