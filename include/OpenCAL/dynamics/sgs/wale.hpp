@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
 #include <cmath>
 
 namespace opencal::dynamics::sgs {
@@ -45,56 +46,29 @@ public:
      * @param g_xx, g_xy, ...  Velocity gradient tensor components ḡ_{αβ}.
      * @return Eddy viscosity ν_t in lattice units.
      */
-    /// Unified SGS interface: 6 strain-rate components (symmetric tensor).
-    core::real_t compute_nu_t(
-        core::real_t S_xx, core::real_t S_yy, core::real_t S_zz,
-        core::real_t S_xy, core::real_t S_xz, core::real_t S_yz) const
+    /// Unified SGS interface: symmetric strain-rate tensor.
+    template <int D>
+    core::real_t compute_nu_t(const core::Tensor2<D, core::real_t>& S) const
     {
-        // Approximate velocity gradient from strain rate: g_αβ ≈ −2·S_αβ (incompressible)
-        core::real_t g_xx = -2*S_xx, g_yy = -2*S_yy, g_zz = -2*S_zz;
-        core::real_t g_xy = -2*S_xy, g_yx = -2*S_xy;
-        core::real_t g_xz = -2*S_xz, g_zx = -2*S_xz;
-        core::real_t g_yz = -2*S_yz, g_zy = -2*S_yz;
+        // Build velocity gradient tensor: g_αβ ≈ −2·S_αβ (incompressible)
+        auto g = S * (-2.0);
 
-        // Compute S^d_{ij} = (1/2)(g²_{ij} + g²_{ji}) - (1/3)δ_{ij} g²_{kk}
-        core::real_t g2_xx = g_xx*g_xx + g_xy*g_yx + g_xz*g_zx;
-        core::real_t g2_xy = g_xx*g_xy + g_xy*g_yy + g_xz*g_zy;
-        core::real_t g2_xz = g_xx*g_xz + g_xy*g_yz + g_xz*g_zz;
-        core::real_t g2_yx = g_yx*g_xx + g_yy*g_yx + g_yz*g_zx;
-        core::real_t g2_yy = g_yx*g_xy + g_yy*g_yy + g_yz*g_zy;
-        core::real_t g2_yz = g_yx*g_xz + g_yy*g_yz + g_yz*g_zz;
-        core::real_t g2_zx = g_zx*g_xx + g_zy*g_yx + g_zz*g_zx;
-        core::real_t g2_zy = g_zx*g_xy + g_zy*g_yy + g_zz*g_zy;
-        core::real_t g2_zz = g_zx*g_xz + g_zy*g_yz + g_zz*g_zz;
+        // g² = g · g (matrix multiplication)
+        auto g2 = g.matmul(g);
 
-        // S^d_{ij} = (1/2)(g²_{ij} + g²_{ji}) - (1/3)δ_{ij} g²_{kk}
-        core::real_t g2_trace = g2_xx + g2_yy + g2_zz;
-        core::real_t trace_over_3 = g2_trace / 3.0;
+        // S^d = g².sym() − (1/3) tr(g²) I
+        auto Sd = g2.sym();
+        core::real_t tr_over_3 = g2.trace() / 3.0;
+        for (int i = 0; i < D; ++i) Sd(i, i) -= tr_over_3;
 
-        core::real_t Sd_xx = 0.5 * (g2_xx + g2_xx) - trace_over_3;
-        core::real_t Sd_yy = 0.5 * (g2_yy + g2_yy) - trace_over_3;
-        core::real_t Sd_zz = 0.5 * (g2_zz + g2_zz) - trace_over_3;
-        core::real_t Sd_xy = 0.5 * (g2_xy + g2_yx);
-        core::real_t Sd_xz = 0.5 * (g2_xz + g2_zx);
-        core::real_t Sd_yz = 0.5 * (g2_yz + g2_zy);
+        // S^d : S^d
+        core::real_t Sd_Sd = Sd.norm_sq();
 
-        // S^d_{ij} S^d_{ij}
-        core::real_t Sd_Sd = Sd_xx*Sd_xx + Sd_yy*Sd_yy + Sd_zz*Sd_zz
-                            + 2.0*(Sd_xy*Sd_xy + Sd_xz*Sd_xz + Sd_yz*Sd_yz);
+        // S : S (norm squared of symmetric part of velocity gradient)
+        auto S_sym = g.sym();
+        core::real_t S_S = S_sym.norm_sq();
 
-        // S_{ij} S_{ij} from the symmetric part of g (use local names to avoid shadowing params)
-        core::real_t sg_xx = g_xx;
-        core::real_t sg_yy = g_yy;
-        core::real_t sg_zz = g_zz;
-        core::real_t sg_xy = 0.5 * (g_xy + g_yx);
-        core::real_t sg_xz = 0.5 * (g_xz + g_zx);
-        core::real_t sg_yz = 0.5 * (g_yz + g_zy);
-
-        core::real_t S_S = sg_xx*sg_xx + sg_yy*sg_yy + sg_zz*sg_zz
-                          + 2.0*(sg_xy*sg_xy + sg_xz*sg_xz + sg_yz*sg_yz);
-
-        // ν_t = (C_w Δ)² · (S^d_{ij} S^d_{ij})^{3/2}
-        //       / [(S_{ij} S_{ij})^{5/2} + (S^d_{ij} S^d_{ij})^{5/4}]
+        // ν_t = (C_w Δ)² · (S^d : S^d)^{3/2} / [(S : S)^{5/2} + (S^d : S^d)^{5/4}]
         core::real_t num = Cw2_delta2_ * std::pow(Sd_Sd, 1.5);
         core::real_t den = std::pow(S_S, 2.5) + std::pow(Sd_Sd, 1.25);
 
@@ -114,9 +88,12 @@ public:
         core::real_t g_xx, core::real_t g_xy,
         core::real_t g_yx, core::real_t g_yy) const
     {
-        core::real_t S_xx = -0.5*g_xx, S_yy = -0.5*g_yy, S_zz = 0.0;
-        core::real_t S_xy = -0.25*(g_xy+g_yx), S_xz = 0.0, S_yz = 0.0;
-        return compute_nu_t(S_xx, S_yy, S_zz, S_xy, S_xz, S_yz);
+        core::real_t S_xx = -0.5*g_xx, S_yy = -0.5*g_yy;
+        core::real_t S_xy = -0.25*(g_xy+g_yx);
+        core::Tensor2<2, core::real_t> S{};
+        S(0, 0) = S_xx; S(0, 1) = S_xy;
+        S(1, 0) = S_xy; S(1, 1) = S_yy;
+        return compute_nu_t<2>(S);
     }
 
     void set_Cw(core::real_t Cw) {

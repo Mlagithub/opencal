@@ -6,6 +6,7 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <array>
 #include <span>
@@ -102,14 +103,14 @@ public:
         }
 
         // Step 2: Compute non-equilibrium stress tensor Π_{αβ}^neq
-        core::real_t Pi[3][3] = {};
+        core::Tensor2<D, core::real_t> Pi;
 
         for (int i = 0; i < Q; ++i) {
             core::real_t f_neq = f_in[i] - feq[i];
             for (int a = 0; a < D; ++a) {
                 core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
                 for (int b = 0; b < D; ++b) {
-                    Pi[a][b] += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
+                    Pi(a, b) += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
                 }
             }
         }
@@ -127,7 +128,7 @@ public:
                     core::real_t cb = static_cast<core::real_t>(Lattice::c[i][b]);
                     core::real_t Q_ab = ca * cb;
                     if (a == b) Q_ab -= cs_sq;
-                    sum += Q_ab * Pi[a][b];
+                    sum += Q_ab * Pi(a, b);
                 }
             }
             core::real_t f_neq = Lattice::w[i] * half_w_inv_cs4 * sum;

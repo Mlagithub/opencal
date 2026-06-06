@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
 #include <cmath>
 
 namespace opencal::dynamics::sgs {
@@ -40,16 +41,12 @@ public:
      * @param S_xx, S_yy, ...  Resolved strain rate tensor components.
      * @return Eddy viscosity ν_t in lattice units.
      */
-    /// Unified SGS interface: 6 strain-rate components (diagonals then off-diagonals).
-    core::real_t compute_nu_t(
-        core::real_t S_xx, core::real_t S_yy, core::real_t S_zz,
-        core::real_t S_xy, core::real_t S_xz, core::real_t S_yz) const
+    /// Unified SGS interface: symmetric strain-rate tensor.
+    template <int D>
+    core::real_t compute_nu_t(const core::Tensor2<D, core::real_t>& S) const
     {
         // |S| = √(2 S_{αβ} S_{αβ})
-        core::real_t S_mag_sq = 2.0 * (
-            S_xx * S_xx + S_yy * S_yy + S_zz * S_zz
-            + 2.0 * (S_xy * S_xy + S_xz * S_xz + S_yz * S_yz)
-        );
+        core::real_t S_mag_sq = 2.0 * S.norm_sq();
         core::real_t S_mag = std::sqrt(S_mag_sq);
 
         return Cs2_delta2_ * S_mag;

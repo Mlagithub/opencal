@@ -7,6 +7,7 @@
 #include <OpenCAL/domain/field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <array>
 #include <span>
@@ -113,7 +114,7 @@ public:
 
         // Step 1: Compute f_eq and non-equilibrium stress Π_{αβ}^neq
         std::array<core::real_t, Q> feq;
-        core::real_t Pi[3][3] = {};
+        core::Tensor2<D, core::real_t> Pi;
 
         for (int i = 0; i < Q; ++i) {
             feq[i] = compute_feq<Lattice>(i, rho, u_eq);
@@ -121,26 +122,18 @@ public:
             for (int a = 0; a < D; ++a) {
                 core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
                 for (int b = 0; b < D; ++b) {
-                    Pi[a][b] += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
+                    Pi(a, b) += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
                 }
             }
         }
-        core::real_t Pi_xx = Pi[0][0], Pi_yy = Pi[1][1], Pi_zz = Pi[2][2];
-        core::real_t Pi_xy = Pi[0][1], Pi_xz = Pi[0][2], Pi_yz = Pi[1][2];
-
         // Step 2: Estimate strain rate from non-equilibrium stress
         // S_{αβ} ≈ -Π_{αβ}^neq / (2 ρ cs² τ₀)
         core::real_t scale = -0.5 / (rho * cs_sq * tau0_);
 
-        core::real_t S_xx = Pi_xx * scale;
-        core::real_t S_yy = Pi_yy * scale;
-        core::real_t S_zz = Pi_zz * scale;
-        core::real_t S_xy = Pi_xy * scale;
-        core::real_t S_xz = Pi_xz * scale;
-        core::real_t S_yz = Pi_yz * scale;
+        core::Tensor2<D, core::real_t> S = Pi * scale;
 
         // Step 3: Compute eddy viscosity from SGS model
-        core::real_t nu_t = sgs_.compute_nu_t(S_xx, S_yy, S_zz, S_xy, S_xz, S_yz);
+        core::real_t nu_t = sgs_.compute_nu_t(S);
 
         // Step 4: Compute effective relaxation frequency
         // τ_eff = τ₀ + 3·ν_t   (since ν = cs²(τ-1/2) and cs²=1/3)
