@@ -1,8 +1,7 @@
 #pragma once
 
 #include "types.hpp"
-#include <assertor/assertor.h>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <cmath>
 
 namespace opencal::core {
@@ -38,9 +37,8 @@ inline LatticeParams convert_to_lattice(const PhysicalParams& phys,
                                         Index resolution, 
                                         real_t max_lbm_velocity = 0.05, 
                                         real_t cs_sq = 1.0/3.0) {
-    if (!(resolution > 0)) throw std::invalid_argument("Resolution must be > 0");
-    if (!(max_lbm_velocity > 0.0 && max_lbm_velocity < std::sqrt(cs_sq)))
-        throw std::invalid_argument("LBM velocity must be in the subsonic incompressible regime");
+    ASSERT_ARG_VALID(resolution > 0, "resolution", "Resolution must be > 0");
+    ASSERT_ARG_VALID(max_lbm_velocity > 0.0 && max_lbm_velocity < std::sqrt(cs_sq), "max_lbm_velocity", "Must be in subsonic incompressible regime");
 
     LatticeParams lbm;
     lbm.N = resolution;
@@ -55,7 +53,7 @@ inline LatticeParams convert_to_lattice(const PhysicalParams& phys,
     // nu_lbm = cs^2 * (tau - 0.5)
     lbm.tau = (lbm.nu_lbm / cs_sq) + 0.5;
     
-    if (!(lbm.tau > 0.5)) throw std::invalid_argument("Relaxation time tau must be > 0.5 for stability");
+    ASSERT_REQUIRE(lbm.tau > 0.5, "Relaxation time tau must be > 0.5 for stability");
     
     lbm.omega = 1.0 / lbm.tau;
     

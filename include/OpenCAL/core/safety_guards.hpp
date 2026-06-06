@@ -1,10 +1,10 @@
 #pragma once
 
-#include <assertor/assertor.h>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <cmath>
 
 // =============================================================================
-// Cold-path assertions â€” always enabled, no compile switch needed.
+// Cold-path assertions â€?always enabled, no compile switch needed.
 // Used in initialization, configuration loading, unit conversion.
 //
 // Usage: ASSERT_REQUIRE(tau > 0.5, kp::Assertor::AssertionFailed, "...");
@@ -13,7 +13,7 @@
 
 
 // =============================================================================
-// Hot-path assertions â€” controlled by OPENCAL_ENABLE_HOT_ASSERTIONS.
+// Hot-path assertions â€?controlled by OPENCAL_ENABLE_HOT_ASSERTIONS.
 // When disabled, the macro body evaporates to a sizeof() no-op that the
 // compiler eliminates entirely.  Zero overhead in Release builds.
 //
@@ -31,8 +31,8 @@
 
 
 // =============================================================================
-// Physical safety guards â€” controlled by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
-// Detects divergence: negative density, NaN, local Mach number â‰¥ c_s.
+// Physical safety guards â€?controlled by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
+// Detects divergence: negative density, NaN, local Mach number â‰?c_s.
 //
 // CONSTRAINT D: These guards MUST use vectorized reduction masks
 // (err_mask |= ...) rather than per-element branching, so they do not

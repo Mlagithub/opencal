@@ -44,7 +44,7 @@ void Exporter::write_vtk_impl(const std::string& filepath, bool use_binary) cons
     }
 
     if (!out.is_open()) {
-        kp::io::error("Exporter failed to open file: ", filepath);
+        OPENCAL_ERROR("Exporter failed to open file: ", filepath);
         return;
     }
 

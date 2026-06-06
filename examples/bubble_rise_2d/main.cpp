@@ -22,8 +22,8 @@ int main(int argc, char* argv[]) {
         io::LBMConfig cfg;
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
-        io::init_lbm_logger(args.output_dir() + "/bubble_rise.log");
-        kp::io::message("=== Phase 8: 2D Bubble Rise (Shan-Chen Multiphase) ===");
+        init_lbm_logger(args.output_dir() + "/bubble_rise.log");
+        OPENCAL_INFO("=== Phase 8: 2D Bubble Rise (Shan-Chen Multiphase) ===");
 
         // 2. Grid
         float dx_val = static_cast<float>(cfg.get_or<paramweave::DomainDxKey>(1.0f));
@@ -32,7 +32,7 @@ int main(int argc, char* argv[]) {
         cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
         core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
 
         // 3. Physics
         double tau     = 0.8;
@@ -44,7 +44,7 @@ int main(int argc, char* argv[]) {
         double rho_vapor  = 0.2;
         double T_ref = 0.5 * (rho_liquid + rho_vapor);
 
-        kp::io::message("tau=" + std::to_string(tau) + " G=" + std::to_string(G)
+        OPENCAL_INFO("tau=" + std::to_string(tau) + " G=" + std::to_string(G)
                         + " g=" + std::to_string(gravity));
 
         // 4. Preprocessing
@@ -54,7 +54,7 @@ int main(int argc, char* argv[]) {
             pp.add_zone(z.name(), z.create_indicator(),
                         z.node_flag(), z.boundary_kind(), z.velocity());
         auto prep = pp.execute();
-        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size())
+        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size())
                         + " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
         // 5. Fields
@@ -83,7 +83,7 @@ int main(int argc, char* argv[]) {
         core::real_t wall_psi = 0.5 * (psi_l + psi_v);
         sc_dyn->set_wall_psi(wall_psi);
 
-        kp::io::message("Dynamics: Shan-Chen G=" + std::to_string(G)
+        OPENCAL_INFO("Dynamics: Shan-Chen G=" + std::to_string(G)
                         + " wall_psi=" + std::to_string(wall_psi));
 
         // 7. SimulationBuilder
@@ -141,24 +141,24 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // 9. Main loop â€” unified output
+        // 9. Main loop â€?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps    = cfg.get_or<paramweave::ExecutionMaxstepsKey>(10000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(500);
 
-        kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
+        OPENCAL_INFO("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
-            // Gravity is applied INSIDE pre_collision_hook â€” no manual set needed!
+            // Gravity is applied INSIDE pre_collision_hook â€?no manual set needed!
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
-                kp::io::error("DIVERGED at step " + std::to_string(step) +
-                              " â€” numerical blowup detected");
+                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                              " â€?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
-                kp::io::message("Converged at step " + std::to_string(step) +
+                OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                 ", residual: " + std::to_string(sim.residual()));
                 break;
             }
@@ -184,16 +184,16 @@ int main(int argc, char* argv[]) {
                     ek += 0.5 * macro.rho(i) * u2;
                 }
 
-                kp::io::message("Step " + std::to_string(step)
+                OPENCAL_INFO("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " bubble_y=" + std::to_string(bubble_y));
                 obs_out.write_vti_snapshot("field", macro, step);
             }
         }
 
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

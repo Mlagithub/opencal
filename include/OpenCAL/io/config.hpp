@@ -1,4 +1,5 @@
 #pragma once
+#include <OpenCAL/core/assert_policy.hpp>
 
 #include <paramweave/parameter.h>
 #include <paramweave/parameter_template.h>
@@ -11,14 +12,13 @@
 #include <string>
 #include <vector>
 #include <memory>
-#include <stdexcept>
 #include <fstream>
 #include <sstream>
 
 namespace opencal::io {
 
 // =============================================================================
-// ZoneConfig â€” typed zone definition, no YAML dependency
+// ZoneConfig â€?typed zone definition, no YAML dependency
 // =============================================================================
 
 class ZoneConfig {
@@ -42,18 +42,18 @@ public:
         if (boundary_kind_ == "ConvectiveOutflow")    return core::NodeFlag::OUTLET;
         if (boundary_kind_ == "Symmetry")             return core::NodeFlag::SYMMETRY;
         if (boundary_kind_ == "Periodic")             return core::NodeFlag::PERIODIC;
-        throw std::runtime_error("Unknown boundary kind: " + boundary_kind_);
+        ASSERT_CONFIG_VALID(false, "boundary_kind", "Unknown boundary kind: " + boundary_kind_);
     }
 
     core::Vector<float, 3> velocity() const { return velocity_; }
     float density()            const { return density_; }
 
     core::Vector<float, 3> box_min() const {
-        if (geom_type_ != "Box") throw std::runtime_error("box_min() only for Box");
+        ASSERT_REQUIRE(geom_type_ == "Box", "box_min() requires Box geometry");
         return {geom_[0], geom_[1], geom_[2]};
     }
     core::Vector<float, 3> box_max() const {
-        if (geom_type_ != "Box") throw std::runtime_error("box_max() only for Box");
+        ASSERT_REQUIRE(geom_type_ == "Box", "box_max() requires Box geometry");
         return {geom_[3], geom_[4], geom_[5]};
     }
 
@@ -77,7 +77,7 @@ public:
             float cx = geom_[0], cy = geom_[1], cz = geom_[2], r = geom_[3];
             return {cx - r, cy - r, cz - r, cx + r, cy + r, cz + r};
         }
-        // Plane: infinite â€” return sentinel
+        // Plane: infinite â€?return sentinel
         return {0, 0, 0, 0, 0, 0};
     }
 
@@ -101,7 +101,8 @@ public:
             return std::make_shared<preprocessing::SphereIndicator>(
                 core::Vector<float, 3>{geom_[0], geom_[1], geom_[2]}, geom_[3]);
         }
-        throw std::runtime_error("Unknown geometry type: " + geom_type_);
+        ASSERT_CONFIG_VALID(false, "geometry.type", "Unknown geometry type: " + geom_type_);
+        return nullptr;
     }
 
 private:
@@ -116,7 +117,7 @@ private:
 };
 
 // =============================================================================
-// LBMConfig â€” all config access through typed interfaces (no raw YAML exposed)
+// LBMConfig â€?all config access through typed interfaces (no raw YAML exposed)
 // =============================================================================
 
 class LBMConfig {
@@ -128,10 +129,10 @@ public:
         try {
             param_.load(filepath);
             build_zones();
-            kp::io::message("Successfully loaded LBM configuration from: ", filepath);
+            OPENCAL_INFO("Successfully loaded LBM configuration from: ", filepath);
         } catch (const std::exception& e) {
-            kp::io::error("Failed to parse configuration file: ", filepath, " | ", e.what());
-            throw std::runtime_error("Configuration load failed: " + std::string(e.what()));
+            OPENCAL_ERROR("Failed to parse configuration file: ", filepath, " | ", e.what());
+            throw kp::Assertor::ContractViolation("Configuration load failed: " + std::string(e.what()), ASSERT_CURRENT_SOURCE_LOCATION, "false");
         }
     }
 
@@ -223,8 +224,8 @@ public:
         }
 
         domain_min = {xmin, ymin, zmin};
-        // dx=1 â†’ Box coords are cell indices â†’ N = max_idx + 1
-        // dxâ‰ 1 â†’ Box coords are physical positions â†’ N = ceil(span/dx)
+        // dx=1 â†?Box coords are cell indices â†?N = max_idx + 1
+        // dxâ‰? â†?Box coords are physical positions â†?N = ceil(span/dx)
         if (std::abs(dx - 1.0f) < 1e-6f) {
             Nx = std::max<core::Index>(1, static_cast<core::Index>(xmax - xmin) + 1);
             Ny = std::max<core::Index>(1, static_cast<core::Index>(ymax - ymin) + 1);
@@ -232,7 +233,7 @@ public:
         } else {
             using idx_t = long long;
             // Round + 1 ensures Box max coordinate maps to a valid cell index.
-            // Example: dx=0.01, xmax=2.0 â†’ round(200)+1=201 cells [0..200]
+            // Example: dx=0.01, xmax=2.0 â†?round(200)+1=201 cells [0..200]
             // Cell 200 at x=2.0 is inside Box [2.0,...]
             Nx = std::max<core::Index>(1, static_cast<core::Index>(
                 std::llround(static_cast<double>(xmax - xmin) / dx) + 1));

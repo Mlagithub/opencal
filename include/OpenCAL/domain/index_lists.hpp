@@ -6,7 +6,7 @@
 #include <vector>
 #include <array>
 #include <span>
-#include <cassert>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::domain {
 
@@ -45,7 +45,7 @@ public:
      */
     void add_node(core::Index idx, core::NodeFlag flag) {
         auto id = static_cast<size_t>(flag);
-        assert(id < NUM_FLAGS && "NodeFlag value out of range");
+        ASSERT_INDEX_IN(id, NUM_FLAGS);
         lists_by_flag_[id].push_back(idx);
     }
 
@@ -56,7 +56,7 @@ public:
     /// Get the list of all nodes with the given flag.
     std::span<const core::Index> get_nodes(core::NodeFlag flag) const {
         auto id = static_cast<size_t>(flag);
-        assert(id < NUM_FLAGS);
+        ASSERT_INDEX_IN(id, NUM_FLAGS);
         return lists_by_flag_[id];
     }
 

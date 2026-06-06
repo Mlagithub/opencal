@@ -1,25 +1,20 @@
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <fstream>
-#include <stdexcept>
 #include <algorithm>
 
 namespace opencal::preprocessing {
 
 STLGeometry STLParser::parse_binary(const std::string& filename) {
     std::ifstream file(filename, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Could not open STL file: " + filename);
-    }
+    ASSERT_FILE_OPENED(file.is_open(), filename, "Could not open STL file");
 
     char header[80];
-    if (!file.read(header, 80)) {
-        throw std::runtime_error("Failed to read STL header");
-    }
+    file.read(header, 80);
+    ASSERT_IO_OK(file.good(), filename, "Failed to read STL header");
 
     uint32_t num_triangles = 0;
-    if (!file.read(reinterpret_cast<char*>(&num_triangles), sizeof(uint32_t))) {
-        throw std::runtime_error("Failed to read number of triangles");
-    }
+    file.read(reinterpret_cast<char*>(&num_triangles), sizeof(uint32_t));
+    ASSERT_IO_OK(file.good(), filename, "Failed to read number of triangles");
 
     STLGeometry geom;
     geom.triangles.reserve(num_triangles);

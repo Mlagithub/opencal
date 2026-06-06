@@ -14,8 +14,8 @@ int main(int argc, char* argv[]) {
         io::LBMConfig cfg;
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
-        io::init_lbm_logger(args.output_dir() + "/cylinder_2d_ibb.log");
-        kp::io::message("Starting 2D Cylinder Flow with Interpolated BB...");
+        init_lbm_logger(args.output_dir() + "/cylinder_2d_ibb.log");
+        OPENCAL_INFO("Starting 2D Cylinder Flow with Interpolated BB...");
 
         // 1. Domain sizing
         float dx_val = cfg.get_or<paramweave::DomainDxKey>(1.0f);
@@ -25,9 +25,9 @@ int main(int argc, char* argv[]) {
         core::Index num_nodes = Nx * Ny * Nz;
         core::Vector<float, 3> vol_dx{dx_val, dx_val, dx_val};
 
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
 
-        // 2. Preprocessing â€” classify nodes
+        // 2. Preprocessing â€?classify nodes
         preprocessing::PreprocessingPipeline pp;
         pp.set_domain(Nx, Ny, Nz, domain_min, vol_dx);
         for (const auto& z : cfg.zones())
@@ -35,7 +35,7 @@ int main(int argc, char* argv[]) {
                         z.node_flag(), z.boundary_kind(), z.velocity());
         auto prep = pp.execute();
 
-        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
+        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
                         " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()) +
                         " curved: " + std::to_string(prep.index_lists.get_nodes(core::NodeFlag::SOLID_CURVED).size()));
 
@@ -50,7 +50,7 @@ int main(int argc, char* argv[]) {
             prep.flag_field, *cylinder_ind, Nx, Ny, Nz, domain_min, vol_dx);
         auto cut_links = detector.detect();
         auto links_by_wall = preprocessing::LinkDetector<core::lattice::D2Q9>::by_wall(cut_links);
-        kp::io::message("Cut-links detected: " + std::to_string(cut_links.size()));
+        OPENCAL_INFO("Cut-links detected: " + std::to_string(cut_links.size()));
 
         // 4. LBM parameters
         double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
@@ -59,7 +59,7 @@ int main(int argc, char* argv[]) {
         double nu    = u_lbm * D / Re;
         double tau   = 3.0 * nu + 0.5;
         double omega = 1.0 / tau;
-        kp::io::message("Re=" + std::to_string(Re) + " D=" + std::to_string(D) +
+        OPENCAL_INFO("Re=" + std::to_string(Re) + " D=" + std::to_string(D) +
                         " tau=" + std::to_string(tau));
 
         // 5. Fields & dynamics
@@ -130,7 +130,7 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 9. Main loop â€” unified output
+        // 9. Main loop â€?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
@@ -139,26 +139,26 @@ int main(int argc, char* argv[]) {
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
-                kp::io::error("DIVERGED at step " + std::to_string(step) +
-                              " â€” numerical blowup detected");
+                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                              " â€?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
-                kp::io::message("Converged at step " + std::to_string(step) +
+                OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                 ", residual: " + std::to_string(sim.residual()));
                 break;
             }
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step);
-                kp::io::message("Step " + std::to_string(step));
+                OPENCAL_INFO("Step " + std::to_string(step));
             }
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

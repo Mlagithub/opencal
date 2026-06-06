@@ -26,8 +26,8 @@ int main(int argc, char* argv[]) {
         io::LBMConfig cfg;
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
-        io::init_lbm_logger(args.output_dir() + "/rayleigh_benard.log");
-        kp::io::message("=== Phase 7: 2D Rayleigh-Benard Convection ===");
+        init_lbm_logger(args.output_dir() + "/rayleigh_benard.log");
+        OPENCAL_INFO("=== Phase 7: 2D Rayleigh-Benard Convection ===");
 
         // =====================================================================
         // 2. Grid
@@ -38,7 +38,7 @@ int main(int argc, char* argv[]) {
         cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
         core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) + "x" + std::to_string(Nz));
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) + "x" + std::to_string(Nz));
 
         // =====================================================================
         // 3. Physics
@@ -59,9 +59,9 @@ int main(int argc, char* argv[]) {
         double omega_T = 1.0 / tau_T;
         double T_ref  = 0.5 * (T_hot + T_cold);
 
-        kp::io::message("Ra=" + std::to_string(Ra) + " Pr=" + std::to_string(Pr));
-        kp::io::message("tau=" + std::to_string(tau) + " tau_T=" + std::to_string(tau_T));
-        kp::io::message("nu=" + std::to_string(nu) + " alpha=" + std::to_string(alpha));
+        OPENCAL_INFO("Ra=" + std::to_string(Ra) + " Pr=" + std::to_string(Pr));
+        OPENCAL_INFO("tau=" + std::to_string(tau) + " tau_T=" + std::to_string(tau_T));
+        OPENCAL_INFO("nu=" + std::to_string(nu) + " alpha=" + std::to_string(alpha));
 
         // =====================================================================
         // 4. Preprocessing
@@ -72,7 +72,7 @@ int main(int argc, char* argv[]) {
             pp.add_zone(z.name(), z.create_indicator(),
                         z.node_flag(), z.boundary_kind(), z.velocity());
         auto prep = pp.execute();
-        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size())
+        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size())
                         + " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
         // =====================================================================
@@ -163,7 +163,7 @@ int main(int argc, char* argv[]) {
         sim.scheduler->add_boundary_sweep(
             std::make_shared<pipeline::BoundarySweep>(thermal_top));
 
-        kp::io::message("Thermal walls: bottom=" + std::to_string(bottom_nodes.size())
+        OPENCAL_INFO("Thermal walls: bottom=" + std::to_string(bottom_nodes.size())
                         + " top=" + std::to_string(top_nodes.size()));
 
         // =====================================================================
@@ -238,17 +238,17 @@ int main(int argc, char* argv[]) {
             return 1.0 + (H_lb / (alpha * delta_T)) * conv_flux;
         };
 
-        kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
+        OPENCAL_INFO("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
-                kp::io::error("DIVERGED at step " + std::to_string(step) +
-                              " â€” numerical blowup detected");
+                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                              " â€?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
-                kp::io::message("Converged at step " + std::to_string(step) +
+                OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                 ", residual: " + std::to_string(sim.residual()));
                 break;
             }
@@ -261,7 +261,7 @@ int main(int argc, char* argv[]) {
                     if (u2 > max_u2) max_u2 = u2;
                 }
                 double Nu = compute_nu();
-                kp::io::message("Step " + std::to_string(step)
+                OPENCAL_INFO("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " |u|max=" + std::to_string(std::sqrt(max_u2))
                                 + " Nu=" + std::to_string(Nu));
@@ -269,9 +269,9 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

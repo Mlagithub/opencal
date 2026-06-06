@@ -118,7 +118,7 @@ private:
             try {
                 task();
             } catch (const std::exception& e) {
-                kp::io::error("AsyncExportQueue: task threw: ", e.what());
+                OPENCAL_ERROR("AsyncExportQueue: task threw: ", e.what());
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);

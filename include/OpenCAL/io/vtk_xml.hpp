@@ -127,7 +127,7 @@ public:
     bool write() {
         std::ofstream out(filepath_, std::ios::binary);
         if (!out.is_open()) {
-            kp::io::error("VtkXmlWriter: cannot open ", filepath_);
+            OPENCAL_ERROR("VtkXmlWriter: cannot open ", filepath_);
             return false;
         }
 

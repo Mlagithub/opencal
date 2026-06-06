@@ -3,7 +3,7 @@
 #include <OpenCAL/preprocessing/indicators.hpp>
 #include <memory>
 #include <string>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <yaml-cpp/yaml.h>
 
 namespace opencal::preprocessing {
@@ -58,7 +58,8 @@ inline std::shared_ptr<IGeometryIndicator> create_indicator(const YAML::Node& ge
             core::Vector<float, 3>{ctr[0].as<float>(), ctr[1].as<float>(), ctr[2].as<float>()}, r);
     }
 
-    throw std::runtime_error("Unknown geometry type: " + type);
+    ASSERT_CONFIG_VALID(false, "geometry.type", "Unknown geometry type: " + type);
+    return nullptr;
 }
 
 } // namespace opencal::preprocessing

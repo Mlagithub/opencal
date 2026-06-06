@@ -6,7 +6,7 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::preprocessing {
 
@@ -51,7 +51,7 @@ public:
  *
  * The cylinder axis is aligned with one of the coordinate axes ("x", "y", or "z").
  * If height is not specified (height <= 0), the cylinder extends infinitely
- * along its axis â€” suitable for 2D cross-sections extruded in the third dimension.
+ * along its axis â€?suitable for 2D cross-sections extruded in the third dimension.
  *
  * Convention: "inside" means distance from the axis <= radius
  *             AND within [axis_min, axis_max] along the axial direction.
@@ -75,9 +75,7 @@ public:
                       int axis = 2, float height = 0.0f)
         : center_(center), radius_(radius), axis_(axis), finite_(height > 0.0f)
     {
-        if (axis_ < 0 || axis_ > 2) {
-            throw std::invalid_argument("Cylinder axis must be 0 (x), 1 (y), or 2 (z)");
-        }
+        ASSERT_ARG_VALID(axis_ >= 0 && axis_ <= 2, "axis", "Cylinder axis must be 0 (x), 1 (y), or 2 (z)");
         float half_h = height * 0.5f;
         axis_min_ = center_[axis_] - half_h;
         axis_max_ = center_[axis_] + half_h;
@@ -126,7 +124,7 @@ public:
  * the normal vector:  dot(p - origin, normal) >= 0.
  *
  * This is the natural way to define inlet, outlet, and symmetry planes.
- * Example: a west inlet is PlaneIndicator({0,0,0}, {1,0,0}) â€” everything
+ * Example: a west inlet is PlaneIndicator({0,0,0}, {1,0,0}) â€?everything
  * with x >= 0 is "inside" the inlet zone.
  */
 class PlaneIndicator : public IGeometryIndicator {
@@ -139,9 +137,7 @@ public:
     {
         // Normalize the normal vector
         float len = std::sqrt(normal[0]*normal[0] + normal[1]*normal[1] + normal[2]*normal[2]);
-        if (len < 1e-10f) {
-            throw std::invalid_argument("PlaneIndicator: normal vector must be non-zero");
-        }
+        ASSERT_ARG_VALID(len >= 1e-10f, "normal", "PlaneIndicator: normal vector must be non-zero");
         normal_ = {normal[0]/len, normal[1]/len, normal[2]/len};
     }
 
@@ -175,7 +171,7 @@ public:
 // =============================================================================
 
 /**
- * @brief Boolean union: A âˆª B.  Inside if inside either A or B.
+ * @brief Boolean union: A âˆ?B.  Inside if inside either A or B.
  */
 class IndicatorUnion : public IGeometryIndicator {
     std::shared_ptr<IGeometryIndicator> a;

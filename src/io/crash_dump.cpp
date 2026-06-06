@@ -35,7 +35,7 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
     std::string dir = dirname.str();
     std::filesystem::create_directories(dir);
 
-    kp::io::error("=== CRASH DUMP at step ", std::to_string(step),
+    OPENCAL_ERROR("=== CRASH DUMP at step ", std::to_string(step),
                   " err_mask=0x", std::to_string(err_mask),
                   " → ", dir, " ===");
 
@@ -117,7 +117,7 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
         }
     }
 
-    kp::io::error("Crash dump complete: ", dir);
+    OPENCAL_ERROR("Crash dump complete: ", dir);
 }
 
 // Explicit instantiations

@@ -11,10 +11,10 @@ int main(int argc, char* argv[]) {
     if (args.help()) { args.print_help(); return 0; }
 
     std::string log_path = args.output_dir() + "/cavity_2d.log";
-    io::init_lbm_logger(log_path);
-    kp::io::message("Starting LBM 2D Cavity Solver...");
-    kp::io::message("Config: " + args.config_path());
-    kp::io::message("Output: " + args.output_dir());
+    init_lbm_logger(log_path);
+    OPENCAL_INFO("Starting LBM 2D Cavity Solver...");
+    OPENCAL_INFO("Config: " + args.config_path());
+    OPENCAL_INFO("Output: " + args.output_dir());
 
     try {
         // 1. Load configuration
@@ -32,7 +32,7 @@ int main(int argc, char* argv[]) {
         double tau  = 3.0 * (u_lbm * Ny / Re) + 0.5;
         double omega = 1.0 / tau;
 
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) +
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) +
                         ", Re=" + std::to_string(Re) + ", tau=" + std::to_string(tau));
 
         // 2. Preprocessing pipeline
@@ -47,7 +47,7 @@ int main(int argc, char* argv[]) {
 
         auto prep = pp.execute();
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Nodes: fluid=" + std::to_string(prep.index_lists.fluid().size()) +
+        OPENCAL_INFO("Nodes: fluid=" + std::to_string(prep.index_lists.fluid().size()) +
                         " solid=" + std::to_string(prep.index_lists.solid_bounce_back().size()) +
                         " moving=" + std::to_string(prep.index_lists.get_nodes(core::NodeFlag::MOVING_WALL).size()));
 
@@ -105,7 +105,7 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 7. Main loop â€” unified output via ObserverOutput
+        // 7. Main loop â€?unified output via ObserverOutput
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(5000);
@@ -114,27 +114,27 @@ int main(int argc, char* argv[]) {
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
-                kp::io::error("DIVERGED at step " + std::to_string(step) +
-                              " â€” numerical blowup detected");
+                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                              " â€?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
-                kp::io::message("Converged at step " + std::to_string(step) +
+                OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                 ", residual: " + std::to_string(sim.residual()));
                 break;
             }
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step);
-                kp::io::message("Step " + std::to_string(step) +
+                OPENCAL_INFO("Step " + std::to_string(step) +
                                 " residual: " + std::to_string(sim.residual()));
             }
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, Re, tau);
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

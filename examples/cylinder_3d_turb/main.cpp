@@ -32,8 +32,8 @@ int main(int argc, char* argv[]) {
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
 
-        io::init_lbm_logger(args.output_dir() + "/cylinder_3d_turb.log");
-        kp::io::message("=== Phase 6: 3D Turbulent Cylinder Flow (Re=3900) ===");
+        init_lbm_logger(args.output_dir() + "/cylinder_3d_turb.log");
+        OPENCAL_INFO("=== Phase 6: 3D Turbulent Cylinder Flow (Re=3900) ===");
 
         float dx_val = static_cast<float>(cfg.get_or<paramweave::DomainDxKey>(0.02));
 
@@ -45,7 +45,7 @@ int main(int argc, char* argv[]) {
         cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
 
         core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny)
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny)
                         + "x" + std::to_string(Nz));
 
         // =========================================================================
@@ -58,7 +58,7 @@ int main(int argc, char* argv[]) {
                         z.node_flag(), z.boundary_kind(), z.velocity());
         auto prep = pp.execute();
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size())
+        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size())
                         + " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
         // =========================================================================
@@ -73,7 +73,7 @@ int main(int argc, char* argv[]) {
         double nu_lb = u_lbm * D_lb / Re;
         double tau = 3.0 * nu_lb + 0.5;
         double omega = 1.0 / tau;
-        kp::io::message("Re=" + std::to_string(Re)
+        OPENCAL_INFO("Re=" + std::to_string(Re)
                         + " D_lb=" + std::to_string(D_lb)
                         + " nu_lb=" + std::to_string(nu_lb)
                         + " tau=" + std::to_string(tau)
@@ -108,12 +108,12 @@ int main(int argc, char* argv[]) {
             auto sgs_dyn = std::make_shared<dynamics::sgs::SgsDecorator<Lattice, dynamics::sgs::SmagorinskySgs>>(
                 pdfs, macro, tau, smag);
             dynamics = sgs_dyn;
-            kp::io::message("Collision: SgsDecorator(BGK) + Smagorinsky (Cs=" + std::to_string(Cs) + ")");
+            OPENCAL_INFO("Collision: SgsDecorator(BGK) + Smagorinsky (Cs=" + std::to_string(Cs) + ")");
         } else {
             // For high-Re without SGS, use Regularized for stability
             dynamics = std::make_shared<dynamics::relaxation::RegularizedDynamics<Lattice>>(
                 pdfs, macro, omega);
-            kp::io::message("Collision: Regularized (no SGS)");
+            OPENCAL_INFO("Collision: Regularized (no SGS)");
         }
 
         // =========================================================================
@@ -200,25 +200,25 @@ int main(int argc, char* argv[]) {
         }
 
         // =========================================================================
-        // 10. Main loop â€” unified output
+        // 10. Main loop â€?unified output
         // =========================================================================
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(500);
 
-        kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
+        OPENCAL_INFO("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
         for (core::Index step = 0; step <= max_steps; ++step) {
             if (step > 0) {
                 sim.scheduler->execute_step();
                 if (sim.has_diverged()) {
-                    kp::io::error("DIVERGED at step " + std::to_string(step) +
-                                  " â€” numerical blowup detected");
+                    OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                                  " â€?numerical blowup detected");
                     return 1;
                 }
                 if (sim.has_converged()) {
-                    kp::io::message("Converged at step " + std::to_string(step) +
+                    OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                     ", residual: " + std::to_string(sim.residual()));
                     break;
                 }
@@ -233,25 +233,25 @@ int main(int argc, char* argv[]) {
                     ek += 0.5 * macro.rho(i) * (ux*ux + uy*uy + uz*uz);
                 }
 
-                kp::io::message("Step " + std::to_string(step)
+                OPENCAL_INFO("Step " + std::to_string(step)
                                 + " KE=" + std::to_string(ek)
                                 + " err=" + std::to_string(dynamics->last_error_mask()));
             }
 
             // Convergence check
             if (step > avg_start && step % 5000 == 0) {
-                kp::io::message("[Averaging] " + std::to_string(step)
+                OPENCAL_INFO("[Averaging] " + std::to_string(step)
                                 + " samples: " + std::to_string(time_avg->sample_count()));
             }
         }
 
         // Write final time-averaged fields
         time_avg->finalize();
-        kp::io::message("Time-averaged fields written to " + args.output_dir() + "/");
-        kp::io::message("Done.");
+        OPENCAL_INFO("Time-averaged fields written to " + args.output_dir() + "/");
+        OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

@@ -14,13 +14,13 @@ int main(int argc, char* argv[]) {
         io::LBMConfig cfg;
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
-        io::init_lbm_logger(args.output_dir() + "/taylor_green.log");
-        kp::io::message("Starting 2D Taylor-Green Vortex Decay...");
+        init_lbm_logger(args.output_dir() + "/taylor_green.log");
+        OPENCAL_INFO("Starting 2D Taylor-Green Vortex Decay...");
 
         // 1. Domain: fixed 128x128 for Taylor-Green benchmark
         core::Index Nx = 128, Ny = 128, Nz = 1;
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
 
         // 2. LBM parameters
         double u0   = 0.05;  // initial max velocity
@@ -29,7 +29,7 @@ int main(int argc, char* argv[]) {
         double nu   = u0 / (Re * k);  // approximate
         double tau  = 3.0 * nu + 0.5;
         double omega = 1.0 / tau;
-        kp::io::message("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau) +
+        OPENCAL_INFO("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau) +
                         " nu=" + std::to_string(nu));
 
         // 3. Fields
@@ -51,23 +51,23 @@ int main(int argc, char* argv[]) {
         if (model == 2) {
             dyn = std::make_shared<dynamics::relaxation::MrtDynamics<core::lattice::D2Q9>>(
                 pdfs, macro, tau);
-            kp::io::message("Collision: MRT");
+            OPENCAL_INFO("Collision: MRT");
         } else if (model == 1) {
             dyn = std::make_shared<dynamics::relaxation::TrtDynamics<core::lattice::D2Q9>>(
                 pdfs, macro, tau);
-            kp::io::message("Collision: TRT");
+            OPENCAL_INFO("Collision: TRT");
         } else {
             dyn = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
                 pdfs, macro, omega);
-            kp::io::message("Collision: BGK");
+            OPENCAL_INFO("Collision: BGK");
         }
 
-        // 5. IndexLists â€” all nodes are FLUID (periodic domain)
+        // 5. IndexLists â€?all nodes are FLUID (periodic domain)
         auto ils = std::make_shared<domain::IndexLists>();
         for (core::Index i = 0; i < num_nodes; ++i)
             ils->add_node(i, core::NodeFlag::FLUID);
 
-        // 6. SimulationBuilder (no boundaries â€” all periodic)
+        // 6. SimulationBuilder (no boundaries â€?all periodic)
 
         builder.with_omega(omega)
                .with_index_lists(ils).with_dynamics(dyn);
@@ -100,9 +100,9 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        kp::io::message("Initialized Taylor-Green vortex (u0=" + std::to_string(u0) + ")");
+        OPENCAL_INFO("Initialized Taylor-Green vortex (u0=" + std::to_string(u0) + ")");
 
-        // 8. Main loop â€” unified output
+        // 8. Main loop â€?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(2000);
@@ -110,26 +110,26 @@ int main(int argc, char* argv[]) {
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
-                kp::io::error("DIVERGED at step " + std::to_string(step) +
-                              " â€” numerical blowup detected");
+                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                              " â€?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
-                kp::io::message("Converged at step " + std::to_string(step) +
+                OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                 ", residual: " + std::to_string(sim.residual()));
                 break;
             }
             if (step % 200 == 0) {
                 obs_out.write_vti_snapshot("field", macro, step);
-                kp::io::message("Step " + std::to_string(step));
+                OPENCAL_INFO("Step " + std::to_string(step));
             }
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

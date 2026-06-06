@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <iostream>
 #include <filesystem>
 
@@ -48,10 +48,7 @@ public:
             } else if (arg == "--set" && i + 1 < argc) {
                 std::string kv = argv[++i];
                 auto eq = kv.find('=');
-                if (eq == std::string::npos) {
-                    throw std::runtime_error(
-                        "--set expects key=value format, got: " + kv);
-                }
+                ASSERT_ARG_VALID(eq != std::string::npos, "--set", "Expects key=value format, got: " + kv);
                 overrides_[kv.substr(0, eq)] = kv.substr(eq + 1);
             } else if (arg[0] != '\0') {
                 positional_.push_back(arg);

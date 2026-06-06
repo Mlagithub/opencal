@@ -16,8 +16,8 @@ int main(int argc, char* argv[]) {
         cfg.load(args.config_path());
         std::filesystem::create_directories(args.output_dir());
 
-        io::init_lbm_logger(args.output_dir() + "/cylinder.log");
-        kp::io::message("Starting 3D Cylinder Flow (NEE + ConvectiveOutlet)...");
+        init_lbm_logger(args.output_dir() + "/cylinder.log");
+        OPENCAL_INFO("Starting 3D Cylinder Flow (NEE + ConvectiveOutlet)...");
 
         float dx_val = static_cast<float>(cfg.get_or<paramweave::DomainDxKey>(0.005));
 
@@ -27,7 +27,7 @@ int main(int argc, char* argv[]) {
         cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
 
         core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
-        kp::io::message("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) + "x" + std::to_string(Nz));
+        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) + "x" + std::to_string(Nz));
 
         // 3. Preprocessing
         preprocessing::PreprocessingPipeline pp;
@@ -37,7 +37,7 @@ int main(int argc, char* argv[]) {
                         z.node_flag(), z.boundary_kind(), z.velocity());
         auto prep = pp.execute();
         core::Index num_nodes = Nx * Ny * Nz;
-        kp::io::message("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
+        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
                         " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
         // 4. LBM parameters
@@ -45,7 +45,7 @@ int main(int argc, char* argv[]) {
         double Re = cfg.get<paramweave::PhysicsReKey>();
         double tau = 3.0 * (u_lbm * 0.1 / dx_val / Re) + 0.5;
         double omega = 1.0 / tau;
-        kp::io::message("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau));
+        OPENCAL_INFO("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau));
 
         // 5. Fields & dynamics
         pipeline::SimulationBuilder<core::lattice::D3Q19> builder(num_nodes);
@@ -114,7 +114,7 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D3Q19>(
                         q, 1.0, core::Vector<core::real_t, 3>{0,0,0});
 
-        // 9. Main loop â€” unified output
+        // 9. Main loop â€?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(200);
@@ -124,25 +124,25 @@ int main(int argc, char* argv[]) {
             if (step > 0) {
                 sim.scheduler->execute_step();
                 if (sim.has_diverged()) {
-                    kp::io::error("DIVERGED at step " + std::to_string(step) +
-                                  " â€” numerical blowup detected");
+                    OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
+                                  " â€?numerical blowup detected");
                     return 1;
                 }
                 if (sim.has_converged()) {
-                    kp::io::message("Converged at step " + std::to_string(step) +
+                    OPENCAL_INFO("Converged at step " + std::to_string(step) +
                                     ", residual: " + std::to_string(sim.residual()));
                     break;
                 }
             }
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step);
-                kp::io::message("Step " + std::to_string(step));
+                OPENCAL_INFO("Step " + std::to_string(step));
             }
         }
-        kp::io::message("Done.");
+        OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {
-        kp::io::error(e.what());
+        OPENCAL_ERROR(e.what());
         return 1;
     }
     return 0;

@@ -20,7 +20,7 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
     std::string fname = checkpoint_path(step);
     std::ofstream out(fname, std::ios::binary);
     if (!out.is_open()) {
-        kp::io::error("CheckpointManager: cannot write ", fname);
+        OPENCAL_ERROR("CheckpointManager: cannot write ", fname);
         return false;
     }
 
@@ -83,7 +83,7 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
     uint64_t chk = compute_checksum(out);
     write_uint64(out, chk);
 
-    kp::io::message("Checkpoint saved: " + fname + " (step=" + std::to_string(step) + ")");
+    OPENCAL_INFO("Checkpoint saved: ", fname, " (step=", step, ")");
 
     // Auto-cleanup old checkpoints
     if (keep_count_ > 0) cleanup();
@@ -102,7 +102,7 @@ bool CheckpointManager<Lattice>::restore(domain::PdfView<Lattice>& pdfs,
 {
     auto cps = list();
     if (cps.empty()) {
-        kp::io::error("CheckpointManager: no checkpoints in ", dir_);
+        OPENCAL_ERROR("CheckpointManager: no checkpoints in ", dir_);
         return false;
     }
 
@@ -123,14 +123,14 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
 {
     std::ifstream in(filepath, std::ios::binary);
     if (!in.is_open()) {
-        kp::io::error("CheckpointManager: cannot read ", filepath);
+        OPENCAL_ERROR("CheckpointManager: cannot read ", filepath);
         return false;
     }
 
     // --- Header ---
     uint64_t magic = read_uint64(in);
     if (magic != MAGIC) {
-        kp::io::error("CheckpointManager: bad magic in ", filepath);
+        OPENCAL_ERROR("CheckpointManager: bad magic in ", filepath);
         return false;
     }
     uint32_t version = read_uint32(in);
@@ -139,12 +139,12 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
     uint32_t ck_q = read_uint32(in);
 
     if (N != pdfs.num_nodes()) {
-        kp::io::error("CheckpointManager: node count mismatch (ckpt=",
+        OPENCAL_ERROR("CheckpointManager: node count mismatch (ckpt=",
                       std::to_string(N), " field=", std::to_string(pdfs.num_nodes()), ")");
         return false;
     }
     if (ck_q != static_cast<uint32_t>(Q)) {
-        kp::io::error("CheckpointManager: Q mismatch (ckpt=",
+        OPENCAL_ERROR("CheckpointManager: Q mismatch (ckpt=",
                       std::to_string(ck_q), " lattice=", std::to_string(Q), ")");
         return false;
     }
@@ -199,8 +199,7 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
     for (core::Index s = 0; s < step; ++s)
         time_step.advance();
 
-    kp::io::message("Checkpoint restored: " + filepath
-                    + " (step=" + std::to_string(step) + ")");
+    OPENCAL_INFO("Checkpoint restored: ", filepath, " (step=", step, ")");
     return true;
 }
 

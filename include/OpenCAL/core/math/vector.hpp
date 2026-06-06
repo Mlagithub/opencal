@@ -7,7 +7,7 @@
 #include <numeric>
 #include <iostream>
 #include <iomanip>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::core {
 
@@ -65,16 +65,12 @@ struct Vector {
      * @brief Access element (deal.II style using parentheses).
      */
     T& operator()(int i) {
-        if (i < 0 || i >= D) {
-            throw std::out_of_range("Vector index out of range");
-        }
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(D));
         return data[i];
     }
 
     const T& operator()(int i) const {
-        if (i < 0 || i >= D) {
-            throw std::out_of_range("Vector index out of range");
-        }
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(D));
         return data[i];
     }
 

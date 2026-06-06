@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 #include <fstream>
-#include <stdexcept>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <cstdint>
 
 namespace opencal::preprocessing {
