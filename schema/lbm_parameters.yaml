@@ -81,11 +81,41 @@ Execution:
     default: 10000
     min: 1
     description: Maximum number of simulation steps
-  ConvergenceTolerance:
-    type: number
-    required: false
-    default: 1e-6
-    description: Tolerance for steady state convergence
+  Convergence:
+    Enabled:
+      type: bool
+      required: false
+      default: true
+      description: Whether to enable convergence monitoring (set false for unsteady flows)
+    Tolerance:
+      type: number
+      required: false
+      default: 1e-6
+      description: Normalized residual threshold for steady-state convergence
+    Interval:
+      type: int64
+      required: false
+      default: 100
+      min: 1
+      description: Steps between convergence checks
+    Mode:
+      type: string
+      required: false
+      default: "Absolute"
+      description: "Convergence mode: 'Absolute' (residual < tolerance) or 'Trend' (residual decayed below factor × peak)"
+    Factor:
+      type: number
+      required: false
+      default: 0.1
+      min: 0.0
+      max: 1.0
+      description: "Trend mode: exit when residual < factor × peak residual (0.1 = 90% decay)"
+    Warmup:
+      type: int64
+      required: false
+      default: 200
+      min: 0
+      description: Steps to skip before tracking residual (avoids stationary-startup spike)
   LogInterval:
     type: int64
     required: false

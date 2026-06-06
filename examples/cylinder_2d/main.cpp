@@ -117,6 +117,7 @@ int main(int argc, char* argv[]) {
                     flow_dir, A, static_cast<core::real_t>(u_lbm)), 10);
         }
 
+        builder.with_convergence_from_config(cfg);
         auto sim = builder.build();
 
         // 8. Initialize PDFs
@@ -133,7 +134,19 @@ int main(int argc, char* argv[]) {
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(20);
 
         for (core::Index step = 0; step <= max_steps; ++step) {
-            if (step > 0) sim.scheduler->execute_step();
+            if (step > 0) {
+                sim.scheduler->execute_step();
+                if (sim.has_diverged()) {
+                    kp::io::error("DIVERGED at step " + std::to_string(step) +
+                                  " — numerical blowup detected");
+                    return 1;
+                }
+                if (sim.has_converged()) {
+                    kp::io::message("Converged at step " + std::to_string(step) +
+                                    ", residual: " + std::to_string(sim.residual()));
+                    break;
+                }
+            }
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx[0], dx[1], dx[2]);

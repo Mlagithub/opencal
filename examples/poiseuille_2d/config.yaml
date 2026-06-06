@@ -13,15 +13,16 @@ Physics:
 
 Execution:
   MaxSteps: 2000
-  ConvergenceTolerance: 1e-6
+  Convergence:
+    Enabled: false
   LogInterval: 200
 
 BodyForce: [1.0e-6, 0.0, 0.0]
 
 Zones:
   - name: "bottom_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [49, 0, 1] }
+    geometry: { type: "Box", min: [0, 0, 0], max: [249, 0, 0] }
     boundary: "BounceBack"
   - name: "top_wall"
-    geometry: { type: "Box", min: [0, 49, 0], max: [49, 49, 1] }
+    geometry: { type: "Box", min: [0, 49, 0], max: [249, 49, 0] }
     boundary: "BounceBack"

@@ -14,6 +14,8 @@ Physics:
 Execution:
   MaxSteps: 2000
   LogInterval: 200
+  Convergence:
+    Enabled: false
 
 # No zones — fully periodic domain (per_x=true, per_y=true in dynamics)
 Zones: []

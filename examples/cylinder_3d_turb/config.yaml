@@ -19,8 +19,10 @@ Physics:
   LatticeVelocity: 0.05      # Characteristic lattice velocity (Ma ≈ 0.087)
 
 Execution:
-  MaxSteps: 50000            # Long run for turbulence statistics
+  MaxSteps: 200            # Quick test — turbulence statistics need much longer
   LogInterval: 200
+  Convergence:
+    Enabled: false
 
 Zones:
   # --- Domain boundary (outer box) ---

@@ -206,6 +206,7 @@ int main(int argc, char* argv[]) {
             args.output_dir() + "/");
         builder.with_periodic_observer(time_avg, 100);
 
+        builder.with_convergence_from_config(cfg);
         auto sim = builder.build();
 
         // =========================================================================
@@ -231,7 +232,19 @@ int main(int argc, char* argv[]) {
         kp::io::message("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
         for (core::Index step = 0; step <= max_steps; ++step) {
-            if (step > 0) sim.scheduler->execute_step();
+            if (step > 0) {
+                sim.scheduler->execute_step();
+                if (sim.has_diverged()) {
+                    kp::io::error("DIVERGED at step " + std::to_string(step) +
+                                  " — numerical blowup detected");
+                    return 1;
+                }
+                if (sim.has_converged()) {
+                    kp::io::message("Converged at step " + std::to_string(step) +
+                                    ", residual: " + std::to_string(sim.residual()));
+                    break;
+                }
+            }
 
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,

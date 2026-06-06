@@ -126,6 +126,7 @@ int main(int argc, char* argv[]) {
             macro, Nx, Ny, Nz, 100, args.output_dir() + "/mid_plane.csv", 1, Ny / 2);
         builder.with_periodic_observer(cplane, 100);
 
+        builder.with_convergence_from_config(cfg);
         auto sim = builder.build();
 
         // Link ForceView (sim.force_field is std::optional<domain::ForceView>)
@@ -168,6 +169,16 @@ int main(int argc, char* argv[]) {
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             // Gravity applied inside pre_collision_hook — no manual set
             sim.scheduler->execute_step();
+            if (sim.has_diverged()) {
+                kp::io::error("DIVERGED at step " + std::to_string(step) +
+                              " — numerical blowup detected");
+                return 1;
+            }
+            if (sim.has_converged()) {
+                kp::io::message("Converged at step " + std::to_string(step) +
+                                ", residual: " + std::to_string(sim.residual()));
+                break;
+            }
 
             if (step % log_interval == 0) {
                 // Track front position: rightmost liquid node at mid-height

@@ -7,7 +7,6 @@
 #include <OpenCAL/dynamics/relaxation/bgk.hpp>
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
 #include <OpenCAL/pipeline/simulation_builder.hpp>
-#include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/line_probe.hpp>
@@ -107,9 +106,7 @@ int main(int argc, char* argv[]) {
                 macro, prep.flag_field, mid_plane, 0, 500,
                 args.output_dir() + "/mass_flow_rate.csv"), 500);
 
-        auto conv = std::make_shared<pipeline::ConvergenceMonitor<core::lattice::D2Q9>>(
-            macro, 500, 1e-6);
-        builder.with_periodic_observer(conv, 500);
+        builder.with_convergence_from_config(cfg);
 
         auto sim = builder.build();
 
@@ -128,15 +125,21 @@ int main(int argc, char* argv[]) {
 
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
-            if (conv->has_converged() && step > 2000) {
-                kp::io::message("Converged at step " + std::to_string(step));
+            if (sim.has_diverged()) {
+                kp::io::error("DIVERGED at step " + std::to_string(step) +
+                              " — numerical blowup detected");
+                return 1;
+            }
+            if (sim.has_converged()) {
+                kp::io::message("Converged at step " + std::to_string(step) +
+                                ", residual: " + std::to_string(sim.residual()));
                 break;
             }
             if (step % log_interval == 0) {
                 obs_out.write_vti_snapshot("field", macro, step, Nx, Ny, Nz,
                                            dx_val, dx_val, dx_val);
                 kp::io::message("Step " + std::to_string(step) +
-                                " max diff: " + std::to_string(conv->last_max_diff()));
+                                " residual: " + std::to_string(sim.residual()));
             }
         }
         obs_out.write_vti_snapshot("field", macro, max_steps, Nx, Ny, Nz,

@@ -16,6 +16,8 @@ Physics:
 Execution:
   MaxSteps: 200
   LogInterval: 20
+  Convergence:
+    Enabled: false
 
 Zones:
   # --- Domain boundary faces (thin shells) ---

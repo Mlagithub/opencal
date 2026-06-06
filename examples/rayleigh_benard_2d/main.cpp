@@ -148,6 +148,7 @@ int main(int argc, char* argv[]) {
             std::make_shared<observers::PointProbe>(
                 macro, center_idx, 100, args.output_dir() + "/center_probe.csv"), 100);
 
+        builder.with_convergence_from_config(cfg);
         auto sim = builder.build();
 
         // Connect ForceView to fluid dynamics (so BGK reads buoyancy)
@@ -259,6 +260,16 @@ int main(int argc, char* argv[]) {
 
         for (core::Index step = 0; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
+            if (sim.has_diverged()) {
+                kp::io::error("DIVERGED at step " + std::to_string(step) +
+                              " — numerical blowup detected");
+                return 1;
+            }
+            if (sim.has_converged()) {
+                kp::io::message("Converged at step " + std::to_string(step) +
+                                ", residual: " + std::to_string(sim.residual()));
+                break;
+            }
 
             if (step % log_interval == 0) {
                 double ek = 0.0, max_u2 = 0.0;

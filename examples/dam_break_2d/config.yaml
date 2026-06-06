@@ -15,8 +15,10 @@ Physics:
   Nu: 0.001
 
 Execution:
-  MaxSteps: 5000
+  MaxSteps: 2000
   LogInterval: 200
+  Convergence:
+    Enabled: false
 
 Zones:
   # Left wall (no-slip)

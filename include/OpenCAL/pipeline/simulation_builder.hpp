@@ -9,6 +9,7 @@
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
+#include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/core/component_factory.hpp>
 #include <memory>
@@ -36,6 +37,21 @@ struct SimulationAssembly {
     std::shared_ptr<domain::FlagField> flag_field;
     std::shared_ptr<domain::IndexLists> index_lists;
     std::unique_ptr<Scheduler> scheduler;
+
+    /// Convenience: whether the ConvergenceMonitor (if registered) has converged.
+    bool has_converged() const {
+        return conv_monitor_ && conv_monitor_->has_converged();
+    }
+    /// Convenience: whether numerical blowup was detected.
+    bool has_diverged() const {
+        return conv_monitor_ && conv_monitor_->has_diverged();
+    }
+    /// Convenience: normalized residual from the last check, or -1 if no monitor.
+    core::real_t residual() const {
+        return conv_monitor_ ? conv_monitor_->residual() : core::real_t(-1.0);
+    }
+
+    std::shared_ptr<ConvergenceMonitor> conv_monitor_;
 };
 
 template <typename Lattice, typename Backend = backend::CpuSerial>
@@ -152,9 +168,69 @@ public:
                 dynamics_ = std::move(dyn);
             }
         }
-        
+
+        with_convergence_from_config(config);
+
         // TODO: Factory integration for Force and Observers
-        
+
+        return *this;
+    }
+
+    // =========================================================================
+    // Convergence configuration
+    // =========================================================================
+
+    /// Configure convergence monitoring from YAML config (no-op if disabled).
+    SimulationBuilder& with_convergence_from_config(const io::LBMConfig& config) {
+        auto enabled = config.get_or<paramweave::ExecutionConvergenceEnabledKey>(true);
+        if (!enabled) return *this;
+
+        auto tol = config.get_or<paramweave::ExecutionConvergenceToleranceKey>(1e-6);
+        // Negative tolerance = explicitly disabled
+        if (tol < 0) return *this;
+
+        auto interval = static_cast<core::Index>(
+            config.get_or<paramweave::ExecutionConvergenceIntervalKey>(int64_t(100)));
+        auto mode_str = config.get_or<paramweave::ExecutionConvergenceModeKey>(
+            std::string("Absolute"));
+
+        conv_monitor_ = std::make_shared<ConvergenceMonitor>(
+            macro_, dim_, interval, tol);
+
+        if (mode_str == "Trend") {
+            auto factor = config.get_or<paramweave::ExecutionConvergenceFactorKey>(0.1);
+            auto checks = 3;  // consecutive decreases required
+            auto warmup = static_cast<core::Index>(
+                config.get_or<paramweave::ExecutionConvergenceWarmupKey>(int64_t(200)));
+            conv_monitor_->enable_trend_mode(factor, checks, warmup);
+        } else {
+            auto warmup = static_cast<core::Index>(
+                config.get_or<paramweave::ExecutionConvergenceWarmupKey>(int64_t(200)));
+            conv_monitor_->set_warmup_steps(warmup);
+        }
+
+        // Register as periodic observer
+        with_periodic_observer(conv_monitor_, interval);
+        return *this;
+    }
+
+    /// Explicitly enable convergence checking (ignores YAML).
+    SimulationBuilder& with_convergence_check(
+        core::real_t tolerance, core::Index interval = 100) {
+        conv_monitor_ = std::make_shared<ConvergenceMonitor>(
+            macro_, dim_, interval, tolerance);
+        with_periodic_observer(conv_monitor_, interval);
+        return *this;
+    }
+
+    /// Enable trend-mode convergence (for quick-test scenarios).
+    SimulationBuilder& with_convergence_trend(
+        core::real_t factor = 0.1, core::Index warmup = 200,
+        core::Index interval = 100) {
+        conv_monitor_ = std::make_shared<ConvergenceMonitor>(
+            macro_, dim_, interval, 1e-6);  // tolerance ignored in Trend mode
+        conv_monitor_->enable_trend_mode(factor, 3, warmup);
+        with_periodic_observer(conv_monitor_, interval);
         return *this;
     }
 
@@ -219,7 +295,8 @@ public:
             force_field_,
             flag_field_,
             index_lists_,
-            std::move(scheduler_)
+            std::move(scheduler_),
+            conv_monitor_       // may be nullptr (convergence disabled)
         };
     }
 
@@ -237,10 +314,13 @@ private:
     domain::MacroView macro_;
     std::optional<domain::ForceView> force_field_;
 
+    int dim_ = Lattice::D;
+
     std::shared_ptr<domain::FlagField> flag_field_;
     std::shared_ptr<domain::IndexLists> index_lists_;
     std::unique_ptr<Scheduler> scheduler_;
     std::shared_ptr<core::IDynamics> dynamics_;
+    std::shared_ptr<ConvergenceMonitor> conv_monitor_;
 
     struct FlaggedBoundary {
         core::NodeFlag flag;

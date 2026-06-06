@@ -15,20 +15,26 @@ Physics:
 
 Execution:
   MaxSteps: 2000
-  ConvergenceTolerance: 1e-4
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-2
+    Interval: 100
+    Mode: "Trend"
+    Factor: 0.3
+    Warmup: 200
   LogInterval: 200
 
 Zones:
   - name: "left_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [0, 99, 1] }
+    geometry: { type: "Box", min: [0, 0, 0], max: [0, 99, 0] }
     boundary: "BounceBack"
   - name: "right_wall"
-    geometry: { type: "Box", min: [99, 0, 0], max: [99, 99, 1] }
+    geometry: { type: "Box", min: [99, 0, 0], max: [99, 99, 0] }
     boundary: "BounceBack"
   - name: "bottom_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [99, 0, 1] }
+    geometry: { type: "Box", min: [0, 0, 0], max: [99, 0, 0] }
     boundary: "BounceBack"
   - name: "moving_lid"
-    geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 1] }
+    geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 0] }
     boundary: "MovingWall"
     velocity: [0.05, 0.0, 0.0]
