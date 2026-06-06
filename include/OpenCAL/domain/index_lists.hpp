@@ -7,6 +7,7 @@
 #include <array>
 #include <span>
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 namespace opencal::domain {
 
@@ -150,6 +151,9 @@ public:
                 outer_list_.push_back(idx);
             }
         }
+        
+        OPENCAL_INFO("IndexLists inner/outer split: ", inner_list_.size(), 
+                     " inner nodes, ", outer_list_.size(), " outer nodes (Total FLUID: ", fluid.size(), ")");
     }
 
     /// Inner FLUID nodes: all Q neighbors guaranteed in-bounds.

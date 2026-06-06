@@ -58,8 +58,14 @@ struct Vector {
     // Element Access
     // ==========================================
 
-    T& operator[](int i) noexcept { return data[i]; }
-    const T& operator[](int i) const noexcept { return data[i]; }
+    T& operator[](int i) {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(D));
+        return data[i];
+    }
+    const T& operator[](int i) const {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(D));
+        return data[i];
+    }
 
     /**
      * @brief Access element (deal.II style using parentheses).
@@ -235,8 +241,9 @@ struct Vector {
      *
      * Precondition: norm() > 0.  Behavior is undefined for zero vectors.
      */
-    Vector normalize() const noexcept {
+    Vector normalize() const {
         T n = norm();
+        ASSERT_ENSURE(n > static_cast<T>(0), InvalidArgument, "Cannot normalize a zero vector");
         Vector res;
         for (int i = 0; i < D; ++i) {
             res.data[i] = data[i] / n;
@@ -302,7 +309,8 @@ struct Vector {
         return *this;
     }
 
-    Vector& operator/=(const T factor) noexcept {
+    Vector& operator/=(const T factor) {
+        ASSERT_ENSURE(factor != static_cast<T>(0), InvalidArgument, "Division by zero");
         scale(static_cast<T>(1) / factor);
         return *this;
     }
@@ -329,7 +337,7 @@ struct Vector {
         return v * factor;
     }
 
-    Vector operator/(const T factor) const noexcept {
+    Vector operator/(const T factor) const {
         Vector res = *this;
         res /= factor;
         return res;

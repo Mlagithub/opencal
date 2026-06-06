@@ -23,6 +23,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <array>
 #include <cmath>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::core {
 
@@ -46,8 +47,16 @@ struct Tensor2 {
 
     // ---- Element access ----
 
-    T& operator()(int i, int j) { return data[i * Dim + j]; }
-    const T& operator()(int i, int j) const { return data[i * Dim + j]; }
+    T& operator()(int i, int j) {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(j), static_cast<std::size_t>(Dim));
+        return data[i * Dim + j];
+    }
+    const T& operator()(int i, int j) const {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(j), static_cast<std::size_t>(Dim));
+        return data[i * Dim + j];
+    }
 
     // ---- Arithmetic ----
 
@@ -170,8 +179,18 @@ struct Tensor3 {
 
     // ---- Element access ----
 
-    T& operator()(int i, int j, int k) { return data[(i * Dim + j) * Dim + k]; }
-    const T& operator()(int i, int j, int k) const { return data[(i * Dim + j) * Dim + k]; }
+    T& operator()(int i, int j, int k) {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(j), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(k), static_cast<std::size_t>(Dim));
+        return data[(i * Dim + j) * Dim + k];
+    }
+    const T& operator()(int i, int j, int k) const {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(j), static_cast<std::size_t>(Dim));
+        ASSERT_INDEX_IN(static_cast<std::size_t>(k), static_cast<std::size_t>(Dim));
+        return data[(i * Dim + j) * Dim + k];
+    }
 
     // ---- Operations ----
 

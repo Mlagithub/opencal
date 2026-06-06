@@ -1,6 +1,7 @@
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <fstream>
 #include <algorithm>
+#include <OpenCAL/io/logger.hpp>
 
 namespace opencal::preprocessing {
 
@@ -44,6 +45,10 @@ STLGeometry STLParser::parse_binary(const std::string& filename) {
             geom.max_bound[d] = std::max({geom.max_bound[d], t.v1[d], t.v2[d], t.v3[d]});
         }
     }
+
+    OPENCAL_INFO("STLParser: Successfully parsed ", num_triangles, " triangles from ", filename);
+    OPENCAL_INFO("STLParser: Bounding box min=[", geom.min_bound[0], ", ", geom.min_bound[1], ", ", geom.min_bound[2], "], max=[",
+                 geom.max_bound[0], ", ", geom.max_bound[1], ", ", geom.max_bound[2], "]");
 
     return geom;
 }

@@ -4,6 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <cstdio>
 
 namespace opencal::domain {
@@ -50,17 +51,41 @@ public:
     bool is_3d() const { return nz_ > 1; }
 
     // Hot path
-    inline core::real_t& rho(core::Index idx) { return rho_[idx]; }
-    inline const core::real_t& rho(core::Index idx) const { return rho_[idx]; }
+    inline core::real_t& rho(core::Index idx) {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return rho_[idx];
+    }
+    inline const core::real_t& rho(core::Index idx) const {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return rho_[idx];
+    }
 
-    inline core::real_t& ux(core::Index idx) { return ux_[idx]; }
-    inline const core::real_t& ux(core::Index idx) const { return ux_[idx]; }
+    inline core::real_t& ux(core::Index idx) {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return ux_[idx];
+    }
+    inline const core::real_t& ux(core::Index idx) const {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return ux_[idx];
+    }
 
-    inline core::real_t& uy(core::Index idx) { return uy_[idx]; }
-    inline const core::real_t& uy(core::Index idx) const { return uy_[idx]; }
+    inline core::real_t& uy(core::Index idx) {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return uy_[idx];
+    }
+    inline const core::real_t& uy(core::Index idx) const {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return uy_[idx];
+    }
 
-    inline core::real_t& uz(core::Index idx) { return uz_[idx]; }
-    inline const core::real_t& uz(core::Index idx) const { return uz_[idx]; }
+    inline core::real_t& uz(core::Index idx) {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return uz_[idx];
+    }
+    inline const core::real_t& uz(core::Index idx) const {
+        ASSERT_INDEX_IN(idx, num_nodes_);
+        return uz_[idx];
+    }
 
     template <int D>
     inline core::Vector<core::real_t, D> velocity(core::Index idx) const {

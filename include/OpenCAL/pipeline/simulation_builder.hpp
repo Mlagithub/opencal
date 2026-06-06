@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <OpenCAL/io/config.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
@@ -247,12 +248,15 @@ public:
     }
 
     SimulationAssembly<Lattice> build() {
+        OPENCAL_INFO("SimulationBuilder: Assembling pipeline for Lattice D", Lattice::D, "Q", Lattice::Q, " with ", static_cast<long long>(num_nodes_), " nodes");
 
         if (Nx_ > 0 && Ny_ > 0) {
+            OPENCAL_INFO("SimulationBuilder: Building inner/outer domain split...");
             index_lists_->template build_inner_outer_lattice<Lattice>(Nx_, Ny_, Nz_);
         }
 
         if (dynamics_) {
+            OPENCAL_INFO("SimulationBuilder: Initializing dynamics components...");
             auto inner_span = index_lists_->inner_nodes();
             if (!inner_span.empty()) {
                 auto inner_sweep = std::make_shared<BackendDynamicsSweep<Backend>>(
@@ -284,6 +288,7 @@ public:
         }
 
         for (auto& [flag, bc] : boundary_processors_) {
+            OPENCAL_INFO("SimulationBuilder: Adding boundary processor for flag ", static_cast<int>(flag));
             (void)flag;
             scheduler_->add_boundary_sweep(
                 std::make_shared<BoundarySweep>(std::move(bc)));
