@@ -34,10 +34,8 @@ struct VelocityShiftForce {
         const core::Vector<core::real_t, D>& F,
         core::real_t rho)
     {
-        core::Vector<core::real_t, D> u_eq = u;
         core::real_t inv_rho = 1.0 / rho;
-        for (int d = 0; d < D; ++d)
-            u_eq[d] += tau * F[d] * inv_rho;
+        core::Vector<core::real_t, D> u_eq = u + tau * F * inv_rho;
         return u_eq;
     }
 };

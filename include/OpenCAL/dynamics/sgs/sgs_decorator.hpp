@@ -108,9 +108,7 @@ public:
         constexpr core::real_t cs_sq = Lattice::cs_sq;
 
         // Body force velocity shift
-        core::Vector<core::real_t, D> u_eq = u;
-        for (int d = 0; d < D; ++d)
-            u_eq[d] += tau0_ * body_force_[d] / rho;
+        core::Vector<core::real_t, D> u_eq = u + tau0_ * body_force_ / rho;
 
         // Step 1: Compute f_eq and non-equilibrium stress Π_{αβ}^neq
         std::array<core::real_t, Q> feq;

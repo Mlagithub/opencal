@@ -16,9 +16,9 @@ public:
     int size() const { return size_; }
 
 private:
-    int rank_;
-    int size_;
-    core::Index nx_, ny_, nz_;
+    [[maybe_unused]] int rank_;
+    [[maybe_unused]] int size_;
+    [[maybe_unused]] core::Index nx_, ny_, nz_;
 };
 
 } // namespace opencal::communication

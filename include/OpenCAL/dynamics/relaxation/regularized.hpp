@@ -91,10 +91,8 @@ public:
         constexpr core::real_t half_w_inv_cs4 = 0.5 * inv_cs4;
 
         // Body force velocity shift for equilibrium
-        core::Vector<core::real_t, D> u_eq = u;
         core::real_t tau = 1.0 / omega_;
-        for (int d = 0; d < D; ++d)
-            u_eq[d] += tau * body_force_[d] / rho;
+        core::Vector<core::real_t, D> u_eq = u + tau * body_force_ / rho;
 
         // Step 1: Compute f_i^eq and f_i^neq = f_i - f_i^eq
         std::array<core::real_t, Q> feq;

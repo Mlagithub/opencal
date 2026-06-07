@@ -14,11 +14,11 @@ Physics:
   T_cold: 0.0
 
 Execution:
-  MaxSteps: 4000
+  MaxSteps: 2000
   LogInterval: 200
   Convergence:
     Enabled: true
-    Tolerance: 1e-5
+    Tolerance: 1e-3
     Interval: 200
     Mode: "Absolute"
     Warmup: 500

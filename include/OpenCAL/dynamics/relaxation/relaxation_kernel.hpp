@@ -113,10 +113,7 @@ inline void gather_then_collapse(
 
     // Write macroscopic state
     macro.rho(idx) = rho;
-    core::Vector<core::real_t, D> u_phy = u;
-    for (int d = 0; d < D; ++d) {
-        u_phy[d] += force[d] / (2.0 * rho);
-    }
+    core::Vector<core::real_t, D> u_phy = u + force / (2.0 * rho);
     macro.template set_velocity<D>(idx, u_phy);
 
     // Collision operator: f_in → f_out
@@ -172,10 +169,7 @@ inline void gather_then_collapse(
     err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
 
     macro.rho(idx) = rho;
-    core::Vector<core::real_t, D> u_phy = u;
-    for (int d = 0; d < D; ++d) {
-        u_phy[d] += force[d] / (2.0 * rho);
-    }
+    core::Vector<core::real_t, D> u_phy = u + force / (2.0 * rho);
     macro.template set_velocity<D>(idx, u_phy);
 
     std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force);

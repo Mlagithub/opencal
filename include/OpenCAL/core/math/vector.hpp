@@ -243,7 +243,7 @@ struct Vector {
      */
     Vector normalize() const {
         T n = norm();
-        ASSERT_ENSURE(n > static_cast<T>(0), InvalidArgument, "Cannot normalize a zero vector");
+        ASSERT_ENSURE(n > static_cast<T>(0), InvalidArgument, "n", "Cannot normalize a zero vector");
         Vector res;
         for (int i = 0; i < D; ++i) {
             res.data[i] = data[i] / n;
@@ -310,7 +310,7 @@ struct Vector {
     }
 
     Vector& operator/=(const T factor) {
-        ASSERT_ENSURE(factor != static_cast<T>(0), InvalidArgument, "Division by zero");
+        ASSERT_ENSURE(factor != static_cast<T>(0), InvalidArgument, "factor", "Division by zero");
         scale(static_cast<T>(1) / factor);
         return *this;
     }

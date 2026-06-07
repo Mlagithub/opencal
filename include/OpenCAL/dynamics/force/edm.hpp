@@ -53,11 +53,8 @@ struct EdmForceScheme {
         const core::Vector<core::real_t, D>& F)
     {
         // Δu = F / ρ  (Δt = 1 in lattice units)
-        core::Vector<core::real_t, D> u_new = u;
         core::real_t inv_rho = 1.0 / rho;
-        for (int d = 0; d < D; ++d) {
-            u_new[d] += F[d] * inv_rho;
-        }
+        core::Vector<core::real_t, D> u_new = u + F * inv_rho;
 
         std::array<core::real_t, Q> df{};
         for (int i = 0; i < Q; ++i) {
