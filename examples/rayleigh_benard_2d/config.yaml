@@ -14,7 +14,7 @@ Physics:
   T_cold: 0.0
 
 Execution:
-  MaxSteps: 2000
+  MaxSteps: 4000
   LogInterval: 200
   Convergence:
     Enabled: true
@@ -31,5 +31,5 @@ Zones:
 
   # Top cold wall — Box at y=Ny spanning full width, z-extent=0 for 2D
   - name: "top"
-    geometry: { type: "Box", min: [0.0, 63.5, 0.0], max: [256.0, 64.0, 0.0] }
+    geometry: { type: "Box", min: [0.0, 62.5, 0.0], max: [256.0, 64.0, 0.0] }
     boundary: "BounceBack"

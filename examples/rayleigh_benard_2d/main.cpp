@@ -50,7 +50,7 @@ int main(int argc, char* argv[]) {
         double delta_T = T_hot - T_cold;
         double H_lb = static_cast<double>(Ny);  // lattice height
 
-        double tau    = 0.8;
+        double tau    = 0.55;
         double nu     = core::lattice::D2Q9::cs_sq * (tau - 0.5);
         double tau_T  = 0.5 + (tau - 0.5) / Pr;
         double alpha  = core::lattice::D2Q5::cs_sq * (tau_T - 0.5);
@@ -135,6 +135,7 @@ int main(int argc, char* argv[]) {
 
         // Connect ForceView to fluid dynamics (so BGK reads buoyancy)
         fluid_dyn->set_force_field(sim.force_field ? &sim.force_field.value() : nullptr);
+        sim.scheduler->set_force_field(sim.force_field ? &sim.force_field.value() : nullptr);
 
         // =====================================================================
         // 8. Thermal boundaries (identify by y-coordinate)
@@ -174,7 +175,7 @@ int main(int argc, char* argv[]) {
 
         auto thermal_sweep = std::make_shared<pipeline::DynamicsSweep>(
             *thermal_dyn, std::span<const core::Index>(fluid_nodes));
-        sim.scheduler->add_inner_collision(thermal_sweep);
+        sim.scheduler->add_post_collision_sweep(thermal_sweep);
 
         // =====================================================================
         // 10. Boussinesq force

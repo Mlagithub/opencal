@@ -100,6 +100,7 @@ public:
         if (needed && !force_storage_) {
             force_storage_ = std::make_shared<domain::FieldStorage>(num_nodes_, 3);
             force_field_.emplace(*force_storage_, Nx_, Ny_, Nz_, per_x_, per_y_, per_z_);
+            scheduler_->set_force_field(&force_field_.value());
         }
         return *this;
     }

@@ -32,7 +32,9 @@ inline core::real_t compute_geq(int i, core::real_t T,
         cu += static_cast<core::real_t>(ThermalLattice::c[i][d]) * u[d];
     }
 
-    return ThermalLattice::w[i] * T * (1.0 + cu / ThermalLattice::cs_sq);
+    core::real_t uu = 0;
+      for (int d = 0; d < ThermalLattice::D; ++d) uu += u[d] * u[d];
+      return ThermalLattice::w[i] * T * (1.0 + cu / ThermalLattice::cs_sq + (cu * cu) / (2.0 * ThermalLattice::cs_sq * ThermalLattice::cs_sq) - uu / (2.0 * ThermalLattice::cs_sq));
 }
 
 } // namespace opencal::dynamics::thermal

@@ -53,13 +53,19 @@ public:
     {
         core::Vector<core::real_t, ThermalLattice::D> u_zero{};
         for (core::Index idx : indices_) {
-            // Set wall temperature
             temperature_(idx) = T_wall_;
-
-            // Set thermal distributions to equilibrium at wall T
             for (int i = 0; i < ThermalLattice::Q; ++i) {
-                g_pdfs_.f(idx, i, parity) =
-                    compute_geq<ThermalLattice>(i, T_wall_, u_zero);
+                auto opt_fluid = domain::neighbor_index<ThermalLattice>(
+                    idx, i,
+                    g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
+                    g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
+                if (opt_fluid && flag_field_.get_flag(*opt_fluid) == core::NodeFlag::FLUID) {
+                    int opp = ThermalLattice::opp[i];
+                    core::real_t g_opp = g_pdfs_.f(*opt_fluid, opp, parity);
+                    g_pdfs_.f(idx, i, parity) = -g_opp + 2.0 * ThermalLattice::w[i] * T_wall_;
+                } else {
+                    g_pdfs_.f(idx, i, parity) = compute_geq<ThermalLattice>(i, T_wall_, u_zero);
+                }
             }
         }
     }
