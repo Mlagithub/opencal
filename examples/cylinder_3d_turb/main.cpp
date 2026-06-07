@@ -97,8 +97,9 @@ int main(int argc, char* argv[]) {
         const bool use_sgs = true;
         const double Cs = 0.12;  // Smagorinsky constant
 
-        pipeline::SimulationBuilder<Lattice, backend::CpuOmp> builder(num_nodes);
-        builder.with_grid(Nx, Ny, Nz)
+        pipeline::SimulationBuilder<Lattice> builder(num_nodes);
+        builder.with_backend("CpuOmp")
+               .with_grid(Nx, Ny, Nz)
                .with_periodic(false, false, true);  // per_z: periodic span
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
@@ -200,7 +201,7 @@ int main(int argc, char* argv[]) {
         }
 
         // =========================================================================
-        // 10. Main loop â€?unified output
+        // 10. Main loop ï¿½?unified output
         // =========================================================================
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
@@ -214,7 +215,7 @@ int main(int argc, char* argv[]) {
                 sim.scheduler->execute_step();
                 if (sim.has_diverged()) {
                     OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                                  " â€?numerical blowup detected");
+                                  " ï¿½?numerical blowup detected");
                     return 1;
                 }
                 if (sim.has_converged()) {

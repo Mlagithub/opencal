@@ -128,6 +128,11 @@ Execution:
     default: 0
     min: 0
     description: Number of steps between checkpoints (0=disabled)
+  Backend:
+    type: string
+    required: false
+    default: "CpuSerial"
+    description: "Parallel backend: CpuSerial, CpuOmp"
 
 Geometry:
   StlFile:

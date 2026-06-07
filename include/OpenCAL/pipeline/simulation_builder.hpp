@@ -11,6 +11,7 @@
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
+#include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/core/component_factory.hpp>
 #include <memory>
 #include <optional>
@@ -56,7 +57,7 @@ struct SimulationAssembly {
     std::shared_ptr<ConvergenceMonitor> conv_monitor_;
 };
 
-template <typename Lattice, typename Backend = backend::CpuSerial>
+template <typename Lattice>
 class SimulationBuilder {
 public:
     explicit SimulationBuilder(core::Index num_nodes)
@@ -73,6 +74,12 @@ public:
     }
 
     SimulationBuilder& with_omega(core::real_t omega) { omega_ = omega; return *this; }
+
+    /// Set the parallel backend at runtime (overrides YAML default).
+    /// Supported values: "CpuSerial", "CpuOmp".
+    SimulationBuilder& with_backend(std::string name) {
+        backend_name_ = std::move(name); return *this;
+    }
 
     SimulationBuilder& with_grid(core::Index Nx, core::Index Ny, core::Index Nz = 1) {
         Nx_ = Nx; Ny_ = Ny; Nz_ = Nz;
@@ -157,6 +164,8 @@ public:
     }
 
     SimulationBuilder& with_yaml_config(const io::LBMConfig& config) {
+        backend_name_ = config.backend();
+
         std::string dyn_name = config.dynamics();
         double tau = 1.0 / config.get_or<paramweave::PhysicsNuKey>(0.1);
         double omega = 1.0 / tau;
@@ -257,19 +266,33 @@ public:
         }
 
         if (dynamics_) {
-            OPENCAL_INFO("SimulationBuilder: Initializing dynamics components...");
+            OPENCAL_INFO("SimulationBuilder: Initializing dynamics with backend '",
+                         backend_name_, "' ...");
+
+            // Runtime backend dispatch — each branch instantiates a concrete
+            // BackendDynamicsSweep<B>.  Hot-path Backend::execute() is fully
+            // resolved at compile time; only the Sweep vtable call is runtime.
+            auto make_sweep = [&](auto& dyn, auto span)
+                -> std::shared_ptr<core::ISweep> {
+                if (backend_name_ == "CpuOmp")
+                    return std::make_shared<BackendDynamicsSweep<backend::CpuOmp>>(
+                        dyn, span);
+                if (backend_name_ == "CpuSerial")
+                    return std::make_shared<BackendDynamicsSweep<backend::CpuSerial>>(
+                        dyn, span);
+                throw std::runtime_error("Unknown backend: " + backend_name_);
+            };
+
             auto inner_span = index_lists_->inner_nodes();
             if (!inner_span.empty()) {
-                auto inner_sweep = std::make_shared<BackendDynamicsSweep<Backend>>(
-                    *dynamics_, inner_span);
-                scheduler_->add_inner_collision(inner_sweep);
+                scheduler_->add_inner_collision(
+                    make_sweep(*dynamics_, inner_span));
             }
 
             auto outer_span = index_lists_->outer_nodes();
             if (!outer_span.empty()) {
-                auto outer_sweep = std::make_shared<BackendDynamicsSweep<Backend>>(
-                    *dynamics_, outer_span);
-                scheduler_->add_outer_collision(outer_sweep);
+                scheduler_->add_outer_collision(
+                    make_sweep(*dynamics_, outer_span));
             }
 
             if (dynamics_->needs_pre_collision_hook()) {
@@ -346,6 +369,7 @@ private:
     std::optional<domain::ForceView> force_field_;
 
     int dim_ = Lattice::D;
+    std::string backend_name_ = "CpuSerial";
 
     std::shared_ptr<domain::FlagField> flag_field_;
     std::shared_ptr<domain::IndexLists> index_lists_;

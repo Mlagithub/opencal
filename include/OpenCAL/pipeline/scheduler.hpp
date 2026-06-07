@@ -35,6 +35,12 @@ namespace opencal::pipeline {
  */
 class Scheduler {
 public:
+    /// A sweep paired with an optional label for performance tracing.
+    struct LabeledSweep {
+        std::shared_ptr<core::ISweep> sweep;
+        std::string label;  // may be empty; used by PerformanceObserver
+    };
+
     Scheduler() = default;
 
     // =========================================================================
@@ -42,31 +48,34 @@ public:
     // =========================================================================
 
     /// Register a sweep for Phase A (pre-collision).
-    void add_pre_collision_sweep(std::shared_ptr<core::ISweep> sweep) {
-        pre_collision_sweeps_.push_back(std::move(sweep));
+    void add_pre_collision_sweep(std::shared_ptr<core::ISweep> sweep,
+                                 std::string label = "") {
+        pre_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
     }
 
     /// Register a sweep for Phase B1 (boundaries).
-    void add_boundary_sweep(std::shared_ptr<core::ISweep> sweep) {
-        boundary_sweeps_.push_back(std::move(sweep));
+    void add_boundary_sweep(std::shared_ptr<core::ISweep> sweep,
+                            std::string label = "") {
+        boundary_sweeps_.push_back({std::move(sweep), std::move(label)});
     }
 
     /// Register a sweep for Phase B2 (inner collision).
-    void add_inner_collision(std::shared_ptr<core::ISweep> sweep) {
-        // Track the IDynamics for stability mask aggregation BEFORE moving
-        // (The DynamicsSweep holds a reference; we store the sweep itself)
-        inner_dynamics_sweeps_.push_back(sweep);
-        inner_collision_sweeps_.push_back(std::move(sweep));
+    void add_inner_collision(std::shared_ptr<core::ISweep> sweep,
+                             std::string label = "") {
+        inner_dynamics_sweeps_.push_back({sweep, label});
+        inner_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
     }
 
     /// Register a sweep for Phase B3 (outer collision).
-    void add_outer_collision(std::shared_ptr<core::ISweep> sweep) {
-        outer_collision_sweeps_.push_back(std::move(sweep));
+    void add_outer_collision(std::shared_ptr<core::ISweep> sweep,
+                             std::string label = "") {
+        outer_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
     }
 
     /// Register a sweep for Phase C (post-collision).
-    void add_post_collision_sweep(std::shared_ptr<core::ISweep> sweep) {
-        post_collision_sweeps_.push_back(std::move(sweep));
+    void add_post_collision_sweep(std::shared_ptr<core::ISweep> sweep,
+                                  std::string label = "") {
+        post_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
     }
 
     /// Register an observer that runs every step.
@@ -142,14 +151,14 @@ public:
 
 private:
     // Phase-registered sweeps
-    std::vector<std::shared_ptr<core::ISweep>> pre_collision_sweeps_;
-    std::vector<std::shared_ptr<core::ISweep>> boundary_sweeps_;
-    std::vector<std::shared_ptr<core::ISweep>> inner_collision_sweeps_;
-    std::vector<std::shared_ptr<core::ISweep>> outer_collision_sweeps_;
-    std::vector<std::shared_ptr<core::ISweep>> post_collision_sweeps_;
+    std::vector<LabeledSweep> pre_collision_sweeps_;
+    std::vector<LabeledSweep> boundary_sweeps_;
+    std::vector<LabeledSweep> inner_collision_sweeps_;
+    std::vector<LabeledSweep> outer_collision_sweeps_;
+    std::vector<LabeledSweep> post_collision_sweeps_;
 
     // References to dynamics sweeps for stability mask aggregation
-    std::vector<std::shared_ptr<core::ISweep>> inner_dynamics_sweeps_;
+    std::vector<LabeledSweep> inner_dynamics_sweeps_;
 
     // Observers
     struct PeriodicObserver {

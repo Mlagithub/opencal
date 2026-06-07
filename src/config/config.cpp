@@ -30,9 +30,7 @@ std::string LBMConfig::sgs() const {
 }
 
 std::string LBMConfig::backend() const {
-    auto exec = param_.view().subobj("Execution");
-    if (exec.has_value()) return get_str(*exec, "Backend", "CpuSerial");
-    return "CpuSerial";
+    return param_.get_or<paramweave::ExecutionBackendKey>(std::string("CpuSerial"));
 }
 
 std::string LBMConfig::force() const {
