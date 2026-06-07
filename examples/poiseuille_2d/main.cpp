@@ -49,10 +49,11 @@ int main(int argc, char* argv[]) {
         OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
                         " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
 
-        // 3. Fields and dynamics â€?periodic in x, body force driven
+        // 3. Fields and dynamics ï¿½?periodic in x, body force driven
         core::Vector<core::real_t, 2> body_force{1.0e-6, 0.0};
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_grid(Nx, Ny)
+        builder.with_backend(cfg.backend())
+               .with_grid(Nx, Ny)
                .with_periodic(true, false, false);  // periodic in x for body-force-driven channel
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
@@ -97,6 +98,7 @@ int main(int argc, char* argv[]) {
                 args.output_dir() + "/mass_flow_rate.csv"), 500);
 
         builder.with_convergence_from_config(cfg);
+        builder.with_performance_from_config(cfg);
 
         auto sim = builder.build();
 
@@ -107,17 +109,18 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 7. Main loop â€?unified output
+        // 7. Main loop ï¿½?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
 
-        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
+        core::Index step = 0;
+        for (; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
                 OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " â€?numerical blowup detected");
+                              " ï¿½?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
@@ -133,6 +136,7 @@ int main(int argc, char* argv[]) {
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
+        sim.timer.report(num_nodes, step);
         OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {

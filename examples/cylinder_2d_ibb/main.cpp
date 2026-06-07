@@ -27,7 +27,7 @@ int main(int argc, char* argv[]) {
 
         OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
 
-        // 2. Preprocessing â€?classify nodes
+        // 2. Preprocessing ï¿½?classify nodes
         preprocessing::PreprocessingPipeline pp;
         pp.set_domain(Nx, Ny, Nz, domain_min, vol_dx);
         for (const auto& z : cfg.zones())
@@ -64,7 +64,8 @@ int main(int argc, char* argv[]) {
 
         // 5. Fields & dynamics
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_grid(Nx, Ny);
+        builder.with_backend(cfg.backend())
+               .with_grid(Nx, Ny);
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
 
@@ -121,6 +122,7 @@ int main(int argc, char* argv[]) {
         }
 
         builder.with_convergence_from_config(cfg);
+        builder.with_performance_from_config(cfg);
         auto sim = builder.build();
 
         // 8. Initialize PDFs
@@ -130,17 +132,18 @@ int main(int argc, char* argv[]) {
                     dynamics::compute_feq<core::lattice::D2Q9>(
                         q, 1.0, core::Vector<core::real_t, 2>{0,0});
 
-        // 9. Main loop â€?unified output
+        // 9. Main loop ï¿½?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
         auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(5000);
 
-        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
+        core::Index step = 0;
+        for (; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
                 OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " â€?numerical blowup detected");
+                              " ï¿½?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
@@ -155,6 +158,7 @@ int main(int argc, char* argv[]) {
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
+        sim.timer.report(num_nodes, step);
         OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {

@@ -10,6 +10,7 @@
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/pipeline/simulation_timer.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/core/component_factory.hpp>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <OpenCAL/io/config.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/performance_observer.hpp>
 
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/boundaries/wall/bounce_back.hpp>
@@ -55,6 +57,9 @@ struct SimulationAssembly {
     }
 
     std::shared_ptr<ConvergenceMonitor> conv_monitor_;
+
+    /// Always-on wall-clock timer (no compile-time gate).
+    SimulationTimer timer;
 };
 
 template <typename Lattice>
@@ -193,6 +198,7 @@ public:
         }
 
         with_convergence_from_config(config);
+        with_performance_from_config(config);
 
         // TODO: Factory integration for Force and Observers
 
@@ -254,6 +260,25 @@ public:
             macro_, dim_, interval, 1e-6);  // tolerance ignored in Trend mode
         conv_monitor_->enable_trend_mode(factor, 3, warmup);
         with_periodic_observer(conv_monitor_, interval);
+        return *this;
+    }
+
+    // =========================================================================
+    // Performance monitoring
+    // =========================================================================
+
+    /// Configure performance monitoring from YAML config.
+    /// When enabled, a PerformanceObserver is registered to report MLUPS
+    /// and per-phase / per-sweep timing every N steps.
+    SimulationBuilder& with_performance_from_config(const io::LBMConfig& config) {
+        auto enabled = config.get_or<paramweave::ExecutionPerformanceEnabledKey>(false);
+        if (!enabled) return *this;
+
+        perf_interval_ = static_cast<core::Index>(
+            config.get_or<paramweave::ExecutionPerformanceIntervalKey>(int64_t(100)));
+        perf_csv_path_ = config.get_or<paramweave::ExecutionPerformanceCsvpathKey>(
+            std::string("performance.csv"));
+        perf_enabled_ = true;
         return *this;
     }
 
@@ -327,7 +352,20 @@ public:
         for (auto& [obs, interval] : periodic_observers_)
             scheduler_->add_periodic_observer(std::move(obs), interval);
 
-        return SimulationAssembly<Lattice>{
+        // ---- Performance observer (if enabled) ----
+        if (perf_enabled_) {
+            scheduler_->perf_registry().set_active_nodes(num_nodes_);
+            scheduler_->add_periodic_observer(
+                std::make_shared<observers::PerformanceObserver>(
+                    scheduler_->perf_registry(),
+                    perf_csv_path_, num_nodes_, perf_interval_),
+                perf_interval_);
+            OPENCAL_INFO("SimulationBuilder: Performance monitoring enabled (interval=",
+                         static_cast<long long>(perf_interval_),
+                         ", csv=", perf_csv_path_, ")");
+        }
+
+        SimulationAssembly<Lattice> assembly{
             pdf_storage_,
             macro_storage_,
             force_storage_,
@@ -337,8 +375,11 @@ public:
             flag_field_,
             index_lists_,
             std::move(scheduler_),
-            conv_monitor_       // may be nullptr (convergence disabled)
+            conv_monitor_,      // may be nullptr (convergence disabled)
+            {}                  // SimulationTimer default-constructed
         };
+        assembly.timer.start();
+        return assembly;
     }
 
 private:
@@ -376,6 +417,11 @@ private:
     std::unique_ptr<Scheduler> scheduler_;
     std::shared_ptr<core::IDynamics> dynamics_;
     std::shared_ptr<ConvergenceMonitor> conv_monitor_;
+
+    // Performance monitoring
+    bool perf_enabled_ = false;
+    core::Index perf_interval_ = 100;
+    std::string perf_csv_path_ = "performance.csv";
 
     struct FlaggedBoundary {
         core::NodeFlag flag;

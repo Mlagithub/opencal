@@ -42,7 +42,8 @@ int main(int argc, char* argv[]) {
         }
 
         pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_grid(Nx, Ny)
+        builder.with_backend(cfg.backend())
+               .with_grid(Nx, Ny)
                .with_periodic(true, true);  // fully periodic domain
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
@@ -62,12 +63,12 @@ int main(int argc, char* argv[]) {
             OPENCAL_INFO("Collision: BGK");
         }
 
-        // 5. IndexLists â€?all nodes are FLUID (periodic domain)
+        // 5. IndexLists ï¿½?all nodes are FLUID (periodic domain)
         auto ils = std::make_shared<domain::IndexLists>();
         for (core::Index i = 0; i < num_nodes; ++i)
             ils->add_node(i, core::NodeFlag::FLUID);
 
-        // 6. SimulationBuilder (no boundaries â€?all periodic)
+        // 6. SimulationBuilder (no boundaries ï¿½?all periodic)
 
         builder.with_omega(omega)
                .with_index_lists(ils).with_dynamics(dyn);
@@ -81,6 +82,7 @@ int main(int argc, char* argv[]) {
                 args.output_dir() + "/enstrophy.csv"), 50);
 
         builder.with_convergence_from_config(cfg);
+        builder.with_performance_from_config(cfg);
         auto sim = builder.build();
 
         // 7. Initialize Taylor-Green vortex
@@ -102,16 +104,17 @@ int main(int argc, char* argv[]) {
         }
         OPENCAL_INFO("Initialized Taylor-Green vortex (u0=" + std::to_string(u0) + ")");
 
-        // 8. Main loop â€?unified output
+        // 8. Main loop ï¿½?unified output
         observers::ObserverOutput obs_out(args.output_dir());
         obs_out.register_vti("field");
         auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(2000);
 
-        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
+        core::Index step = 0;
+        for (; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
                 OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " â€?numerical blowup detected");
+                              " ï¿½?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
@@ -126,6 +129,7 @@ int main(int argc, char* argv[]) {
         }
         obs_out.write_vti_snapshot("field", macro, max_steps);
         obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
+        sim.timer.report(num_nodes, step);
         OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {

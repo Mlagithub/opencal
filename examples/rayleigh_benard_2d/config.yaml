@@ -22,7 +22,12 @@ Execution:
     Interval: 200
     Mode: "Absolute"
     Warmup: 500
-
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
+  
 Zones:
   # Bottom hot wall — Box at y=0 spanning full width, z-extent=0 for 2D
   - name: "bottom"

@@ -23,6 +23,11 @@ Execution:
     Factor: 0.3
     Warmup: 200
   LogInterval: 200
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
 
 Zones:
   - name: "left_wall"

@@ -6,6 +6,7 @@
 #include <OpenCAL/core/interfaces/IObserver.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
+#include <OpenCAL/pipeline/performance_timer.hpp>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -35,10 +36,11 @@ namespace opencal::pipeline {
  */
 class Scheduler {
 public:
-    /// A sweep paired with an optional label for performance tracing.
+    /// A sweep paired with an optional label and pre-resolved perf index.
     struct LabeledSweep {
         std::shared_ptr<core::ISweep> sweep;
-        std::string label;  // may be empty; used by PerformanceObserver
+        std::string label;   // human-readable name for performance reports
+        size_t perf_id = PerformanceRegistry::kNoSweep;  // O(1) hot-path access
     };
 
     Scheduler() = default;
@@ -50,32 +52,37 @@ public:
     /// Register a sweep for Phase A (pre-collision).
     void add_pre_collision_sweep(std::shared_ptr<core::ISweep> sweep,
                                  std::string label = "") {
-        pre_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
+        size_t pid = perf_registry_.ensure_sweep(label);
+        pre_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
     /// Register a sweep for Phase B1 (boundaries).
     void add_boundary_sweep(std::shared_ptr<core::ISweep> sweep,
                             std::string label = "") {
-        boundary_sweeps_.push_back({std::move(sweep), std::move(label)});
+        size_t pid = perf_registry_.ensure_sweep(label);
+        boundary_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
     /// Register a sweep for Phase B2 (inner collision).
     void add_inner_collision(std::shared_ptr<core::ISweep> sweep,
                              std::string label = "") {
-        inner_dynamics_sweeps_.push_back({sweep, label});
-        inner_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
+        size_t pid = perf_registry_.ensure_sweep(label);
+        inner_dynamics_sweeps_.push_back({sweep, label, pid});
+        inner_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
     /// Register a sweep for Phase B3 (outer collision).
     void add_outer_collision(std::shared_ptr<core::ISweep> sweep,
                              std::string label = "") {
-        outer_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
+        size_t pid = perf_registry_.ensure_sweep(label);
+        outer_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
     /// Register a sweep for Phase C (post-collision).
     void add_post_collision_sweep(std::shared_ptr<core::ISweep> sweep,
                                   std::string label = "") {
-        post_collision_sweeps_.push_back({std::move(sweep), std::move(label)});
+        size_t pid = perf_registry_.ensure_sweep(label);
+        post_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
     /// Register an observer that runs every step.
@@ -149,6 +156,12 @@ public:
     core::Index current_step() const { return time_step_.step(); }
     int current_parity() const { return time_step_.parity(); }
 
+    /// Read-only access to the performance registry (for PerformanceObserver).
+    const PerformanceRegistry& perf_registry() const { return perf_registry_; }
+
+    /// Mutable access for setting node count and registration.
+    PerformanceRegistry& perf_registry() { return perf_registry_; }
+
 private:
     // Phase-registered sweeps
     std::vector<LabeledSweep> pre_collision_sweeps_;
@@ -170,6 +183,9 @@ private:
 
     // Force field (owned by SimulationAssembly, referenced here)
     domain::ForceView* force_field_ = nullptr;
+
+    // Performance monitoring (always present; macros gate the actual timing)
+    PerformanceRegistry perf_registry_;
 
     // Time state
     TimeStepManager time_step_;

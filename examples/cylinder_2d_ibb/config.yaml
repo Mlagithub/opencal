@@ -16,7 +16,12 @@ Execution:
   Convergence:
     Enabled: false
   LogInterval: 200
-
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
+  
 Zones:
   # Domain boundaries (thin shells for top/bottom walls)
   - name: "south_wall"

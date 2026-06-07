@@ -116,6 +116,10 @@
 #include "observers/time_averaged_field.hpp"
 #include "observers/cutting_plane.hpp"
 #include "observers/observer_output.hpp"
+#include "observers/performance_observer.hpp"
+
+// Performance monitoring infrastructure
+#include "pipeline/performance_timer.hpp"
 
 // Preprocessing — geometry processing pipelines
 #include "preprocessing/stl_parser.hpp"

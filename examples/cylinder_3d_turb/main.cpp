@@ -98,7 +98,7 @@ int main(int argc, char* argv[]) {
         const double Cs = 0.12;  // Smagorinsky constant
 
         pipeline::SimulationBuilder<Lattice> builder(num_nodes);
-        builder.with_backend("CpuOmp")
+        builder.with_backend(cfg.backend())
                .with_grid(Nx, Ny, Nz)
                .with_periodic(false, false, true);  // per_z: periodic span
         auto pdfs = builder.pdfs();
@@ -186,6 +186,7 @@ int main(int argc, char* argv[]) {
         builder.with_periodic_observer(time_avg, 100);
 
         builder.with_convergence_from_config(cfg);
+        builder.with_performance_from_config(cfg);
         auto sim = builder.build();
 
         // =========================================================================
@@ -210,7 +211,8 @@ int main(int argc, char* argv[]) {
 
         OPENCAL_INFO("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
-        for (core::Index step = 0; step <= max_steps; ++step) {
+        core::Index step = 0;
+        for (; step <= max_steps; ++step) {
             if (step > 0) {
                 sim.scheduler->execute_step();
                 if (sim.has_diverged()) {
@@ -249,6 +251,7 @@ int main(int argc, char* argv[]) {
         // Write final time-averaged fields
         time_avg->finalize();
         OPENCAL_INFO("Time-averaged fields written to " + args.output_dir() + "/");
+        sim.timer.report(num_nodes, step);
         OPENCAL_INFO("Done.");
 
     } catch (const std::exception& e) {

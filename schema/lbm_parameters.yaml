@@ -133,6 +133,23 @@ Execution:
     required: false
     default: "CpuSerial"
     description: "Parallel backend: CpuSerial, CpuOmp"
+  Performance:
+    Enabled:
+      type: bool
+      required: false
+      default: false
+      description: Enable sweep-level performance monitoring (requires OPENCAL_ENABLE_PERFORMANCE)
+    Interval:
+      type: int64
+      required: false
+      default: 100
+      min: 1
+      description: Steps between performance reports
+    CsvPath:
+      type: string
+      required: false
+      default: "performance.csv"
+      description: CSV output path for performance data
 
 Geometry:
   StlFile:

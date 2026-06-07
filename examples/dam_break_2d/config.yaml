@@ -19,7 +19,12 @@ Execution:
   LogInterval: 200
   Convergence:
     Enabled: false
-
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
+  
 Zones:
   # Left wall (no-slip)
   - name: "left_wall"

@@ -24,6 +24,10 @@ else()
     add_compile_options(-Wall -Wextra -pedantic)
 endif()
 
+# Performance monitoring (zero-overhead when OFF)
+option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" OFF)
+
+
 # Core engine library target
 # Core engine library target
 file(GLOB_RECURSE OPENCAL_HEADERS "include/*.hpp")
@@ -67,6 +71,12 @@ if(OpenMP_CXX_FOUND)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_link_options(OpenCAL++ PUBLIC ${OpenMP_CXX_FLAGS})
     endif()
+endif()
+
+# Performance monitoring compile definition
+if(OPENCAL_ENABLE_PERFORMANCE)
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_PERFORMANCE)
+    message(STATUS "Performance monitoring: ENABLED")
 endif()
 
 # GTest Submodule

@@ -16,7 +16,12 @@ Execution:
   Convergence:
     Enabled: false
   LogInterval: 200
-
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
+  
 BodyForce: [1.0e-6, 0.0, 0.0]
 
 Zones:

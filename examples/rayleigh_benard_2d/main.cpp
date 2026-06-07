@@ -92,7 +92,8 @@ int main(int argc, char* argv[]) {
         // 6. Dynamics
         // =====================================================================
         pipeline::SimulationBuilder<FluidLattice> builder(num_nodes);
-        builder.with_grid(Nx, Ny, Nz)
+        builder.with_backend(cfg.backend())
+               .with_grid(Nx, Ny, Nz)
                .with_periodic(true, false, false);  // periodic in x
         auto pdfs = builder.pdfs();
         auto macro = builder.macro();
@@ -131,6 +132,7 @@ int main(int argc, char* argv[]) {
                 macro, center_idx, 100, args.output_dir() + "/center_probe.csv"), 100);
 
         builder.with_convergence_from_config(cfg);
+        builder.with_performance_from_config(cfg);
         auto sim = builder.build();
 
         // Connect ForceView to fluid dynamics (so BGK reads buoyancy)
@@ -241,11 +243,12 @@ int main(int argc, char* argv[]) {
 
         OPENCAL_INFO("Starting main loop: " + std::to_string(max_steps) + " steps...");
 
-        for (core::Index step = 0; step < core::Index(max_steps); ++step) {
+        core::Index step = 0;
+        for (; step < core::Index(max_steps); ++step) {
             sim.scheduler->execute_step();
             if (sim.has_diverged()) {
                 OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " â€?numerical blowup detected");
+                              " ï¿½?numerical blowup detected");
                 return 1;
             }
             if (sim.has_converged()) {
@@ -270,6 +273,7 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        sim.timer.report(num_nodes, step);
         OPENCAL_INFO("Done.");
     } catch (const std::exception& e) {
         OPENCAL_ERROR(e.what());

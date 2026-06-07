@@ -6,6 +6,8 @@ bool Scheduler::execute_step() {
     const int parity = time_step_.parity();
     const core::Index step = time_step_.step();
 
+    OPENCAL_PERF_STEP_BEGIN(perf_registry_);
+
     // ---- Clear force field at the start of each step ----
     if (force_field_) {
         std::fill_n(force_field_->fx_data(), force_field_->num_nodes(), 0.0);
@@ -14,46 +16,89 @@ bool Scheduler::execute_step() {
     }
 
     // ---- Phase A: Pre-collision ----
-    for (auto& sweep : pre_collision_sweeps_) {
-        sweep->execute(parity, step);
+    {
+        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::A);
+        for (auto& ls : pre_collision_sweeps_) {
+            if (ls.perf_id != PerformanceRegistry::kNoSweep)
+                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
+                                   ls.sweep->execute(parity, step));
+            else
+                ls.sweep->execute(parity, step);
+        }
+        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::A);
     }
 
     // ---- Phase B1: Boundaries (MUST execute before collision) ----
-    for (auto& sweep : boundary_sweeps_) {
-        sweep->execute(parity, step);
+    {
+        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B1);
+        for (auto& ls : boundary_sweeps_) {
+            if (ls.perf_id != PerformanceRegistry::kNoSweep)
+                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
+                                   ls.sweep->execute(parity, step));
+            else
+                ls.sweep->execute(parity, step);
+        }
+        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B1);
     }
 
     if (halo_begin_) halo_begin_(parity);
 
     // ---- Phase B2: Inner collision ----
-    for (auto& sweep : inner_collision_sweeps_) {
-        sweep->execute(parity, step);
+    {
+        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B2);
+        for (auto& ls : inner_collision_sweeps_) {
+            if (ls.perf_id != PerformanceRegistry::kNoSweep)
+                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
+                                   ls.sweep->execute(parity, step));
+            else
+                ls.sweep->execute(parity, step);
+        }
+        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B2);
     }
 
     if (halo_end_) halo_end_();
 
     // ---- Phase B3: Outer collision ----
-    for (auto& sweep : outer_collision_sweeps_) {
-        sweep->execute(parity, step);
+    {
+        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B3);
+        for (auto& ls : outer_collision_sweeps_) {
+            if (ls.perf_id != PerformanceRegistry::kNoSweep)
+                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
+                                   ls.sweep->execute(parity, step));
+            else
+                ls.sweep->execute(parity, step);
+        }
+        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B3);
     }
 
     // ---- Phase C: Post-collision ----
-    for (auto& sweep : post_collision_sweeps_) {
-        sweep->execute(parity, step);
+    {
+        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::C);
+        for (auto& ls : post_collision_sweeps_) {
+            if (ls.perf_id != PerformanceRegistry::kNoSweep)
+                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
+                                   ls.sweep->execute(parity, step));
+            else
+                ls.sweep->execute(parity, step);
+        }
+        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::C);
     }
 
     // ---- Stability reduction ----
     // Aggregate error masks from all collision dynamics sweeps.
     uint64_t global_err_mask = 0;
-    for (auto& sweep : inner_dynamics_sweeps_)
-        global_err_mask |= sweep->last_error_mask();
-    for (auto& sweep : outer_collision_sweeps_)
-        global_err_mask |= sweep->last_error_mask();
+    for (auto& ls : inner_dynamics_sweeps_)
+        global_err_mask |= ls.sweep->last_error_mask();
+    for (auto& ls : outer_collision_sweeps_)
+        global_err_mask |= ls.sweep->last_error_mask();
     if (global_err_mask) {
         if (crash_handler_) crash_handler_(global_err_mask);
         if (rollback_handler_) rollback_handler_();
+        OPENCAL_PERF_STEP_END(perf_registry_);  // record even on divergence
         return false;
     }
+
+    OPENCAL_PERF_STEP_END(perf_registry_);
 
     // ---- Parity flip + step increment ----
     time_step_.advance();

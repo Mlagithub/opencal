@@ -1,0 +1,159 @@
+#pragma once
+
+#include <OpenCAL/core/interfaces/IObserver.hpp>
+#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/pipeline/performance_timer.hpp>
+
+#include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+namespace opencal::observers {
+
+/**
+ * @brief Periodic performance reporter.
+ *
+ * Reads accumulated timing stats from the Scheduler's PerformanceRegistry
+ * every N steps.  Computes MLUPS and phase/Sweep breakdown, prints a
+ * summary to the log, and appends a row to a CSV file.
+ *
+ * The registry is reset after each sample so the next interval starts fresh.
+ */
+class PerformanceObserver : public core::IObserver {
+public:
+    /// @param reg         Reference to the Scheduler's PerformanceRegistry.
+    /// @param csv_path    Path to the CSV output file.
+    /// @param num_nodes   Total active lattice nodes (for MLUPS calculation).
+    /// @param interval    Reporting interval in time steps.
+    PerformanceObserver(pipeline::PerformanceRegistry& reg,
+                        const std::string& csv_path,
+                        core::Index num_nodes,
+                        core::Index interval)
+        : reg_(reg)
+        , csv_path_(csv_path)
+        , num_nodes_(num_nodes)
+    {
+        // Init session clock
+        session_start_ = std::chrono::steady_clock::now();
+    }
+
+    void process(core::Index step, int /*parity*/) const override {
+        const auto elapsed = reg_.elapsed_steps();
+        if (elapsed == 0) return;
+
+        // ---- Compute metrics ----
+        const double wall_s = static_cast<double>(reg_.step_wall_ns()) * 1e-9;
+        const double mlups = (wall_s > 0.0)
+            ? (static_cast<double>(num_nodes_) * static_cast<double>(elapsed) * 1e-6) / wall_s
+            : 0.0;
+
+        const double total_us = wall_s * 1e6;  // for percentage calculations
+
+        // Phase durations in microseconds
+        auto phase_us = [&](pipeline::PhaseId id) -> double {
+            return static_cast<double>(reg_.phase(id).total_ns) * 1e-3;
+        };
+
+        const double pa  = phase_us(pipeline::PhaseId::A);
+        const double pb1 = phase_us(pipeline::PhaseId::B1);
+        const double pb2 = phase_us(pipeline::PhaseId::B2);
+        const double pb3 = phase_us(pipeline::PhaseId::B3);
+        const double pc  = phase_us(pipeline::PhaseId::C);
+
+        auto pct = [&](double us) -> double {
+            return (total_us > 0.0) ? (us / total_us * 100.0) : 0.0;
+        };
+
+        // ---- Session elapsed ----
+        const auto now = std::chrono::steady_clock::now();
+        const double session_s = static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                now - session_start_).count()) * 1e-9;
+
+        // ---- Log output ----
+        std::ostringstream oss;
+        oss << "MLUPS: " << std::fixed << std::setprecision(1) << mlups
+            << " | Wall: " << std::setprecision(2) << wall_s << "s"
+            << " | Session: " << std::setprecision(1) << session_s << "s"
+            << " | Steps: " << elapsed;
+        OPENCAL_INFO("[Perf] Step ", step, " | ", oss.str());
+
+        OPENCAL_INFO("  Phase A  (Pre-collision):   ",
+                     std::fixed, std::setprecision(2), pa,  " us (",
+                     std::setprecision(1), pct(pa),  "%)");
+        OPENCAL_INFO("  Phase B1 (Boundaries):      ",
+                     std::fixed, std::setprecision(2), pb1, " us (",
+                     std::setprecision(1), pct(pb1), "%)");
+        OPENCAL_INFO("  Phase B2 (Inner collision):  ",
+                     std::fixed, std::setprecision(2), pb2, " us (",
+                     std::setprecision(1), pct(pb2), "%)");
+        OPENCAL_INFO("  Phase B3 (Outer collision):  ",
+                     std::fixed, std::setprecision(2), pb3, " us (",
+                     std::setprecision(1), pct(pb3), "%)");
+        OPENCAL_INFO("  Phase C  (Post-collision):   ",
+                     std::fixed, std::setprecision(2), pc,  " us (",
+                     std::setprecision(1), pct(pc),  "%)");
+
+        // Per-sweep breakdown
+        const auto& sweeps = reg_.sweeps();
+        if (!sweeps.empty()) {
+            OPENCAL_INFO("  Sweeps:");
+            for (const auto& s : sweeps) {
+                double us = static_cast<double>(s.total_ns) * 1e-3;
+                OPENCAL_INFO("    ", s.label, ":  ",
+                             std::fixed, std::setprecision(2), us, " us (",
+                             std::setprecision(1), pct(us), "%)  [",
+                             s.call_count, " calls]");
+            }
+        }
+
+        // ---- CSV output ----
+        write_csv(step, wall_s, session_s, mlups, pa, pb1, pb2, pb3, pc, sweeps);
+
+        // ---- Reset for next interval ----
+        reg_.reset();
+    }
+
+private:
+    void write_csv(core::Index step,
+                   double wall_s, double session_s, double mlups,
+                   double pa, double pb1, double pb2, double pb3, double pc,
+                   const std::vector<pipeline::SweepTiming>& sweeps) const {
+        std::ofstream out(csv_path_, header_written_ ? std::ios::app : std::ios::trunc);
+        if (!out.is_open()) return;
+
+        // Write header on first call
+        if (!header_written_) {
+            out << "Step,Wall_s,Session_s,MLUPS,PhaseA_us,PhaseB1_us,PhaseB2_us,PhaseB3_us,PhaseC_us";
+            for (const auto& s : sweeps) {
+                out << "," << s.label << "_us";
+            }
+            out << "\n";
+            header_written_ = true;
+        }
+
+        // Write data row
+        out << std::fixed << std::setprecision(6)
+            << step << ","
+            << wall_s << ","
+            << session_s << ","
+            << mlups << ","
+            << pa << "," << pb1 << "," << pb2 << "," << pb3 << "," << pc;
+        for (const auto& s : sweeps) {
+            out << "," << (static_cast<double>(s.total_ns) * 1e-3);
+        }
+        out << "\n";
+    }
+
+    pipeline::PerformanceRegistry& reg_;
+    std::string csv_path_;
+    core::Index num_nodes_;
+
+    mutable bool header_written_ = false;
+    mutable std::chrono::steady_clock::time_point session_start_;
+};
+
+} // namespace opencal::observers

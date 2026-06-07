@@ -16,6 +16,11 @@ Execution:
   LogInterval: 200
   Convergence:
     Enabled: false
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
 
 # No zones — fully periodic domain (per_x=true, per_y=true in dynamics)
 Zones: []

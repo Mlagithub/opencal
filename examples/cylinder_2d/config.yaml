@@ -18,7 +18,12 @@ Execution:
   LogInterval: 20
   Convergence:
     Enabled: false
-
+  Performance:
+    Enabled: true
+    Interval: 100
+    CsvPath: "perf.csv"
+  Backend: "CpuOmp"
+  
 Zones:
   # --- Domain boundary faces (thin shells) ---
   - name: "west_face"
