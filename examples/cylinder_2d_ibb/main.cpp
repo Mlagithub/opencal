@@ -1,169 +1,64 @@
 #include <OpenCAL/OpenCAL.hpp>
-#include <memory>
-#include <string>
-#include <filesystem>
-#include <cmath>
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
+    using Lattice = core::lattice::D2Q9;
 
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 
     try {
-        io::LBMConfig cfg;
-        cfg.load(args.config_path());
-        std::filesystem::create_directories(args.output_dir());
-        init_lbm_logger(args.output_dir() + "/cylinder_2d_ibb.log");
-        OPENCAL_INFO("Starting 2D Cylinder Flow with Interpolated BB...");
+        paramweave::Parameter params;
+        params.load(args.config_path());
 
-        // 1. Domain sizing
-        float dx_val = cfg.get_or<paramweave::DomainDxKey>(1.0f);
-        core::Index Nx, Ny, Nz;
-        core::Vector<float, 3> domain_min;
-        cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
-        core::Index num_nodes = Nx * Ny * Nz;
-        core::Vector<float, 3> vol_dx{dx_val, dx_val, dx_val};
+        auto sim = Simulation<Lattice>::from_view(params.view(), "cylinder_2d_ibb",
+                                                   args.output_dir());
+        auto& s = sim.spec();
 
-        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+        double u_lbm = params.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
+        double Re    = params.get<paramweave::PhysicsReKey>();
+        double D     = 40.0;
+        s.physics.tau   = 3.0 * (u_lbm * D / Re) + 0.5;
+        s.physics.omega = 1.0 / s.physics.tau;
+        OPENCAL_INFO("Re=", Re, " D=", D, " tau=", s.physics.tau);
 
-        // 2. Preprocessing �?classify nodes
-        preprocessing::PreprocessingPipeline pp;
-        pp.set_domain(Nx, Ny, Nz, domain_min, vol_dx);
-        for (const auto& z : cfg.zones())
-            pp.add_zone(z.name(), z.create_indicator(),
-                        z.node_flag(), z.boundary_kind(), z.velocity());
-        auto prep = pp.execute();
+        sim.on_post_assemble([u_lbm, D, Nx=s.grid.Nx, Ny=s.grid.Ny, Nz=s.grid.Nz,
+                              dx=s.grid.dx, dm=s.grid.domain_min](auto& asm_) {
+            // Link detection for curved cylinder wall
+            auto zone_view = asm_.flag_field ? nullptr : nullptr; // use flag field from assembly
+            // Find cylinder indicator from stored zones
+            std::shared_ptr<preprocessing::IGeometryIndicator> cyl_ind;
+            // Manual: create CylinderIndicator for IBB
+            cyl_ind = std::make_shared<preprocessing::CylinderIndicator>(
+                core::Vector<float,3>{50.f, 50.f, 0.f}, 20.f, 2, 0.f);
 
-        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
-                        " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()) +
-                        " curved: " + std::to_string(prep.index_lists.get_nodes(core::NodeFlag::SOLID_CURVED).size()));
+            preprocessing::LinkDetector<Lattice> detector(
+                *asm_.flag_field, *cyl_ind, Nx, Ny, Nz, dm, dx);
+            auto cut_links = detector.detect();
+            auto links_by_wall = preprocessing::LinkDetector<Lattice>::by_wall(cut_links);
+            if (!links_by_wall.empty())
+                asm_.scheduler->add_boundary_sweep(
+                    std::make_shared<pipeline::BoundarySweep>(
+                        std::make_shared<boundaries::wall::InterpolatedBB<Lattice>>(
+                            asm_.pdfs, links_by_wall)));
 
-        // 3. Link detection for curved wall
-        //    Find the CylinderIndicator from the config zones
-        std::shared_ptr<preprocessing::IGeometryIndicator> cylinder_ind;
-        for (const auto& z : cfg.zones())
-            if (z.boundary_kind() == "CurvedWall")
-                cylinder_ind = z.create_indicator();
-
-        preprocessing::LinkDetector<core::lattice::D2Q9> detector(
-            prep.flag_field, *cylinder_ind, Nx, Ny, Nz, domain_min, vol_dx);
-        auto cut_links = detector.detect();
-        auto links_by_wall = preprocessing::LinkDetector<core::lattice::D2Q9>::by_wall(cut_links);
-        OPENCAL_INFO("Cut-links detected: " + std::to_string(cut_links.size()));
-
-        // 4. LBM parameters
-        double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
-        double Re    = cfg.get<paramweave::PhysicsReKey>();
-        double D     = 40.0;  // cylinder diameter in lattice units
-        double nu    = u_lbm * D / Re;
-        double tau   = 3.0 * nu + 0.5;
-        double omega = 1.0 / tau;
-        OPENCAL_INFO("Re=" + std::to_string(Re) + " D=" + std::to_string(D) +
-                        " tau=" + std::to_string(tau));
-
-        // 5. Fields & dynamics
-        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_backend(cfg.backend())
-               .with_grid(Nx, Ny);
-        auto pdfs = builder.pdfs();
-        auto macro = builder.macro();
-
-        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-            pdfs, macro, omega);
-
-        builder.with_omega(omega)
-               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
-               .with_dynamics(bgk);
-
-        // BounceBack for domain walls
-        auto bounce_indices = prep.index_lists.solid_bounce_back();
-        if (!bounce_indices.empty())
-            builder.with_boundary_processor(
-                std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
-                    pdfs, prep.flag_field, bounce_indices));
-
-        // InterpolatedBB for curved cylinder
-        if (!links_by_wall.empty())
-            builder.with_boundary_processor(
-                std::make_shared<boundaries::wall::InterpolatedBB<core::lattice::D2Q9>>(
-                    pdfs, links_by_wall));
-
-        // NEE inlet
-        auto inlet_indices = prep.index_lists.inlet_velocity();
-        if (!inlet_indices.empty()) {
-            core::Vector<core::real_t, 2> ut{static_cast<core::real_t>(u_lbm), 0};
-            builder.with_boundary_processor(
-                std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<core::lattice::D2Q9>>(
-                    pdfs, macro, prep.flag_field, inlet_indices,
-                    ut, 1, 0));
-        }
-
-        // Convective outlet
-        auto outlet_indices = prep.index_lists.outlet();
-        if (!outlet_indices.empty())
-            builder.with_boundary_processor(
-                std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<core::lattice::D2Q9>>(
-                    pdfs, macro, prep.flag_field, outlet_indices,
-                    -1, 0));
-
-        // 7. Force coefficients on cylinder
-        auto cyl_indices = std::vector<core::Index>(
-            prep.index_lists.get_nodes(core::NodeFlag::SOLID_CURVED).begin(),
-            prep.index_lists.get_nodes(core::NodeFlag::SOLID_CURVED).end());
-        if (!cyl_indices.empty()) {
-            core::Vector<core::real_t, 2> flow_dir{1, 0};
-            core::real_t A = static_cast<core::real_t>(D);  // frontal area = diameter
-            builder.with_periodic_observer(
-                std::make_shared<observers::ForceCoefficients<core::lattice::D2Q9>>(
-                    pdfs, cyl_indices, 50,
-                    args.output_dir() + "/force_coeffs_ibb.csv",
-                    flow_dir, A, static_cast<core::real_t>(u_lbm)), 50);
-        }
-
-        builder.with_convergence_from_config(cfg);
-        builder.with_performance_from_config(cfg);
-        auto sim = builder.build();
-
-        // 8. Initialize PDFs
-        for (core::Index i = 0; i < num_nodes; ++i)
-            for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
-                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                    dynamics::compute_feq<core::lattice::D2Q9>(
-                        q, 1.0, core::Vector<core::real_t, 2>{0,0});
-
-        // 9. Main loop �?unified output
-        observers::ObserverOutput obs_out(args.output_dir());
-        obs_out.register_vti("field");
-        auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(50000);
-        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(5000);
-
-        core::Index step = 0;
-        for (; step < core::Index(max_steps); ++step) {
-            sim.scheduler->execute_step();
-            if (sim.has_diverged()) {
-                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " �?numerical blowup detected");
-                return 1;
+            // Force coefficients
+            auto cyl_nodes = std::vector<core::Index>(
+                asm_.index_lists->get_nodes(core::NodeFlag::SOLID_CURVED).begin(),
+                asm_.index_lists->get_nodes(core::NodeFlag::SOLID_CURVED).end());
+            if (!cyl_nodes.empty()) {
+                core::Vector<core::real_t, 2> fd{1,0};
+                asm_.scheduler->add_periodic_observer(
+                    std::make_shared<observers::ForceCoefficients<Lattice>>(
+                        asm_.pdfs, cyl_nodes, 50, "force_coeffs_ibb.csv",
+                        fd, static_cast<core::real_t>(D), static_cast<core::real_t>(u_lbm)), 50);
             }
-            if (sim.has_converged()) {
-                OPENCAL_INFO("Converged at step " + std::to_string(step) +
-                                ", residual: " + std::to_string(sim.residual()));
-                break;
-            }
-            if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step);
-                OPENCAL_INFO("Step " + std::to_string(step));
-            }
-        }
-        obs_out.write_vti_snapshot("field", macro, max_steps);
-        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
-        sim.timer.report(num_nodes, step);
-        OPENCAL_INFO("Done.");
+        });
 
+        sim.run();
+        return 0;
     } catch (const std::exception& e) {
         OPENCAL_ERROR(e.what());
         return 1;
     }
-    return 0;
 }

@@ -1,5 +1,19 @@
 # LBM Parameters Schema
-# Defines the configuration structure for the LBM Solver
+# ======================
+# Single source of truth for ALL runtime configuration parameters.
+#
+# Conventions:
+#   - `type`       — one of: bool, int64, number, string, view,
+#                    vector_int64, vector_number, vector_string
+#   - `required`   — if true, the parameter MUST be present in the config file
+#   - `default`    — fallback value when the parameter is absent
+#   - `enum`       — for string-type parameters: list of all valid values
+#   - `min` / `max`— numeric range constraints (validated at load time)
+#   - `description`— human-readable documentation
+#
+# Sections marked `type: view` are structural containers or dynamic arrays
+# whose internal schema is documented in comments rather than as flat leaves.
+
 Domain:
   SizeX:
     type: int64
@@ -20,28 +34,30 @@ Domain:
   Dx:
     type: number
     required: false
+    default: 1.0
     min: 0.000001
     description: Characteristic physical grid spacing (m)
 
 Physics:
+  # ── Physical scaling ──
   Re:
     type: number
-    required: true
+    required: false
     min: 0.1
     description: Reynolds number
   L0:
     type: number
-    required: true
+    required: false
     min: 0.0001
     description: Characteristic physical length (m)
   U0:
     type: number
-    required: true
+    required: false
     min: 0.0001
     description: Characteristic physical velocity (m/s)
   Nu:
     type: number
-    required: true
+    required: false
     min: 1e-6
     description: Kinematic viscosity (m^2/s)
   LatticeVelocity:
@@ -50,7 +66,8 @@ Physics:
     default: 0.05
     min: 0.001
     max: 0.577
-    description: Characteristic lattice velocity (must be < cs)
+    description: Characteristic lattice velocity (must be < sound speed)
+  # ── Thermal convection ──
   Ra:
     type: number
     required: false
@@ -62,7 +79,7 @@ Physics:
     required: false
     default: 0.71
     min: 0.01
-    description: Prandtl number (momentum / thermal diffusivity)
+    description: Prandtl number (momentum / thermal diffusivity ratio)
   T_hot:
     type: number
     required: false
@@ -73,6 +90,39 @@ Physics:
     required: false
     default: 0.0
     description: Cold wall temperature (top for Rayleigh-Benard)
+  # ── Collision & turbulence ──
+  Dynamics:
+    type: string
+    required: false
+    default: "BGK"
+    enum: ["BGK", "MRT", "TRT", "Regularized", "Cumulant", "CentralMoment"]
+    description: Collision operator type
+  Sgs:
+    type: string
+    required: false
+    default: "None"
+    enum: ["None", "Smagorinsky", "WALE"]
+    description: Subgrid-scale turbulence model
+  Force:
+    type: string
+    required: false
+    default: "None"
+    enum: ["None", "Guo", "EDM", "VelocityShift", "Boussinesq"]
+    description: External force scheme
+  # ── Smagorinsky constant (used when Sgs = "Smagorinsky") ──
+  SmagorinskyCs:
+    type: number
+    required: false
+    default: 0.12
+    min: 0.01
+    max: 0.3
+    description: Smagorinsky constant (dimensionless)
+  # ── Constant body force (e.g. for body-force-driven channel flow) ──
+  BodyForce:
+    type: vector_number
+    required: false
+    default: [0.0, 0.0, 0.0]
+    description: Constant body force applied to all fluid nodes [fx, fy, fz]
 
 Execution:
   MaxSteps:
@@ -81,12 +131,31 @@ Execution:
     default: 10000
     min: 1
     description: Maximum number of simulation steps
+  LogInterval:
+    type: int64
+    required: false
+    default: 100
+    min: 1
+    description: Number of steps between VTK snapshots and log output
+  CheckpointInterval:
+    type: int64
+    required: false
+    default: 0
+    min: 0
+    description: Number of steps between checkpoints (0 = disabled)
+  Backend:
+    type: string
+    required: false
+    default: "CpuSerial"
+    enum: ["CpuSerial", "CpuOmp", "GpuCuda", "GpuHip"]
+    description: Parallel execution backend
+  # ── Convergence monitoring ──
   Convergence:
     Enabled:
       type: bool
       required: false
       default: true
-      description: Whether to enable convergence monitoring (set false for unsteady flows)
+      description: Enable convergence monitoring (disable for inherently unsteady flows)
     Tolerance:
       type: number
       required: false
@@ -102,43 +171,28 @@ Execution:
       type: string
       required: false
       default: "Absolute"
-      description: "Convergence mode: 'Absolute' (residual < tolerance) or 'Trend' (residual decayed below factor × peak)"
+      enum: ["Absolute", "Trend"]
+      description: "Convergence criterion: Absolute (residual < tolerance) or Trend (residual decays below factor × peak)"
     Factor:
       type: number
       required: false
       default: 0.1
       min: 0.0
       max: 1.0
-      description: "Trend mode: exit when residual < factor × peak residual (0.1 = 90% decay)"
+      description: Trend-mode decay factor (0.1 = 90% decay from peak)
     Warmup:
       type: int64
       required: false
       default: 200
       min: 0
-      description: Steps to skip before tracking residual (avoids stationary-startup spike)
-  LogInterval:
-    type: int64
-    required: false
-    default: 100
-    min: 1
-    description: Number of steps between logging
-  CheckpointInterval:
-    type: int64
-    required: false
-    default: 0
-    min: 0
-    description: Number of steps between checkpoints (0=disabled)
-  Backend:
-    type: string
-    required: false
-    default: "CpuSerial"
-    description: "Parallel backend: CpuSerial, CpuOmp"
+      description: Steps to skip before tracking residual (avoids initial transient spike)
+  # ── Performance monitoring ──
   Performance:
     Enabled:
       type: bool
       required: false
       default: false
-      description: Enable sweep-level performance monitoring (requires OPENCAL_ENABLE_PERFORMANCE)
+      description: Enable sweep-level MLUPS and per-phase timing reports
     Interval:
       type: int64
       required: false
@@ -149,41 +203,245 @@ Execution:
       type: string
       required: false
       default: "performance.csv"
-      description: CSV output path for performance data
+      description: Output path for performance CSV data
+  # ── In-situ observers ──
+  # Array of observer specifications.  Each entry is an object with:
+  #   type:       string (required) — observer class name
+  #   interval:   int    (optional, default 100) — sampling period in steps
+  #   output:     string (optional) — CSV output path
+  #   node_index: int    (PointProbe only) — grid index to probe
+  #   zone:       string (ForceCoefficients only) — name of the target zone
+  # Supported observer types (add via ComponentFactory registration):
+  #   KineticEnergy, Enstrophy, PointProbe, LineProbe,
+  #   ForceCoefficients, MassFlowRate, StrouhalNumber,
+  #   CuttingPlane, TimeAveragedField
+  Observers:
+    type: view
+    required: false
+    description: Array of in-situ observer specifications
+    default:
+      - type: "PointProbe"
+        interval: 100
+        output: "probe.csv"
+        node_index: [10, 10, 10]
+      - type: "LineProbe"
+        interval: 100
+        output: "line.csv"
+        start_node: [0, 5, 0]
+        end_node: [10, 5, 0]
+      - type: "CuttingPlane"
+        interval: 100
+        output: "plane.vtk"
+        origin: [0, 0, 0]
+        normal: [0, 0, 1]
+      - type: "KineticEnergy"
+        interval: 50
+        output: "ke.csv"
+      - type: "Enstrophy"
+        interval: 50
+        output: "enstrophy.csv"
+      - type: "ForceCoefficients"
+        interval: 10
+        output: "forces.csv"
+        zone: "example_zone"
+      - type: "MassFlowRate"
+        interval: 10
+        output: "mass_flow.csv"
+        zone: "example_inlet"
+      - type: "StrouhalNumber"
+        interval: 100
+        output: "strouhal.csv"
+        probe_node: [15, 5, 5]
+      - type: "TimeAveragedField"
+        interval: 1000
+        output: "time_avg.vtk"
 
 Geometry:
   StlFile:
     type: string
     required: false
-    default: "cylinder.stl"
-    description: Path to the STL geometry file
+    default: ""
+    description: Path to STL geometry file (empty = use Zones instead)
   PaddingMinX:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in -X direction from STL AABB (m)
+    description: Domain padding in -X direction from STL bounding box (m)
   PaddingMaxX:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in +X direction from STL AABB (m)
+    description: Domain padding in +X direction from STL bounding box (m)
   PaddingMinY:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in -Y direction from STL AABB (m)
+    description: Domain padding in -Y direction from STL bounding box (m)
   PaddingMaxY:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in +Y direction from STL AABB (m)
+    description: Domain padding in +Y direction from STL bounding box (m)
   PaddingMinZ:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in -Z direction from STL AABB (m)
+    description: Domain padding in -Z direction from STL bounding box (m)
   PaddingMaxZ:
     type: number
     required: false
     default: 0.0
-    description: Domain padding in +Z direction from STL AABB (m)
+    description: Domain padding in +Z direction from STL bounding box (m)
+
+# ── Initial condition ──
+InitialCondition:
+  type: view
+  required: false
+  description: >
+    Initial condition specification.  If omitted, all fields default to
+    equilibrium at rest (rho = 1.0, u = 0).  Built-in types and their
+    parameters:
+      Equilibrium:       { rho: 1.0, ux: 0, uy: 0, uz: 0 }
+      TaylorGreenVortex: { u0: 0.05 }
+    Custom types are registered via the ComponentFactory system.
+  default:
+    type: "Equilibrium"
+    rho: 1.0
+    ux: 0.0
+    uy: 0.0
+    uz: 0.0
+
+# ============================================================================
+# Zones — geometry & boundary condition definitions
+# ============================================================================
+#
+# The Zones array is the primary way to define the computational domain.
+# Domain size (Nx, Ny, Nz) is auto-computed from the union of all zone
+# bounding boxes when SizeX/SizeY/SizeZ are omitted.
+#
+# Each zone is an object with these fields:
+#
+#   name      : string (required)
+#     Human-readable zone name, used in log messages and observer references.
+#
+#   boundary  : string (required)
+#     Boundary condition type.  Must be one of:
+#       BounceBack          — no-slip wall (half-way bounce-back)
+#       MovingWall          — moving no-slip wall (lid-driven cavity)
+#       CurvedWall          — curved solid boundary (uses InterpolatedBB + LinkDetector)
+#       VelocityInlet       — prescribed velocity inlet (NEE method)
+#       PressureInlet       — prescribed pressure inlet (Zou-He / NEE)
+#       ZeroGradientOutlet  — zero-gradient outflow (copy from interior)
+#       ConvectiveOutlet    — convective outflow (vortex-friendly)
+#       ConvectiveOutflow   — alias for ConvectiveOutlet
+#       Symmetry            — symmetry / slip boundary
+#       Periodic            — periodic boundary (usually handled via with_periodic)
+#
+#   geometry  : object (required)
+#     Geometric shape.  The `type` field selects the shape; remaining fields
+#     depend on the type:
+#
+#     Box:
+#       type: "Box"
+#       min:  [x0, y0, z0]   — lower corner (float array, length 2 or 3)
+#       max:  [x1, y1, z1]   — upper corner (float array, length 2 or 3)
+#
+#     Cylinder:
+#       type: "Cylinder"
+#       center: [cx, cy, cz] — center point (float array)
+#       radius: r             — radius (float)
+#       axis:   "x"|"y"|"z"  — cylinder axis (string, default "z")
+#       height: h             — total height along axis (float, 0 = infinite)
+#
+#     Sphere:
+#       type: "Sphere"
+#       center: [cx, cy, cz] — center point (float array)
+#       radius: r             — radius (float)
+#
+#     Plane:
+#       type: "Plane"
+#       origin: [ox, oy, oz] — a point on the plane (float array)
+#       normal: [nx, ny, nz] — outward-pointing normal (float array)
+#       (Plane indicators have infinite extent and are skipped by compute_grid)
+#
+#   velocity  : [vx, vy, vz]  (float array, optional)
+#     Target velocity for MovingWall, VelocityInlet.
+#     Required when boundary is MovingWall or VelocityInlet.
+#
+#   density   : float (optional, default 1.0)
+#     Target density for PressureInlet boundary.
+#
+#   wall_dir  : int (optional, default 1)
+#     Direction from boundary node toward interior (+1 or -1 along wall_axis).
+#     Used by VelocityInlet and ConvectiveOutlet.
+#
+#   wall_axis : int (optional, default 0)
+#     Axis normal to the boundary face: 0 = x, 1 = y, 2 = z.
+#     Used by VelocityInlet and ConvectiveOutlet.
+#
+# Example:
+#   Zones:
+#     - name: "walls"
+#       geometry: { type: "Box", min: [0, 0, 0], max: [99, 99, 0] }
+#       boundary: "BounceBack"
+#     - name: "moving_lid"
+#       geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 0] }
+#       boundary: "MovingWall"
+#       velocity: [0.05, 0.0, 0.0]
+#     - name: "cylinder"
+#       geometry: { type: "Cylinder", center: [50, 50, 0], radius: 5, height: 10 }
+#       boundary: "CurvedWall"
+#     - name: "inlet"
+#       geometry: { type: "Plane", origin: [0, 0, 0], normal: [1, 0, 0] }
+#       boundary: "VelocityInlet"
+#       velocity: [0.05, 0.0, 0.0]
+# ============================================================================
+Zones:
+  type: view
+  required: false
+  description: Array of geometric zone definitions (see documentation above)
+  default:
+    - name: "example_bounce_back"
+      boundary: "BounceBack"
+      geometry:
+        type: "Box"
+        min: [0, 0, 0]
+        max: [10, 10, 10]
+    - name: "example_moving_wall"
+      boundary: "MovingWall"
+      velocity: [0.1, 0.0, 0.0]
+      geometry:
+        type: "Plane"
+        origin: [0, 10, 0]
+        normal: [0, -1, 0]
+    - name: "example_velocity_inlet"
+      boundary: "VelocityInlet"
+      velocity: [0.05, 0.0, 0.0]
+      geometry:
+        type: "Plane"
+        origin: [0, 0, 0]
+        normal: [1, 0, 0]
+    - name: "example_zero_gradient_outlet"
+      boundary: "ZeroGradientOutlet"
+      geometry:
+        type: "Plane"
+        origin: [100, 0, 0]
+        normal: [-1, 0, 0]
+    - name: "example_convective_outlet"
+      boundary: "ConvectiveOutlet"
+      geometry:
+        type: "Plane"
+        origin: [100, 0, 0]
+        normal: [-1, 0, 0]
+    - name: "example_periodic"
+      boundary: "Periodic"
+      geometry:
+        type: "Box"
+        min: [0, 0, 0]
+        max: [100, 100, 100]
+    - name: "example_symmetry"
+      boundary: "Symmetry"
+      geometry:
+        type: "Plane"
+        origin: [0, 50, 0]
+        normal: [0, -1, 0]

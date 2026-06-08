@@ -1,153 +1,46 @@
 #include <OpenCAL/OpenCAL.hpp>
-#include <memory>
-#include <string>
-#include <cmath>
-#include <filesystem>
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
+    using Lattice = core::lattice::D3Q19;
 
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 
     try {
-        // 1. Load configuration
-        io::LBMConfig cfg;
-        cfg.load(args.config_path());
-        std::filesystem::create_directories(args.output_dir());
+        paramweave::Parameter params;
+        params.load(args.config_path());
 
-        init_lbm_logger(args.output_dir() + "/cylinder.log");
-        OPENCAL_INFO("Starting 3D Cylinder Flow (NEE + ConvectiveOutlet)...");
+        auto sim = Simulation<Lattice>::from_view(params.view(), "cylinder_2d",
+                                                   args.output_dir());
+        auto& s = sim.spec();
+        s.grid.per_z = true;
 
-        float dx_val = static_cast<float>(cfg.get_or<paramweave::DomainDxKey>(0.005));
+        float dx_val = static_cast<float>(params.get_or<paramweave::DomainDxKey>(0.005));
+        double u_lbm = params.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
+        double Re    = params.get<paramweave::PhysicsReKey>();
+        s.physics.tau   = 3.0 * (u_lbm * 0.1 / dx_val / Re) + 0.5;
+        s.physics.omega = 1.0 / s.physics.tau;
+        OPENCAL_INFO("Re=", Re, " tau=", s.physics.tau);
 
-        // 2. Domain size computed from zone geometry + Dx
-        core::Index Nx, Ny, Nz;
-        core::Vector<float, 3> domain_min;
-        cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
-
-        core::Vector<float, 3> dx{dx_val, dx_val, dx_val};
-        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) + "x" + std::to_string(Nz));
-
-        // 3. Preprocessing
-        preprocessing::PreprocessingPipeline pp;
-        pp.set_domain(Nx, Ny, Nz, domain_min, dx);
-        for (const auto& z : cfg.zones())
-            pp.add_zone(z.name(), z.create_indicator(),
-                        z.node_flag(), z.boundary_kind(), z.velocity());
-        auto prep = pp.execute();
-        core::Index num_nodes = Nx * Ny * Nz;
-        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
-                        " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
-
-        // 4. LBM parameters
-        double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.05);
-        double Re = cfg.get<paramweave::PhysicsReKey>();
-        double tau = 3.0 * (u_lbm * 0.1 / dx_val / Re) + 0.5;
-        double omega = 1.0 / tau;
-        OPENCAL_INFO("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau));
-
-        // 5. Fields & dynamics
-        pipeline::SimulationBuilder<core::lattice::D3Q19> builder(num_nodes);
-        builder.with_backend(cfg.backend())
-               .with_grid(Nx, Ny, Nz)
-               .with_periodic(false, false, true);  // per_z: infinite cylinder
-        auto pdfs = builder.pdfs();
-        auto macro = builder.macro();
-
-        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D3Q19>>(
-            pdfs, macro, omega);
-
-        // 6. SimulationBuilder
-
-        builder.with_omega(omega)
-               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
-               .with_dynamics(bgk);
-
-        for (const auto& zd : prep.zones) {
-            auto indices = prep.index_lists.get_nodes(zd.flag_type);
-            if (indices.empty()) continue;
-
-            if (zd.boundary_kind == "BounceBack") {
-                builder.with_boundary_processor(
-                    std::make_shared<boundaries::wall::BounceBack<core::lattice::D3Q19>>(
-                        pdfs, prep.flag_field, indices));
-            } else if (zd.boundary_kind == "VelocityInlet") {
-                core::Vector<core::real_t, 3> ut{
-                    static_cast<core::real_t>(zd.velocity[0]),
-                    static_cast<core::real_t>(zd.velocity[1]),
-                    static_cast<core::real_t>(zd.velocity[2])};
-                builder.with_boundary_processor(
-                    std::make_shared<boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<core::lattice::D3Q19>>(
-                        pdfs, macro, prep.flag_field, indices,
-                        ut, 1, 0));   // wall_dir=+1 (east), axis=x
-            } else if (zd.boundary_kind == "ZeroGradientOutlet" || zd.boundary_kind == "ConvectiveOutlet") {
-                builder.with_boundary_processor(
-                    std::make_shared<boundaries::inlet_outlet::outflow::ConvectiveOutflow<core::lattice::D3Q19>>(
-                        pdfs, macro, prep.flag_field, indices,
-                        -1, 0));      // wall_dir=-1 (west into domain), axis=x
+        sim.on_post_assemble([u_lbm](auto& asm_) {
+            auto cyl = std::vector<core::Index>(
+                asm_.index_lists->solid_bounce_back().begin(),
+                asm_.index_lists->solid_bounce_back().end());
+            if (!cyl.empty()) {
+                core::Vector<core::real_t, 3> flow_dir{1, 0, 0};
+                core::real_t D = 0.1f, A = D * 0.1f;
+                asm_.scheduler->add_periodic_observer(
+                    std::make_shared<observers::ForceCoefficients<Lattice>>(
+                        asm_.pdfs, cyl, 10, "force_coeffs.csv",
+                        flow_dir, A, static_cast<core::real_t>(u_lbm)), 10);
             }
-        }
+        });
 
-        // 7. Observers
-        // Force coefficients on the cylinder surface
-        auto cyl_indices = std::vector<core::Index>(
-            prep.index_lists.solid_bounce_back().begin(),
-            prep.index_lists.solid_bounce_back().end());
-        if (!cyl_indices.empty()) {
-            core::Vector<core::real_t, 3> flow_dir{1, 0, 0};
-            core::real_t D  = 0.1f;        // cylinder diameter
-            core::real_t A  = D * 0.1f;    // frontal area (span × diameter)
-            builder.with_periodic_observer(
-                std::make_shared<observers::ForceCoefficients<core::lattice::D3Q19>>(
-                    pdfs, cyl_indices, 10,
-                    args.output_dir() + "/force_coeffs.csv",
-                    flow_dir, A, static_cast<core::real_t>(u_lbm)), 10);
-        }
-
-        builder.with_convergence_from_config(cfg);
-        builder.with_performance_from_config(cfg);
-        auto sim = builder.build();
-
-        // 8. Initialize PDFs
-        for (core::Index i = 0; i < num_nodes; ++i)
-            for (int q = 0; q < core::lattice::D3Q19::Q; ++q)
-                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                    dynamics::compute_feq<core::lattice::D3Q19>(
-                        q, 1.0, core::Vector<core::real_t, 3>{0,0,0});
-
-        // 9. Main loop �?unified output
-        observers::ObserverOutput obs_out(args.output_dir());
-        obs_out.register_vti("field");
-        auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(200);
-        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(20);
-
-        core::Index step = 0;
-        for (; step <= max_steps; ++step) {
-            if (step > 0) {
-                sim.scheduler->execute_step();
-                if (sim.has_diverged()) {
-                    OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                                  " �?numerical blowup detected");
-                    return 1;
-                }
-                if (sim.has_converged()) {
-                    OPENCAL_INFO("Converged at step " + std::to_string(step) +
-                                    ", residual: " + std::to_string(sim.residual()));
-                    break;
-                }
-            }
-            if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step);
-                OPENCAL_INFO("Step " + std::to_string(step));
-            }
-        }
-        sim.timer.report(num_nodes, step);
-        OPENCAL_INFO("Done.");
-
+        sim.run();
+        return 0;
     } catch (const std::exception& e) {
         OPENCAL_ERROR(e.what());
         return 1;
     }
-    return 0;
 }

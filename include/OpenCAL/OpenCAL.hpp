@@ -88,8 +88,12 @@
 #include "pipeline/time_step_manager.hpp"
 #include "pipeline/scheduler.hpp"
 #include "pipeline/sweeps.hpp"
-#include "pipeline/simulation_builder.hpp"
+#include "pipeline/simulation.hpp"
 #include "pipeline/convergence_monitor.hpp"
+
+// ParamWeave — schema-driven configuration
+#include <paramweave/parameter.h>
+#include <OpenCAL/config/lbm_keys.hpp>
 
 // Backend — parallel execution policies
 #include "backend/policy.hpp"
@@ -134,7 +138,6 @@
 // I/O — export, config, logging, cli, checkpoint, crash dump
 #include "io/exporter.hpp"
 #include "io/vtk_xml.hpp"
-#include "io/config.hpp"
 #include "io/cli_args.hpp"
 #include "io/logger.hpp"
 #include "io/checkpoint.hpp"

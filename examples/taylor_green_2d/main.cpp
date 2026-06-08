@@ -1,39 +1,34 @@
 #include <OpenCAL/OpenCAL.hpp>
-#include <string>
-#include <memory>
-#include <filesystem>
+
 #include <cmath>
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
+    using Lattice = core::lattice::D2Q9;
 
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 
     try {
-        io::LBMConfig cfg;
-        cfg.load(args.config_path());
-        std::filesystem::create_directories(args.output_dir());
-        init_lbm_logger(args.output_dir() + "/taylor_green.log");
-        OPENCAL_INFO("Starting 2D Taylor-Green Vortex Decay...");
+        paramweave::Parameter params;
+        params.load(args.config_path());
 
-        // 1. Domain: fixed 128x128 for Taylor-Green benchmark
-        core::Index Nx = 128, Ny = 128, Nz = 1;
-        core::Index num_nodes = Nx * Ny * Nz;
-        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny));
+        // Taylor-Green uses a fixed 128x128 periodic domain — set grid explicitly
+        auto sim = Simulation<Lattice>::from_view(params.view(), "taylor_green",
+                                                   args.output_dir());
+        auto& s = sim.spec();
+        s.grid.Nx = 128; s.grid.Ny = 128; s.grid.Nz = 1;
+        s.grid.per_x = true; s.grid.per_y = true;
 
-        // 2. LBM parameters
-        double u0   = 0.05;  // initial max velocity
-        double Re   = cfg.get_or<paramweave::PhysicsReKey>(100.0);
-        double k    = 2.0 * 3.141592653589793 / static_cast<double>(Nx);
-        double nu   = u0 / (Re * k);  // approximate
-        double tau  = 3.0 * nu + 0.5;
-        double omega = 1.0 / tau;
-        OPENCAL_INFO("Re=" + std::to_string(Re) + " tau=" + std::to_string(tau) +
-                        " nu=" + std::to_string(nu));
+        double u0 = 0.05;
+        double Re = params.get_or<paramweave::PhysicsReKey>(100.0);
+        double k  = 2.0 * 3.141592653589793 / 128.0;
+        double nu = u0 / (Re * k);
+        s.physics.tau   = 3.0 * nu + 0.5;
+        s.physics.omega = 1.0 / s.physics.tau;
+        OPENCAL_INFO("Re=", Re, " tau=", s.physics.tau, " nu=", nu);
 
-        // 3. Fields
-        // 4. Choose collision model: 0=BGK, 1=TRT, 2=MRT
+        // Choose collision model via CLI args
         int model = 0;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -41,100 +36,32 @@ int main(int argc, char* argv[]) {
             if (a == "--mrt") model = 2;
         }
 
-        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_backend(cfg.backend())
-               .with_grid(Nx, Ny)
-               .with_periodic(true, true);  // fully periodic domain
-        auto pdfs = builder.pdfs();
-        auto macro = builder.macro();
-
-        std::shared_ptr<core::IDynamics> dyn;
-        if (model == 2) {
-            dyn = std::make_shared<dynamics::relaxation::MrtDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, tau);
-            OPENCAL_INFO("Collision: MRT");
-        } else if (model == 1) {
-            dyn = std::make_shared<dynamics::relaxation::TrtDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, tau);
-            OPENCAL_INFO("Collision: TRT");
-        } else {
-            dyn = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-                pdfs, macro, omega);
-            OPENCAL_INFO("Collision: BGK");
-        }
-
-        // 5. IndexLists �?all nodes are FLUID (periodic domain)
-        auto ils = std::make_shared<domain::IndexLists>();
-        for (core::Index i = 0; i < num_nodes; ++i)
-            ils->add_node(i, core::NodeFlag::FLUID);
-
-        // 6. SimulationBuilder (no boundaries �?all periodic)
-
-        builder.with_omega(omega)
-               .with_index_lists(ils).with_dynamics(dyn);
-
         // Observers
-        builder.with_periodic_observer(
-            std::make_shared<observers::KineticEnergy>(macro, 50,
-                args.output_dir() + "/kinetic_energy.csv"), 50);
-        builder.with_periodic_observer(
-            std::make_shared<observers::Enstrophy>(macro, 50,
-                args.output_dir() + "/enstrophy.csv"), 50);
+        sim.add_observer(ComponentSpec::kinetic_energy(50, "kinetic_energy.csv"));
+        sim.add_observer(ComponentSpec::enstrophy(50, "enstrophy.csv"));
 
-        builder.with_convergence_from_config(cfg);
-        builder.with_performance_from_config(cfg);
-        auto sim = builder.build();
-
-        // 7. Initialize Taylor-Green vortex
-        for (core::Index y = 0; y < Ny; ++y) {
-            for (core::Index x = 0; x < Nx; ++x) {
-                core::Index idx = y * Nx + x;
-                core::real_t rx = 2.0 * 3.141592653589793 * static_cast<core::real_t>(x) / Nx;
-                core::real_t ry = 2.0 * 3.141592653589793 * static_cast<core::real_t>(y) / Ny;
-                core::real_t ux =  u0 * std::sin(rx) * std::cos(ry);
-                core::real_t uy = -u0 * std::cos(rx) * std::sin(ry);
-
-                core::Vector<core::real_t, 2> u{ux, uy};
-                for (int q = 0; q < core::lattice::D2Q9::Q; ++q) {
-                    core::real_t feq = dynamics::compute_feq<core::lattice::D2Q9>(q, 1.0, u);
-                    pdfs.f(idx, q, 0) = feq;
-                    pdfs.f(idx, q, 1) = feq;
+        // Taylor-Green initial condition
+        sim.on_post_assemble([u0, Nx=s.grid.Nx, Ny=s.grid.Ny](auto& asm_) {
+            for (core::Index y = 0; y < Ny; ++y)
+                for (core::Index x = 0; x < Nx; ++x) {
+                    core::Index idx = y * Nx + x;
+                    core::real_t rx = 2.0 * 3.141592653589793 * static_cast<core::real_t>(x) / Nx;
+                    core::real_t ry = 2.0 * 3.141592653589793 * static_cast<core::real_t>(y) / Ny;
+                    core::real_t ux =  u0 * std::sin(rx) * std::cos(ry);
+                    core::real_t uy = -u0 * std::cos(rx) * std::sin(ry);
+                    core::Vector<core::real_t, 2> u{ux, uy};
+                    for (int q = 0; q < Lattice::Q; ++q) {
+                        auto feq = dynamics::compute_feq<Lattice>(q, 1.0, u);
+                        asm_.pdfs.f(idx, q, 0) = feq;
+                        asm_.pdfs.f(idx, q, 1) = feq;
+                    }
                 }
-            }
-        }
-        OPENCAL_INFO("Initialized Taylor-Green vortex (u0=" + std::to_string(u0) + ")");
+        });
 
-        // 8. Main loop �?unified output
-        observers::ObserverOutput obs_out(args.output_dir());
-        obs_out.register_vti("field");
-        auto max_steps = cfg.get_or<paramweave::ExecutionMaxstepsKey>(2000);
-
-        core::Index step = 0;
-        for (; step < core::Index(max_steps); ++step) {
-            sim.scheduler->execute_step();
-            if (sim.has_diverged()) {
-                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " �?numerical blowup detected");
-                return 1;
-            }
-            if (sim.has_converged()) {
-                OPENCAL_INFO("Converged at step " + std::to_string(step) +
-                                ", residual: " + std::to_string(sim.residual()));
-                break;
-            }
-            if (step % 200 == 0) {
-                obs_out.write_vti_snapshot("field", macro, step);
-                OPENCAL_INFO("Step " + std::to_string(step));
-            }
-        }
-        obs_out.write_vti_snapshot("field", macro, max_steps);
-        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
-        sim.timer.report(num_nodes, step);
-        OPENCAL_INFO("Done.");
-
+        sim.run();
+        return 0;
     } catch (const std::exception& e) {
         OPENCAL_ERROR(e.what());
         return 1;
     }
-    return 0;
 }

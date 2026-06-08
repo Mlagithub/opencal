@@ -28,6 +28,10 @@ Execution:
     Interval: 100
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
+  Observers:
+    - type: "KineticEnergy"
+      interval: 100
+      output: "kinetic_energy.csv"
 
 Zones:
   - name: "left_wall"

@@ -10,6 +10,7 @@ Physics:
   L0: 1.0
   U0: 1.0
   LatticeVelocity: 0.01
+  BodyForce: [1.0e-6, 0.0, 0.0]
 
 Execution:
   MaxSteps: 2000
@@ -21,8 +22,6 @@ Execution:
     Interval: 100
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
-  
-BodyForce: [1.0e-6, 0.0, 0.0]
 
 Zones:
   - name: "bottom_wall"

@@ -1,147 +1,57 @@
 #include <OpenCAL/OpenCAL.hpp>
-#include <string>
-#include <memory>
-#include <vector>
-#include <filesystem>
-#include <cmath>
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
+    using Lattice = core::lattice::D2Q9;
 
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 
     try {
-        // 1. Load config
-        io::LBMConfig cfg;
-        cfg.load(args.config_path());
-        std::filesystem::create_directories(args.output_dir());
+        paramweave::Parameter params;
+        params.load(args.config_path());
 
-        init_lbm_logger(args.output_dir() + "/poiseuille_2d.log");
-        OPENCAL_INFO("Starting 2D Poiseuille Flow Solver...");
+        auto sim = Simulation<Lattice>::from_view(params.view(), "poiseuille_2d",
+                                                   args.output_dir());
+        auto& s = sim.spec();
+        s.grid.per_x = true;
 
-        float dx_val = cfg.get_or<paramweave::DomainDxKey>(1.0f);
-        core::Index Nx, Ny, Nz;
-        core::Vector<float, 3> domain_min;
-        cfg.compute_grid(dx_val, Nx, Ny, Nz, domain_min);
-        core::Index num_nodes = Nx * Ny * Nz;
+        double u_lbm = params.get_or<paramweave::PhysicsLatticevelocityKey>(0.01);
+        double Re    = params.get<paramweave::PhysicsReKey>();
+        double H     = static_cast<double>(s.grid.Ny - 2);
+        s.physics.tau   = 3.0 * u_lbm * H / Re + 0.5;
+        s.physics.omega = 1.0 / s.physics.tau;
+        s.physics.need_force_field = true;
 
-        double u_lbm = cfg.get_or<paramweave::PhysicsLatticevelocityKey>(0.01);
-        double Re    = cfg.get<paramweave::PhysicsReKey>();
-        double H     = static_cast<double>(Ny - 2);  // channel height (excl. walls)
-        double nu    = u_lbm * H / Re;
-        double tau   = 3.0 * nu + 0.5;
-        double omega = 1.0 / tau;
+        OPENCAL_INFO("H=", H, " Re=", Re, " tau=", s.physics.tau);
 
-        OPENCAL_INFO("Grid: " + std::to_string(Nx) + "x" + std::to_string(Ny) +
-                        ", H=" + std::to_string(H) + ", Re=" + std::to_string(Re) +
-                        ", tau=" + std::to_string(tau));
-
-        // 2. Preprocessing
-        core::Vector<float, 3> vol_dx{dx_val, dx_val, dx_val};
-        preprocessing::PreprocessingPipeline pp;
-        pp.set_domain(Nx, Ny, Nz, domain_min, vol_dx);
-        for (const auto& z : cfg.zones())
-            pp.add_zone(z.name(), z.create_indicator(),
-                        z.node_flag(), z.boundary_kind(), z.velocity());
-
-        auto prep = pp.execute();
-        OPENCAL_INFO("Fluid: " + std::to_string(prep.index_lists.fluid().size()) +
-                        " solid: " + std::to_string(prep.index_lists.solid_bounce_back().size()));
-
-        // 3. Fields and dynamics �?periodic in x, body force driven
+        // Body-force BGK
         core::Vector<core::real_t, 2> body_force{1.0e-6, 0.0};
-        pipeline::SimulationBuilder<core::lattice::D2Q9> builder(num_nodes);
-        builder.with_backend(cfg.backend())
-               .with_grid(Nx, Ny)
-               .with_periodic(true, false, false);  // periodic in x for body-force-driven channel
-        auto pdfs = builder.pdfs();
-        auto macro = builder.macro();
+        sim.on_post_assemble([body_force](auto& asm_) {
+            auto dyn = std::make_shared<dynamics::relaxation::BgkDynamics<Lattice>>(
+                asm_.pdfs, asm_.macro, 1.0 / (3.0 * 0.05 * 98.0 / 100.0 + 0.5),
+                body_force);
+            asm_.dynamics = dyn;
+        });
 
-        auto bgk = std::make_shared<dynamics::relaxation::BgkDynamics<core::lattice::D2Q9>>(
-            pdfs, macro, omega, body_force);
+        // Line probe at domain center
+        auto Nx = s.grid.Nx, Ny = s.grid.Ny;
+        std::vector<core::Index> line;
+        for (core::Index y = 1; y < Ny - 1; ++y) line.push_back(y * Nx + Nx / 2);
 
-        // 4. SimulationBuilder
+        sim.on_post_assemble([line](auto& asm_) {
+            asm_.scheduler->add_periodic_observer(
+                std::make_shared<observers::LineProbe>(asm_.macro, line, 2000,
+                    "centerline_profile.csv"), 2000);
+            asm_.scheduler->add_periodic_observer(
+                std::make_shared<observers::MassFlowRate>(asm_.macro, *asm_.flag_field,
+                    line, 0, 500, "mass_flow_rate.csv"), 500);
+        });
 
-        builder.with_omega(omega)
-               .with_index_lists(std::make_shared<domain::IndexLists>(prep.index_lists))
-               .with_dynamics(bgk);
-
-        for (const auto& zd : prep.zones) {
-            auto indices = prep.index_lists.get_nodes(zd.flag_type);
-            if (indices.empty()) continue;
-            if (zd.boundary_kind == "BounceBack") {
-                builder.with_boundary_processor(
-                    std::make_shared<boundaries::wall::BounceBack<core::lattice::D2Q9>>(
-                        pdfs, prep.flag_field, indices));
-            }
-        }
-
-        // 5. Observers
-        // Vertical line probe at x = Nx/2
-        std::vector<core::Index> center_line;
-        for (core::Index y = 1; y < Ny - 1; ++y)
-            center_line.push_back(y * Nx + Nx / 2);
-
-        builder.with_periodic_observer(
-            std::make_shared<observers::LineProbe>(
-                macro, center_line, 2000,
-                args.output_dir() + "/centerline_profile.csv"), 2000);
-
-        // Mass flow rate at mid-plane
-        std::vector<core::Index> mid_plane;
-        for (core::Index y = 1; y < Ny - 1; ++y)
-            mid_plane.push_back(y * Nx + Nx / 2);
-        builder.with_periodic_observer(
-            std::make_shared<observers::MassFlowRate>(
-                macro, prep.flag_field, mid_plane, 0, 500,
-                args.output_dir() + "/mass_flow_rate.csv"), 500);
-
-        builder.with_convergence_from_config(cfg);
-        builder.with_performance_from_config(cfg);
-
-        auto sim = builder.build();
-
-        // 6. Initialize PDFs
-        for (core::Index i = 0; i < num_nodes; ++i)
-            for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
-                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                    dynamics::compute_feq<core::lattice::D2Q9>(
-                        q, 1.0, core::Vector<core::real_t, 2>{0,0});
-
-        // 7. Main loop �?unified output
-        observers::ObserverOutput obs_out(args.output_dir());
-        obs_out.register_vti("field");
-        auto max_steps   = cfg.get_or<paramweave::ExecutionMaxstepsKey>(20000);
-        auto log_interval = cfg.get_or<paramweave::ExecutionLogintervalKey>(2000);
-
-        core::Index step = 0;
-        for (; step < core::Index(max_steps); ++step) {
-            sim.scheduler->execute_step();
-            if (sim.has_diverged()) {
-                OPENCAL_ERROR("DIVERGED at step " + std::to_string(step) +
-                              " �?numerical blowup detected");
-                return 1;
-            }
-            if (sim.has_converged()) {
-                OPENCAL_INFO("Converged at step " + std::to_string(step) +
-                                ", residual: " + std::to_string(sim.residual()));
-                break;
-            }
-            if (step % log_interval == 0) {
-                obs_out.write_vti_snapshot("field", macro, step);
-                OPENCAL_INFO("Step " + std::to_string(step) +
-                                " residual: " + std::to_string(sim.residual()));
-            }
-        }
-        obs_out.write_vti_snapshot("field", macro, max_steps);
-        obs_out.write_manifest(Nx, Ny, Nz, 0, 0);
-        sim.timer.report(num_nodes, step);
-        OPENCAL_INFO("Done.");
-
+        sim.run();
+        return 0;
     } catch (const std::exception& e) {
         OPENCAL_ERROR(e.what());
         return 1;
     }
-    return 0;
 }
