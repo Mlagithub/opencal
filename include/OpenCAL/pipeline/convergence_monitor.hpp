@@ -5,8 +5,9 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <cmath>
+#include <fstream>
+#include <string>
 #include <vector>
-#include <cstdio>
 #include <limits>
 
 namespace opencal::pipeline {
@@ -94,6 +95,12 @@ public:
     /// should be skipped).
     void set_warmup_steps(core::Index steps) { warmup_steps_ = steps; }
 
+    /// Enable CSV output: writes "step,residual" at each check interval.
+    void set_csv_output(const std::string& path) {
+        // Open now (not in process) to get an early error if the path is bad.
+        csv_file_.open(path);
+    }
+
 private:
     /// Write current velocity field into the flat buffer.
     void snapshot_velocity(core::real_t* buf) const;
@@ -117,6 +124,9 @@ private:
     core::Index warmup_steps_ = 200;
     mutable core::real_t peak_residual_ = 0.0;
     mutable int below_streak_ = 0;
+
+    // CSV output (optional)
+    mutable std::ofstream csv_file_;
 };
 
 } // namespace opencal::pipeline

@@ -6,6 +6,7 @@ Domain:
   Dx: 1.0
 
 Physics:
+  Model: "IsothermalFlow"
   Re: 100.0
   L0: 1.0
   U0: 1.0

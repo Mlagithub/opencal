@@ -8,6 +8,7 @@ Domain:
   Dx: 1.0                   # dx in lattice units
 
 Physics:
+  Model: "BoussinesqThermal"
   Ra: 5000.0                # Rayleigh number (NOTE: Boussinesq unstably accelerates)
   Pr: 0.71                  # Prandtl number (~air)
   T_hot: 1.0

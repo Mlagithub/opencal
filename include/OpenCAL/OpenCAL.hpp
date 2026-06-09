@@ -88,8 +88,45 @@
 #include "pipeline/time_step_manager.hpp"
 #include "pipeline/scheduler.hpp"
 #include "pipeline/sweeps.hpp"
+#include "physics/IPhysicsModel.hpp"
+#include "physics/isothermal_flow.hpp"
+#include "physics/boussinesq_thermal.hpp"
+#include "physics/shan_chen_multiphase.hpp"
 #include "pipeline/simulation.hpp"
 #include "pipeline/convergence_monitor.hpp"
+
+// Force instantiation of class-template self-registrations for common
+// lattice types.  inline static members of class templates are only
+// initialised when the enclosing class is ODR-used; the following
+// references ensure every ComponentFactory registry is populated
+// before any Simulation::from_yaml() call.
+namespace opencal::detail {
+
+using L2 = core::lattice::D2Q9;
+using L3 = core::lattice::D3Q19;
+
+// ── Dynamics ──────────────────────────────────────────────────────
+inline const bool _reg_dyn_bgk_l2  = dynamics::relaxation::BgkDynamics<L2>::_registered;
+inline const bool _reg_dyn_bgk_l3  = dynamics::relaxation::BgkDynamics<L3>::_registered;
+inline const bool _reg_dyn_mrt_l2  = dynamics::relaxation::MrtDynamics<L2>::_registered;
+inline const bool _reg_dyn_trt_l2  = dynamics::relaxation::TrtDynamics<L2>::_registered;
+inline const bool _reg_dyn_reg_l2  = dynamics::relaxation::RegularizedDynamics<L2>::_registered;
+inline const bool _reg_dyn_reg_l3  = dynamics::relaxation::RegularizedDynamics<L3>::_registered;
+
+// ── Boundary processors ───────────────────────────────────────────
+inline const bool _reg_bnd_bb_l2   = boundaries::wall::BounceBack<L2>::_registered;
+inline const bool _reg_bnd_bb_l3   = boundaries::wall::BounceBack<L3>::_registered;
+inline const bool _reg_bnd_mw_l2   = boundaries::wall::MovingWall<L2>::_registered;
+inline const bool _reg_bnd_vi_l2   = boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<L2>::_registered;
+inline const bool _reg_bnd_co_l2   = boundaries::inlet_outlet::outflow::ConvectiveOutflow<L2>::_registered;
+
+// ── Physics models ────────────────────────────────────────────────
+inline const bool _reg_mod_iso_l2  = IsothermalFlowModel<L2>::_registered;
+inline const bool _reg_mod_iso_l3  = IsothermalFlowModel<L3>::_registered;
+inline const bool _reg_mod_bth_l2  = BoussinesqThermalModel<L2, core::lattice::D2Q5>::_registered;
+inline const bool _reg_mod_sc_l2   = ShanChenMultiphaseModel<L2>::_registered;
+
+} // namespace opencal::detail
 
 // ParamWeave — schema-driven configuration
 #include <paramweave/parameter.h>

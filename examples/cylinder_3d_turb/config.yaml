@@ -13,6 +13,7 @@ Domain:
   Dx: 0.02                   # Grid spacing [m] in physical units
 
 Physics:
+  Model: "IsothermalFlow"
   Re: 3900.0                 # Reynolds number
   L0: 0.1                    # Reference length (cylinder diameter D)
   U0: 1.0                    # Reference velocity (free-stream)

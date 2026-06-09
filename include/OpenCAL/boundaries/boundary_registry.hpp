@@ -1,4 +1,8 @@
 #pragma once
+// DEPRECATED: Boundary processor lifecycle is now managed directly by
+// pipeline::Scheduler via add_boundary_sweep(). All boundary creation
+// goes through ComponentFactory<IBoundaryProcessor, ...>::create().
+// TODO: remove in next major cleanup.
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <memory>

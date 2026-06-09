@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 namespace opencal::pipeline {
 
@@ -43,6 +44,15 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
 
     residual_ = max_diff / max_vel;
     last_raw_diff_ = max_diff;
+
+    OPENCAL_INFO("Step ", static_cast<long long>(step),
+                 "  residual=", static_cast<double>(residual_));
+
+    if (csv_file_.is_open())
+    {
+        csv_file_ << step << "," << static_cast<double>(residual_) << "\n";
+        csv_file_.flush();
+    }
 
     if (std::isnan(max_vel) || std::isinf(max_vel) ||
         std::isnan(max_diff) || std::isinf(max_diff) ||

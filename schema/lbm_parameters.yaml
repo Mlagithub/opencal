@@ -39,6 +39,13 @@ Domain:
     description: Characteristic physical grid spacing (m)
 
 Physics:
+  # ── Model selection ──
+  Model:
+    type: string
+    required: false
+    default: "IsothermalFlow"
+    enum: ["IsothermalFlow", "BoussinesqThermal", "ShanChenMultiphase"]
+    description: Physical model (registered via ComponentFactory<IPhysicsModel>)
   # ── Physical scaling ──
   Re:
     type: number

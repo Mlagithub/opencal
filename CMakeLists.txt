@@ -114,11 +114,6 @@ target_include_directories(OpenCAL_LBM_Config PUBLIC
 target_link_libraries(OpenCAL_LBM_Config PUBLIC ParamWeave::paramweave)
 target_link_libraries(OpenCAL++ PUBLIC OpenCAL_LBM_Config)
 
-# Template tool needs the generated schema items to validate configs
-if(TARGET paramweave_template_tool)
-    target_link_libraries(paramweave_template_tool PRIVATE OpenCAL_LBM_Config)
-endif()
-
 # Enable testing
 enable_testing()
 

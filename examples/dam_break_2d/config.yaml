@@ -9,6 +9,7 @@ Domain:
   Dx: 1.0
 
 Physics:
+  Model: "ShanChenMultiphase"
   Re: 100.0
   L0: 1.0
   U0: 0.01
