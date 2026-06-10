@@ -15,28 +15,16 @@
 # whose internal schema is documented in comments rather than as flat leaves.
 
 Domain:
-  SizeX:
+  Resolution:
     type: int64
+    required: true
+    min: 2
+    description: Target grid resolution (lattice cells across characteristic length L0). Dx = L0 / Resolution is auto-derived.
+  Periodic:
+    type: vector_string
     required: false
-    min: 1
-    description: Number of lattice nodes in X direction (optional if Dx is provided)
-  SizeY:
-    type: int64
-    required: false
-    min: 1
-    description: Number of lattice nodes in Y direction (optional if Dx is provided)
-  SizeZ:
-    type: int64
-    required: false
-    default: 1
-    min: 1
-    description: Number of lattice nodes in Z direction
-  Dx:
-    type: number
-    required: false
-    default: 1.0
-    min: 0.000001
-    description: Characteristic physical grid spacing (m)
+    default: []
+    description: Periodic axes. Each element must be "x", "y", or "z".
 
 Physics:
   # ── Model selection ──
@@ -56,12 +44,7 @@ Physics:
     type: number
     required: false
     min: 0.0001
-    description: Characteristic physical length (m)
-  U0:
-    type: number
-    required: false
-    min: 0.0001
-    description: Characteristic physical velocity (m/s)
+    description: Characteristic physical length (m). Auto-detected from Cylinder/Sphere zone (2×radius) if omitted.
   Nu:
     type: number
     required: false
@@ -108,22 +91,29 @@ Physics:
     type: string
     required: false
     default: "None"
-    enum: ["None", "Smagorinsky", "WALE"]
-    description: Subgrid-scale turbulence model
-  Force:
-    type: string
-    required: false
-    default: "None"
-    enum: ["None", "Guo", "EDM", "VelocityShift", "Boussinesq"]
-    description: External force scheme
-  # ── Smagorinsky constant (used when Sgs = "Smagorinsky") ──
+    enum: ["None", "Smagorinsky", "Wale"]
+    description: Subgrid-scale turbulence model (layered on top of Dynamics)
+  # ── SGS model constants ──
   SmagorinskyCs:
     type: number
     required: false
     default: 0.12
     min: 0.01
     max: 0.3
-    description: Smagorinsky constant (dimensionless)
+    description: Smagorinsky constant (used only when Sgs = "Smagorinsky") [Not yet wired — uses hardcoded Cs=0.1]
+  WaleCw:
+    type: number
+    required: false
+    default: 0.5
+    min: 0.1
+    max: 1.0
+    description: WALE model constant (used only when Sgs = "Wale") [Not yet wired — uses hardcoded Cw=0.5]
+  Force:
+    type: string
+    required: false
+    default: "None"
+    enum: ["None"]
+    description: External force scheme (Guo/EDM/VelocityShift/Boussinesq exist as headers but not yet wired)
   # ── Constant body force (e.g. for body-force-driven channel flow) ──
   BodyForce:
     type: vector_number

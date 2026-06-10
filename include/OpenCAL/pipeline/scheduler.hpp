@@ -96,8 +96,8 @@ public:
         periodic_observers_.push_back({std::move(observer), interval});
     }
 
-    /// Set the optional ForceView reference (cleared each step before Phase A).
-    void set_force_field(domain::ForceView* force_field) {
+    /// Set the optional ForceView (passed by value to avoid dangling pointers).
+    void set_force_field(domain::ForceView force_field) {
         force_field_ = force_field;
     }
 
@@ -182,7 +182,7 @@ private:
     std::vector<PeriodicObserver> periodic_observers_;
 
     // Force field (owned by SimulationAssembly, referenced here)
-    domain::ForceView* force_field_ = nullptr;
+    std::optional<domain::ForceView> force_field_;
 
     // Performance monitoring (always present; macros gate the actual timing)
     PerformanceRegistry perf_registry_;

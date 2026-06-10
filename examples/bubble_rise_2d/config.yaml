@@ -4,13 +4,12 @@
 # Validation: terminal velocity vs bubble diameter (Eötvös / Morton).
 
 Domain:
-  Dx: 1.0
+  Resolution: 150
 
 Physics:
   Model: "ShanChenMultiphase"
   Re: 50.0
   L0: 1.0
-  U0: 0.01
   Nu: 0.001
 
 Execution:
@@ -20,16 +19,15 @@ Execution:
     Enabled: false
 
 Zones:
-  # Symmetric walls (matching thickness on both sides)
   - name: "walls_left"
-    geometry: { type: "Box", min: [-0.5, -0.5, 0.0], max: [0.5, 200.5, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.4, 0.0] }
     boundary: "BounceBack"
   - name: "walls_right"
-    geometry: { type: "Box", min: [100.5, -0.5, 0.0], max: [101.0, 200.5, 0.0] }
+    geometry: { type: "Box", min: [0.2, 0.0, 0.0], max: [0.202, 0.4, 0.0] }
     boundary: "BounceBack"
   - name: "walls_bottom"
-    geometry: { type: "Box", min: [-0.5, -0.5, 0.0], max: [101.0, 0.5, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.202, 0.002, 0.0] }
     boundary: "BounceBack"
   - name: "walls_top"
-    geometry: { type: "Box", min: [-0.5, 200.5, 0.0], max: [101.0, 201.0, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.4, 0.0], max: [0.202, 0.402, 0.0] }
     boundary: "BounceBack"

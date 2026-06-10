@@ -1,62 +1,62 @@
-# 3D Cylinder Flow Configuration
+# 2D Cylinder Flow — Re = 20
 #
-# Domain size is computed automatically from zone geometry + Dx.
-# z-faces: PERIODIC (infinite cylinder via BgkDynamics::per_z=true).
+# L0 auto-detected from cylinder zone (2 × radius = 0.1 m).
+# Resolution: 20 cells across cylinder diameter.
 
 Domain:
-  Dx: 0.01
+  Resolution: 20
 
 Physics:
   Model: "IsothermalFlow"
   Re: 20.0
-  L0: 0.1
-  U0: 1.0
-  Nu: 0.025
   LatticeVelocity: 0.05
 
 Execution:
-  MaxSteps: 200
-  LogInterval: 20
+  MaxSteps: 5000
+  LogInterval: 100
   Convergence:
-    Enabled: false
-  Performance:
     Enabled: true
+    Tolerance: 1e-2
+    Interval: 100
+    Mode: "Trend"
+    Factor: 0.3
+    Warmup: 200
+  Performance:
+    Enabled: false
     Interval: 100
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
-  
+
 Zones:
-  # --- Domain boundary faces (thin shells) ---
   - name: "west_face"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 1.0, 0.1] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
     boundary: "BounceBack"
   - name: "east_face"
-    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 1.0, 0.1] }
+    geometry: { type: "Box", min: [1.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
     boundary: "BounceBack"
   - name: "south_face"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [2.0, 0.0, 0.1] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "north_face"
-    geometry: { type: "Box", min: [0.0, 1.0, 0.0], max: [2.0, 1.0, 0.1] }
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.0, 0.5, 0.0] }
     boundary: "BounceBack"
 
-  # --- Cylinder obstacle ---
   - name: "cylinder"
     geometry:
       type: "Cylinder"
-      center: [0.5, 0.5, 0.05]   # mid-z of domain to fully block flow
+      center: [0.25, 0.25, 0.0]
       radius: 0.05
       axis: "z"
-      height: 0.1
+      height: 0.0
     boundary: "BounceBack"
 
-  # --- Inlet (overrides west_face) ---
   - name: "inlet"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 1.0, 0.1] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
 
-  # --- Outlet (overrides east_face) ---
   - name: "outlet"
-    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 1.0, 0.1] }
-    boundary: "ZeroGradientOutlet"
+    geometry: { type: "Box", min: [1.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
+    boundary: "ConvectiveOutflow"
+    wall_axis: 0
+    wall_dir: -1

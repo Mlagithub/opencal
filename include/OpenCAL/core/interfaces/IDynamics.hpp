@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/math/vector.hpp>
 #include <span>
 
 namespace opencal::core {
@@ -79,6 +80,13 @@ public:
     /// collide_and_stream_batch() call.  Reset at the start of each step.
     /// Bits: 0 = negative density, 1 = NaN density, 2 = Mach >= c_s.
     virtual uint64_t last_error_mask() const { return 0; }
+
+    // =========================================================================
+    // Configuration Injection
+    // =========================================================================
+
+    /// Set a global constant body force for the collision operator.
+    virtual void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) {}
 };
 
 } // namespace opencal::core

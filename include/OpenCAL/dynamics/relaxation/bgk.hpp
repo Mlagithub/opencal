@@ -110,8 +110,8 @@ public:
     uint64_t last_error_mask() const override { return err_mask_; }
 
     /// Set the global body force vector (e.g., for Boussinesq buoyancy).
-    void set_body_force(const core::Vector<core::real_t, Lattice::D>& F) {
-        body_force_ = F;
+    void set_body_force(const core::Vector<core::real_t, 3>& F) override {
+        for (int d = 0; d < Lattice::D; ++d) body_force_[d] = F[d];
     }
 
     /// Set the per-node ForceView (used in preference to body_force_).

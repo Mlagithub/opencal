@@ -14,6 +14,7 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
 
     core::real_t max_diff = 0.0;
     core::real_t max_vel  = 1e-12;
+    bool has_nan = false;
 
     const core::Index N = macro_.num_nodes();
 
@@ -21,6 +22,13 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
         core::real_t ux = macro_.ux(i);
         core::real_t uy = macro_.uy(i);
         core::real_t uz = (dim_ >= 3) ? macro_.uz(i) : 0.0;
+
+        // Early NaN detection: NaN comparisons always return false, so the
+        // post-loop isnan() checks on max_vel/max_diff are unreliable.
+        // Detect NaN on the raw velocity components before any arithmetic.
+        if (std::isnan(ux) || std::isnan(uy) || (dim_ >= 3 && std::isnan(uz))) {
+            has_nan = true;
+        }
 
         core::real_t vel_sq = ux*ux + uy*uy;
         if (dim_ >= 3) vel_sq += uz*uz;
@@ -54,7 +62,8 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
         csv_file_.flush();
     }
 
-    if (std::isnan(max_vel) || std::isinf(max_vel) ||
+    if (has_nan ||
+        std::isnan(max_vel) || std::isinf(max_vel) ||
         std::isnan(max_diff) || std::isinf(max_diff) ||
         max_vel > 100.0) {
         diverged_ = true;

@@ -22,8 +22,9 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/physics_spec.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
-#include <memory>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,10 @@ public:
     /// Called after compute_grid(), before component instantiation.
     virtual PhysicsSpec derive_physics(const GridSpec& grid) const = 0;
 
+    /// Override the characteristic length (called when L0 is auto-detected from geometry).
+    /// Default: no-op.  IsothermalFlowModel overrides to store the value.
+    virtual void set_L0(double /*L0*/) {}
+
     /// Initialise all distribution fields before the time loop starts.
     /// Called after SimulationBuilder::build().
     virtual void init_fields(
@@ -137,8 +142,8 @@ public:
 
 template <typename Lattice>
 LatticeTag IPhysicsModel<Lattice>::distribution_tag(int i) const {
-    if (i == 0) return lattice_tag_of<Lattice>;
-    throw std::out_of_range("distribution_tag: index out of range");
+    ASSERT_INDEX_IN(static_cast<std::size_t>(i), 1);
+    return lattice_tag_of<Lattice>;
 }
 
 } // namespace opencal

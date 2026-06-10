@@ -11,8 +11,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <cmath>
-#include <stdexcept>
+#include <OpenCAL/core/config_utils.hpp>
 
 namespace opencal {
 
@@ -25,30 +24,12 @@ public:
     }
 
     void configure(cfg::View physics_view) override {
-        G_ = -5.0;
-        if (auto v = physics_view.lookup("G"))
-            if (auto n = v->get_number()) G_ = *n;
-
-        gravity_ = -5e-6;
-        if (auto v = physics_view.lookup("gravity"))
-            if (auto n = v->get_number()) gravity_ = *n;
-
-        rho_liquid_ = 1.8;
-        if (auto v = physics_view.lookup("rho_l"))
-            if (auto n = v->get_number()) rho_liquid_ = *n;
-
-        rho_vapor_ = 0.2;
-        if (auto v = physics_view.lookup("rho_v"))
-            if (auto n = v->get_number()) rho_vapor_ = *n;
-
-        eos_type_ = "ShanChen";
-        if (auto v = physics_view.lookup("EOS"))
-            if (auto s = v->get_string()) eos_type_ = *s;
-
-        // Default tau for multiphase stability
-        tau_ = 0.8;
-        if (auto v = physics_view.lookup("tau"))
-            if (auto n = v->get_number()) tau_ = *n;
+        G_ = core::get_val_or<double>(physics_view, "G", -5.0);
+        gravity_ = core::get_val_or<double>(physics_view, "gravity", -5e-6);
+        rho_liquid_ = core::get_val_or<double>(physics_view, "rho_l", 1.8);
+        rho_vapor_ = core::get_val_or<double>(physics_view, "rho_v", 0.2);
+        eos_type_ = core::get_val_or<std::string>(physics_view, "EOS", "ShanChen");
+        tau_ = core::get_val_or<double>(physics_view, "tau", 0.8);
 
         OPENCAL_INFO("ShanChenMultiphase: G=", G_, " gravity=", gravity_,
                      " rho_l=", rho_liquid_, " rho_v=", rho_vapor_,

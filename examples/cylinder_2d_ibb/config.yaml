@@ -1,53 +1,54 @@
 # 2D Cylinder Flow with Interpolated Bounce-Back (Bouzidi)
-# Compares sub-grid curved wall treatment vs staircase BounceBack.
+# CurvedWall → LinkDetector + InterpolatedBB.
+# L0 auto-detected from cylinder zone.
 
 Domain:
-  Dx: 1.0
+  Resolution: 20
 
 Physics:
   Model: "IsothermalFlow"
   Re: 20.0
-  L0: 0.1
-  U0: 1.0
-  Nu: 0.025
   LatticeVelocity: 0.05
 
 Execution:
-  MaxSteps: 500
+  MaxSteps: 10000
+  LogInterval: 100
   Convergence:
-    Enabled: false
-  LogInterval: 200
-  Performance:
     Enabled: true
+    Tolerance: 1e-2
+    Interval: 100
+    Mode: "Trend"
+    Factor: 0.3
+    Warmup: 200
+  Performance:
+    Enabled: false
     Interval: 100
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
-  
+
 Zones:
-  # Domain boundaries (thin shells for top/bottom walls)
   - name: "south_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [799, 0, 0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.8, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "north_wall"
-    geometry: { type: "Box", min: [0, 399, 0], max: [799, 399, 0] }
+    geometry: { type: "Box", min: [0.0, 0.4, 0.0], max: [0.8, 0.4, 0.0] }
     boundary: "BounceBack"
 
-  # Curved cylinder wall (SOLID_CURVED → LinkDetector + InterpolatedBB)
   - name: "cylinder"
     geometry:
       type: "Cylinder"
-      center: [200, 200, 0]
-      radius: 20
+      center: [0.2, 0.2, 0.0]
+      radius: 0.02
       axis: "z"
     boundary: "CurvedWall"
 
-  # Inlet at x=0
   - name: "inlet"
-    geometry: { type: "Box", min: [0, 0, 0], max: [0, 399, 0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.4, 0.0] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
 
-  # Outlet at x=Lx
   - name: "outlet"
-    geometry: { type: "Box", min: [799, 0, 0], max: [799, 399, 0] }
-    boundary: "ZeroGradientOutlet"
+    geometry: { type: "Box", min: [0.8, 0.0, 0.0], max: [0.8, 0.4, 0.0] }
+    boundary: "ConvectiveOutflow"
+    wall_axis: 0
+    wall_dir: -1

@@ -16,6 +16,10 @@ struct PhysicsSpec {
     core::real_t tau   = 1.0;
     std::optional<core::Vector<core::real_t, 3>> body_force;
     bool need_force_field = false;
+    // ── Diagnostics (populated by derive_physics) ──
+    double L_lb = 0;       // characteristic length in lattice cells
+    double Re = 0;         // Reynolds number
+    double u_lbm = 0;      // lattice velocity
 };
 
 } // namespace opencal

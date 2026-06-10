@@ -46,7 +46,9 @@
 
 // Dynamics — SGS turbulence models
 #include "dynamics/sgs/smagorinsky.hpp"
+#include "dynamics/sgs/smagorinsky_dynamics.hpp"
 #include "dynamics/sgs/wale.hpp"
+#include "dynamics/sgs/wale_dynamics.hpp"
 #include "dynamics/sgs/sgs_decorator.hpp"
 
 // Dynamics — thermal ADE-LBM
@@ -112,13 +114,23 @@ inline const bool _reg_dyn_mrt_l2  = dynamics::relaxation::MrtDynamics<L2>::_reg
 inline const bool _reg_dyn_trt_l2  = dynamics::relaxation::TrtDynamics<L2>::_registered;
 inline const bool _reg_dyn_reg_l2  = dynamics::relaxation::RegularizedDynamics<L2>::_registered;
 inline const bool _reg_dyn_reg_l3  = dynamics::relaxation::RegularizedDynamics<L3>::_registered;
+inline const bool _reg_dyn_smg_l2  = dynamics::sgs::SmagorinskyDynamics<L2>::_registered;
+inline const bool _reg_dyn_smg_l3  = dynamics::sgs::SmagorinskyDynamics<L3>::_registered;
+inline const bool _reg_dyn_wle_l2  = dynamics::sgs::WaleDynamics<L2>::_registered;
+inline const bool _reg_dyn_wle_l3  = dynamics::sgs::WaleDynamics<L3>::_registered;
+inline const bool _reg_dyn_cum_l2  = dynamics::relaxation::CumulantDynamics<L2>::_registered;
+inline const bool _reg_dyn_cum_l3  = dynamics::relaxation::CumulantDynamics<L3>::_registered;
+inline const bool _reg_dyn_cmm_l2  = dynamics::relaxation::CentralMomentDynamics<L2>::_registered;
+inline const bool _reg_dyn_cmm_l3  = dynamics::relaxation::CentralMomentDynamics<L3>::_registered;
 
 // ── Boundary processors ───────────────────────────────────────────
 inline const bool _reg_bnd_bb_l2   = boundaries::wall::BounceBack<L2>::_registered;
 inline const bool _reg_bnd_bb_l3   = boundaries::wall::BounceBack<L3>::_registered;
 inline const bool _reg_bnd_mw_l2   = boundaries::wall::MovingWall<L2>::_registered;
 inline const bool _reg_bnd_vi_l2   = boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<L2>::_registered;
+inline const bool _reg_bnd_vi_l3   = boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<L3>::_registered;
 inline const bool _reg_bnd_co_l2   = boundaries::inlet_outlet::outflow::ConvectiveOutflow<L2>::_registered;
+inline const bool _reg_bnd_co_l3   = boundaries::inlet_outlet::outflow::ConvectiveOutflow<L3>::_registered;
 
 // ── Physics models ────────────────────────────────────────────────
 inline const bool _reg_mod_iso_l2  = IsothermalFlowModel<L2>::_registered;

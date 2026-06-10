@@ -46,10 +46,12 @@ public:
                       domain::MacroView& macro,
                       const domain::FlagField& flag_field,
                       std::span<const core::Index> indices,
-                      int wall_dir, int wall_axis)
+                      int wall_dir, int wall_axis,
+                      core::Vector<float, 3> ref_vel)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
-          wall_dir_(wall_dir), wall_axis_(wall_axis)
+          wall_dir_(wall_dir), wall_axis_(wall_axis),
+          ref_vel_(ref_vel)
     {}
 
     void apply(int parity) override {
@@ -82,14 +84,31 @@ public:
             }
             core::Index adj = *opt_adj;
 
-            // Convective condition: f_i(outlet) = f_i(adjacent interior)
-            // plus zero-gradient on macroscopic quantities
+            // Convective condition: f_i(outlet, t) = (f_i(outlet, t-1) + U_c * f_i(adj, t-1)) / (1 + U_c)
+            // U_c is the outward normal convective velocity.
+            // If a reference velocity is provided, use it. Otherwise, use the adjacent node's velocity.
+            auto u = macro_.template velocity<Lattice::D>(adj);
+            core::real_t U_c = 0;
+            if (ref_vel_[0] != 0.0f || ref_vel_[1] != 0.0f || ref_vel_[2] != 0.0f) {
+                if (wall_axis_ == 0) U_c = ref_vel_[0] * (-wall_dir_);
+                else if (wall_axis_ == 1) U_c = ref_vel_[1] * (-wall_dir_);
+                else if (wall_axis_ == 2) U_c = ref_vel_[2] * (-wall_dir_);
+            } else {
+                if (wall_axis_ == 0) U_c = u[0] * (-wall_dir_);
+                else if (wall_axis_ == 1) U_c = u[1] * (-wall_dir_);
+                else if (wall_axis_ == 2) U_c = u[2] * (-wall_dir_);
+            }
+            
+            // Ensure U_c is non-negative (it's an outflow). If negative, it's inflow, so just use 0 (Zero-Gradient fallback)
+            U_c = std::max<core::real_t>(0.0, U_c);
+            
             for (int i = 0; i < Lattice::Q; ++i) {
-                pdfs_.f(idx, i, parity) = pdfs_.f(adj, i, parity);
+                core::real_t f_old = pdfs_.f(idx, i, parity);
+                core::real_t f_adj = pdfs_.f(adj, i, parity);
+                pdfs_.f(idx, i, parity) = (f_old + U_c * f_adj) / (1.0 + U_c);
             }
 
             macro_.rho(idx) = macro_.rho(adj);
-            auto u = macro_.template velocity<Lattice::D>(adj);
             macro_.template set_velocity<Lattice::D>(idx, u);
         }
     }
@@ -101,7 +120,7 @@ public:
             std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
             core::Index, core::Index, core::Index
         >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
-            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, zd.wall_dir, zd.wall_axis);
+            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, zd.wall_dir, zd.wall_axis, zd.velocity);
         });
     }();
 
@@ -112,6 +131,7 @@ private:
     std::vector<core::Index> indices_;
     int wall_dir_;
     int wall_axis_;
+    core::Vector<float, 3> ref_vel_;
 };
 
 } // namespace opencal::boundaries::inlet_outlet::outflow

@@ -1,61 +1,63 @@
 # 3D Turbulent Cylinder Flow — Re = 3900 (Subcritical)
 #
+# L0 auto-detected from cylinder zone (2 × radius = 0.1 m).
+# Resolution: 20 cells across cylinder diameter.
+# Smagorinsky SGS for subgrid-scale turbulence.
+#
 # Physical validation:
 #   - Recirculation zone length: L_r/D ≈ 1.5 (literature)
 #   - Strouhal number: St ≈ 0.21 (literature)
 #   - Mean drag coefficient: Cd ≈ 0.98 (literature)
-#   - Turbulent wake statistics (Reynolds stresses)
-#
-# Mesh: ~0.5M–2M nodes (D3Q19), z-periodic for spanwise homogeneity.
-# Wall boundary: BounceBack (staircase) with partial slip option.
 
 Domain:
-  Dx: 0.02                   # Grid spacing [m] in physical units
+  Resolution: 20
 
 Physics:
   Model: "IsothermalFlow"
-  Re: 3900.0                 # Reynolds number
-  L0: 0.1                    # Reference length (cylinder diameter D)
-  U0: 1.0                    # Reference velocity (free-stream)
-  LatticeVelocity: 0.05      # Characteristic lattice velocity (Ma ≈ 0.087)
+  Re: 3900.0
+  LatticeVelocity: 0.05
+  Sgs: "Smagorinsky"
 
 Execution:
-  MaxSteps: 200            # Quick test — turbulence statistics need much longer
-  LogInterval: 200
+  MaxSteps: 50000
+  LogInterval: 10
   Convergence:
-    Enabled: false
-  Performance:
     Enabled: true
-    Interval: 100
+    Tolerance: 1e-3
+    Interval: 50
+    Mode: "Trend"
+    Factor: 0.3
+    Warmup: 50
+  Performance:
+    Enabled: false
+    Interval: 1000
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
-  
+
 Zones:
-  # --- Domain boundary (outer box) ---
   - name: "south_wall"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [10.0, 0.0, 0.2] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.5, 0.0, 0.15] }
     boundary: "BounceBack"
   - name: "north_wall"
-    geometry: { type: "Box", min: [0.0, 2.0, 0.0], max: [10.0, 2.0, 0.2] }
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.5, 0.5, 0.15] }
     boundary: "BounceBack"
 
-  # --- Cylinder obstacle ---
   - name: "cylinder"
     geometry:
       type: "Cylinder"
-      center: [0.6, 1.0, 0.1]    # 6D downstream, centered in yz
-      radius: 0.05                # D/2 (lattice units after scaling)
+      center: [0.2, 0.25, 0.075]
+      radius: 0.05
       axis: "z"
-      height: 0.2
+      height: 0.15
     boundary: "BounceBack"
 
-  # --- Inlet (west face, uniform profile) ---
   - name: "inlet"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 2.0, 0.2] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.15] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
 
-  # --- Outlet (east face, convective) ---
   - name: "outlet"
-    geometry: { type: "Box", min: [10.0, 0.0, 0.0], max: [10.0, 2.0, 0.2] }
+    geometry: { type: "Box", min: [1.5, 0.0, 0.0], max: [1.5, 0.5, 0.15] }
     boundary: "ConvectiveOutflow"
+    wall_axis: 0
+    wall_dir: -1

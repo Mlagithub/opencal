@@ -1,10 +1,9 @@
 # 2D Lid-Driven Cavity Flow Configuration
 #
-# Domain size is computed automatically from zone geometry + Dx.
-# No explicit SizeX/SizeY/SizeZ needed.
+# Resolution: 100 cells across cavity width (L0 = 0.1 m).
 
 Domain:
-  Dx: 1.0
+  Resolution: 100
 
 Physics:
   Model: "IsothermalFlow"
@@ -13,6 +12,7 @@ Physics:
 
 Execution:
   MaxSteps: 2000
+  LogInterval: 200
   Convergence:
     Enabled: true
     Tolerance: 1e-2
@@ -20,7 +20,6 @@ Execution:
     Mode: "Trend"
     Factor: 0.3
     Warmup: 200
-  LogInterval: 200
   Performance:
     Enabled: true
     Interval: 100
@@ -33,15 +32,15 @@ Execution:
 
 Zones:
   - name: "left_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [0, 99, 0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.099, 0.0] }
     boundary: "BounceBack"
   - name: "right_wall"
-    geometry: { type: "Box", min: [99, 0, 0], max: [99, 99, 0] }
+    geometry: { type: "Box", min: [0.099, 0.0, 0.0], max: [0.099, 0.099, 0.0] }
     boundary: "BounceBack"
   - name: "bottom_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [99, 0, 0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.099, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "moving_lid"
-    geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 0] }
+    geometry: { type: "Box", min: [0.0, 0.099, 0.0], max: [0.099, 0.099, 0.0] }
     boundary: "MovingWall"
     velocity: [0.05, 0.0, 0.0]

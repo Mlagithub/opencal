@@ -143,6 +143,14 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
+    // =========================================================================
+    // Configuration Injection
+    // =========================================================================
+
+    void set_body_force(const core::Vector<core::real_t, 3>& F) override {
+        for (int d = 0; d < Lattice::D; ++d) body_force_[d] = F[d];
+    }
+
     // 自注册
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,

@@ -10,8 +10,9 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <cmath>
-#include <stdexcept>
 
 namespace opencal {
 
@@ -24,21 +25,15 @@ public:
     }
 
     void configure(cfg::View physics_view) override {
-        Ra_ = 0;
-        if (auto v = physics_view.lookup("Ra"))
-            if (auto n = v->get_number()) Ra_ = *n;
-        Pr_ = 0.71;
-        if (auto v = physics_view.lookup("Pr"))
-            if (auto n = v->get_number()) Pr_ = *n;
-        T_hot_ = 1.0;
-        if (auto v = physics_view.lookup("T_hot"))
-            if (auto n = v->get_number()) T_hot_ = *n;
-        T_cold_ = 0.0;
-        if (auto v = physics_view.lookup("T_cold"))
-            if (auto n = v->get_number()) T_cold_ = *n;
+        Ra_ = core::get_val_or<double>(physics_view, "Ra", 0.0);
+        Pr_ = core::get_val_or<double>(physics_view, "Pr", 0.71);
+        T_hot_ = core::get_val_or<double>(physics_view, "T_hot", 1.0);
+        T_cold_ = core::get_val_or<double>(physics_view, "T_cold", 0.0);
 
-        if (Ra_ <= 0) throw std::runtime_error(
+        ASSERT_ENSURE(Ra_ > 0, ConfigValidationFailed, "Physics.Ra",
             "BoussinesqThermal: Physics.Ra is required and must be > 0");
+        ASSERT_ENSURE(T_hot_ > T_cold_, ConfigValidationFailed, "Physics.T_hot",
+            "BoussinesqThermal: T_hot must be strictly greater than T_cold");
 
         OPENCAL_INFO("BoussinesqThermal: Ra=", Ra_, " Pr=", Pr_,
                      " T_hot=", T_hot_, " T_cold=", T_cold_);
@@ -96,15 +91,15 @@ public:
     int num_distributions() const override { return 2; }
 
     LatticeTag distribution_tag(int i) const override {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), 2);
         if (i == 0) return lattice_tag_of<FL>;
-        if (i == 1) return lattice_tag_of<TL>;
-        throw std::out_of_range("distribution_tag: index out of range");
+        return lattice_tag_of<TL>;
     }
 
     std::string collision_type(int i) const override {
+        ASSERT_INDEX_IN(static_cast<std::size_t>(i), 2);
         if (i == 0) return "BGK";
-        if (i == 1) return "ThermalBGK";
-        throw std::out_of_range("collision_type: index out of range");
+        return "ThermalBGK";
     }
 
     // ── Query interface ──────────────────────────────────────────────

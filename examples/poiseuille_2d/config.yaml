@@ -1,22 +1,20 @@
 # 2D Poiseuille Channel Flow
 # Body-force driven with periodic BC in x-direction.
-# Domain size is computed automatically from zone geometry + Dx.
+# L0 = channel width = 0.05 m, Resolution = 50 cells across channel.
 
 Domain:
-  Dx: 1.0
-
+  Resolution: 50
+  Periodic: ["x"]
+  
 Physics:
   Model: "IsothermalFlow"
   Re: 10.0
-  L0: 1.0
-  U0: 1.0
+  L0: 0.05
   LatticeVelocity: 0.01
   BodyForce: [1.0e-6, 0.0, 0.0]
 
 Execution:
   MaxSteps: 2000
-  Convergence:
-    Enabled: false
   LogInterval: 200
   Performance:
     Enabled: true
@@ -26,8 +24,8 @@ Execution:
 
 Zones:
   - name: "bottom_wall"
-    geometry: { type: "Box", min: [0, 0, 0], max: [249, 0, 0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.25, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "top_wall"
-    geometry: { type: "Box", min: [0, 49, 0], max: [249, 49, 0] }
+    geometry: { type: "Box", min: [0.0, 0.05, 0.0], max: [0.25, 0.05, 0.0] }
     boundary: "BounceBack"
