@@ -822,6 +822,48 @@
         if (isTracking) fetchAndUpdateData();
     });
 
+    let isScanning = false;
+    const autoUpdateDropdown = async () => {
+        if (!globalDirHandle || isScanning || els.scanFolderBtn.dataset.needsRestore === "true") return;
+        isScanning = true;
+        try {
+            const files = await scanDirectoryRecursively(globalDirHandle);
+            const newNames = files.map(f => f.name).sort().join('|');
+            const oldNames = Array.from(fileHandlesMap.keys()).sort().join('|');
+            
+            if (newNames !== oldNames) {
+                const currentValue = els.csvSelect.value;
+                fileHandlesMap.clear();
+                els.csvSelect.innerHTML = '<option value="">-- Select File --</option>';
+                files.forEach(f => {
+                    fileHandlesMap.set(f.name, f.handle);
+                    const opt = document.createElement('option');
+                    opt.value = f.name;
+                    opt.textContent = f.name;
+                    els.csvSelect.appendChild(opt);
+                });
+                
+                if (currentValue && fileHandlesMap.has(currentValue)) {
+                    els.csvSelect.value = currentValue;
+                } else if (fileHandlesMap.size > 0) {
+                    els.csvSelect.selectedIndex = 1;
+                    localStorage.setItem('csvSelectedFile', els.csvSelect.value);
+                    if (isTracking) fetchAndUpdateData();
+                } else {
+                    els.csvSelect.value = "";
+                    localStorage.setItem('csvSelectedFile', "");
+                }
+            }
+        } catch (e) {
+            console.error("Auto-scan failed", e);
+        } finally {
+            isScanning = false;
+        }
+    };
+
+    els.csvSelect.addEventListener('mouseenter', autoUpdateDropdown);
+    els.csvSelect.addEventListener('focus', autoUpdateDropdown);
+
     // =========================================================================
     // ResizeObserver — handles iframe, sidebar, and window resize
     // =========================================================================
