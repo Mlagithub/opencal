@@ -4,6 +4,8 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <span>
 
+namespace opencal::domain { class ForceView; }
+
 namespace opencal::core {
 
 /**
@@ -87,6 +89,10 @@ public:
 
     /// Set a global constant body force for the collision operator.
     virtual void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) {}
+
+    /// Set the per-node force field pointer (for Boussinesq buoyancy, etc.).
+    /// Default no-op; BgkDynamics and SgsDecorator override to enable force reading.
+    virtual void set_force_field(const domain::ForceView* /*ff*/) {}
 };
 
 } // namespace opencal::core

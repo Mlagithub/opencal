@@ -70,16 +70,6 @@ Physics:
     default: 0.71
     min: 0.01
     description: Prandtl number (momentum / thermal diffusivity ratio)
-  T_hot:
-    type: number
-    required: false
-    default: 1.0
-    description: Hot wall temperature (bottom for Rayleigh-Benard)
-  T_cold:
-    type: number
-    required: false
-    default: 0.0
-    description: Cold wall temperature (top for Rayleigh-Benard)
   # ── Collision & turbulence ──
   Dynamics:
     type: string

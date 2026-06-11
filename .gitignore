@@ -96,3 +96,10 @@ CMakeLists.txt.user*
 
 
 *.js
+
+*.vti
+*.vtk
+*.pvti
+
+*.csv
+*.log

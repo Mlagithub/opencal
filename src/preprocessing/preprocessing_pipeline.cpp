@@ -48,6 +48,7 @@ PreprocessingResult PreprocessingPipeline::execute() {
             zs.boundary_kind,
             zs.velocity,
             zs.density,
+            zs.temperature,
             zs.wall_dir,
             zs.wall_axis
         });

@@ -115,7 +115,7 @@ public:
     }
 
     /// Set the per-node ForceView (used in preference to body_force_).
-    void set_force_field(const domain::ForceView* ff) {
+    void set_force_field(const domain::ForceView* ff) override {
         force_field_ = ff;
     }
 

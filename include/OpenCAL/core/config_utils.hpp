@@ -14,10 +14,24 @@ namespace opencal::core {
 namespace detail {
     template <typename T>
     inline T extract_value(const cfg::View& view, T default_value) {
-        if constexpr (std::is_same_v<T, double> || std::is_same_v<T, int64_t> || std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
+        if constexpr (std::is_same_v<T, double>) {
+            // yaml-cpp parses "1.0" as int64_t(1) because as<long long>()
+            // succeeds before double is tried.  Try double first, then
+            // fall back to int64_t promotion.
+            auto d = view.template get<double>();
+            if (d) return *d;
+            auto i = view.template get<int64_t>();
+            if (i) return static_cast<double>(*i);
+            return default_value;
+        } else if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
             return view.template get<T>().value_or(default_value);
         } else if constexpr (std::is_floating_point_v<T>) {
-            return static_cast<T>(view.template get<double>().value_or(static_cast<double>(default_value)));
+            // Same int64→float promotion for float
+            auto d = view.template get<double>();
+            if (d) return static_cast<T>(*d);
+            auto i = view.template get<int64_t>();
+            if (i) return static_cast<T>(*i);
+            return default_value;
         } else if constexpr (std::is_integral_v<T>) {
             return static_cast<T>(view.template get<int64_t>().value_or(static_cast<int64_t>(default_value)));
         } else {
@@ -27,13 +41,21 @@ namespace detail {
 
     template <typename T>
     inline std::optional<T> extract_opt(const cfg::View& view) {
-        if constexpr (std::is_same_v<T, double> || std::is_same_v<T, int64_t> || std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
+        if constexpr (std::is_same_v<T, double>) {
+            auto d = view.template get<double>();
+            if (d) return *d;
+            auto i = view.template get<int64_t>();
+            if (i) return static_cast<double>(*i);
+            return std::nullopt;
+        } else if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
             auto res = view.template get<T>();
             if (res) return *res;
             return std::nullopt;
         } else if constexpr (std::is_floating_point_v<T>) {
-            auto res = view.template get<double>();
-            if (res) return static_cast<T>(*res);
+            auto d = view.template get<double>();
+            if (d) return static_cast<T>(*d);
+            auto i = view.template get<int64_t>();
+            if (i) return static_cast<T>(*i);
             return std::nullopt;
         } else if constexpr (std::is_integral_v<T>) {
             auto res = view.template get<int64_t>();

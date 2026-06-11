@@ -34,6 +34,7 @@ struct ZoneDescriptor {
     std::string boundary_kind;              ///< "BounceBack" | "VelocityInlet" | "ZeroGradientOutlet" | ...
     core::Vector<float, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
     core::real_t density = 1.0;             ///< Target density (for pressure BC)
+    core::real_t temperature = 0.0;         ///< Target temperature (for thermal wall: Boussinesq, etc.)
     int wall_dir = 1;                       ///< Direction from boundary to interior (+1 or -1)
     int wall_axis = 0;                      ///< Axis of boundary (0=x, 1=y, 2=z)
 };
@@ -123,10 +124,11 @@ public:
         core::Vector<float, 3> velocity = {0, 0, 0},
         core::real_t density = 1.0,
         int wall_dir = 1,
-        int wall_axis = 0)
+        int wall_axis = 0,
+        core::real_t temperature = 0.0)
     {
         zones_.push_back({name, std::move(indicator), flag_type,
-                          boundary_kind, velocity, density, wall_dir, wall_axis});
+                          boundary_kind, velocity, density, wall_dir, wall_axis, temperature});
         return *this;
     }
 
@@ -157,6 +159,7 @@ private:
         core::real_t density;
         int wall_dir = 1;
         int wall_axis = 0;
+        core::real_t temperature = 0.0;
     };
     std::vector<ZoneSpec> zones_;
 };

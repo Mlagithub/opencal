@@ -125,6 +125,12 @@ template <typename Lattice> struct SimulationAssembly {
   std::shared_ptr<pipeline::ConvergenceMonitor> conv_monitor_;
   std::shared_ptr<pipeline::StatisticsConvergenceMonitor> stats_conv_monitor_;
   std::shared_ptr<core::IDynamics> dynamics;  // keeps sweep references alive
+  // ── Thermal (Boussinesq) fields ────────────────────────────────────
+  std::shared_ptr<domain::FieldStorage> thermal_pdf_storage;    // g_i (e.g. D2Q5)
+  std::shared_ptr<domain::FieldStorage> temperature_storage;    // T scalar field
+  domain::ScalarView temperature{nullptr, 0};                   // view into temperature_storage
+  std::shared_ptr<core::IDynamics> thermal_dynamics;            // ThermalBGK
+  std::shared_ptr<void> thermal_pdf_holder;                     // keeps PdfView<TL> alive
   pipeline::SimulationTimer timer;
 
   /// Convenience accessors for primary (index 0) distribution.
@@ -350,6 +356,7 @@ inline void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
 
     core::Vector<float, 3> vel = core::get_vec_or<float, 3>(zv.value(), "velocity");
     core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
+    double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
     int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
     int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
 
@@ -387,7 +394,7 @@ inline void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
       ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
     }
     if (ind)
-      pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis);
+      pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature);
   }
 }
 
@@ -635,6 +642,11 @@ public:
     OPENCAL_INFO("Dynamics: ", s.dynamics[0].type);
     sim.dynamics = dyn;  // keep alive
 
+    // Wire per-node force field (for Boussinesq buoyancy, etc.)
+    if (s.physics.need_force_field && sim.force_field) {
+      sim.dynamics->set_force_field(&sim.force_field.value());
+    }
+
     // ── Diagnostic Dashboard ──────────────────────────────────────────
     {
         core::Index total_nodes = s.grid.num_nodes();
@@ -737,7 +749,7 @@ public:
     }
 
     // Init fields via model
-    model_->init_fields(sim, s, /*zones*/{}, /*sdf*/nullptr);
+    model_->init_fields(sim, s, prep.zones, /*sdf*/nullptr);
     OPENCAL_INFO("Compilation complete: '", s.name, "'");
     return sim;
   }
