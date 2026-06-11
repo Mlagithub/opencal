@@ -93,7 +93,9 @@ public:
         ASSERT_ENSURE(Ra_ > 0, ConfigValidationFailed, "Physics.Ra",
             "BoussinesqThermal: Physics.Ra is required and must be > 0");
 
-        OPENCAL_INFO("BoussinesqThermal: Ra=", Ra_, " Pr=", Pr_);
+        thermal_dynamics_type_ = core::get_val_or<std::string>(physics_view, "ThermalDynamics", "ThermalBGK");
+
+        OPENCAL_INFO("BoussinesqThermal: Ra=", Ra_, " Pr=", Pr_, " ThermalDynamics=", thermal_dynamics_type_);
     }
 
     PhysicsSpec derive_physics(const GridSpec& grid) const override {
@@ -229,9 +231,18 @@ public:
             return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(d, span);
         };
 
-        // ── ThermalBGK dynamics (distribution 1) ────────────────────────
-        auto therm_dyn = std::make_shared<dynamics::thermal::ThermalBgkDynamics<TL, FL>>(
-            g_pdfs, T, sim.macro, static_cast<core::real_t>(omega_T_));
+        // ── Thermal dynamics (distribution 1) ────────────────────────
+        [[maybe_unused]] auto& reg = dynamics::thermal::ThermalBgkDynamics<TL>::_registered;
+
+        auto dyn_ptr = core::ComponentFactory<core::IDynamics,
+            domain::PdfView<TL>&, domain::ScalarView&,
+            const domain::MacroView&, core::real_t
+        >::instance().create(thermal_dynamics_type_, g_pdfs, T, sim.macro, static_cast<core::real_t>(omega_T_));
+
+        ASSERT_ENSURE(dyn_ptr != nullptr, InvalidArgument, "ThermalDynamics",
+                      "BoussinesqThermal: unknown thermal dynamics type '" + thermal_dynamics_type_ + "'");
+        auto therm_dyn = std::shared_ptr<core::IDynamics>(std::move(dyn_ptr));
+
         sim.additional_dynamics.push_back(therm_dyn);
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())
@@ -294,7 +305,7 @@ public:
     std::string collision_type(int i) const override {
         ASSERT_INDEX_IN(static_cast<std::size_t>(i), 2);
         if (i == 0) return "BGK";
-        return "ThermalBGK";
+        return thermal_dynamics_type_;
     }
 
     double tau_T()   const { return tau_T_; }
@@ -315,6 +326,7 @@ public:
 
 private:
     double Ra_ = 0, Pr_ = 0.71;
+    std::string thermal_dynamics_type_ = "ThermalBGK";
     mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;
     mutable double g_beta_ = 0, T_ref_ = 0.5;
 };

@@ -570,6 +570,26 @@ public:
     // 6. Execution spec
     sim.spec_.execution = ExecutionSpec::from_view(root_view);
 
+    // 6.5 Parse InitialCondition
+    if (auto init_view = root_view.lookup("InitialCondition")) {
+        sim.spec_.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
+        auto obj_res = init_view.value().object_view();
+        if (obj_res && *obj_res) {
+            for (const auto& [k, v] : (*obj_res)->props) {
+                if (k == "type") continue;
+                if (std::holds_alternative<int64_t>(v)) {
+                    sim.spec_.init.params[k] = std::get<int64_t>(v);
+                } else if (std::holds_alternative<double>(v)) {
+                    sim.spec_.init.params[k] = std::get<double>(v);
+                } else if (std::holds_alternative<std::string>(v)) {
+                    sim.spec_.init.params[k] = std::get<std::string>(v);
+                } else if (std::holds_alternative<bool>(v)) {
+                    sim.spec_.init.params[k] = std::get<bool>(v);
+                }
+            }
+        }
+    }
+
     // 7. Keep model alive (init_fields in compile() needs it)
     sim.model_ = std::move(model);
     return sim;

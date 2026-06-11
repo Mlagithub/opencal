@@ -20,11 +20,16 @@ Physics:
 
 Execution:
   MaxSteps: 50000
-  LogInterval: 1000
+  LogInterval: 100
   Convergence:
-    Enabled: false             # 涡街是非定常的，不需要收敛判断
-  Performance:
     Enabled: true
+    Tolerance: 1e-3
+    Interval: 50
+    Mode: "Statistics"
+    Factor: 0.3
+    Warmup: 20
+  Performance:
+    Enabled: false
     Interval: 1000
     CsvPath: "perf.csv"
   Backend: "CpuOmp"

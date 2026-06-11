@@ -8,7 +8,8 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/dynamics/relaxation/bgk.hpp>
+#include <OpenCAL/core/interfaces/IDynamics.hpp>
+#include <memory>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <array>
 #include <span>
@@ -40,11 +41,11 @@ public:
     ShanChenDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
                      const domain::FlagField& flag_field,
-                     dynamics::relaxation::BgkDynamics<Lattice>& bgk_dyn,
+                     std::shared_ptr<core::IDynamics> base_dyn,
                      const EOS& eos,
                      core::real_t G)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          bgk_(bgk_dyn), eos_(eos), G_(G)
+          base_dyn_(std::move(base_dyn)), eos_(eos), G_(G)
     {}
 
     // =========================================================================
@@ -54,15 +55,12 @@ public:
     void collide_and_stream_batch(
         std::span<const core::Index> indices, int current_parity) override
     {
-        bgk_.collide_and_stream_batch(indices, current_parity);
+        base_dyn_->collide_and_stream_batch(indices, current_parity);
     }
 
-    std::array<core::real_t, Lattice::Q> relax(
-        const std::array<core::real_t, Lattice::Q>& f_in,
-        core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u) const
+    void collide_one(core::Index idx, int current_parity) override
     {
-        return bgk_.relax(f_in, rho, u);
+        base_dyn_->collide_one(idx, current_parity);
     }
 
     // =========================================================================
@@ -141,7 +139,7 @@ public:
     // Stability
     // =========================================================================
 
-    uint64_t last_error_mask() const override { return bgk_.last_error_mask(); }
+    uint64_t last_error_mask() const override { return base_dyn_->last_error_mask(); }
 
     // =========================================================================
     // Configuration
@@ -168,7 +166,7 @@ public:
 
     EOS& eos() { return eos_; }
     const EOS& eos() const { return eos_; }
-    dynamics::relaxation::BgkDynamics<Lattice>& bgk() { return bgk_; }
+    std::shared_ptr<core::IDynamics> base_dyn() { return base_dyn_; }
 
 private:
     core::real_t compute_psi(core::real_t rho) const {
@@ -182,7 +180,7 @@ private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     const domain::FlagField& flag_field_;
-    dynamics::relaxation::BgkDynamics<Lattice>& bgk_;
+    std::shared_ptr<core::IDynamics> base_dyn_;
     EOS eos_;
     core::real_t G_;
 

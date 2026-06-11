@@ -12,6 +12,10 @@
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/dynamics/relaxation/bgk.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen/interaction_force.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
+#include <OpenCAL/domain/indexing.hpp>
 
 namespace opencal {
 
@@ -61,16 +65,56 @@ public:
         auto& macro = sim.macro;
         auto num_nodes = spec.grid.num_nodes();
 
-        // Uniform initialisation — specific geometries (bubble, dam-break)
-        // are handled in concrete init strategies or via zones/sdf.
-        // Default: uniform vapour with slight perturbation at domain centre.
         core::Vector<core::real_t, Lattice::D> u{};
+
         for (core::Index i = 0; i < num_nodes; ++i) {
-            core::real_t rho_init = static_cast<core::real_t>(rho_vapor_);
-            for (int q = 0; q < Lattice::Q; ++q)
+            core::real_t rho_init = static_cast<core::real_t>(rho_vapor_); // Default to vapor
+
+            if (!sim.material_ids.empty() && !sim.material_table.empty()) {
+                int16_t mat_id = sim.material_ids[i];
+                if (mat_id >= 0 && static_cast<size_t>(mat_id) < sim.material_table.size()) {
+                    if (sim.material_table[mat_id].density.has_value()) {
+                        rho_init = *sim.material_table[mat_id].density;
+                    }
+                }
+            }
+
+            for (int q = 0; q < Lattice::Q; ++q) {
                 pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
                     dynamics::compute_feq<Lattice>(q, rho_init, u);
+            }
             macro.rho(i) = rho_init;
+        }
+    }
+
+    void assemble(SimulationAssembly<Lattice>& sim,
+                  const SimulationSpec<Lattice>& spec) const override
+    {
+        ASSERT_ENSURE(sim.dynamics != nullptr, InvalidArgument, "dynamics",
+                      "ShanChenMultiphase: expected a valid base dynamics");
+
+        // Create ShanChenDynamics
+        using EOS = dynamics::multiphase::ShanChenEOS;
+        auto eos = make_eos();
+        auto sc_dyn = std::make_shared<dynamics::multiphase::ShanChenDynamics<Lattice, EOS>>(
+            sim.primary_pdf(), sim.macro, *sim.flag_field, sim.dynamics, eos, static_cast<core::real_t>(G_));
+
+        sc_dyn->set_wall_psi(wall_psi_);
+        sc_dyn->set_gravity(static_cast<core::real_t>(gravity_), 1);
+
+        if (sim.force_field) {
+            sc_dyn->set_force_field(&sim.force_field.value());
+        }
+
+        // Keep sc_dyn alive
+        sim.additional_dynamics.push_back(sc_dyn);
+
+        // Register PreCollisionSweep for Shan-Chen force calculation (Phase A)
+        auto fluid = sim.index_lists->fluid();
+        if (!fluid.empty()) {
+            auto sc_sweep = std::make_shared<pipeline::PreCollisionSweep>(
+                *sc_dyn, std::span<const core::Index>(fluid.data(), fluid.size()));
+            sim.scheduler->add_pre_collision_sweep(std::move(sc_sweep));
         }
     }
 

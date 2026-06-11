@@ -19,6 +19,14 @@ Execution:
     Enabled: false
 
 Zones:
+  - name: "ambient_fluid"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.202, 0.402, 0.0] }
+    boundary: "Fluid"
+    density: 1.8
+  - name: "bubble"
+    geometry: { type: "Sphere", center: [0.1, 0.1, 0.0], radius: 0.03 }
+    boundary: "Fluid"
+    density: 0.2
   - name: "walls_left"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.4, 0.0] }
     boundary: "BounceBack"

@@ -30,6 +30,14 @@ Execution:
   Backend: "CpuOmp"
 
 Zones:
+  - name: "ambient_fluid"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.402, 0.202, 0.0] }
+    boundary: "Fluid"
+    density: 0.2
+  - name: "fluid_column"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.2, 0.15, 0.0] }
+    boundary: "Fluid"
+    density: 1.8
   - name: "left_wall"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.2, 0.0] }
     boundary: "BounceBack"

@@ -8,7 +8,9 @@
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <array>
+#include <memory>
 #include <span>
 #include <cmath>
 #include <cstdint>
@@ -33,9 +35,9 @@ namespace opencal::dynamics::thermal {
  * with g_i^eq = w_i · T · (1 + c_i·u / cs_T²).
  *
  * @tparam ThermalLattice  Reduced lattice (D2Q5 for 2D, D3Q7 for 3D).
- * @tparam FluidLattice    Fluid lattice (D2Q9, D3Q19, D3Q27) for velocity access.
+ * @tparam ThermalLattice  Reduced lattice (D2Q5 for 2D, D3Q7 for 3D).
  */
-template <typename ThermalLattice, typename FluidLattice>
+template <typename ThermalLattice>
 class ThermalBgkDynamics : public core::IDynamics {
 public:
     /**
@@ -127,6 +129,16 @@ private:
     const domain::MacroView& fluid_macro_;
     core::real_t omega_T_;
     uint64_t err_mask_ = 0;
+
+    // 自注册
+    inline static const bool _registered = [] {
+        return core::ComponentFactory<core::IDynamics,
+            domain::PdfView<ThermalLattice>&, domain::ScalarView&,
+            const domain::MacroView&, core::real_t
+        >::instance().regist("ThermalBGK", [](auto& p, auto& t, const auto& m, auto omega) {
+            return std::make_unique<ThermalBgkDynamics<ThermalLattice>>(p, t, m, omega);
+        });
+    }();
 };
 
 } // namespace opencal::dynamics::thermal
