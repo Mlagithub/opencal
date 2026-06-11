@@ -33,6 +33,7 @@
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/physics_spec.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
@@ -52,6 +53,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -125,12 +127,21 @@ template <typename Lattice> struct SimulationAssembly {
   std::shared_ptr<pipeline::ConvergenceMonitor> conv_monitor_;
   std::shared_ptr<pipeline::StatisticsConvergenceMonitor> stats_conv_monitor_;
   std::shared_ptr<core::IDynamics> dynamics;  // keeps sweep references alive
-  // ── Thermal (Boussinesq) fields ────────────────────────────────────
-  std::shared_ptr<domain::FieldStorage> thermal_pdf_storage;    // g_i (e.g. D2Q5)
-  std::shared_ptr<domain::FieldStorage> temperature_storage;    // T scalar field
-  domain::ScalarView temperature{nullptr, 0};                   // view into temperature_storage
-  std::shared_ptr<core::IDynamics> thermal_dynamics;            // ThermalBGK
-  std::shared_ptr<void> thermal_pdf_holder;                     // keeps PdfView<TL> alive
+  // ── Material system ────────────────────────────────────────────────
+  std::vector<int16_t> material_ids;           // per-node material index
+  MaterialTable material_table;                // material properties
+  // ── Multi-distribution & additional fields ─────────────────────────
+  /// Additional scalar fields allocated by compile() based on model
+  /// declarations (e.g. "temperature" → ScalarView).
+  std::unordered_map<std::string, domain::ScalarView> additional_fields;
+  /// Storage keep-alive for additional fields.
+  std::vector<std::shared_ptr<domain::FieldStorage>> additional_field_storage;
+  /// Additional distributions (index 1..N-1). distributions[0] is primary.
+  std::vector<Distribution> additional_distributions;
+  /// Dynamic type-erased holders for additional PdfViews.
+  std::vector<std::shared_ptr<void>> additional_pdf_holders;
+  /// Dynamics for additional distributions.
+  std::vector<std::shared_ptr<core::IDynamics>> additional_dynamics;
   pipeline::SimulationTimer timer;
 
   /// Convenience accessors for primary (index 0) distribution.
@@ -359,6 +370,7 @@ inline void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
     double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
     int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
     int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
+    std::string material_name = core::get_val_or<std::string>(zv.value(), "material", std::string{});
 
     auto geom = zv->subobj("geometry");
     if (!geom)
@@ -394,7 +406,7 @@ inline void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
       ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
     }
     if (ind)
-      pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature);
+      pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name);
   }
 }
 
@@ -596,6 +608,89 @@ public:
     builder.periodic(s.grid.per_x, s.grid.per_y, s.grid.per_z)
         .flag_field(std::make_shared<domain::FlagField>(prep.flag_field))
         .index_lists(std::make_shared<domain::IndexLists>(prep.index_lists));
+
+    // Material system: per-node zone→material mapping
+    {
+        MaterialTable mat_table;
+        std::unordered_map<std::string, int> name_to_id;
+
+        // Index 0: default material for unassigned nodes
+        mat_table.push_back({"default"});
+        name_to_id[""] = 0;
+
+        // ── Parse YAML Materials section (if present) ──────────────────
+        if (auto mat_section = root_view_.subobj("Materials")) {
+            auto obj_res = mat_section->object_view();
+            if (obj_res && *obj_res) {
+                const auto& mat_obj = **obj_res;
+                for (const auto& [mat_name, mat_val] : mat_obj.props) {
+                    if (mat_name.empty() || name_to_id.count(mat_name)) continue;
+
+                    // Each material value is an Object with typed sub-keys
+                    auto mat_obj_ptr = std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
+                    if (!mat_obj_ptr || !*mat_obj_ptr) continue;
+                    const auto& props = (*mat_obj_ptr)->props;
+
+                    Material m;
+                    m.name = mat_name;
+
+                    auto read_num = [&](const char* key) -> std::optional<core::real_t> {
+                        auto it = props.find(key);
+                        if (it == props.end()) return std::nullopt;
+                        if (auto pd = std::get_if<double>(&it->second))
+                            return static_cast<core::real_t>(*pd);
+                        if (auto pi = std::get_if<int64_t>(&it->second))
+                            return static_cast<core::real_t>(*pi);
+                        return std::nullopt;
+                    };
+
+                    m.temperature = read_num("temperature");
+                    m.viscosity   = read_num("viscosity");
+                    m.density     = read_num("density");
+                    m.thermal_diffusivity = read_num("thermal_diffusivity");
+
+                    int id = static_cast<int>(mat_table.size());
+                    name_to_id[mat_name] = id;
+                    mat_table.push_back(std::move(m));
+                    OPENCAL_INFO("Material: '", mat_name, "' registered");
+                }
+            }
+        }
+
+        // ── Zone-level properties merge into material table ────────────
+        for (const auto& zd : prep.zones) {
+            std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
+            int id = -1;
+            auto it = name_to_id.find(mat_key);
+            if (it != name_to_id.end()) {
+                id = it->second;
+            } else {
+                id = static_cast<int>(mat_table.size());
+                name_to_id[mat_key] = id;
+                mat_table.push_back({mat_key});
+            }
+            // Zone-level overrides
+            if (zd.temperature != 0.0)
+                mat_table[id].temperature = zd.temperature;
+            if (zd.density != 1.0)
+                mat_table[id].density = zd.density;
+        }
+
+        // ── Remap material_ids: zone index → material table index ──────
+        auto mat_ids = prep.material_ids;
+        for (auto& mid : mat_ids) {
+            if (mid >= 0 && static_cast<size_t>(mid) < prep.zones.size()) {
+                const auto& zd = prep.zones[mid];
+                std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
+                auto it = name_to_id.find(mat_key);
+                mid = static_cast<int16_t>(it != name_to_id.end() ? it->second : 0);
+            } else {
+                mid = 0;
+            }
+        }
+        _material_ids_ = std::move(mat_ids);
+        _material_table_ = std::move(mat_table);
+    }
     if (s.physics.need_force_field)
       builder.enable_force_field();
 
@@ -619,6 +714,10 @@ public:
     }
     // Step 1: build assembly first — fields, index lists, scheduler allocated
     auto sim = builder.build();
+
+    // Attach material system to assembly
+    sim.material_ids = std::move(_material_ids_);
+    sim.material_table = std::move(_material_table_);
 
     // Step 2: wire components using assembly views (which outlive compile())
     auto& pdfs = sim.primary_pdf();
@@ -748,8 +847,33 @@ public:
           static_cast<core::Index>(s.execution.performance_interval));
     }
 
-    // Init fields via model
+    // ── Allocate storage for additional distributions & scalar fields ──
+    // compile() owns storage allocation based on model declarations.
+    // Typed PdfViews, dynamics, and sweeps are created by the model's
+    // init_fields() since they require compile-time lattice knowledge.
+    for (int d = 1; d < model_->num_distributions(); ++d) {
+        auto tag = model_->distribution_tag(d);
+        core::Index Q = 0;
+        switch (tag) {
+            case LatticeTag::D2Q5: Q = 5; break;
+            case LatticeTag::D3Q7: Q = 7; break;
+            default: Q = static_cast<core::Index>(Lattice::Q); break;
+        }
+        sim.additional_field_storage.push_back(
+            std::make_shared<domain::FieldStorage>(s.grid.num_nodes(), 2 * Q));
+    }
+    for (const auto& fname : model_->additional_scalar_fields()) {
+        auto st = std::make_shared<domain::FieldStorage>(s.grid.num_nodes(), 1);
+        sim.additional_field_storage.push_back(st);
+        sim.additional_fields.emplace(fname, domain::ScalarView(
+            *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
+            s.grid.per_x, s.grid.per_y, s.grid.per_z));
+    }
+
+    // Init fields via model (creates typed views from pre-allocated storage)
     model_->init_fields(sim, s, prep.zones, /*sdf*/nullptr);
+    // Assemble model-specific typed components (dynamics, sweeps)
+    model_->assemble(sim, s);
     OPENCAL_INFO("Compilation complete: '", s.name, "'");
     return sim;
   }
@@ -807,6 +931,9 @@ private:
   std::string output_dir_ = ".";
   cfg::View root_view_{nullptr};
   std::unique_ptr<IPhysicsModel<Lattice>> model_;
+  // Material staging (built before compile, attached after)
+  std::vector<int16_t> _material_ids_;
+  MaterialTable _material_table_;
 };
 
 // ============================================================================

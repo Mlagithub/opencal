@@ -34,9 +34,10 @@ struct ZoneDescriptor {
     std::string boundary_kind;              ///< "BounceBack" | "VelocityInlet" | "ZeroGradientOutlet" | ...
     core::Vector<float, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
     core::real_t density = 1.0;             ///< Target density (for pressure BC)
-    core::real_t temperature = 0.0;         ///< Target temperature (for thermal wall: Boussinesq, etc.)
+    core::real_t temperature = 0.0;         ///< Target temperature (for thermal wall)
     int wall_dir = 1;                       ///< Direction from boundary to interior (+1 or -1)
     int wall_axis = 0;                      ///< Axis of boundary (0=x, 1=y, 2=z)
+    std::string material_name;              ///< Material name (references Materials section)
 };
 
 // =============================================================================
@@ -55,6 +56,8 @@ struct PreprocessingResult {
     domain::FlagField flag_field;
     domain::IndexLists index_lists;
     std::vector<ZoneDescriptor> zones;
+    /// Per-node material index (-1 = default fluid)
+    std::vector<int16_t> material_ids;
 };
 
 // =============================================================================
@@ -125,10 +128,11 @@ public:
         core::real_t density = 1.0,
         int wall_dir = 1,
         int wall_axis = 0,
-        core::real_t temperature = 0.0)
+        core::real_t temperature = 0.0,
+        const std::string& material_name = "")
     {
         zones_.push_back({name, std::move(indicator), flag_type,
-                          boundary_kind, velocity, density, wall_dir, wall_axis, temperature});
+                          boundary_kind, velocity, density, wall_dir, wall_axis, temperature, material_name});
         return *this;
     }
 
@@ -160,6 +164,7 @@ private:
         int wall_dir = 1;
         int wall_axis = 0;
         core::real_t temperature = 0.0;
+        std::string material_name;
     };
     std::vector<ZoneSpec> zones_;
 };

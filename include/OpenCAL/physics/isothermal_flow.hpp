@@ -18,7 +18,6 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <cmath>
 
 namespace opencal {
 

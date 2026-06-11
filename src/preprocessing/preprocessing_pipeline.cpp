@@ -7,12 +7,14 @@ PreprocessingResult PreprocessingPipeline::execute() {
 
     // Initialize: everything is FLUID
     domain::FlagField ff(num_nodes);
+    std::vector<int16_t> mat_ids(num_nodes, -1);  // -1 = no material assigned
     for (core::Index i = 0; i < num_nodes; ++i) {
         ff.set_flag(i, core::NodeFlag::FLUID);
     }
 
     // Voxelize: apply each zone in order (later zones override)
-    for (const auto& zs : zones_) {
+    for (size_t zi = 0; zi < zones_.size(); ++zi) {
+        const auto& zs = zones_[zi];
         for (core::Index z = 0; z < Nz_; ++z) {
             for (core::Index y = 0; y < Ny_; ++y) {
                 for (core::Index x = 0; x < Nx_; ++x) {
@@ -25,6 +27,7 @@ PreprocessingResult PreprocessingPipeline::execute() {
                     if (zs.indicator->is_inside(p)) {
                         core::Index idx = z * (Nx_ * Ny_) + y * Nx_ + x;
                         ff.set_flag(idx, zs.flag_type);
+                        mat_ids[idx] = static_cast<int16_t>(zi);
                     }
                 }
             }
@@ -50,11 +53,12 @@ PreprocessingResult PreprocessingPipeline::execute() {
             zs.density,
             zs.temperature,
             zs.wall_dir,
-            zs.wall_axis
+            zs.wall_axis,
+            zs.material_name
         });
     }
 
-    return {std::move(ff), std::move(il), std::move(descriptors)};
+    return {std::move(ff), std::move(il), std::move(descriptors), std::move(mat_ids)};
 }
 
 } // namespace opencal::preprocessing

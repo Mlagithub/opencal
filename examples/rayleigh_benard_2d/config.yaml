@@ -1,6 +1,10 @@
 # 2D Rayleigh-Bénard Convection
 # Heated from below, cooled from above.
 
+Materials:
+  hot_wall: { temperature: 1.0 }
+  cold_wall: { temperature: 0.1 }
+
 Domain:
   Resolution: 32
 
@@ -26,8 +30,8 @@ Zones:
   - name: "bottom"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.064, 0.001, 0.0] }
     boundary: "BounceBack"
-    temperature: 1.0
+    material: "hot_wall"
   - name: "top"
     geometry: { type: "Box", min: [0.0, 0.016, 0.0], max: [0.064, 0.017, 0.0] }
     boundary: "BounceBack"
-    temperature: 0.1
+    material: "cold_wall"

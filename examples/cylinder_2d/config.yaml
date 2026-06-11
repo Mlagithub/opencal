@@ -18,9 +18,9 @@ Execution:
     Enabled: true
     Tolerance: 1e-2
     Interval: 100
-    Mode: "Trend"
+    Mode: "Statistics"
     Factor: 0.3
-    Warmup: 200
+    Warmup: 100
   Performance:
     Enabled: false
     Interval: 100

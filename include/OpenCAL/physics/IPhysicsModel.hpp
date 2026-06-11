@@ -81,6 +81,16 @@ struct PhysicsModelSpec {
 };
 
 // ============================================================================
+//  BoussinesqForceParams — swept parameters for buoyancy force
+// ============================================================================
+
+struct BoussinesqForceParams {
+    core::real_t g_beta = 0;
+    core::real_t T_ref = 0;
+    int gravity_dir = 1;
+};
+
+// ============================================================================
 //  IPhysicsModel — physical model abstraction (cold-path only)
 // ============================================================================
 
@@ -134,6 +144,40 @@ public:
     /// Whether this model requires a Phase-A interaction-force sweep.
     /// Shan-Chen multiphase models override to return true.
     virtual bool has_interaction_force() const { return false; }
+
+    // ── Field declarations ──────────────────────────────────────────────
+
+    /// Names of additional scalar fields this model needs (e.g. "temperature").
+    /// compile() allocates one FieldStorage(1 component) per name before
+    /// calling init_fields(), and stores them in sim.additional_fields.
+    virtual std::vector<std::string> additional_scalar_fields() const { return {}; }
+
+    /// Relaxation frequency for distribution i.
+    /// Default: distribution 0 uses PhysicsSpec::omega; others use 1.0.
+    virtual core::real_t relaxation_frequency(int i, const PhysicsSpec& ps) const {
+        (void)i; return (i == 0) ? ps.omega : core::real_t(1.0);
+    }
+
+    // ── Sweep declarations ──────────────────────────────────────────────
+
+    /// Whether this model needs per-zone thermal wall BC (Phase C).
+    virtual bool needs_thermal_boundary() const { return false; }
+
+    /// Parameters for built-in Boussinesq buoyancy force (Phase A).
+    /// Returns nullopt if not applicable.
+    virtual std::optional<BoussinesqForceParams> boussinesq_force_params() const {
+        return std::nullopt;
+    }
+
+    // ── Component assembly (called after init_fields) ───────────────────
+
+    /// Create typed components (dynamics, sweeps) and register them with
+    /// the scheduler.  Called by compile() after all storage is allocated
+    /// and init_fields() has set initial values.  The model has compile-time
+    /// knowledge of all lattice types — template instantiation happens here.
+    /// Default: no-op (single-distribution models don't need extra wiring).
+    virtual void assemble(SimulationAssembly<Lattice>& /*sim*/,
+                          const SimulationSpec<Lattice>& /*spec*/) const {}
 };
 
 // ============================================================================

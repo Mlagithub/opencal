@@ -14,8 +14,15 @@ Physics:
   BodyForce: [1.0e-6, 0.0, 0.0]
 
 Execution:
-  MaxSteps: 2000
+  MaxSteps: 20000
   LogInterval: 200
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-2
+    Interval: 100
+    Mode: "Statistics"
+    Factor: 0.3
+    Warmup: 100
   Performance:
     Enabled: true
     Interval: 100

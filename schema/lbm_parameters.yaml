@@ -26,6 +26,19 @@ Domain:
     default: []
     description: Periodic axes. Each element must be "x", "y", or "z".
 
+Materials:
+  type: view
+  required: false
+  description: >
+    Named material property bundles referenced by Zones. Each key is a
+    material name; each value is an object with optional physical properties
+    (viscosity, density, temperature, thermal_diffusivity, body_force).
+    Example:
+      Materials:
+        water:   { viscosity: 1e-6, density: 1000 }
+        hot_wall: { temperature: 373 }
+        cold_wall: { temperature: 273 }
+
 Physics:
   # ── Model selection ──
   Model:
