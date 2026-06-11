@@ -96,6 +96,7 @@
 #include "physics/shan_chen_multiphase.hpp"
 #include "pipeline/simulation.hpp"
 #include "pipeline/convergence_monitor.hpp"
+#include "pipeline/statistics_convergence_monitor.hpp"
 
 // Force instantiation of class-template self-registrations for common
 // lattice types.  inline static members of class templates are only

@@ -31,6 +31,7 @@
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/physics_spec.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
@@ -91,6 +92,7 @@ struct ExecutionSpec {
   std::string convergence_mode = "Absolute";
   core::real_t convergence_factor = 0.1;
   int64_t convergence_warmup = 200;
+  int64_t convergence_window_size = 20;  // Statistics mode: sliding window size
   bool performance_enabled = false;
   int64_t performance_interval = 100;
   std::string performance_csv = "performance.csv";
@@ -121,6 +123,7 @@ template <typename Lattice> struct SimulationAssembly {
   std::shared_ptr<domain::IndexLists> index_lists;
   std::unique_ptr<pipeline::Scheduler> scheduler;
   std::shared_ptr<pipeline::ConvergenceMonitor> conv_monitor_;
+  std::shared_ptr<pipeline::StatisticsConvergenceMonitor> stats_conv_monitor_;
   std::shared_ptr<core::IDynamics> dynamics;  // keeps sweep references alive
   pipeline::SimulationTimer timer;
 
@@ -130,13 +133,17 @@ template <typename Lattice> struct SimulationAssembly {
   std::shared_ptr<domain::FieldStorage> primary_storage() { return distributions.at(0).storage; }
 
   bool has_converged() const {
-    return conv_monitor_ && conv_monitor_->has_converged();
+    return (conv_monitor_ && conv_monitor_->has_converged()) ||
+           (stats_conv_monitor_ && stats_conv_monitor_->has_converged());
   }
   bool has_diverged() const {
     return conv_monitor_ && conv_monitor_->has_diverged();
   }
   core::real_t residual() const {
     return conv_monitor_ ? conv_monitor_->residual() : core::real_t(-1.0);
+  }
+  core::real_t stats_relative_std() const {
+    return stats_conv_monitor_ ? stats_conv_monitor_->relative_std() : core::real_t(-1.0);
   }
 };
 
@@ -228,6 +235,19 @@ public:
   }
   SimulationBuilder &enable_residual_csv(const std::string& path) {
     if (conv_monitor_) conv_monitor_->set_csv_output(path);
+    // Stats monitor CSV is set in build() after creation
+    stats_csv_path_ = path;
+    return *this;
+  }
+  SimulationBuilder &converge_when_statistics_stationary(
+      core::Index window_size = 10,
+      core::real_t tolerance = 1e-5,
+      core::Index interval = 100) {
+    // Created in build() once fluid_nodes are available
+    stats_window_size_ = window_size;
+    stats_tolerance_ = tolerance;
+    stats_interval_ = interval;
+    stats_needs_build_ = true;
     return *this;
   }
   SimulationAssembly<Lattice> build() {
@@ -240,6 +260,18 @@ public:
     for (auto &[obs, iv] : periodic_observers_)
       scheduler_->add_periodic_observer(std::move(obs), iv);
 
+    // Statistics convergence monitor (if enabled via converge_when_statistics_stationary)
+    std::shared_ptr<pipeline::StatisticsConvergenceMonitor> stats_mon;
+    if (stats_needs_build_) {
+      auto fluid_span = index_lists_->fluid();
+      stats_mon = std::make_shared<pipeline::StatisticsConvergenceMonitor>(
+          macro_, std::span<const core::Index>(fluid_span.data(), fluid_span.size()),
+          stats_interval_, stats_window_size_, stats_tolerance_);
+      if (!stats_csv_path_.empty())
+        stats_mon->enable_csv_output(stats_csv_path_);
+      scheduler_->add_periodic_observer(stats_mon, stats_interval_);
+    }
+
     return SimulationAssembly<Lattice>{
         std::move(distributions_),
         std::move(macro_storage_),
@@ -250,6 +282,7 @@ public:
         std::move(index_lists_),
         std::move(scheduler_),
         std::move(conv_monitor_),
+        std::move(stats_mon),
         nullptr,  // dynamics — wired by compile()
         {}
     };
@@ -259,6 +292,13 @@ private:
   core::Index Nx_, Ny_, Nz_, num_nodes_;
   bool per_x_ = false, per_y_ = false, per_z_ = false;
   int dim_ = Lattice::D;
+
+  // Statistics convergence monitor parameters
+  bool stats_needs_build_ = false;
+  core::Index stats_window_size_ = 10;
+  core::real_t stats_tolerance_ = 1e-5;
+  core::Index stats_interval_ = 100;
+  std::string stats_csv_path_;
 
   void rebuild_views() {
     for (auto& d : distributions_)
@@ -553,7 +593,12 @@ public:
       builder.enable_force_field();
 
     if (s.execution.convergence_enabled) {
-      if (s.execution.convergence_mode == "Trend")
+      if (s.execution.convergence_mode == "Statistics")
+        builder.converge_when_statistics_stationary(
+            static_cast<core::Index>(s.execution.convergence_window_size),
+            s.execution.convergence_tolerance,
+            static_cast<core::Index>(s.execution.convergence_interval));
+      else if (s.execution.convergence_mode == "Trend")
         builder.converge_when_trend_decays(
             s.execution.convergence_factor,
             static_cast<core::Index>(s.execution.convergence_warmup),
@@ -726,8 +771,12 @@ public:
         return;
       }
       if (sim.has_converged()) {
-        OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
-                     ", residual: ", sim.residual());
+        if (sim.stats_conv_monitor_)
+          OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
+                       ", σ/E: ", sim.stats_relative_std());
+        else
+          OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
+                       ", residual: ", sim.residual());
         break;
       }
       if (step % log_interval == 0) {
@@ -767,6 +816,7 @@ inline ExecutionSpec ExecutionSpec::from_view(cfg::View root_view) {
     e.convergence_mode = core::get_val_or<std::string>(cv_val, "Mode", "Absolute");
     e.convergence_factor = core::get_val_or<double>(cv_val, "Factor", 0.1);
     e.convergence_warmup = core::get_val_or<int64_t>(cv_val, "Warmup", 200);
+    e.convergence_window_size = core::get_val_or<int64_t>(cv_val, "WindowSize", 20);
   }
   
   if (auto pv = root_view.lookup("Execution.Performance")) {

@@ -11,13 +11,13 @@ Physics:
   LatticeVelocity: 0.05
 
 Execution:
-  MaxSteps: 2000
+  MaxSteps: 20000
   LogInterval: 200
   Convergence:
     Enabled: true
-    Tolerance: 1e-2
-    Interval: 100
-    Mode: "Trend"
+    Tolerance: 1e-3
+    Interval: 200
+    Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
   Performance:
@@ -32,15 +32,15 @@ Execution:
 
 Zones:
   - name: "left_wall"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.099, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.1, 0.0] }
     boundary: "BounceBack"
   - name: "right_wall"
-    geometry: { type: "Box", min: [0.099, 0.0, 0.0], max: [0.099, 0.099, 0.0] }
+    geometry: { type: "Box", min: [0.1, 0.0, 0.0], max: [0.1, 0.1, 0.0] }
     boundary: "BounceBack"
   - name: "bottom_wall"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.099, 0.0, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.1, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "moving_lid"
-    geometry: { type: "Box", min: [0.0, 0.099, 0.0], max: [0.099, 0.099, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.1, 0.0], max: [0.1, 0.1, 0.0] }
     boundary: "MovingWall"
     velocity: [0.05, 0.0, 0.0]

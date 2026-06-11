@@ -45,6 +45,7 @@ add_library(OpenCAL++ STATIC
     src/io/cli_args.cpp
     src/pipeline/scheduler.cpp
     src/pipeline/convergence_monitor.cpp
+    src/pipeline/statistics_convergence_monitor.cpp
     src/observers/observer_output.cpp
     src/observers/time_averaged_field.cpp
     src/observers/cutting_plane.cpp

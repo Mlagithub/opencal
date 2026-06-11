@@ -20,44 +20,39 @@ Physics:
 
 Execution:
   MaxSteps: 50000
-  LogInterval: 10
+  LogInterval: 1000
   Convergence:
-    Enabled: true
-    Tolerance: 1e-3
-    Interval: 50
-    Mode: "Trend"
-    Factor: 0.3
-    Warmup: 50
+    Enabled: false             # 涡街是非定常的，不需要收敛判断
   Performance:
-    Enabled: false
+    Enabled: true
     Interval: 1000
     CsvPath: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:
   - name: "south_wall"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.5, 0.0, 0.15] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.5, 0.0, 0.2] }
     boundary: "BounceBack"
   - name: "north_wall"
-    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.5, 0.5, 0.15] }
+    geometry: { type: "Box", min: [0.0, 0.6, 0.0], max: [1.5, 0.6, 0.2] }
     boundary: "BounceBack"
 
   - name: "cylinder"
     geometry:
       type: "Cylinder"
-      center: [0.2, 0.25, 0.075]
+      center: [0.3, 0.3, 0.1]
       radius: 0.05
       axis: "z"
-      height: 0.15
+      height: 0.2
     boundary: "BounceBack"
 
   - name: "inlet"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.15] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.6, 0.2] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
 
   - name: "outlet"
-    geometry: { type: "Box", min: [1.5, 0.0, 0.0], max: [1.5, 0.5, 0.15] }
+    geometry: { type: "Box", min: [1.5, 0.0, 0.0], max: [1.5, 0.6, 0.2] }
     boundary: "ConvectiveOutflow"
     wall_axis: 0
     wall_dir: -1

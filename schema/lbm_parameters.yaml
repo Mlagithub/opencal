@@ -167,9 +167,15 @@ Execution:
     Mode:
       type: string
       required: false
-      default: "Absolute"
-      enum: ["Absolute", "Trend"]
-      description: "Convergence criterion: Absolute (residual < tolerance) or Trend (residual decays below factor × peak)"
+      default: "Statistics"
+      enum: ["Absolute", "Trend", "Statistics"]
+      description: "Convergence criterion: Statistics (σ/E < tolerance, recommended for steady flows), Absolute (residual < tolerance, fast for quick tests), Trend (residual decays below factor × peak)"
+    WindowSize:
+      type: int64
+      required: false
+      default: 20
+      min: 2
+      description: Sliding window size for Statistics mode (number of recent energy samples)
     Factor:
       type: number
       required: false
