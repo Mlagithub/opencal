@@ -6,11 +6,6 @@
 #include "core/constants.hpp"
 #include "core/safety_guards.hpp"
 #include "core/math/vector.hpp"
-#include "core/lattice/D2Q9.hpp"
-#include "core/lattice/D3Q19.hpp"
-#include "core/lattice/D2Q5.hpp"
-#include "core/lattice/D3Q7.hpp"
-#include "core/lattice/D3Q27.hpp"
 #include "core/unit_conversion.hpp"
 #include "core/geometry_data/node_flags.hpp"
 #include "core/geometry_data/surface_data.hpp"
@@ -19,6 +14,12 @@
 #include "core/interfaces/IBoundaryProcessor.hpp"
 #include "core/interfaces/IObserver.hpp"
 #include "core/interfaces/ContextTypes.hpp"
+
+// Core — lattice system (X-macro + LatticeFactory)
+#include "core/lattice_defs.hpp"
+
+// Core — model registry (runtime physics model factory)
+#include "core/model_registry.hpp"
 
 // Domain — field containers, grid topology, index lists
 #include "domain/field_view.hpp"
@@ -59,7 +60,7 @@
 
 // Dynamics — multiphase (Shan-Chen)
 #include "dynamics/multiphase/shan_chen/pseudopotential.hpp"
-#include "dynamics/multiphase/shan_chen/interaction_force.hpp"
+#include "dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp"
 
 // Dynamics — force schemes
 #include "dynamics/force/guo.hpp"
@@ -86,23 +87,26 @@
 #include "boundaries/ibm/ibm_lbm.hpp"
 #include "boundaries/boundary_registry.hpp"
 
-// Pipeline — scheduler, sweeps, builder, convergence
+// Pipeline — scheduler, sweeps, simulation, convergence
 #include "pipeline/time_step_manager.hpp"
 #include "pipeline/scheduler.hpp"
 #include "pipeline/sweeps.hpp"
-#include "physics/IPhysicsModel.hpp"
-#include "physics/isothermal_flow.hpp"
-#include "physics/boussinesq_thermal.hpp"
-#include "physics/shan_chen_multiphase.hpp"
+#include "pipeline/distribution_spec.hpp"
+#include "pipeline/simulation_assembly.hpp"
+#include "pipeline/interaction_registry.hpp"
 #include "pipeline/simulation.hpp"
 #include "pipeline/convergence_monitor.hpp"
 #include "pipeline/statistics_convergence_monitor.hpp"
 
-// Force instantiation of class-template self-registrations for common
-// lattice types.  inline static members of class templates are only
-// initialised when the enclosing class is ODR-used; the following
-// references ensure every ComponentFactory registry is populated
-// before any Simulation::from_yaml() call.
+// Physics models
+#include "physics/IPhysicsModel.hpp"
+#include "physics/isothermal_flow.hpp"
+#include "physics/thermal_convection.hpp"
+#include "physics/pseudopotential.hpp"
+
+// Force instantiation of dynamics and boundary self-registrations.
+// Model registrations happen via ModelRegistry (included from model headers).
+// Dynamics/boundaries still use ComponentFactory static _registered members.
 namespace opencal::detail {
 
 using L2 = core::lattice::D2Q9;
@@ -132,12 +136,6 @@ inline const bool _reg_bnd_vi_l2   = boundaries::inlet_outlet::velocity_inlet::N
 inline const bool _reg_bnd_vi_l3   = boundaries::inlet_outlet::velocity_inlet::NeeVelocityInlet<L3>::_registered;
 inline const bool _reg_bnd_co_l2   = boundaries::inlet_outlet::outflow::ConvectiveOutflow<L2>::_registered;
 inline const bool _reg_bnd_co_l3   = boundaries::inlet_outlet::outflow::ConvectiveOutflow<L3>::_registered;
-
-// ── Physics models ────────────────────────────────────────────────
-inline const bool _reg_mod_iso_l2  = IsothermalFlowModel<L2>::_registered;
-inline const bool _reg_mod_iso_l3  = IsothermalFlowModel<L3>::_registered;
-inline const bool _reg_mod_bth_l2  = BoussinesqThermalModel<L2, core::lattice::D2Q5>::_registered;
-inline const bool _reg_mod_sc_l2   = ShanChenMultiphaseModel<L2>::_registered;
 
 } // namespace opencal::detail
 

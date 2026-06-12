@@ -8,11 +8,11 @@ bool Scheduler::execute_step() {
 
     OPENCAL_PERF_STEP_BEGIN(perf_registry_);
 
-    // ---- Clear force field at the start of each step ----
-    if (force_field_) {
-        std::fill_n(force_field_->fx_data(), force_field_->num_nodes(), 0.0);
-        std::fill_n(force_field_->fy_data(), force_field_->num_nodes(), 0.0);
-        std::fill_n(force_field_->fz_data(), force_field_->num_nodes(), 0.0);
+    // ---- Clear all per-component force fields at the start of each step ----
+    for (auto& ff : force_fields_) {
+        std::fill_n(ff.fx_data(), ff.num_nodes(), 0.0);
+        std::fill_n(ff.fy_data(), ff.num_nodes(), 0.0);
+        std::fill_n(ff.fz_data(), ff.num_nodes(), 0.0);
     }
 
     // ---- Phase A: Pre-collision ----

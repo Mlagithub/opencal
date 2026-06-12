@@ -45,7 +45,7 @@ Physics:
     type: string
     required: false
     default: "IsothermalFlow"
-    enum: ["IsothermalFlow", "BoussinesqThermal", "ShanChenMultiphase"]
+    enum: ["IsothermalFlow", "ThermalConvection", "Pseudopotential"]
     description: Physical model (registered via ComponentFactory<IPhysicsModel>)
   # ── Physical scaling ──
   Re:
@@ -83,7 +83,35 @@ Physics:
     default: 0.71
     min: 0.01
     description: Prandtl number (momentum / thermal diffusivity ratio)
-  # ── Collision & turbulence ──
+  # ── Pseudopotential multiphase ──
+  G:
+    type: number
+    required: false
+    default: -5.0
+    description: Shan-Chen interaction strength (negative = attraction). More negative = stronger surface tension.
+  gravity:
+    type: number
+    required: false
+    default: -5e-6
+    description: Gravitational body force magnitude. Negative = downward. For bubble rise, try -1e-4 to -5e-4.
+  tau_multiphase:
+    type: number
+    required: false
+    default: 0.8
+    min: 0.5
+    max: 2.0
+    description: Relaxation time for multiphase models (higher = more viscous). Use 0.55-0.8 for sharp interfaces.
+  wall_psi:
+    type: number
+    required: false
+    default: 0.5
+    description: Wall pseudopotential controlling contact angle. 0.5 = neutral (~90°). Auto-computed from rho_l/rho_v if not set.
+  EOS:
+    type: string
+    required: false
+    default: "ShanChen"
+    description: Equation of state for pseudopotential. Currently only ShanChen is implemented.
+  # ── Thermal convection ──
   Dynamics:
     type: string
     required: false

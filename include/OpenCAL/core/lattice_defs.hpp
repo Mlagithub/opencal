@@ -1,0 +1,200 @@
+#pragma once
+// ============================================================================
+//  lattice_defs.hpp — X-macro lattice system + dispatch + LatticeFactory
+// ============================================================================
+//
+//  Single point of definition for all lattice types.  Adding a new lattice
+//  (e.g. D3Q15) requires one line in OPENCAL_FOR_EACH_LATTICE.
+//
+//  Provides:
+//    LatticeTag           — runtime enum
+//    lattice_tag_of<L>    — compile-time → runtime mapping
+//    lattice_q / lattice_d — dimensions from tag
+//    dispatch_by_lattice  — runtime tag → compile-time type (5-way switch)
+//    LatticeFactory       — centralized PdfView / dynamics creation
+
+#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/interfaces/IDynamics.hpp>
+#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/core/lattice/D2Q5.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/lattice/D3Q7.hpp>
+#include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/core/lattice/D3Q27.hpp>
+
+#include <any>
+#include <memory>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace opencal {
+
+// ============================================================================
+//  1. X-macro — single point of definition
+// ============================================================================
+//  X(name, Q, D)
+
+#define OPENCAL_FOR_EACH_LATTICE(X)  \
+    X(D2Q5,   5,  2)                 \
+    X(D2Q9,   9,  2)                 \
+    X(D3Q7,   7,  3)                 \
+    X(D3Q19, 19,  3)                 \
+    X(D3Q27, 27,  3)
+
+// ============================================================================
+//  2. LatticeTag — runtime enum (auto-generated)
+// ============================================================================
+
+enum class LatticeTag {
+#define LATTICE_ENUM(name, q, d) name,
+    OPENCAL_FOR_EACH_LATTICE(LATTICE_ENUM)
+#undef LATTICE_ENUM
+};
+
+// ============================================================================
+//  3. lattice_tag_of — compile-time type → runtime tag
+// ============================================================================
+
+template <typename Lattice>
+inline constexpr LatticeTag lattice_tag_of = LatticeTag::D2Q9;  // fallback
+
+#define LATTICE_TAG_OF(name, q, d)                        \
+    template <>                                           \
+    inline constexpr LatticeTag                           \
+    lattice_tag_of<core::lattice::name> = LatticeTag::name;
+
+OPENCAL_FOR_EACH_LATTICE(LATTICE_TAG_OF)
+#undef LATTICE_TAG_OF
+
+// ============================================================================
+//  4. lattice_q / lattice_d — dimensions from runtime tag
+// ============================================================================
+
+#define LATTICE_Q_CASE(name, q, d) case LatticeTag::name: return q;
+#define LATTICE_D_CASE(name, q, d) case LatticeTag::name: return d;
+
+inline int lattice_q(LatticeTag tag) {
+    switch (tag) { OPENCAL_FOR_EACH_LATTICE(LATTICE_Q_CASE) }
+    return 0;
+}
+
+inline int lattice_d(LatticeTag tag) {
+    switch (tag) { OPENCAL_FOR_EACH_LATTICE(LATTICE_D_CASE) }
+    return 0;
+}
+
+#undef LATTICE_Q_CASE
+#undef LATTICE_D_CASE
+
+// ============================================================================
+//  5. lattice_name — human-readable string for diagnostics
+// ============================================================================
+
+#define LATTICE_NAME_CASE(name, q, d) case LatticeTag::name: return #name;
+
+inline std::string_view lattice_name(LatticeTag tag) {
+    switch (tag) { OPENCAL_FOR_EACH_LATTICE(LATTICE_NAME_CASE) }
+    return "Unknown";
+}
+
+#undef LATTICE_NAME_CASE
+
+// ============================================================================
+//  6. dispatch_by_lattice — runtime tag → compile-time type
+// ============================================================================
+//  Usage:
+//    dispatch_by_lattice(tag, [&](auto lat) {
+//        using L = typename decltype(lat)::type;
+//        // L is the compile-time lattice type (e.g. D2Q9)
+//    });
+
+#define DISPATCH_CASE(name, q, d) \
+    case LatticeTag::name: f(std::type_identity<core::lattice::name>{}); break;
+
+template <typename F>
+void dispatch_by_lattice(LatticeTag tag, F&& f) {
+    switch (tag) { OPENCAL_FOR_EACH_LATTICE(DISPATCH_CASE) }
+}
+
+#undef DISPATCH_CASE
+
+// ============================================================================
+//  7. LatticeFactory — centralized typed-view and dynamics creation
+// ============================================================================
+
+namespace core {
+
+class LatticeFactory {
+public:
+    /// Create a typed PdfView<L> from a LatticeTag + FieldStorage.
+    static std::any create_pdf_view(
+        LatticeTag tag,
+        domain::FieldStorage& storage,
+        core::Index Nx, core::Index Ny, core::Index Nz,
+        bool per_x, bool per_y, bool per_z)
+    {
+        std::any result;
+        dispatch_by_lattice(tag, [&](auto lat) {
+            using L = typename decltype(lat)::type;
+            result = std::make_any<domain::PdfView<L>>(
+                storage, Nx, Ny, Nz, per_x, per_y, per_z);
+        });
+        return result;
+    }
+
+    /// Create a fluid collision dynamics (PdfView + MacroView).
+    static std::unique_ptr<core::IDynamics> create_fluid_dynamics(
+        LatticeTag tag,
+        const std::string& collision_type,
+        std::any& pdf_any,
+        domain::MacroView& macro,
+        core::real_t omega)
+    {
+        std::unique_ptr<core::IDynamics> result;
+        dispatch_by_lattice(tag, [&](auto lat) {
+            using L = typename decltype(lat)::type;
+            auto& pdf = std::any_cast<domain::PdfView<L>&>(pdf_any);
+            result = core::ComponentFactory<
+                core::IDynamics,
+                domain::PdfView<L>&,
+                domain::MacroView&,
+                core::real_t
+            >::instance().create(collision_type, pdf, macro, omega);
+        });
+        return result;
+    }
+
+    /// Create a scalar collision dynamics (PdfView + ScalarView + fluid MacroView reference).
+    static std::unique_ptr<core::IDynamics> create_scalar_dynamics(
+        LatticeTag tag,
+        const std::string& collision_type,
+        std::any& pdf_any,
+        domain::ScalarView& scalar,
+        const domain::MacroView& fluid_macro,
+        core::real_t omega)
+    {
+        std::unique_ptr<core::IDynamics> result;
+        dispatch_by_lattice(tag, [&](auto lat) {
+            using L = typename decltype(lat)::type;
+            auto& pdf = std::any_cast<domain::PdfView<L>&>(pdf_any);
+            result = core::ComponentFactory<
+                core::IDynamics,
+                domain::PdfView<L>&,
+                domain::ScalarView&,
+                const domain::MacroView&,
+                core::real_t
+            >::instance().create(collision_type, pdf, scalar, fluid_macro, omega);
+        });
+        return result;
+    }
+};
+
+} // namespace core
+} // namespace opencal
+
+// cleanup internal macros
+#undef OPENCAL_FOR_EACH_LATTICE

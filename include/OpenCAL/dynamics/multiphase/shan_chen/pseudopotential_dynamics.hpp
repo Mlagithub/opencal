@@ -35,9 +35,9 @@ namespace opencal::dynamics::multiphase {
  * @tparam EOS      Equation of state (ShanChenEOS, CarnahanStarlingEOS, etc.).
  */
 template <typename Lattice, typename EOS>
-class ShanChenDynamics : public core::IDynamics {
+class PseudopotentialDynamics : public core::IDynamics {
 public:
-    ShanChenDynamics(domain::PdfView<Lattice>& pdfs,
+    PseudopotentialDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
                      const domain::FlagField& flag_field,
                      std::shared_ptr<core::IDynamics> base_dyn,

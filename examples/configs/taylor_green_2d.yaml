@@ -19,7 +19,7 @@ Execution:
     Enabled: true
     Tolerance: 1e-2
     Interval: 10
-    Mode: "Absolute"
+    Mode: "Statistics"
     Factor: 0.3
     Warmup: 20
   Performance:

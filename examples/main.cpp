@@ -1,17 +1,21 @@
 #include <OpenCAL/OpenCAL.hpp>
+#include <filesystem>
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
-    using Lattice = core::lattice::D2Q9;
-
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 
     try {
         paramweave::Parameter params;
         params.load(args.config_path());
-        auto sim = Simulation<Lattice>::from_yaml(params.view(), "cylinder_2d",
-                                                   args.output_dir());
+
+        // Derive case name from config filename (strip .yaml and directory prefix)
+        std::string config_path = args.config_path();
+        std::filesystem::path p(config_path);
+        std::string case_name = p.stem().string();
+
+        auto sim = Simulation::from_yaml(params.view(), case_name, args.output_dir());
         sim.run();
         return 0;
     } catch (const std::exception& e) {

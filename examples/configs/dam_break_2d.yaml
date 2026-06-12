@@ -1,26 +1,30 @@
-# 2D Dam Break — Shan-Chen Multiphase Flow
+# 2D Dam Break — Pseudopotential Multiphase Flow
 #
 # A column of dense fluid (left half) collapses under gravity.
 # Validation: front position x(t) ∝ √t (early) and free surface shape.
 # Reference: Martin & Moyce (1952), Phil. Trans. R. Soc. A 244, 312.
 
+Materials:
+  light: { density: 0.2 }
+  dense: { density: 1.8 }
+
 Domain:
-  Resolution: 200
+  Resolution: 250
 
 Physics:
-  Model: "ShanChenMultiphase"
+  Model: "Pseudopotential"
   Re: 100.0
   L0: 1.0
   Nu: 0.001
 
 Execution:
-  MaxSteps: 2000
-  LogInterval: 200
+  MaxSteps: 10000
+  LogInterval: 100
   Convergence:
     Enabled: true
-    Tolerance: 1e-2
+    Tolerance: 1e-3
     Interval: 10
-    Mode: "Absolute"
+    Mode: "Statistics"
     Factor: 0.3
     Warmup: 20
   Performance:
@@ -32,21 +36,24 @@ Execution:
 Zones:
   - name: "ambient_fluid"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.402, 0.202, 0.0] }
-    boundary: "Fluid"
-    density: 0.2
+    material: "light"
+
   - name: "fluid_column"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.2, 0.15, 0.0] }
-    boundary: "Fluid"
-    density: 1.8
+    material: "dense"
+
   - name: "left_wall"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.2, 0.0] }
     boundary: "BounceBack"
+
   - name: "right_wall"
     geometry: { type: "Box", min: [0.4, 0.0, 0.0], max: [0.402, 0.2, 0.0] }
     boundary: "BounceBack"
+
   - name: "bottom_wall"
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.4, 0.002, 0.0] }
     boundary: "BounceBack"
+
   - name: "ceiling"
     geometry: { type: "Box", min: [0.0, 0.2, 0.0], max: [0.4, 0.202, 0.0] }
     boundary: "BounceBack"

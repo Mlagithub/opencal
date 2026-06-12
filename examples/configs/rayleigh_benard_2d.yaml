@@ -9,14 +9,14 @@ Domain:
   Resolution: 32
 
 Physics:
-  Model: "BoussinesqThermal"
+  Model: "ThermalConvection"
   Ra: 100000.0
   Pr: 0.71
   L0: 0.016
 
 Execution:
-  MaxSteps: 5000
-  LogInterval: 500
+  MaxSteps: 10000
+  LogInterval: 100
   Convergence:
     Enabled: true
     Tolerance: 1e-3

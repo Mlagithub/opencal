@@ -2,18 +2,13 @@
 // ============================================================================
 //  isothermal_flow.hpp — IsothermalFlowModel (weakly compressible, N=1)
 // ============================================================================
-//
-//  Covers all 7 isothermal examples with a single class:
-//    cavity_2d, cylinder_2d, poiseuille_2d, taylor_green_2d,
-//    cylinder_3d_turb, cylinder_2d_ibb
-//
-//  Differences between these examples are purely data (L_lb, SGS, body force)
-//  — no subclassing needed.
 
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>  // SimulationAssembly, SimulationSpec (full types)
+#include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/component_factory.hpp>
-#include <OpenCAL/core/constants.hpp>       // RHO_0
+#include <OpenCAL/core/constants.hpp>
+#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
@@ -22,28 +17,17 @@
 namespace opencal {
 
 template <typename Lattice>
-class IsothermalFlowModel : public IPhysicsModel<Lattice> {
+class IsothermalFlowModel : public IPhysicsModel {
 public:
-    // ── IPhysicsModel overrides ────────────────────────────────────────
-
     std::string_view name() const override { return "IsothermalFlow"; }
     std::string_view description() const override { return "Weakly compressible isothermal flow"; }
     std::vector<int> supported_dimensions() const override { return {2, 3}; }
 
     void configure(cfg::View physics_view) override {
-        // LatticeVelocity (default 0.05)
         u_lbm_ = core::get_val_or<double>(physics_view, "LatticeVelocity", 0.05);
-
-        // Reynolds number
         Re_ = core::get_val_or<double>(physics_view, "Re", 0.0);
-
-        // Direct viscosity Nu (overrides Re)
         nu_direct_ = core::get_opt<double>(physics_view, "Nu");
-
-        // Characteristic length L0
         L0_ = core::get_opt<double>(physics_view, "L0");
-
-        // Body force
         body_force_ = std::nullopt;
         if (auto v = physics_view.lookup("BodyForce")) {
             auto arr = v.value().array_view();
@@ -56,14 +40,9 @@ public:
                 body_force_ = bf;
             }
         }
-
-        // Dynamics type
         dynamics_type_ = core::get_val_or<std::string>(physics_view, "Dynamics", "BGK");
-
-        // SGS model
         sgs_type_ = core::get_opt<std::string>(physics_view, "Sgs");
 
-        // Validate
         ASSERT_ENSURE(Re_ > 0 || nu_direct_.has_value(), ConfigValidationFailed, "Physics.Re",
                 "IsothermalFlow: Physics.Re or Physics.Nu is required");
         ASSERT_ENSURE(u_lbm_ > 0, ConfigValidationFailed, "Physics.LatticeVelocity",
@@ -72,17 +51,11 @@ public:
 
     PhysicsSpec derive_physics(const GridSpec& grid) const override {
         PhysicsSpec ps;
-
         if (nu_direct_) {
-            ps.tau = static_cast<core::real_t>(3.0 * (*nu_direct_) + 0.5);
-            // L_lb, Re, u_lbm left as nullopt (not applicable for direct Nu)
-            OPENCAL_INFO("IsothermalFlow: nu_direct=", *nu_direct_,
-                         " tau=", ps.tau, " omega=", ps.tau > 0.5 ? 1.0/ps.tau : 0.0);
+            derived_tau_ = 3.0 * (*nu_direct_) + 0.5;
+            ps.tau = static_cast<core::real_t>(derived_tau_);
+            OPENCAL_INFO("IsothermalFlow: nu_direct=", *nu_direct_, " tau=", ps.tau);
         } else {
-            // Characteristic length in lattice units.
-            // Dx = L0 / Resolution  ⇒  L_lb = L0 / Dx = Resolution.
-            // When L0 is set, use Resolution = L0/Dx directly from grid.
-            // When L0 is not set, fall back to max non-periodic domain dimension.
             double L_lb;
             if (L0_) {
                 double dx = static_cast<double>(grid.dx[0]);
@@ -94,35 +67,39 @@ public:
                 if constexpr (Lattice::D >= 3)
                     if (!grid.per_z) L_lb = std::max(L_lb, static_cast<double>(grid.Nz));
                 ASSERT_ENSURE(L_lb > 0.0, ConfigValidationFailed, "Physics.L0",
-                        "IsothermalFlow: all dimensions are periodic — "
-                        "specify Physics.L0 (characteristic length in lattice units)");
+                        "IsothermalFlow: all dimensions are periodic — specify Physics.L0");
             }
-
             double nu_lb = u_lbm_ * L_lb / Re_;
             double tau   = 3.0 * nu_lb + 0.5;
+            derived_tau_ = tau;
             ps.tau   = static_cast<core::real_t>(tau);
             ps.L_lb  = L_lb;
             ps.Re    = Re_;
             ps.u_lbm = u_lbm_;
-
             OPENCAL_INFO("IsothermalFlow: L_lb=", L_lb, " Re=", Re_,
-                         " u_lbm=", u_lbm_, " nu_lb=", nu_lb,
-                         " tau=", tau, " omega=", 1.0/tau);
+                         " u_lbm=", u_lbm_, " nu_lb=", nu_lb, " tau=", tau);
         }
-
-        if (body_force_) {
-            ps.body_force    = body_force_;
-        }
+        if (body_force_) ps.body_force = body_force_;
         return ps;
     }
 
+    std::vector<DistributionSpec> distribution_specs() const override {
+        std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
+        return {{"fluid", lattice_tag_of<Lattice>, true/*macro*/, false/*force*/, {}, ct, tau_(), 1.0}};
+    }
+
+    void set_L0(double val) override { L0_ = val; }
+
     void init_fields(
-        SimulationAssembly<Lattice>& sim,
-        const SimulationSpec<Lattice>& spec,
+        UntypedSimulationAssembly& sim,
+        const SimulationSpec& spec,
         const std::vector<preprocessing::ZoneDescriptor>& /*zones*/,
         const preprocessing::DistanceField* /*sdf*/) const override
     {
-        auto& pdfs = sim.primary_pdf();
+        ASSERT_ENSURE(!sim.distributions.empty(), InvalidArgument, "distributions",
+            "IsothermalFlow: no distributions in assembly");
+        auto& d = sim.distributions[0];
+        auto& pdfs = d.pdf_view<Lattice>();
         auto num_nodes = spec.grid.num_nodes();
         core::Vector<core::real_t, Lattice::D> u{};
         for (core::Index i = 0; i < num_nodes; ++i)
@@ -131,48 +108,33 @@ public:
                     dynamics::compute_feq<Lattice>(q, core::RHO_0, u);
     }
 
-    // ── Query interface (for SimulationBuilder) ─────────────────────────
-
-    const std::string& dynamics_type() const { return dynamics_type_; }
-    const std::optional<std::string>& sgs_type() const { return sgs_type_; }
-    const std::optional<core::Vector<core::real_t, 3>>& body_force() const { return body_force_; }
-
-    /// Override L0 (called when L0 is auto-detected from geometry).
-    void set_L0(double val) override { L0_ = val; }
-
-    /// Compose collision type from Dynamics + Sgs.
-    /// When Sgs is set (Smagorinsky / WALE), the SGS type replaces the base
-    /// dynamics because SmagorinskyDynamics / WaleDynamics are registered as
-    /// standalone IDynamics types that internally use BGK collision with SGS
-    /// eddy-viscosity correction.
-    std::string collision_type(int i) const override {
-        (void)i;
-        if (sgs_type_ && *sgs_type_ != "None")
-            return *sgs_type_;
-        return dynamics_type_;
-    }
-
-    // ── Self-registration ───────────────────────────────────────────────
-
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<IPhysicsModel<Lattice>, cfg::View>
-            ::instance().regist("IsothermalFlow",
-                [](cfg::View physics_view)
-                    -> std::unique_ptr<IPhysicsModel<Lattice>> {
-                    auto model = std::make_unique<IsothermalFlowModel>();
-                    model->configure(physics_view);
-                    return model;
-                });
-    }();
-
 private:
-    double u_lbm_ = 0.05;
-    double Re_ = 0;
-    std::optional<double> nu_direct_;
-    std::optional<double> L0_;
+    double tau_() const { return derived_tau_; }
+
+    double u_lbm_ = 0.05, Re_ = 0;
+    mutable double derived_tau_ = 0.58;
+    std::optional<double> nu_direct_, L0_;
     std::optional<core::Vector<core::real_t, 3>> body_force_;
     std::string dynamics_type_ = "BGK";
     std::optional<std::string> sgs_type_;
+
+    // ── Self-registration via ModelRegistry ────────────────────────
+    template <typename L>
+    inline static const bool _reg = [] {
+        if constexpr (L::D >= 2 && L::D <= 3 && L::Q >= 9) {
+            ModelRegistry::instance().regist("IsothermalFlow", lattice_tag_of<L>,
+                [](cfg::View v) -> std::unique_ptr<IPhysicsModel> {
+                    auto m = std::make_unique<IsothermalFlowModel<L>>();
+                    m->configure(v);
+                    return m;
+                });
+        }
+        return true;
+    }();
 };
+
+// Explicit instantiation for common lattices
+template const bool IsothermalFlowModel<core::lattice::D2Q9>::_reg<core::lattice::D2Q9>;
+template const bool IsothermalFlowModel<core::lattice::D3Q19>::_reg<core::lattice::D3Q19>;
 
 } // namespace opencal
