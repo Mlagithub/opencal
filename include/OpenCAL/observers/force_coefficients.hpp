@@ -61,14 +61,10 @@ public:
         }
     }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("ForceCoefficients", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::ForceCoefficientsConfig&>(base);
-                return std::make_unique<ForceCoefficients>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit ForceCoefficients(const core::ObserverConfig& base)
+        : ForceCoefficients(static_cast<const core::ForceCoefficientsConfig&>(base))
+    {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
@@ -103,5 +99,24 @@ private:
     core::Vector<core::real_t, Lattice::D> flow_dir_;
     core::real_t q_;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D2Q5,
+                 (const core::ObserverConfig&),
+                 "ForceCoefficients", fc_d2q5);
+OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D2Q9,
+                 (const core::ObserverConfig&),
+                 "ForceCoefficients", fc_d2q9);
+OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q7,
+                 (const core::ObserverConfig&),
+                 "ForceCoefficients", fc_d3q7);
+OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q19,
+                 (const core::ObserverConfig&),
+                 "ForceCoefficients", fc_d3q19);
+OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q27,
+                 (const core::ObserverConfig&),
+                 "ForceCoefficients", fc_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::observers

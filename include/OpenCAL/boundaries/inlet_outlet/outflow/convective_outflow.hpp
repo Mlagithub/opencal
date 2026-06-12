@@ -54,6 +54,19 @@ public:
           ref_vel_(ref_vel)
     {}
 
+    /// Factory constructor (matches IBoundaryProcessor ComponentFactory signature)
+    ConvectiveOutflow(domain::PdfView<Lattice>& pdfs,
+                      domain::MacroView& macro,
+                      const domain::FlagField& flag_field,
+                      std::span<const core::Index> indices,
+                      const preprocessing::ZoneDescriptor& zd,
+                      core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+          indices_(indices.begin(), indices.end()),
+          wall_dir_(zd.wall_dir), wall_axis_(zd.wall_axis),
+          ref_vel_(zd.velocity)
+    {}
+
     void apply(int parity) override {
         // Find the interior-pointing direction
         int interior_dir = -1;
@@ -113,17 +126,6 @@ public:
         }
     }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
-            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
-            core::Index, core::Index, core::Index
-        >::instance().regist("ConvectiveOutflow", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
-            return std::make_unique<ConvectiveOutflow>(p, m, ff, idx, zd.wall_dir, zd.wall_axis, zd.velocity);
-        });
-    }();
-
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
@@ -133,5 +135,39 @@ private:
     int wall_axis_;
     core::Vector<float, 3> ref_vel_;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IBoundaryProcessor, ConvectiveOutflow, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "ConvectiveOutflow", co_d2q5);
+OPENCAL_REGISTER(core::IBoundaryProcessor, ConvectiveOutflow, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "ConvectiveOutflow", co_d2q9);
+OPENCAL_REGISTER(core::IBoundaryProcessor, ConvectiveOutflow, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "ConvectiveOutflow", co_d3q7);
+OPENCAL_REGISTER(core::IBoundaryProcessor, ConvectiveOutflow, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "ConvectiveOutflow", co_d3q19);
+OPENCAL_REGISTER(core::IBoundaryProcessor, ConvectiveOutflow, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "ConvectiveOutflow", co_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::inlet_outlet::outflow

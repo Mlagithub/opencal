@@ -37,6 +37,17 @@ public:
           indices_(indices.begin(), indices.end())
     {}
 
+    /// Factory constructor (matches IBoundaryProcessor ComponentFactory signature)
+    BounceBack(domain::PdfView<Lattice>& pdfs,
+               domain::MacroView& /*macro*/,
+               const domain::FlagField& flag_field,
+               std::span<const core::Index> indices,
+               const preprocessing::ZoneDescriptor& /*zd*/,
+               core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+        : pdfs_(pdfs), flag_field_(flag_field),
+          indices_(indices.begin(), indices.end())
+    {}
+
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
@@ -56,21 +67,44 @@ public:
         }
     }
 
-    // 自注册（三行）—— 零额外文件，紧挨类定义
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
-            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
-            core::Index, core::Index, core::Index
-        >::instance().regist("BounceBack", [](auto& p, [[maybe_unused]] auto& m, auto& ff, auto idx, [[maybe_unused]] auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
-            return std::make_unique<BounceBack>(p, ff, idx);
-        });
-    }();
-
 private:
     domain::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IBoundaryProcessor, BounceBack, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "BounceBack", bb_d2q5);
+OPENCAL_REGISTER(core::IBoundaryProcessor, BounceBack, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "BounceBack", bb_d2q9);
+OPENCAL_REGISTER(core::IBoundaryProcessor, BounceBack, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "BounceBack", bb_d3q7);
+OPENCAL_REGISTER(core::IBoundaryProcessor, BounceBack, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "BounceBack", bb_d3q19);
+OPENCAL_REGISTER(core::IBoundaryProcessor, BounceBack, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "BounceBack", bb_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::wall

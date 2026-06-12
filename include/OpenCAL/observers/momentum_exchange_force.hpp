@@ -46,18 +46,14 @@ public:
     explicit MomentumExchangeForce(const core::MomentumExchangeConfig& cfg)
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
                                 {"ForceX", "ForceY", "ForceZ"}),
-          pdfs_(*static_cast<const domain::PdfView<Lattice>*>(cfg.pdfs)), 
+          pdfs_(*static_cast<const domain::PdfView<Lattice>*>(cfg.pdfs)),
           boundary_indices_(cfg.boundary_indices)
     {}
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("MomentumExchangeForce", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::MomentumExchangeConfig&>(base);
-                return std::make_unique<MomentumExchangeForce>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit MomentumExchangeForce(const core::ObserverConfig& base)
+        : MomentumExchangeForce(static_cast<const core::MomentumExchangeConfig&>(base))
+    {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
@@ -85,5 +81,24 @@ private:
 /// Backward compatibility alias.
 template <typename Lattice>
 using DragForce = MomentumExchangeForce<Lattice>;
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IObserver, MomentumExchangeForce, core::lattice::D2Q5,
+                 (const core::ObserverConfig&),
+                 "MomentumExchangeForce", memf_d2q5);
+OPENCAL_REGISTER(core::IObserver, MomentumExchangeForce, core::lattice::D2Q9,
+                 (const core::ObserverConfig&),
+                 "MomentumExchangeForce", memf_d2q9);
+OPENCAL_REGISTER(core::IObserver, MomentumExchangeForce, core::lattice::D3Q7,
+                 (const core::ObserverConfig&),
+                 "MomentumExchangeForce", memf_d3q7);
+OPENCAL_REGISTER(core::IObserver, MomentumExchangeForce, core::lattice::D3Q19,
+                 (const core::ObserverConfig&),
+                 "MomentumExchangeForce", memf_d3q19);
+OPENCAL_REGISTER(core::IObserver, MomentumExchangeForce, core::lattice::D3Q27,
+                 (const core::ObserverConfig&),
+                 "MomentumExchangeForce", memf_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::observers

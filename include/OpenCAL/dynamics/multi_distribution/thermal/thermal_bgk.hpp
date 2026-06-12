@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/interfaces/IDynamics.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -8,11 +9,8 @@
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 #include <array>
-#include <memory>
 #include <span>
-#include <cmath>
 #include <cstdint>
 
 namespace opencal::dynamics::thermal {
@@ -123,16 +121,6 @@ public:
         return ThermalLattice::cs_sq * (1.0 / omega_T_ - 0.5);
     }
 
-    // Self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IDynamics,
-            domain::PdfView<ThermalLattice>&, domain::ScalarView&,
-            const domain::MacroView&, core::real_t
-        >::instance().regist("ThermalBGK", [](auto& p, auto& t, const auto& m, auto omega) {
-            return std::make_unique<ThermalBgkDynamics<ThermalLattice>>(p, t, m, omega);
-        });
-    }();
-
 private:
     domain::PdfView<ThermalLattice>& g_pdfs_;
     domain::ScalarView& temperature_;
@@ -140,5 +128,17 @@ private:
     core::real_t omega_T_;
     uint64_t err_mask_ = 0;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IDynamics, ThermalBgkDynamics, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5> &, domain::ScalarView &,
+                  const domain::MacroView &, core::real_t),
+                 "ThermalBGK", thermal_bgk_d2q5);
+OPENCAL_REGISTER(core::IDynamics, ThermalBgkDynamics, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7> &, domain::ScalarView &,
+                  const domain::MacroView &, core::real_t),
+                 "ThermalBGK", thermal_bgk_d3q7);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::dynamics::thermal

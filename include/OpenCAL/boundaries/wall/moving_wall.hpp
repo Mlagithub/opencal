@@ -40,6 +40,21 @@ public:
           wall_u_(wall_u)
     {}
 
+    /// Factory constructor (matches IBoundaryProcessor ComponentFactory signature)
+    MovingWall(domain::PdfView<Lattice>& pdfs,
+               domain::MacroView& macro,
+               const domain::FlagField& flag_field,
+               std::span<const core::Index> indices,
+               const preprocessing::ZoneDescriptor& zd,
+               core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+          indices_(indices.begin(), indices.end()),
+          wall_u_{}
+    {
+        for (int d = 0; d < Lattice::D && d < 3; ++d)
+            wall_u_[d] = static_cast<core::real_t>(zd.velocity[d]);
+    }
+
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
@@ -77,21 +92,6 @@ public:
         }
     }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IBoundaryProcessor,
-            domain::PdfView<Lattice>&, domain::MacroView&, const domain::FlagField&,
-            std::span<const core::Index>, const preprocessing::ZoneDescriptor&,
-            core::Index, core::Index, core::Index
-        >::instance().regist("MovingWall", [](auto& p, auto& m, auto& ff, auto idx, auto& zd, [[maybe_unused]] auto Nx, [[maybe_unused]] auto Ny, [[maybe_unused]] auto Nz) {
-            core::Vector<core::real_t, Lattice::D> bc_vel{};
-            for (int d = 0; d < Lattice::D && d < 3; ++d) {
-                bc_vel[d] = static_cast<core::real_t>(zd.velocity[d]);
-            }
-            return std::make_unique<MovingWall>(p, m, ff, idx, bc_vel);
-        });
-    }();
-
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
@@ -99,5 +99,39 @@ private:
     std::vector<core::Index> indices_;
     core::Vector<core::real_t, Lattice::D> wall_u_;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "MovingWall", mw_d2q5);
+OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "MovingWall", mw_d2q9);
+OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "MovingWall", mw_d3q7);
+OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "MovingWall", mw_d3q19);
+OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
+                  const domain::FlagField&, std::span<const core::Index>,
+                  const preprocessing::ZoneDescriptor&,
+                  core::Index, core::Index, core::Index),
+                 "MovingWall", mw_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::wall

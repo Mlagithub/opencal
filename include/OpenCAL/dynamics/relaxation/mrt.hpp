@@ -37,10 +37,10 @@ public:
      */
     MrtDynamics(domain::PdfView<Lattice>& pdfs,
                 domain::MacroView& macro,
-                core::real_t tau)
+                core::real_t omega)
         : pdfs_(pdfs), macro_(macro)
     {
-        core::real_t s_nu = 1.0 / tau;
+        core::real_t s_nu = omega;
         s_[0] = 0.0;         // ρ — conserved
         s_[1] = 1.19;        // e — bulk viscosity
         s_[2] = 1.4;         // ε
@@ -82,16 +82,6 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IDynamics,
-            domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t
-        >::instance().regist("MRT", [](auto& p, auto& m, auto omega) {
-            return std::make_unique<MrtDynamics>(p, m, 1.0 / omega);
-        });
-    }();
-
 private:
     static core::real_t s_q(core::real_t s_nu) {
         return 8.0 * (2.0 - s_nu) / (8.0 - s_nu);
@@ -102,5 +92,12 @@ private:
     core::real_t s_[Lattice::Q];
     uint64_t err_mask_ = 0;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IDynamics, MrtDynamics, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&, core::real_t),
+                 "MRT", mrt_d2q9);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::dynamics::relaxation

@@ -44,4 +44,46 @@ private:
     std::map<std::string, Creator> registry_;
 };
 
+// ============================================================================
+//  ComponentRegistrar — static variable, constructor → auto-register
+// ============================================================================
+//  Usage (in header, at namespace scope):
+//    static const ComponentRegistrar<IDynamics, BgkDynamics<D2Q9>,
+//        PdfView<D2Q9>&, MacroView&, real_t> _bgk_d2q9{ "BGK" };
+//
+//  Same pattern as ConfigRegistrar: one declaration, construct → registered.
+
+template <typename AbstractType, typename ImplType, typename... Args>
+struct ComponentRegistrar {
+    ComponentRegistrar(const std::string& name) {
+        ComponentFactory<AbstractType, Args...>::instance()
+            .regist(name, [](Args... args) -> std::unique_ptr<AbstractType> {
+                return std::make_unique<ImplType>(std::forward<Args>(args)...);
+            });
+    }
+};
+
 } // namespace opencal::core
+
+// ============================================================================
+//  Registration macros — one OPENCAL_REGISTER for all ComponentFactory types
+// ============================================================================
+//
+//  OPENCAL_REGISTER(Base, Impl, Lat, ArgsTuple, RegName, suffix)
+//    Base      = core::IDynamics | core::IBoundaryProcessor | core::IObserver
+//    Impl      = BgkDynamics  (bare template name, no <Lattice>)
+//    Lat       = core::lattice::D2Q9
+//    ArgsTuple = (PdfView<core::lattice::D2Q9>&, MacroView&, real_t)  ← parenthesized,
+//                concrete types only — ArgsTuple is NOT a template, the Lat
+//                formal parameter is NOT substituted inside it.
+//    RegName   = "BGK"
+//    suffix    = bgk_d2q9
+//
+//  Write one OPENCAL_REGISTER line per lattice variant.
+
+#define OPENCAL_UNWRAP_IMPL(...) __VA_ARGS__
+#define OPENCAL_UNWRAP(x)        OPENCAL_UNWRAP_IMPL x
+
+#define OPENCAL_REGISTER(Base, Impl, Lat, ArgsTuple, RegName, suffix)          \
+    static const core::ComponentRegistrar<Base, Impl<Lat>,                      \
+        OPENCAL_UNWRAP(ArgsTuple)> _reg_##suffix{ RegName }

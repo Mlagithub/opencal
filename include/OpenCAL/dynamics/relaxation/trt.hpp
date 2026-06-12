@@ -41,13 +41,13 @@ public:
      */
     TrtDynamics(domain::PdfView<Lattice>& pdfs,
                 domain::MacroView& macro,
-                core::real_t tau,
+                core::real_t omega,
                 core::real_t lambda = 3.0 / 16.0)
         : pdfs_(pdfs), macro_(macro)
     {
-        omega_plus_  = 1.0 / tau;
+        omega_plus_  = omega;
         // ω⁻ from Λ: Λ = (1/ω⁺ - 1/2)(1/ω⁻ - 1/2)
-        core::real_t tau_plus = tau;
+        core::real_t tau_plus = 1.0 / omega;
         core::real_t tau_minus = 0.5 + lambda / (tau_plus - 0.5);
         omega_minus_ = 1.0 / tau_minus;
     }
@@ -92,21 +92,30 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IDynamics,
-            domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t
-        >::instance().regist("TRT", [](auto& p, auto& m, auto omega) {
-            return std::make_unique<TrtDynamics>(p, m, 1.0 / omega);
-        });
-    }();
-
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     core::real_t omega_plus_, omega_minus_;
     uint64_t err_mask_ = 0;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IDynamics, TrtDynamics, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&, core::real_t),
+                 "TRT", trt_d2q5);
+OPENCAL_REGISTER(core::IDynamics, TrtDynamics, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&, core::real_t),
+                 "TRT", trt_d2q9);
+OPENCAL_REGISTER(core::IDynamics, TrtDynamics, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&, core::real_t),
+                 "TRT", trt_d3q7);
+OPENCAL_REGISTER(core::IDynamics, TrtDynamics, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&, core::real_t),
+                 "TRT", trt_d3q19);
+OPENCAL_REGISTER(core::IDynamics, TrtDynamics, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&, core::real_t),
+                 "TRT", trt_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::dynamics::relaxation

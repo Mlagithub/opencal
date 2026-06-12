@@ -54,10 +54,10 @@ public:
      */
     CumulantDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
-                     core::real_t tau)
+                     core::real_t omega)
         : pdfs_(pdfs), macro_(macro)
     {
-        omega_nu_ = 1.0 / tau;       // shear viscosity rate
+        omega_nu_ = omega;           // shear viscosity rate
         omega_bulk_ = 1.19;           // bulk viscosity rate
         omega_3_ = 1.0;              // 3rd-order cumulant rate
         omega_4_ = 1.0;              // 4th-order cumulant rate
@@ -90,16 +90,6 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IDynamics,
-            domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t
-        >::instance().regist("Cumulant", [](auto& p, auto& m, auto omega) {
-            return std::make_unique<CumulantDynamics>(p, m, 1.0 / omega);
-        });
-    }();
-
 private:
     // =========================================================================
     // 2D Cumulant relaxation (D2Q9)
@@ -110,7 +100,7 @@ private:
         core::real_t rho,
         const core::Vector<core::real_t, 2>& u) const
     {
-        constexpr int Q = 9;
+        constexpr int Q = Lattice::Q;
         using real_t = core::real_t;
         constexpr real_t cs_sq = Lattice::cs_sq;
 
@@ -348,5 +338,24 @@ private:
     core::real_t omega_nu_, omega_bulk_, omega_3_, omega_4_;
     uint64_t err_mask_ = 0;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IDynamics, CumulantDynamics, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&, core::real_t),
+                 "Cumulant", cumulant_d2q5);
+OPENCAL_REGISTER(core::IDynamics, CumulantDynamics, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&, core::real_t),
+                 "Cumulant", cumulant_d2q9);
+OPENCAL_REGISTER(core::IDynamics, CumulantDynamics, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&, core::real_t),
+                 "Cumulant", cumulant_d3q7);
+OPENCAL_REGISTER(core::IDynamics, CumulantDynamics, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&, core::real_t),
+                 "Cumulant", cumulant_d3q19);
+OPENCAL_REGISTER(core::IDynamics, CumulantDynamics, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&, core::real_t),
+                 "Cumulant", cumulant_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::dynamics::relaxation

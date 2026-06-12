@@ -19,7 +19,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 if(MSVC)
-    add_compile_options(/W4 /utf-8)
+    add_compile_options(/W4 /utf-8 /Zc:preprocessor)
 else()
     add_compile_options(-Wall -Wextra -pedantic)
 endif()

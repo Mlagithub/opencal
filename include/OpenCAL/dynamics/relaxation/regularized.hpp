@@ -151,16 +151,6 @@ public:
         for (int d = 0; d < Lattice::D; ++d) body_force_[d] = F[d];
     }
 
-    // 自注册
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IDynamics,
-            domain::PdfView<Lattice>&, domain::MacroView&,
-            core::real_t
-        >::instance().regist("Regularized", [](auto& p, auto& m, auto omega) {
-            return std::make_unique<RegularizedDynamics>(p, m, omega);
-        });
-    }();
-
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
@@ -168,5 +158,24 @@ private:
     core::Vector<core::real_t, Lattice::D> body_force_{};
     uint64_t err_mask_ = 0;
 };
+
+// ── Self-registration ────────────────────────────────────────────────
+// NOLINTBEGIN(cert-err58-cpp)
+OPENCAL_REGISTER(core::IDynamics, RegularizedDynamics, core::lattice::D2Q5,
+                 (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&, core::real_t),
+                 "Regularized", reg_d2q5);
+OPENCAL_REGISTER(core::IDynamics, RegularizedDynamics, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&, core::real_t),
+                 "Regularized", reg_d2q9);
+OPENCAL_REGISTER(core::IDynamics, RegularizedDynamics, core::lattice::D3Q7,
+                 (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&, core::real_t),
+                 "Regularized", reg_d3q7);
+OPENCAL_REGISTER(core::IDynamics, RegularizedDynamics, core::lattice::D3Q19,
+                 (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&, core::real_t),
+                 "Regularized", reg_d3q19);
+OPENCAL_REGISTER(core::IDynamics, RegularizedDynamics, core::lattice::D3Q27,
+                 (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&, core::real_t),
+                 "Regularized", reg_d3q27);
+// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::dynamics::relaxation
