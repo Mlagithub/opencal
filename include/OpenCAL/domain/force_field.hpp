@@ -3,6 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::domain {
 
@@ -78,7 +79,9 @@ public:
             case 0: return fx_;
             case 1: return fy_;
             case 2: return fz_;
-            default: return nullptr;
+            default:
+                ASSERT_ENSURE(false, PreconditionFailed, "Invalid component index in ForceView");
+                return nullptr;
         }
     }
     static const char* component_name(int c) {

@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 
 namespace opencal::core {
 
@@ -24,7 +26,11 @@ public:
 
     std::unique_ptr<AbstractType> create(const std::string& name, Args... args) const {
         auto it = registry_.find(name);
-        if (it == registry_.end()) return nullptr;
+        if (it == registry_.end()) {
+            OPENCAL_ERROR("ComponentFactory: Component '", name, "' not found.");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "ComponentFactory", "Unknown component requested: " + name);
+            return nullptr;
+        }
         return it->second(std::forward<Args>(args)...);
     }
 

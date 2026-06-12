@@ -144,7 +144,7 @@ public:
     // Configuration
     // =========================================================================
 
-    void set_force_field(domain::ForceView* ff) { force_field_ = ff; }
+    void set_force_field(const domain::ForceView* ff) override { force_field_ = const_cast<domain::ForceView*>(ff); }
     void set_G(core::real_t G) { G_ = G; }
     core::real_t G() const { return G_; }
 

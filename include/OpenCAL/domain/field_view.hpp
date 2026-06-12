@@ -122,7 +122,9 @@ public:
             case 1: return ux_;
             case 2: return uy_;
             case 3: return uz_;
-            default: return nullptr;
+            default:
+                ASSERT_ENSURE(false, PreconditionFailed, "Invalid component index in MacroView");
+                return nullptr;
         }
     }
     static const char* component_name(int c) {

@@ -43,7 +43,11 @@ add_library(OpenCAL++ STATIC
     src/io/crash_dump.cpp
     src/io/vtk_xml.cpp
     src/io/cli_args.cpp
+    src/core/model_registry.cpp
+    src/preprocessing/grid_from_zones.cpp
     src/pipeline/scheduler.cpp
+    src/pipeline/simulation.cpp
+    src/pipeline/interaction_registry.cpp
     src/pipeline/convergence_monitor.cpp
     src/pipeline/statistics_convergence_monitor.cpp
     src/observers/observer_output.cpp
