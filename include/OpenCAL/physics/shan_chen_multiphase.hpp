@@ -35,6 +35,11 @@ public:
         eos_type_ = core::get_val_or<std::string>(physics_view, "EOS", "ShanChen");
         tau_ = core::get_val_or<double>(physics_view, "tau", 0.8);
 
+        if (eos_type_ != "ShanChen") {
+            OPENCAL_WARN("ShanChenMultiphase: unsupported EOS type '", eos_type_,
+                         "'; only 'ShanChen' is currently implemented. Falling back to ShanChenEOS.");
+        }
+
         OPENCAL_INFO("ShanChenMultiphase: G=", G_, " gravity=", gravity_,
                      " rho_l=", rho_liquid_, " rho_v=", rho_vapor_,
                      " EOS=", eos_type_);
@@ -67,10 +72,12 @@ public:
 
         core::Vector<core::real_t, Lattice::D> u{};
 
+        const bool has_materials = !sim.material_ids.empty() && !sim.material_table.empty();
+
         for (core::Index i = 0; i < num_nodes; ++i) {
             core::real_t rho_init = static_cast<core::real_t>(rho_vapor_); // Default to vapor
 
-            if (!sim.material_ids.empty() && !sim.material_table.empty()) {
+            if (has_materials) {
                 int16_t mat_id = sim.material_ids[i];
                 if (mat_id >= 0 && static_cast<size_t>(mat_id) < sim.material_table.size()) {
                     if (sim.material_table[mat_id].density.has_value()) {
@@ -113,7 +120,7 @@ public:
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty()) {
             auto sc_sweep = std::make_shared<pipeline::PreCollisionSweep>(
-                *sc_dyn, std::span<const core::Index>(fluid.data(), fluid.size()));
+                *sc_dyn, sim.index_lists, core::NodeFlag::FLUID);
             sim.scheduler->add_pre_collision_sweep(std::move(sc_sweep));
         }
     }

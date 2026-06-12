@@ -585,6 +585,8 @@ public:
                     sim.spec_.init.params[k] = std::get<std::string>(v);
                 } else if (std::holds_alternative<bool>(v)) {
                     sim.spec_.init.params[k] = std::get<bool>(v);
+                } else {
+                    OPENCAL_WARN("InitialCondition: unknown type for parameter '", k, "'; skipping");
                 }
             }
         }

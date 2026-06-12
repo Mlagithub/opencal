@@ -123,14 +123,7 @@ public:
         return ThermalLattice::cs_sq * (1.0 / omega_T_ - 0.5);
     }
 
-private:
-    domain::PdfView<ThermalLattice>& g_pdfs_;
-    domain::ScalarView& temperature_;
-    const domain::MacroView& fluid_macro_;
-    core::real_t omega_T_;
-    uint64_t err_mask_ = 0;
-
-    // 自注册
+    // Self-registration
     inline static const bool _registered = [] {
         return core::ComponentFactory<core::IDynamics,
             domain::PdfView<ThermalLattice>&, domain::ScalarView&,
@@ -139,6 +132,13 @@ private:
             return std::make_unique<ThermalBgkDynamics<ThermalLattice>>(p, t, m, omega);
         });
     }();
+
+private:
+    domain::PdfView<ThermalLattice>& g_pdfs_;
+    domain::ScalarView& temperature_;
+    const domain::MacroView& fluid_macro_;
+    core::real_t omega_T_;
+    uint64_t err_mask_ = 0;
 };
 
 } // namespace opencal::dynamics::thermal

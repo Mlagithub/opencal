@@ -8,7 +8,6 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/core/interfaces/IDynamics.hpp>
 #include <memory>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <array>
