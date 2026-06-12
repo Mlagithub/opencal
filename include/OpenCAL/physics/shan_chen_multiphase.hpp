@@ -22,10 +22,9 @@ namespace opencal {
 template <typename Lattice>
 class ShanChenMultiphaseModel : public IPhysicsModel<Lattice> {
 public:
-    PhysicsModelSpec<Lattice> spec() const override {
-        return {"ShanChenMultiphase", "Shan-Chen pseudopotential multiphase flow",
-                {2, 3}};
-    }
+    std::string_view name() const override { return "Pseudopotential"; }
+    std::string_view description() const override { return "Pseudopotential multiphase flow"; }
+    std::vector<int> supported_dimensions() const override { return {2, 3}; }
 
     void configure(cfg::View physics_view) override {
         G_ = core::get_val_or<double>(physics_view, "G", -5.0);
@@ -48,7 +47,6 @@ public:
     PhysicsSpec derive_physics(const GridSpec& /*grid*/) const override {
         PhysicsSpec ps;
         ps.tau   = static_cast<core::real_t>(tau_);
-        ps.omega = static_cast<core::real_t>(1.0 / tau_);
         ps.need_force_field = true;
 
         // Precompute pseudopotentials for wall wetting

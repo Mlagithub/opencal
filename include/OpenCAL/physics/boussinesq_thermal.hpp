@@ -81,10 +81,9 @@ private:
 template <typename FL, typename TL>
 class BoussinesqThermalModel : public IPhysicsModel<FL> {
 public:
-    PhysicsModelSpec<FL> spec() const override {
-        return {"BoussinesqThermal", "Boussinesq thermal convection with per-zone materials",
-                {2}};
-    }
+    std::string_view name() const override { return "BoussinesqThermal"; }
+    std::string_view description() const override { return "Boussinesq thermal convection with per-zone materials"; }
+    std::vector<int> supported_dimensions() const override { return {2}; }
 
     void configure(cfg::View physics_view) override {
         Ra_ = core::get_val_or<double>(physics_view, "Ra", 0.0);
@@ -106,7 +105,6 @@ public:
         double tau_T = 0.5 + (tau - 0.5) / Pr_;
 
         ps.tau   = static_cast<core::real_t>(tau);
-        ps.omega = static_cast<core::real_t>(omega);
         ps.need_force_field = true;
 
         tau_T_  = tau_T;
@@ -226,7 +224,7 @@ public:
         domain::ScalarView& T = it_T->second;
 
         auto make_sweep = [&](auto& d, auto span) -> std::shared_ptr<core::ISweep> {
-            if (spec.execution.backend == "CpuOmp")
+            if (spec.execution.backend == Backend::CpuOmp)
                 return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(d, span);
             return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(d, span);
         };
@@ -280,7 +278,7 @@ public:
     }
 
     core::real_t relaxation_frequency(int i, const PhysicsSpec& ps) const override {
-        if (i == 0) return ps.omega;
+        if (i == 0) return ps.omega();
         return static_cast<core::real_t>(omega_T_);
     }
 

@@ -70,15 +70,8 @@ template <> inline constexpr LatticeTag lattice_tag_of<core::lattice::D3Q19> = L
 template <> inline constexpr LatticeTag lattice_tag_of<core::lattice::D3Q27> = LatticeTag::D3Q27;
 
 // ============================================================================
-//  PhysicsModelSpec — lightweight metadata
+//  IPhysicsModel — physical model abstraction (cold-path only)
 // ============================================================================
-
-template <typename Lattice>
-struct PhysicsModelSpec {
-    std::string name;                        // "IsothermalFlow", "BoussinesqThermal", …
-    std::string description;                 // one-line human-readable description
-    std::vector<int> supported_dimensions;   // e.g. {2, 3} or {2}
-};
 
 // ============================================================================
 //  BoussinesqForceParams — swept parameters for buoyancy force
@@ -101,8 +94,14 @@ public:
 
     // ── Core contract (pure virtual) ──────────────────────────────────────
 
-    /// Return model metadata.
-    virtual PhysicsModelSpec<Lattice> spec() const = 0;
+    /// Human-readable model name (e.g. "IsothermalFlow", "Pseudopotential").
+    virtual std::string_view name() const = 0;
+
+    /// One-line description for logging and diagnostics.
+    virtual std::string_view description() const = 0;
+
+    /// Spatial dimensions this model supports (e.g. {2, 3} or {2}).
+    virtual std::vector<int> supported_dimensions() const { return {2, 3}; }
 
     /// Extract and validate physics parameters from the YAML Physics sub-tree.
     /// Called once; grid is not yet determined at this point.
@@ -155,7 +154,7 @@ public:
     /// Relaxation frequency for distribution i.
     /// Default: distribution 0 uses PhysicsSpec::omega; others use 1.0.
     virtual core::real_t relaxation_frequency(int i, const PhysicsSpec& ps) const {
-        (void)i; return (i == 0) ? ps.omega : core::real_t(1.0);
+        (void)i; return (i == 0) ? ps.omega() : core::real_t(1.0);
     }
 
     // ── Sweep declarations ──────────────────────────────────────────────

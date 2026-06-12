@@ -26,10 +26,9 @@ class IsothermalFlowModel : public IPhysicsModel<Lattice> {
 public:
     // ── IPhysicsModel overrides ────────────────────────────────────────
 
-    PhysicsModelSpec<Lattice> spec() const override {
-        return {"IsothermalFlow", "Weakly compressible isothermal flow",
-                {2, 3}};
-    }
+    std::string_view name() const override { return "IsothermalFlow"; }
+    std::string_view description() const override { return "Weakly compressible isothermal flow"; }
+    std::vector<int> supported_dimensions() const override { return {2, 3}; }
 
     void configure(cfg::View physics_view) override {
         // LatticeVelocity (default 0.05)
@@ -75,13 +74,10 @@ public:
         PhysicsSpec ps;
 
         if (nu_direct_) {
-            ps.tau   = static_cast<core::real_t>(3.0 * (*nu_direct_) + 0.5);
-            ps.omega = static_cast<core::real_t>(1.0 / ps.tau);
-            ps.L_lb  = 0;  // not applicable when Nu is direct
-            ps.Re    = 0;
-            ps.u_lbm = 0;
+            ps.tau = static_cast<core::real_t>(3.0 * (*nu_direct_) + 0.5);
+            // L_lb, Re, u_lbm left as nullopt (not applicable for direct Nu)
             OPENCAL_INFO("IsothermalFlow: nu_direct=", *nu_direct_,
-                         " tau=", ps.tau, " omega=", ps.omega);
+                         " tau=", ps.tau, " omega=", ps.tau > 0.5 ? 1.0/ps.tau : 0.0);
         } else {
             // Characteristic length in lattice units.
             // Dx = L0 / Resolution  ⇒  L_lb = L0 / Dx = Resolution.
@@ -105,14 +101,13 @@ public:
             double nu_lb = u_lbm_ * L_lb / Re_;
             double tau   = 3.0 * nu_lb + 0.5;
             ps.tau   = static_cast<core::real_t>(tau);
-            ps.omega = static_cast<core::real_t>(1.0 / tau);
             ps.L_lb  = L_lb;
             ps.Re    = Re_;
             ps.u_lbm = u_lbm_;
 
             OPENCAL_INFO("IsothermalFlow: L_lb=", L_lb, " Re=", Re_,
                          " u_lbm=", u_lbm_, " nu_lb=", nu_lb,
-                         " tau=", tau, " omega=", ps.omega);
+                         " tau=", tau, " omega=", 1.0/tau);
         }
 
         if (body_force_) {

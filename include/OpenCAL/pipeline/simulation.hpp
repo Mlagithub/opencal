@@ -72,7 +72,11 @@ T param_get(const std::map<std::string, ParamValue> &params,
   if (it == params.end())
     return fallback;
   const T *val = std::get_if<T>(&it->second);
-  return val ? *val : fallback;
+  if (!val) {
+    OPENCAL_WARN("param_get: type mismatch for key '", key, "'; using fallback");
+    return fallback;
+  }
+  return *val;
 }
 
 struct ComponentSpec {
@@ -84,20 +88,48 @@ struct ComponentSpec {
 
 };
 
+// ============================================================================
+//  Convergence & Performance config types (used by ExecutionSpec)
+// ============================================================================
+
+struct AbsoluteConvergence {
+    core::real_t tolerance = 1e-6;
+    core::Index interval = 100;
+};
+
+struct TrendConvergence {
+    core::real_t factor = 0.1;
+    core::Index warmup = 200;
+    core::Index interval = 100;
+};
+
+struct StatisticsConvergence {
+    core::Index window_size = 20;
+    core::real_t tolerance = 1e-5;
+    core::Index interval = 100;
+};
+
+/// Convergence strategy: disabled (monostate) or one of the three modes.
+using ConvergenceConfig = std::variant<
+    std::monostate,              // convergence disabled
+    AbsoluteConvergence,
+    TrendConvergence,
+    StatisticsConvergence
+>;
+
+enum class Backend : int { CpuSerial, CpuOmp };
+
+struct PerformanceConfig {
+    core::Index interval = 100;
+    std::string csv_path = "performance.csv";
+};
+
 struct ExecutionSpec {
   int64_t max_steps = 10000;
   int64_t log_interval = 100;
-  std::string backend = "CpuSerial";
-  bool convergence_enabled = true;
-  core::real_t convergence_tolerance = 1e-6;
-  int64_t convergence_interval = 100;
-  std::string convergence_mode = "Absolute";
-  core::real_t convergence_factor = 0.1;
-  int64_t convergence_warmup = 200;
-  int64_t convergence_window_size = 20;  // Statistics mode: sliding window size
-  bool performance_enabled = false;
-  int64_t performance_interval = 100;
-  std::string performance_csv = "performance.csv";
+  Backend backend = Backend::CpuSerial;
+  ConvergenceConfig convergence = StatisticsConvergence{};
+  std::optional<PerformanceConfig> performance;
 
   static ExecutionSpec from_view(cfg::View root_view);
 };
@@ -436,7 +468,7 @@ public:
     ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
                    "Unknown model: " + model_name);
 
-    OPENCAL_INFO("Physics model: ", model->spec().name);
+    OPENCAL_INFO("Physics model: ", model->name());
 
     // 3. Grid computation — Resolution driven
     Simulation sim;
@@ -563,6 +595,7 @@ public:
     // Pass auto-detected L0 to model (if user didn't set it explicitly)
     if (L0_phys > 0) model->set_L0(L0_phys);
     sim.spec_.physics = model->derive_physics(sim.spec_.grid);
+    sim.spec_.physics.validate();
 
     // 5. Populate dynamics from model's collision_type(0)
     sim.spec_.dynamics.push_back({model->collision_type(0), {}});
@@ -716,24 +749,31 @@ public:
     if (s.physics.need_force_field)
       builder.enable_force_field();
 
-    if (s.execution.convergence_enabled) {
-      if (s.execution.convergence_mode == "Statistics")
-        builder.converge_when_statistics_stationary(
-            static_cast<core::Index>(s.execution.convergence_window_size),
-            s.execution.convergence_tolerance,
-            static_cast<core::Index>(s.execution.convergence_interval));
-      else if (s.execution.convergence_mode == "Trend")
-        builder.converge_when_trend_decays(
-            s.execution.convergence_factor,
-            static_cast<core::Index>(s.execution.convergence_warmup),
-            static_cast<core::Index>(s.execution.convergence_interval));
-      else
-        builder.converge_when_residual_below(
-            s.execution.convergence_tolerance,
-            static_cast<core::Index>(s.execution.convergence_interval),
-            static_cast<core::Index>(s.execution.convergence_warmup));
-      builder.enable_residual_csv(output_dir_ + "/" + s.name + "_residual.csv");
-    }
+    // ── Convergence configuration ──────────────────────────────────────
+    std::visit([&](auto& config) {
+        using T = std::decay_t<decltype(config)>;
+        if constexpr (std::is_same_v<T, std::monostate>) {
+            // convergence disabled
+        } else if constexpr (std::is_same_v<T, AbsoluteConvergence>) {
+            builder.converge_when_residual_below(
+                config.tolerance,
+                static_cast<core::Index>(config.interval),
+                200);
+            builder.enable_residual_csv(output_dir_ + "/" + s.name + "_residual.csv");
+        } else if constexpr (std::is_same_v<T, TrendConvergence>) {
+            builder.converge_when_trend_decays(
+                config.factor,
+                static_cast<core::Index>(config.warmup),
+                static_cast<core::Index>(config.interval));
+            builder.enable_residual_csv(output_dir_ + "/" + s.name + "_residual.csv");
+        } else if constexpr (std::is_same_v<T, StatisticsConvergence>) {
+            builder.converge_when_statistics_stationary(
+                static_cast<core::Index>(config.window_size),
+                config.tolerance,
+                static_cast<core::Index>(config.interval));
+            builder.enable_residual_csv(output_dir_ + "/" + s.name + "_residual.csv");
+        }
+    }, s.execution.convergence);
     // Step 1: build assembly first — fields, index lists, scheduler allocated
     auto sim = builder.build();
 
@@ -754,7 +794,7 @@ public:
     ASSERT_ENSURE(!s.dynamics.empty(), ConfigValidationFailed, "Dynamics", "No dynamics specified");
     auto dyn_ptr = core::ComponentFactory<core::IDynamics,
         domain::PdfView<Lattice>&, domain::MacroView&, core::real_t
-    >::instance().create(s.dynamics[0].type, pdfs, macro, s.physics.omega);
+    >::instance().create(s.dynamics[0].type, pdfs, macro, s.physics.omega());
     if (!dyn_ptr) {
       OPENCAL_ERROR("Unknown dynamics type '", s.dynamics[0].type, "'");
     }
@@ -784,17 +824,17 @@ public:
                      static_cast<long long>(s.grid.Nz),
                      "  nodes=", static_cast<long long>(total_nodes));
         OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
-        if (s.physics.L_lb > 0) {
-            OPENCAL_INFO("  L_lb = ", s.physics.L_lb,
-                         "  Re = ", s.physics.Re,
-                         "  u_lbm = ", s.physics.u_lbm);
+        if (s.physics.L_lb.has_value()) {
+            OPENCAL_INFO("  L_lb = ", *s.physics.L_lb,
+                         "  Re = ", *s.physics.Re,
+                         "  u_lbm = ", *s.physics.u_lbm);
             core::real_t nu_lb = (s.physics.tau - core::real_t(0.5)) / core::real_t(3.0);
             OPENCAL_INFO("  nu_lb = ", nu_lb,
                          "  tau = ", s.physics.tau,
-                         "  omega = ", s.physics.omega);
+                         "  omega = ", s.physics.omega());
         } else {
             OPENCAL_INFO("  tau = ", s.physics.tau,
-                         "  omega = ", s.physics.omega,
+                         "  omega = ", s.physics.omega(),
                          "  (Nu direct)");
         }
         OPENCAL_INFO("  Estimated memory: ~", static_cast<long long>(est_mem_mb), " MB");
@@ -807,9 +847,8 @@ public:
     }
 
     // Collision sweeps (backend dispatch, same logic as builder::build())
-    const auto& backend_name = s.execution.backend;
     auto make_sweep = [&](auto& d, auto span) -> std::shared_ptr<core::ISweep> {
-      if (backend_name == "CpuOmp")
+      if (s.execution.backend == Backend::CpuOmp)
         return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(d, span);
       return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(d, span);
     };
@@ -859,14 +898,15 @@ public:
     }
 
     // Performance observer
-    if (s.execution.performance_enabled) {
+    if (s.execution.performance) {
+      auto& p = *s.execution.performance;
       sim.scheduler->perf_registry().set_active_nodes(s.grid.num_nodes());
       sim.scheduler->add_periodic_observer(
           std::make_shared<observers::PerformanceObserver>(
-              sim.scheduler->perf_registry(), s.execution.performance_csv,
+              sim.scheduler->perf_registry(), p.csv_path,
               s.grid.num_nodes(),
-              static_cast<core::Index>(s.execution.performance_interval)),
-          static_cast<core::Index>(s.execution.performance_interval));
+              static_cast<core::Index>(p.interval)),
+          static_cast<core::Index>(p.interval));
     }
 
     // ── Allocate storage for additional distributions & scalar fields ──
@@ -967,24 +1007,51 @@ inline ExecutionSpec ExecutionSpec::from_view(cfg::View root_view) {
 
   e.max_steps = core::get_val_or<int64_t>(root_view, "Execution.MaxSteps", e.max_steps);
   e.log_interval = core::get_val_or<int64_t>(root_view, "Execution.LogInterval", e.log_interval);
-  e.backend = core::get_val_or<std::string>(root_view, "Execution.Backend", e.backend);
+  {
+    auto be = core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
+    if (be == "CpuOmp") e.backend = Backend::CpuOmp;
+    else e.backend = Backend::CpuSerial;
+  }
 
   if (auto cv = root_view.lookup("Execution.Convergence")) {
     const auto& cv_val = cv.value();
-    e.convergence_enabled = core::get_val_or<bool>(cv_val, "Enabled", true);
-    e.convergence_tolerance = core::get_val_or<double>(cv_val, "Tolerance", 1e-6);
-    e.convergence_interval = core::get_val_or<int64_t>(cv_val, "Interval", 100);
-    e.convergence_mode = core::get_val_or<std::string>(cv_val, "Mode", "Absolute");
-    e.convergence_factor = core::get_val_or<double>(cv_val, "Factor", 0.1);
-    e.convergence_warmup = core::get_val_or<int64_t>(cv_val, "Warmup", 200);
-    e.convergence_window_size = core::get_val_or<int64_t>(cv_val, "WindowSize", 20);
+    bool enabled  = core::get_val_or<bool>(cv_val, "Enabled", true);
+    if (!enabled) {
+      e.convergence = std::monostate{};
+    } else {
+      std::string mode = core::get_val_or<std::string>(cv_val, "Mode", "Absolute");
+      core::Index interval = static_cast<core::Index>(
+          core::get_val_or<int64_t>(cv_val, "Interval", 100));
+      if (mode == "Statistics") {
+        e.convergence = StatisticsConvergence{
+            static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "WindowSize", 20)),
+            core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-5),
+            interval
+        };
+      } else if (mode == "Trend") {
+        e.convergence = TrendConvergence{
+            core::get_val_or<core::real_t>(cv_val, "Factor", 0.1),
+            static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "Warmup", 200)),
+            interval
+        };
+      } else {
+        e.convergence = AbsoluteConvergence{
+            core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-6),
+            interval
+        };
+      }
+    }
   }
-  
+
   if (auto pv = root_view.lookup("Execution.Performance")) {
     const auto& pv_val = pv.value();
-    e.performance_enabled = core::get_val_or<bool>(pv_val, "Enabled", false);
-    e.performance_interval = core::get_val_or<int64_t>(pv_val, "Interval", 100);
-    e.performance_csv = core::get_val_or<std::string>(pv_val, "CsvPath", "performance.csv");
+    bool enabled = core::get_val_or<bool>(pv_val, "Enabled", false);
+    if (enabled) {
+      e.performance = PerformanceConfig{
+          static_cast<core::Index>(core::get_val_or<int64_t>(pv_val, "Interval", 100)),
+          core::get_val_or<std::string>(pv_val, "CsvPath", "performance.csv")
+      };
+    }
   }
   return e;
 }
