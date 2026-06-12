@@ -91,11 +91,11 @@ CMakeLists.txt.user*
 
 .*/
 
-*.md
-!doc/*.md
-
-
 *.js
+
+*.md
+!doc/**/*.md
+!doc/**/*.js
 
 *.vti
 *.vtk
