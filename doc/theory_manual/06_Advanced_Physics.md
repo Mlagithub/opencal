@@ -63,3 +63,5 @@ auto sc_dyn = std::make_shared<PseudopotentialDynamics<L, ShanChenEOS>>(
     pdfs, *d.macro_view, *sim.flag_field, d.dynamics, eos, G);
 d.dynamics = sc_dyn;  // 动态替换原本的 BGK 指针
 ```
+
+> 📖 **下一步**：[07. Execution Pipeline & Data Flow](07_Execution_Pipeline.md) 将这些物理模型串联为完整的三阶段调度与数据流，展示从 `main()` → YAML → `compile()` → `execute_step()` → `gather_then_collapse()` 的完整调用栈。

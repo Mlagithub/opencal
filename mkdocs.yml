@@ -34,7 +34,11 @@ markdown_extensions:
       anchor_linenums: true
       line_spans: __span
       pygments_lang_class: true
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tasklist:
       custom_checkbox: true
   - admonition
@@ -59,3 +63,4 @@ nav:
     - "04. Relaxation Models": theory_manual/04_Relaxation_Models.md
     - "05. Boundary Conditions": theory_manual/05_Boundary_Conditions.md
     - "06. Advanced Physics": theory_manual/06_Advanced_Physics.md
+    - "07. Execution Pipeline & Data Flow": theory_manual/07_Execution_Pipeline.md
