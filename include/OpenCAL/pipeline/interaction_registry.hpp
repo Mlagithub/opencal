@@ -15,19 +15,21 @@
 #include <span>
 #include <string>
 
-namespace opencal {
+namespace opencal
+{
 
-class InteractionRegistry {
-public:
-    void apply(UntypedSimulationAssembly& sim,
-               const std::vector<CouplingSpec>& couplings);
+    class InteractionRegistry
+    {
+    public:
+        void apply(SimulationAssembly &sim,
+                   const std::vector<CouplingSpec> &couplings);
 
-private:
-    void register_pseudopotential(UntypedSimulationAssembly& sim,
-                                   const CouplingSpec& spec);
+    private:
+        void register_pseudopotential(SimulationAssembly &sim,
+                                      const CouplingSpec &spec);
 
-    void register_boussinesq(UntypedSimulationAssembly& sim,
-                              const CouplingSpec& spec);
-};
+        void register_boussinesq(SimulationAssembly &sim,
+                                 const CouplingSpec &spec);
+    };
 
 } // namespace opencal

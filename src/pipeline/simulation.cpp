@@ -15,439 +15,571 @@
 #include <filesystem>
 #include <cmath>
 
-namespace opencal {
+namespace opencal
+{
 
-void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
-                                  cfg::View zones_view) {
-    auto arr = zones_view.array_view();
-    if (!arr) return;
-    for (size_t i = 0; i < arr->size(); ++i) {
-        auto zv = zones_view.at(i);
-        if (!zv) continue;
-        std::string name, bk;
-        name = core::get_val_or<std::string>(zv.value(), "name", name);
-        bk = core::get_val_or<std::string>(zv.value(), "boundary", bk);
-        core::NodeFlag flag = preprocessing::map_boundary_kind_to_flag(bk);
-        if (flag == core::NodeFlag::FLUID && !bk.empty()) {
-            OPENCAL_ERROR("add_zones_to_pipeline: unknown boundary kind '", bk, "' for zone '", name, "'");
-            ASSERT_ENSURE(false, ConfigValidationFailed, "Zones.Boundary", "Unknown boundary kind: " + bk);
-        }
+    void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
+                               cfg::View zones_view)
+    {
+        auto arr = zones_view.array_view();
+        if (!arr)
+            return;
+        for (size_t i = 0; i < arr->size(); ++i)
+        {
+            auto zv = zones_view.at(i);
+            if (!zv)
+                continue;
+            std::string name, bk;
+            name = core::get_val_or<std::string>(zv.value(), "name", name);
+            bk = core::get_val_or<std::string>(zv.value(), "boundary", bk);
+            core::NodeFlag flag = preprocessing::map_boundary_kind_to_flag(bk);
+            if (flag == core::NodeFlag::FLUID && !bk.empty())
+            {
+                OPENCAL_ERROR("add_zones_to_pipeline: unknown boundary kind '", bk, "' for zone '", name, "'");
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Zones.Boundary", "Unknown boundary kind: " + bk);
+            }
 
-        core::Vector<float, 3> vel = core::get_vec_or<float, 3>(zv.value(), "velocity");
-        core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
-        double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
-        int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
-        int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
-        std::string material_name = core::get_val_or<std::string>(zv.value(), "material", std::string{});
+            core::Vector<float, 3> vel = core::get_vec_or<float, 3>(zv.value(), "velocity");
+            core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
+            double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
+            int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
+            int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
+            std::string material_name = core::get_val_or<std::string>(zv.value(), "material", std::string{});
 
-        auto geom = zv->subobj("geometry");
-        if (!geom) continue;
-        auto gt = core::get_opt<std::string>(geom.value(), "type");
-        if (!gt) continue;
-        std::shared_ptr<preprocessing::IGeometryIndicator> ind;
-        if (*gt == "Box") {
-            if (!geom->lookup("min") || !geom->lookup("max")) continue;
-            ind = std::make_shared<preprocessing::BoxIndicator>(
-                core::get_vec_or<float, 3>(geom.value(), "min"),
-                core::get_vec_or<float, 3>(geom.value(), "max"));
-        } else if (*gt == "Plane") {
-            if (!geom->lookup("origin") || !geom->lookup("normal")) continue;
-            ind = std::make_shared<preprocessing::PlaneIndicator>(
-                core::get_vec_or<float, 3>(geom.value(), "origin"),
-                core::get_vec_or<float, 3>(geom.value(), "normal"));
-        } else if (*gt == "Cylinder") {
-            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
-            int ax = 2;
-            std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
-            if (s_ax == "x") ax = 0;
-            else if (s_ax == "y") ax = 1;
-            float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
-            ind = std::make_shared<preprocessing::CylinderIndicator>(c, r, ax, h);
-        } else if (*gt == "Sphere") {
-            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
-            ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
-        }
-        if (ind)
-            pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name);
-    }
-}
-
-Simulation Simulation::from_yaml(cfg::View root_view,
-                                         const std::string &name,
-                                         const std::string &output_dir) {
-    // 1. Determine model name
-    std::string model_name = core::get_val_or<std::string>(root_view, "Physics.Model", "IsothermalFlow");
-
-    // 2. Create model via ModelRegistry
-    auto model = ModelRegistry::instance().create(model_name, root_view);
-    if (!model) {
-        OPENCAL_ERROR("Unknown physics model '", model_name, "'");
-    }
-    ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
-                   "Unknown model: " + model_name);
-
-    OPENCAL_INFO("Physics model: ", model->name());
-
-    // 3. Grid computation
-    Simulation sim;
-    sim.spec_.name = name;
-    sim.output_dir_ = output_dir;
-    sim.root_view_ = root_view;
-
-    int64_t resolution = core::get_val_or<int64_t>(root_view, "Domain.Resolution", 0);
-    ASSERT_ENSURE(resolution >= 2, ConfigValidationFailed, "Domain.Resolution",
-                   "Domain.Resolution must be >= 2");
-
-    double L0_phys = 0.0;
-    bool has_L0 = false;
-
-    // Priority 1: user-specified L0
-    auto phys_view = root_view.subobj("Physics");
-    if (phys_view) {
-        auto L0_opt = core::get_opt<double>(phys_view.value(), "L0");
-        if (L0_opt && *L0_opt > 0) {
-            L0_phys = *L0_opt;
-            has_L0 = true;
-            OPENCAL_INFO("L0 from user config: ", L0_phys, " m");
+            auto geom = zv->subobj("geometry");
+            if (!geom)
+                continue;
+            auto gt = core::get_opt<std::string>(geom.value(), "type");
+            if (!gt)
+                continue;
+            std::shared_ptr<preprocessing::IGeometryIndicator> ind;
+            if (*gt == "Box")
+            {
+                if (!geom->lookup("min") || !geom->lookup("max"))
+                    continue;
+                ind = std::make_shared<preprocessing::BoxIndicator>(
+                    core::get_vec_or<float, 3>(geom.value(), "min"),
+                    core::get_vec_or<float, 3>(geom.value(), "max"));
+            }
+            else if (*gt == "Plane")
+            {
+                if (!geom->lookup("origin") || !geom->lookup("normal"))
+                    continue;
+                ind = std::make_shared<preprocessing::PlaneIndicator>(
+                    core::get_vec_or<float, 3>(geom.value(), "origin"),
+                    core::get_vec_or<float, 3>(geom.value(), "normal"));
+            }
+            else if (*gt == "Cylinder")
+            {
+                auto c = core::get_vec_or<float, 3>(geom.value(), "center");
+                float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                int ax = 2;
+                std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
+                if (s_ax == "x")
+                    ax = 0;
+                else if (s_ax == "y")
+                    ax = 1;
+                float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
+                ind = std::make_shared<preprocessing::CylinderIndicator>(c, r, ax, h);
+            }
+            else if (*gt == "Sphere")
+            {
+                auto c = core::get_vec_or<float, 3>(geom.value(), "center");
+                float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
+            }
+            if (ind)
+                pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name);
         }
     }
 
-    // Priority 2: auto-detect from zone geometry
-    auto zones_obj = root_view.subobj("Zones");
-    if (!has_L0 && zones_obj) {
-        auto detected = preprocessing::detect_L0_from_zones(*zones_obj);
-        if (detected) { L0_phys = *detected; has_L0 = true; }
-    }
+    Simulation Simulation::from_yaml(cfg::View root_view,
+                                     const std::string &name,
+                                     const std::string &output_dir)
+    {
+        // 1. Determine model name
+        std::string model_name = core::get_val_or<std::string>(root_view, "Physics.Model", "IsothermalFlow");
 
-    // Compute grid from zones
-    if (zones_obj) {
-        auto zones_arr = zones_obj->array_view();
-        if (zones_arr && zones_arr->size() > 0) {
-            if (!has_L0) {
-                core::Vector<float, 3> vmin{1e30f, 1e30f, 1e30f};
-                core::Vector<float, 3> vmax{-1e30f, -1e30f, -1e30f};
-                for (size_t i = 0; i < zones_arr->size(); ++i) {
-                    auto zv = zones_obj->at(i);
-                    if (!zv) continue;
-                    auto geom = zv->subobj("geometry");
-                    if (!geom) continue;
-                    auto gt = core::get_opt<std::string>(geom.value(), "type");
-                    if (!gt || *gt == "Plane") continue;
-                    if (*gt == "Box") {
-                        if (!geom->lookup("min") || !geom->lookup("max")) continue;
-                        auto lo = core::get_vec_or<float, 3>(geom.value(), "min");
-                        auto hi = core::get_vec_or<float, 3>(geom.value(), "max");
-                        for (int j = 0; j < 3; ++j) { vmin[j] = std::min(vmin[j], lo[j]); vmax[j] = std::max(vmax[j], hi[j]); }
-                    } else if (*gt == "Cylinder") {
-                        auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                        float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
-                        float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
-                        std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
-                        float hh = h * 0.5f;
-                        core::Vector<float, 3> ext{r, r, r};
-                        if (s_ax == "x") ext[0] = hh; else if (s_ax == "y") ext[1] = hh; else ext[2] = hh;
-                        for (int j = 0; j < 3; ++j) { vmin[j] = std::min(vmin[j], c[j] - ext[j]); vmax[j] = std::max(vmax[j], c[j] + ext[j]); }
-                    } else if (*gt == "Sphere") {
-                        auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                        float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
-                        for (int j = 0; j < 3; ++j) { vmin[j] = std::min(vmin[j], c[j] - r); vmax[j] = std::max(vmax[j], c[j] + r); }
+        // 2. Create model via ModelRegistry
+        auto model = ModelRegistry::instance().create(model_name, root_view);
+        if (!model)
+        {
+            OPENCAL_ERROR("Unknown physics model '", model_name, "'");
+        }
+        ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
+                      "Unknown model: " + model_name);
+
+        OPENCAL_INFO("Physics model: ", model->name());
+
+        // 3. Grid computation
+        Simulation sim;
+        sim.spec_.name = name;
+        sim.output_dir_ = output_dir;
+        sim.root_view_ = root_view;
+
+        int64_t resolution = core::get_val_or<int64_t>(root_view, "Domain.Resolution", 0);
+        ASSERT_ENSURE(resolution >= 2, ConfigValidationFailed, "Domain.Resolution",
+                      "Domain.Resolution must be >= 2");
+
+        double L0_phys = 0.0;
+        bool has_L0 = false;
+
+        // Priority 1: user-specified L0
+        auto phys_view = root_view.subobj("Physics");
+        if (phys_view)
+        {
+            auto L0_opt = core::get_opt<double>(phys_view.value(), "L0");
+            if (L0_opt && *L0_opt > 0)
+            {
+                L0_phys = *L0_opt;
+                has_L0 = true;
+                OPENCAL_INFO("L0 from user config: ", L0_phys, " m");
+            }
+        }
+
+        // Priority 2: auto-detect from zone geometry
+        auto zones_obj = root_view.subobj("Zones");
+        if (!has_L0 && zones_obj)
+        {
+            auto detected = preprocessing::detect_L0_from_zones(*zones_obj);
+            if (detected)
+            {
+                L0_phys = *detected;
+                has_L0 = true;
+            }
+        }
+
+        // Compute grid from zones
+        if (zones_obj)
+        {
+            auto zones_arr = zones_obj->array_view();
+            if (zones_arr && zones_arr->size() > 0)
+            {
+                if (!has_L0)
+                {
+                    core::Vector<float, 3> vmin{1e30f, 1e30f, 1e30f};
+                    core::Vector<float, 3> vmax{-1e30f, -1e30f, -1e30f};
+                    for (size_t i = 0; i < zones_arr->size(); ++i)
+                    {
+                        auto zv = zones_obj->at(i);
+                        if (!zv)
+                            continue;
+                        auto geom = zv->subobj("geometry");
+                        if (!geom)
+                            continue;
+                        auto gt = core::get_opt<std::string>(geom.value(), "type");
+                        if (!gt || *gt == "Plane")
+                            continue;
+                        if (*gt == "Box")
+                        {
+                            if (!geom->lookup("min") || !geom->lookup("max"))
+                                continue;
+                            auto lo = core::get_vec_or<float, 3>(geom.value(), "min");
+                            auto hi = core::get_vec_or<float, 3>(geom.value(), "max");
+                            for (int j = 0; j < 3; ++j)
+                            {
+                                vmin[j] = std::min(vmin[j], lo[j]);
+                                vmax[j] = std::max(vmax[j], hi[j]);
+                            }
+                        }
+                        else if (*gt == "Cylinder")
+                        {
+                            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
+                            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                            float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
+                            std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
+                            float hh = h * 0.5f;
+                            core::Vector<float, 3> ext{r, r, r};
+                            if (s_ax == "x")
+                                ext[0] = hh;
+                            else if (s_ax == "y")
+                                ext[1] = hh;
+                            else
+                                ext[2] = hh;
+                            for (int j = 0; j < 3; ++j)
+                            {
+                                vmin[j] = std::min(vmin[j], c[j] - ext[j]);
+                                vmax[j] = std::max(vmax[j], c[j] + ext[j]);
+                            }
+                        }
+                        else if (*gt == "Sphere")
+                        {
+                            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
+                            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                            for (int j = 0; j < 3; ++j)
+                            {
+                                vmin[j] = std::min(vmin[j], c[j] - r);
+                                vmax[j] = std::max(vmax[j], c[j] + r);
+                            }
+                        }
+                    }
+                    if (vmin[0] < 1e29f)
+                    {
+                        double ex = static_cast<double>(vmax[0] - vmin[0]);
+                        double ey = static_cast<double>(vmax[1] - vmin[1]);
+                        double ez = static_cast<double>(vmax[2] - vmin[2]);
+                        L0_phys = ex;
+                        if (ey > L0_phys)
+                            L0_phys = ey;
+                        if (ez > L0_phys)
+                            L0_phys = ez;
+                        has_L0 = true;
+                        OPENCAL_INFO("L0 from domain extent: ", L0_phys, " m");
                     }
                 }
-                if (vmin[0] < 1e29f) {
-                    double ex = static_cast<double>(vmax[0] - vmin[0]);
-                    double ey = static_cast<double>(vmax[1] - vmin[1]);
-                    double ez = static_cast<double>(vmax[2] - vmin[2]);
-                    L0_phys = ex;
-                    if (ey > L0_phys) L0_phys = ey;
-                    if (ez > L0_phys) L0_phys = ez;
-                    has_L0 = true;
-                    OPENCAL_INFO("L0 from domain extent: ", L0_phys, " m");
-                }
+                ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Physics.L0",
+                              "All dimensions are periodic or no zones found — specify Physics.L0");
+
+                sim.spec_.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
             }
-            ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Physics.L0",
-                "All dimensions are periodic or no zones found — specify Physics.L0");
-
-            sim.spec_.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
         }
-    }
 
-    // Periodicity
-    if (auto periodic = root_view.lookup("Domain.Periodic")) {
-        if (auto per_arr = periodic->array_view()) {
-            for (size_t i = 0; i < per_arr->size(); ++i) {
-                if (auto n = periodic->at(i)) {
-                    auto ax = core::get_val_or<std::string>(n.value(), "");
-                    if (ax == "x" || ax == "X") sim.spec_.grid.per_x = true;
-                    if (ax == "y" || ax == "Y") sim.spec_.grid.per_y = true;
-                    if (ax == "z" || ax == "Z") sim.spec_.grid.per_z = true;
+        // Periodicity
+        if (auto periodic = root_view.lookup("Domain.Periodic"))
+        {
+            if (auto per_arr = periodic->array_view())
+            {
+                for (size_t i = 0; i < per_arr->size(); ++i)
+                {
+                    if (auto n = periodic->at(i))
+                    {
+                        auto ax = core::get_val_or<std::string>(n.value(), "");
+                        if (ax == "x" || ax == "X")
+                            sim.spec_.grid.per_x = true;
+                        if (ax == "y" || ax == "Y")
+                            sim.spec_.grid.per_y = true;
+                        if (ax == "z" || ax == "Z")
+                            sim.spec_.grid.per_z = true;
+                    }
                 }
             }
         }
-    }
 
-    // 4. Derive physics
-    if (L0_phys > 0) model->set_L0(L0_phys);
-    sim.spec_.physics = model->derive_physics(sim.spec_.grid);
-    sim.spec_.physics.validate();
+        // 4. Derive physics
+        if (L0_phys > 0)
+            model->set_L0(L0_phys);
+        sim.spec_.physics = model->derive_physics(sim.spec_.grid);
+        sim.spec_.physics.validate();
 
-    // 5. Execution spec (includes Backend, Convergence, Observers)
-    sim.spec_.execution = ExecutionSpec::from_view(root_view);
+        // 5. Execution spec (includes Backend, Convergence, Observers)
+        sim.spec_.execution = ExecutionSpec::from_view(root_view);
 
-    // 6. InitialCondition
-    if (auto init_view = root_view.lookup("InitialCondition")) {
-        sim.spec_.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
-        auto obj_res = init_view.value().object_view();
-        if (obj_res && *obj_res) {
-            for (const auto& [k, v] : (*obj_res)->props) {
-                if (k == "type") continue;
-                if (std::holds_alternative<int64_t>(v)) {
-                    sim.spec_.init.params[k] = std::get<int64_t>(v);
-                } else if (std::holds_alternative<double>(v)) {
-                    sim.spec_.init.params[k] = std::get<double>(v);
-                } else if (std::holds_alternative<std::string>(v)) {
-                    sim.spec_.init.params[k] = std::get<std::string>(v);
-                } else if (std::holds_alternative<bool>(v)) {
-                    sim.spec_.init.params[k] = std::get<bool>(v);
-                } else {
-                    OPENCAL_ERROR("InitialCondition: unknown type for parameter '", k, "'");
-                    ASSERT_ENSURE(false, ConfigValidationFailed, "InitialCondition", "Unknown type for parameter: " + k);
+        // 6. InitialCondition
+        if (auto init_view = root_view.lookup("InitialCondition"))
+        {
+            sim.spec_.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
+            auto obj_res = init_view.value().object_view();
+            if (obj_res && *obj_res)
+            {
+                for (const auto &[k, v] : (*obj_res)->props)
+                {
+                    if (k == "type")
+                        continue;
+                    if (std::holds_alternative<int64_t>(v))
+                    {
+                        sim.spec_.init.params[k] = std::get<int64_t>(v);
+                    }
+                    else if (std::holds_alternative<double>(v))
+                    {
+                        sim.spec_.init.params[k] = std::get<double>(v);
+                    }
+                    else if (std::holds_alternative<std::string>(v))
+                    {
+                        sim.spec_.init.params[k] = std::get<std::string>(v);
+                    }
+                    else if (std::holds_alternative<bool>(v))
+                    {
+                        sim.spec_.init.params[k] = std::get<bool>(v);
+                    }
+                    else
+                    {
+                        OPENCAL_ERROR("InitialCondition: unknown type for parameter '", k, "'");
+                        ASSERT_ENSURE(false, ConfigValidationFailed, "InitialCondition", "Unknown type for parameter: " + k);
+                    }
                 }
             }
         }
+
+        // 7. Keep model alive
+        sim.model_ = std::move(model);
+        return sim;
     }
 
-    // 7. Keep model alive
-    sim.model_ = std::move(model);
-    return sim;
-}
-
-UntypedSimulationAssembly Simulation::compile() {
-    auto &s = spec_;
-    core::Index Nx = s.grid.Nx, Ny = s.grid.Ny, Nz = s.grid.Nz;
-    core::Index num_nodes = s.grid.num_nodes();
-    OPENCAL_INFO("Compiling '", s.name, "': ",
-                 static_cast<long long>(Nx), "x",
-                 static_cast<long long>(Ny), "x",
-                 static_cast<long long>(Nz));
-
-    // ── Preprocessing ──────────────────────────────────────────────────
-    preprocessing::PreprocessingPipeline pp;
-    pp.set_domain(Nx, Ny, Nz, s.grid.domain_min, s.grid.dx);
-    if (auto zv = root_view_->subobj("Zones"))
-        add_zones_to_pipeline(pp, *zv);
-    auto prep = pp.execute();
-    OPENCAL_INFO("Preprocessing: fluid=",
-                 static_cast<long long>(prep.index_lists.fluid().size()),
-                 " solid=",
-                 static_cast<long long>(prep.index_lists.solid_bounce_back().size()));
-
-    // ── Material system ────────────────────────────────────────────────
+    SimulationAssembly Simulation::compile()
     {
-        MaterialTable mat_table;
-        std::unordered_map<std::string, int> name_to_id;
-        mat_table.push_back(Material{"default"});
-        name_to_id[""] = 0;
+        auto &s = spec_;
+        core::Index Nx = s.grid.Nx, Ny = s.grid.Ny, Nz = s.grid.Nz;
+        core::Index num_nodes = s.grid.num_nodes();
+        OPENCAL_INFO("Compiling '", s.name, "': ",
+                     static_cast<long long>(Nx), "x",
+                     static_cast<long long>(Ny), "x",
+                     static_cast<long long>(Nz));
 
-        if (auto mat_section = root_view_->subobj("Materials")) {
-            auto obj_res = mat_section->object_view();
-            if (obj_res && *obj_res) {
-                for (const auto& [mat_name, mat_val] : (*obj_res)->props) {
-                    if (mat_name.empty() || name_to_id.count(mat_name)) continue;
-                    auto mat_obj_ptr = std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
-                    if (!mat_obj_ptr || !*mat_obj_ptr) continue;
-                    const auto& props = (*mat_obj_ptr)->props;
-                    Material m; m.name = mat_name;
-                    auto read_num = [&](const char* key) -> std::optional<core::real_t> {
-                        auto it = props.find(key);
-                        if (it == props.end()) return std::nullopt;
-                        if (auto pd = std::get_if<double>(&it->second)) return static_cast<core::real_t>(*pd);
-                        if (auto pi = std::get_if<int64_t>(&it->second)) return static_cast<core::real_t>(*pi);
-                        return std::nullopt;
-                    };
-                    m.temperature = read_num("temperature");
-                    m.viscosity   = read_num("viscosity");
-                    m.density     = read_num("density");
-                    m.thermal_diffusivity = read_num("thermal_diffusivity");
-                    int id = static_cast<int>(mat_table.size());
-                    name_to_id[mat_name] = id;
-                    mat_table.push_back(std::move(m));
-                    OPENCAL_INFO("Material: '", mat_name, "' registered");
+        // ── Preprocessing ──────────────────────────────────────────────────
+        preprocessing::PreprocessingPipeline pp;
+        pp.set_domain(Nx, Ny, Nz, s.grid.domain_min, s.grid.dx);
+        if (auto zv = root_view_->subobj("Zones"))
+            add_zones_to_pipeline(pp, *zv);
+        auto prep = pp.execute();
+        OPENCAL_INFO("Preprocessing: fluid=",
+                     static_cast<long long>(prep.index_lists.fluid().size()),
+                     " solid=",
+                     static_cast<long long>(prep.index_lists.solid_bounce_back().size()));
+
+        // ── Material system ────────────────────────────────────────────────
+        {
+            MaterialTable mat_table;
+            std::unordered_map<std::string, int> name_to_id;
+            mat_table.push_back(Material{"default"});
+            name_to_id[""] = 0;
+
+            if (auto mat_section = root_view_->subobj("Materials"))
+            {
+                auto obj_res = mat_section->object_view();
+                if (obj_res && *obj_res)
+                {
+                    for (const auto &[mat_name, mat_val] : (*obj_res)->props)
+                    {
+                        if (mat_name.empty() || name_to_id.count(mat_name))
+                            continue;
+                        auto mat_obj_ptr = std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
+                        if (!mat_obj_ptr || !*mat_obj_ptr)
+                            continue;
+                        const auto &props = (*mat_obj_ptr)->props;
+                        Material m;
+                        m.name = mat_name;
+                        auto read_num = [&](const char *key) -> std::optional<core::real_t>
+                        {
+                            auto it = props.find(key);
+                            if (it == props.end())
+                                return std::nullopt;
+                            if (auto pd = std::get_if<double>(&it->second))
+                                return static_cast<core::real_t>(*pd);
+                            if (auto pi = std::get_if<int64_t>(&it->second))
+                                return static_cast<core::real_t>(*pi);
+                            return std::nullopt;
+                        };
+                        m.temperature = read_num("temperature");
+                        m.viscosity = read_num("viscosity");
+                        m.density = read_num("density");
+                        m.thermal_diffusivity = read_num("thermal_diffusivity");
+                        int id = static_cast<int>(mat_table.size());
+                        name_to_id[mat_name] = id;
+                        mat_table.push_back(std::move(m));
+                        OPENCAL_INFO("Material: '", mat_name, "' registered");
+                    }
                 }
+            }
+
+            for (const auto &zd : prep.zones)
+            {
+                std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
+                int id = -1;
+                auto it = name_to_id.find(mat_key);
+                if (it != name_to_id.end())
+                {
+                    id = it->second;
+                }
+                else
+                {
+                    id = static_cast<int>(mat_table.size());
+                    name_to_id[mat_key] = id;
+                    mat_table.push_back(Material{mat_key});
+                }
+                if (zd.temperature != 0.0)
+                    mat_table[id].temperature = zd.temperature;
+                if (zd.density != 1.0)
+                    mat_table[id].density = zd.density;
+            }
+
+            auto mat_ids = prep.material_ids;
+            for (auto &mid : mat_ids)
+            {
+                if (mid >= 0 && static_cast<size_t>(mid) < prep.zones.size())
+                {
+                    const auto &zd = prep.zones[mid];
+                    std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
+                    auto it = name_to_id.find(mat_key);
+                    mid = static_cast<int16_t>(it != name_to_id.end() ? it->second : 0);
+                }
+                else
+                {
+                    mid = 0;
+                }
+            }
+            _material_ids_ = std::move(mat_ids);
+            _material_table_ = std::move(mat_table);
+        }
+
+        // ── Build assembly ─────────────────────────────────────────────────
+        SimulationAssembly sim;
+        sim.flag_field = std::make_shared<domain::FlagField>(prep.flag_field);
+        sim.index_lists = std::make_shared<domain::IndexLists>(prep.index_lists);
+        sim.scheduler = std::make_unique<pipeline::Scheduler>();
+        sim.material_ids = std::move(_material_ids_);
+        sim.material_table = std::move(_material_table_);
+
+        auto &idx_lists = *sim.index_lists;
+
+        // ═══ 1. Allocate storage from model declarations ═══
+        auto dist_specs = model_->distribution_specs();
+        for (auto &ds : dist_specs)
+        {
+            auto &d = sim.distributions.emplace_back();
+            d.name = ds.name;
+            d.lattice_tag = ds.lattice;
+            d.has_macro_fields = ds.has_macro_fields;
+            d.has_force_field = ds.has_force_field;
+            d.tau = static_cast<core::real_t>(ds.tau);
+            d.rho_init = static_cast<core::real_t>(ds.rho_init);
+
+            d.pdf_storage = std::make_shared<domain::FieldStorage>(num_nodes, 2 * d.q());
+            d.pdf_view_any = core::LatticeFactory::create_pdf_view(
+                ds.lattice, *d.pdf_storage,
+                s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                s.grid.per_x, s.grid.per_y, s.grid.per_z);
+
+            if (ds.has_macro_fields)
+            {
+                d.macro_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
+                d.macro_view.emplace(*d.macro_storage,
+                                     s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                     s.grid.per_x, s.grid.per_y, s.grid.per_z);
+            }
+            if (ds.has_force_field)
+            {
+                d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
+                d.force_view.emplace(*d.force_storage,
+                                     s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                     s.grid.per_x, s.grid.per_y, s.grid.per_z);
+                sim.scheduler->add_force_field(*d.force_view);
+            }
+            for (auto &sf : ds.scalar_fields)
+            {
+                auto st = std::make_shared<domain::FieldStorage>(num_nodes, 1);
+                d.scalar_views.emplace(sf, domain::ScalarView(
+                                               *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                               s.grid.per_x, s.grid.per_y, s.grid.per_z));
+                d.scalar_storages.push_back(std::move(st)); // keep FieldStorage alive
             }
         }
 
-        for (const auto& zd : prep.zones) {
-            std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
-            int id = -1;
-            auto it = name_to_id.find(mat_key);
-            if (it != name_to_id.end()) { id = it->second; }
-            else { id = static_cast<int>(mat_table.size()); name_to_id[mat_key] = id; mat_table.push_back(Material{mat_key}); }
-            if (zd.temperature != 0.0) mat_table[id].temperature = zd.temperature;
-            if (zd.density != 1.0) mat_table[id].density = zd.density;
-        }
+        // ═══ 2. Model initialises PDF fields ═══
+        model_->init_fields(sim, s, prep.zones, /*sdf*/ nullptr);
 
-        auto mat_ids = prep.material_ids;
-        for (auto& mid : mat_ids) {
-            if (mid >= 0 && static_cast<size_t>(mid) < prep.zones.size()) {
-                const auto& zd = prep.zones[mid];
-                std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
-                auto it = name_to_id.find(mat_key);
-                mid = static_cast<int16_t>(it != name_to_id.end() ? it->second : 0);
-            } else { mid = 0; }
-        }
-        _material_ids_ = std::move(mat_ids);
-        _material_table_ = std::move(mat_table);
-    }
-
-    // ── Build assembly ─────────────────────────────────────────────────
-    UntypedSimulationAssembly sim;
-    sim.flag_field = std::make_shared<domain::FlagField>(prep.flag_field);
-    sim.index_lists = std::make_shared<domain::IndexLists>(prep.index_lists);
-    sim.scheduler = std::make_unique<pipeline::Scheduler>();
-    sim.material_ids = std::move(_material_ids_);
-    sim.material_table = std::move(_material_table_);
-
-    auto& idx_lists = *sim.index_lists;
-
-    // ═══ 1. Allocate storage from model declarations ═══
-    auto dist_specs = model_->distribution_specs();
-    for (auto& ds : dist_specs) {
-        auto& d = sim.distributions.emplace_back();
-        d.name             = ds.name;
-        d.lattice_tag      = ds.lattice;
-        d.has_macro_fields = ds.has_macro_fields;
-        d.has_force_field  = ds.has_force_field;
-        d.tau   = static_cast<core::real_t>(ds.tau);
-        d.rho_init = static_cast<core::real_t>(ds.rho_init);
-
-        d.pdf_storage = std::make_shared<domain::FieldStorage>(num_nodes, 2 * d.q());
-        d.pdf_view_any = core::LatticeFactory::create_pdf_view(
-            ds.lattice, *d.pdf_storage,
-            s.grid.Nx, s.grid.Ny, s.grid.Nz,
-            s.grid.per_x, s.grid.per_y, s.grid.per_z);
-
-        if (ds.has_macro_fields) {
-            d.macro_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
-            d.macro_view.emplace(*d.macro_storage,
-                s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                s.grid.per_x, s.grid.per_y, s.grid.per_z);
-        }
-        if (ds.has_force_field) {
-            d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
-            d.force_view.emplace(*d.force_storage,
-                s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                s.grid.per_x, s.grid.per_y, s.grid.per_z);
-            sim.scheduler->add_force_field(*d.force_view);
-        }
-        for (auto& sf : ds.scalar_fields) {
-            auto st = std::make_shared<domain::FieldStorage>(num_nodes, 1);
-            d.scalar_views.emplace(sf, domain::ScalarView(
-                *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                s.grid.per_x, s.grid.per_y, s.grid.per_z));
-            d.scalar_storages.push_back(std::move(st));  // keep FieldStorage alive
-        }
-    }
-
-    // ═══ 2. Model initialises PDF fields ═══
-    model_->init_fields(sim, s, prep.zones, /*sdf*/nullptr);
-
-    // Build inner/outer node lists (requires lattice type + populated distributions)
-    if (!sim.distributions.empty()) {
-        dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+        // Build inner/outer node lists (requires lattice type + populated distributions)
+        if (!sim.distributions.empty())
+        {
+            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
+                                {
             using L = typename decltype(lat)::type;
             idx_lists.template build_inner_outer_lattice<L>(
-                s.grid.Nx, s.grid.Ny, s.grid.Nz);
-        });
-    }
+                s.grid.Nx, s.grid.Ny, s.grid.Nz); });
+        }
 
-    // ═══ 3. Collision sweeps ═══
-    auto make_sweep = [&](auto& dyn, auto span) -> std::shared_ptr<core::ISweep> {
-        if (s.execution.backend == Backend::CpuOmp)
-            return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(dyn, span);
-        return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
-    };
+        // ═══ 3. Collision sweeps ═══
+        auto make_sweep = [&](auto &dyn, auto span) -> std::shared_ptr<core::ISweep>
+        {
+            if (s.execution.backend == Backend::CpuOmp)
+                return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(dyn, span);
+            return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
+        };
 
-    for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i) {
-        auto& d = sim.distributions[i];
+        for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
+        {
+            auto &d = sim.distributions[i];
 
-        // Create dynamics if not set by init_fields
-        if (!d.dynamics) {
-            if (d.has_macro_fields) {
-                d.dynamics = core::LatticeFactory::create_fluid_dynamics(
-                    d.lattice_tag, dist_specs[i].collision_type,
-                    d.pdf_view_any, *d.macro_view, d.omega());
-                // Wire ForceView so BGK applies Guo force shift during collision
-                if (d.has_force_field && d.force_view)
-                    d.dynamics->set_force_field(&d.force_view.value());
-            } else if (!d.scalar_views.empty()) {
-                // Scalar distribution — needs fluid macro view for velocity
-                auto& fluid_macro = *sim.distributions[0].macro_view;
-                auto& scalar = d.scalar_views.begin()->second;
-                d.dynamics = core::LatticeFactory::create_scalar_dynamics(
-                    d.lattice_tag, dist_specs[i].collision_type,
-                    d.pdf_view_any, scalar, fluid_macro, d.omega());
+            // Create dynamics if not set by init_fields
+            if (!d.dynamics)
+            {
+                if (d.has_macro_fields)
+                {
+                    d.dynamics = core::LatticeFactory::create_fluid_dynamics(
+                        d.lattice_tag, dist_specs[i].collision_type,
+                        d.pdf_view_any, *d.macro_view, d.omega());
+                    // Wire ForceView so BGK applies Guo force shift during collision
+                    if (d.has_force_field && d.force_view)
+                        d.dynamics->set_force_field(&d.force_view.value());
+                }
+                else if (!d.scalar_views.empty())
+                {
+                    // Scalar distribution — needs fluid macro view for velocity
+                    auto &fluid_macro = *sim.distributions[0].macro_view;
+                    auto &scalar = d.scalar_views.begin()->second;
+                    d.dynamics = core::LatticeFactory::create_scalar_dynamics(
+                        d.lattice_tag, dist_specs[i].collision_type,
+                        d.pdf_view_any, scalar, fluid_macro, d.omega());
+                }
+            }
+
+            if (!d.dynamics)
+                continue;
+
+            // Register collision sweeps — use inner/outer for primary lattice,
+            // full fluid list for additional distributions (inner/outer split is lattice-specific)
+            bool is_primary = (d.lattice_tag == sim.distributions[0].lattice_tag);
+            auto inner = idx_lists.inner_nodes();
+            auto outer = idx_lists.outer_nodes();
+            auto fluid_all = idx_lists.fluid();
+
+            if (is_primary && !inner.empty() && !outer.empty())
+            {
+                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
+                                    {
+                sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, inner));
+                sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
+            }
+            else if (!fluid_all.empty())
+            {
+                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
+                                    { sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all)); });
+            }
+
+            if (d.dynamics->needs_pre_collision_hook() && !fluid_all.empty())
+            {
+                sim.scheduler->add_pre_collision_sweep(
+                    std::make_shared<pipeline::PreCollisionSweep>(*d.dynamics, fluid_all));
+            }
+            if (d.dynamics->needs_post_collision_hook() && !fluid_all.empty())
+            {
+                sim.scheduler->add_post_collision_sweep(
+                    std::make_shared<pipeline::PostCollisionSweep>(*d.dynamics, fluid_all));
             }
         }
 
-        if (!d.dynamics) continue;
-
-        // Register collision sweeps — use inner/outer for primary lattice,
-        // full fluid list for additional distributions (inner/outer split is lattice-specific)
-        bool is_primary = (d.lattice_tag == sim.distributions[0].lattice_tag);
-        auto inner = idx_lists.inner_nodes();
-        auto outer = idx_lists.outer_nodes();
-        auto fluid_all = idx_lists.fluid();
-
-        if (is_primary && !inner.empty() && !outer.empty()) {
-            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, inner));
-                sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer));
-            });
-        } else if (!fluid_all.empty()) {
-            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all));
-            });
+        // Inject global body force after dynamics creation (e.g., Poiseuille flow)
+        if (s.physics.body_force && !sim.distributions.empty() && sim.distributions[0].dynamics)
+        {
+            sim.distributions[0].dynamics->set_body_force(*s.physics.body_force);
         }
 
-        if (d.dynamics->needs_pre_collision_hook() && !fluid_all.empty()) {
-            sim.scheduler->add_pre_collision_sweep(
-                std::make_shared<pipeline::PreCollisionSweep>(*d.dynamics, fluid_all));
+        // ═══ 4. Interactions ═══
+        InteractionRegistry ir;
+        ir.apply(sim, model_->coupling_specs());
+
+        // ═══ 5. Mixture velocity (lazy — only when >= 2 fluid distributions) ═══
+        if (sim.fluid_count() >= 2)
+        {
+            sim.mixture_velocity_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
+            sim.mixture_velocity.emplace(*sim.mixture_velocity_storage,
+                                         s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                         s.grid.per_x, s.grid.per_y, s.grid.per_z);
         }
-        if (d.dynamics->needs_post_collision_hook() && !fluid_all.empty()) {
-            sim.scheduler->add_post_collision_sweep(
-                std::make_shared<pipeline::PostCollisionSweep>(*d.dynamics, fluid_all));
-        }
-    }
 
-    // Inject global body force after dynamics creation (e.g., Poiseuille flow)
-    if (s.physics.body_force && !sim.distributions.empty() && sim.distributions[0].dynamics) {
-        sim.distributions[0].dynamics->set_body_force(*s.physics.body_force);
-    }
+        // ═══ 6. Boundaries ═══
+        for (const auto &zd : prep.zones)
+        {
+            // Skip material-only zones (no boundary condition)
+            if (zd.boundary_kind.empty())
+                continue;
 
-    // ═══ 4. Interactions ═══
-    InteractionRegistry ir;
-    ir.apply(sim, model_->coupling_specs());
+            auto indices = idx_lists.get_nodes(zd.flag_type);
+            if (indices.empty())
+                continue;
+            auto vec = std::vector<core::Index>(indices.begin(), indices.end());
 
-    // ═══ 5. Mixture velocity (lazy — only when >= 2 fluid distributions) ═══
-    if (sim.fluid_count() >= 2) {
-        sim.mixture_velocity_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
-        sim.mixture_velocity.emplace(*sim.mixture_velocity_storage,
-            s.grid.Nx, s.grid.Ny, s.grid.Nz,
-            s.grid.per_x, s.grid.per_y, s.grid.per_z);
-    }
-
-    // ═══ 6. Boundaries ═══
-    for (const auto &zd : prep.zones) {
-        // Skip material-only zones (no boundary condition)
-        if (zd.boundary_kind.empty()) continue;
-
-        auto indices = idx_lists.get_nodes(zd.flag_type);
-        if (indices.empty()) continue;
-        auto vec = std::vector<core::Index>(indices.begin(), indices.end());
-
-        dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
+                                {
             using L = typename decltype(lat)::type;
             auto& pdfs = sim.distributions[0].pdf_view<L>();
             auto& macro = *sim.distributions[0].macro_view;
@@ -461,112 +593,135 @@ UntypedSimulationAssembly Simulation::compile() {
                                  zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
             if (bc)
                 sim.scheduler->add_boundary_sweep(
-                    std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
-        });
-    }
-
-    // ═══ 7. Observers ═══
-    for (const auto &obs_spec : s.execution.observers) {
-        core::Index interval = static_cast<core::Index>(
-            param_get<int64_t>(obs_spec.params, "interval", int64_t(100)));
-        auto path_it = obs_spec.params.find("output_path");
-        std::string out_path = (path_it != obs_spec.params.end() && std::holds_alternative<std::string>(path_it->second))
-                                 ? std::get<std::string>(path_it->second) : obs_spec.type + ".csv";
-
-        std::shared_ptr<core::IObserver> obs;
-
-        // ── Build the right config type per observer ──────────────────
-        if (obs_spec.type == "PerformanceObserver") {
-            sim.scheduler->perf_registry().set_active_nodes(s.grid.num_nodes());
-            core::PerformanceObserverConfig c;
-            c.reg = static_cast<void*>(&sim.scheduler->perf_registry());
-            c.output_path = out_path;
-            c.num_nodes   = s.grid.num_nodes();
-            c.interval    = interval;
-            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                ::instance().create("PerformanceObserver", static_cast<const core::ObserverConfig&>(c));
-
-        } else if (obs_spec.type == "KineticEnergy" || obs_spec.type == "Enstrophy" ||
-                   obs_spec.type == "PointProbe" || obs_spec.type == "LineProbe" ||
-                   obs_spec.type == "MassFlowRate" || obs_spec.type == "FlowRate" ||
-                   obs_spec.type == "TimeAveragedField" || obs_spec.type == "CuttingPlane") {
-            // MacroObserver-based: inject MacroView reference
-            core::MacroObserverConfig c;
-            c.interval    = interval;
-            c.output_path = out_path;
-            c.macro       = sim.distributions.empty() ? nullptr : &*sim.distributions[0].macro_view;
-            if (obs_spec.type == "PointProbe") {
-                core::PointProbeConfig pc;
-                pc.interval = interval; pc.output_path = out_path;
-                pc.macro = c.macro;
-                pc.probe_idx = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "probe_idx", int64_t(0)));
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(pc));
-            } else if (obs_spec.type == "LineProbe") {
-                core::NodeListObserverConfig nc;
-                nc.interval = interval; nc.output_path = out_path;
-                nc.macro = c.macro;
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(nc));
-            } else if (obs_spec.type == "MassFlowRate") {
-                core::MassFlowRateConfig mc;
-                mc.interval = interval; mc.output_path = out_path;
-                mc.macro = c.macro; mc.flag_field = &*sim.flag_field;
-                mc.normal_dir = static_cast<int>(param_get<int64_t>(obs_spec.params, "normal_dir", int64_t(0)));
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(mc));
-            } else if (obs_spec.type == "FlowRate") {
-                core::FlowRateConfig fc;
-                fc.interval = interval; fc.output_path = out_path;
-                fc.macro = c.macro;
-                fc.face_area = 1.0;
-                fc.normal = core::Vector<core::real_t, 3>{1, 0, 0};
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(fc));
-            } else if (obs_spec.type == "TimeAveragedField") {
-                core::TimeAveragedFieldConfig tc;
-                tc.interval = interval; tc.output_path = out_path;
-                tc.macro = c.macro; tc.Nx = s.grid.Nx; tc.Ny = s.grid.Ny; tc.Nz = s.grid.Nz;
-                tc.start_step = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "start_step", int64_t(1000)));
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(tc));
-            } else if (obs_spec.type == "CuttingPlane") {
-                core::CuttingPlaneConfig cc;
-                cc.interval = interval; cc.output_path = out_path;
-                cc.macro = c.macro; cc.Nx = s.grid.Nx; cc.Ny = s.grid.Ny; cc.Nz = s.grid.Nz;
-                cc.plane_axis = static_cast<int>(param_get<int64_t>(obs_spec.params, "plane_axis", int64_t(2)));
-                cc.plane_pos  = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "plane_pos", int64_t(0)));
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(cc));
-            } else {
-                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(c));
-            }
-
-        } else if (obs_spec.type == "StrouhalNumber") {
-            core::StrouhalNumberConfig c;
-            c.interval    = interval;
-            c.output_path = out_path;
-            c.ref_length  = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_length", 1.0));
-            c.ref_vel     = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_vel", 1.0));
-            c.window_size = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "window_size", int64_t(500)));
-            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(c));
-
-        } else {
-            // Generic fallback — base ObserverConfig only (for observers that need no injection)
-            core::ObserverConfig c;
-            c.interval = interval; c.output_path = out_path;
-            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
-                ::instance().create(obs_spec.type, c);
+                    std::make_shared<pipeline::BoundarySweep>(std::move(bc))); });
         }
 
-        if (obs)
-            sim.scheduler->add_periodic_observer(std::move(obs), interval);
-    }
+        // ═══ 7. Observers ═══
+        for (const auto &obs_spec : s.execution.observers)
+        {
+            core::Index interval = static_cast<core::Index>(
+                param_get<int64_t>(obs_spec.params, "interval", int64_t(100)));
+            auto path_it = obs_spec.params.find("output_path");
+            std::string out_path = (path_it != obs_spec.params.end() && std::holds_alternative<std::string>(path_it->second))
+                                       ? std::get<std::string>(path_it->second)
+                                       : obs_spec.type + ".csv";
 
-    // Convergence
-    std::visit([&](auto& config) {
+            std::shared_ptr<core::IObserver> obs;
+
+            // ── Build the right config type per observer ──────────────────
+            if (obs_spec.type == "PerformanceObserver")
+            {
+                sim.scheduler->perf_registry().set_active_nodes(s.grid.num_nodes());
+                core::PerformanceObserverConfig c;
+                c.reg = static_cast<void *>(&sim.scheduler->perf_registry());
+                c.output_path = out_path;
+                c.num_nodes = s.grid.num_nodes();
+                c.interval = interval;
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create("PerformanceObserver", static_cast<const core::ObserverConfig &>(c));
+            }
+            else if (obs_spec.type == "KineticEnergy" || obs_spec.type == "Enstrophy" ||
+                     obs_spec.type == "PointProbe" || obs_spec.type == "LineProbe" ||
+                     obs_spec.type == "MassFlowRate" || obs_spec.type == "FlowRate" ||
+                     obs_spec.type == "TimeAveragedField" || obs_spec.type == "CuttingPlane")
+            {
+                // MacroObserver-based: inject MacroView reference
+                core::MacroObserverConfig c;
+                c.interval = interval;
+                c.output_path = out_path;
+                c.macro = sim.distributions.empty() ? nullptr : &*sim.distributions[0].macro_view;
+                if (obs_spec.type == "PointProbe")
+                {
+                    core::PointProbeConfig pc;
+                    pc.interval = interval;
+                    pc.output_path = out_path;
+                    pc.macro = c.macro;
+                    pc.probe_idx = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "probe_idx", int64_t(0)));
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(pc));
+                }
+                else if (obs_spec.type == "LineProbe")
+                {
+                    core::NodeListObserverConfig nc;
+                    nc.interval = interval;
+                    nc.output_path = out_path;
+                    nc.macro = c.macro;
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(nc));
+                }
+                else if (obs_spec.type == "MassFlowRate")
+                {
+                    core::MassFlowRateConfig mc;
+                    mc.interval = interval;
+                    mc.output_path = out_path;
+                    mc.macro = c.macro;
+                    mc.flag_field = &*sim.flag_field;
+                    mc.normal_dir = static_cast<int>(param_get<int64_t>(obs_spec.params, "normal_dir", int64_t(0)));
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(mc));
+                }
+                else if (obs_spec.type == "FlowRate")
+                {
+                    core::FlowRateConfig fc;
+                    fc.interval = interval;
+                    fc.output_path = out_path;
+                    fc.macro = c.macro;
+                    fc.face_area = 1.0;
+                    fc.normal = core::Vector<core::real_t, 3>{1, 0, 0};
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(fc));
+                }
+                else if (obs_spec.type == "TimeAveragedField")
+                {
+                    core::TimeAveragedFieldConfig tc;
+                    tc.interval = interval;
+                    tc.output_path = out_path;
+                    tc.macro = c.macro;
+                    tc.Nx = s.grid.Nx;
+                    tc.Ny = s.grid.Ny;
+                    tc.Nz = s.grid.Nz;
+                    tc.start_step = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "start_step", int64_t(1000)));
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(tc));
+                }
+                else if (obs_spec.type == "CuttingPlane")
+                {
+                    core::CuttingPlaneConfig cc;
+                    cc.interval = interval;
+                    cc.output_path = out_path;
+                    cc.macro = c.macro;
+                    cc.Nx = s.grid.Nx;
+                    cc.Ny = s.grid.Ny;
+                    cc.Nz = s.grid.Nz;
+                    cc.plane_axis = static_cast<int>(param_get<int64_t>(obs_spec.params, "plane_axis", int64_t(2)));
+                    cc.plane_pos = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "plane_pos", int64_t(0)));
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(cc));
+                }
+                else
+                {
+                    obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(c));
+                }
+            }
+            else if (obs_spec.type == "StrouhalNumber")
+            {
+                core::StrouhalNumberConfig c;
+                c.interval = interval;
+                c.output_path = out_path;
+                c.ref_length = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_length", 1.0));
+                c.ref_vel = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_vel", 1.0));
+                c.window_size = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "window_size", int64_t(500)));
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(c));
+            }
+            else
+            {
+                // Generic fallback — base ObserverConfig only (for observers that need no injection)
+                core::ObserverConfig c;
+                c.interval = interval;
+                c.output_path = out_path;
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, c);
+            }
+
+            if (obs)
+                sim.scheduler->add_periodic_observer(std::move(obs), interval);
+        }
+
+        // Convergence
+        std::visit([&](auto &config)
+                   {
         using T = std::decay_t<decltype(config)>;
         if constexpr (std::is_same_v<T, std::monostate>) {
             // convergence disabled
@@ -601,144 +756,170 @@ UntypedSimulationAssembly Simulation::compile() {
                 sim.scheduler->add_periodic_observer(sm, static_cast<core::Index>(config.interval));
                 sim.stats_conv_monitor_ = sm;
             }
-        }
-    }, s.execution.convergence);
+        } }, s.execution.convergence);
 
-    // ═══ 8. Diagnostic dashboard ═══
-    {
-        OPENCAL_INFO("── Diagnostic Dashboard ──");
-        OPENCAL_INFO("  Grid: ", static_cast<long long>(s.grid.Nx), " × ",
-                     static_cast<long long>(s.grid.Ny), " × ",
-                     static_cast<long long>(s.grid.Nz),
-                     "  nodes=", static_cast<long long>(num_nodes));
-        OPENCAL_INFO("  Distributions: ", static_cast<int>(sim.distributions.size()));
-        for (auto& d : sim.distributions) {
-            OPENCAL_INFO("    [", d.name, "] ", lattice_name(d.lattice_tag),
-                         " macro=", d.has_macro_fields, " force=", d.has_force_field,
-                         " tau=", d.tau, " omega=", d.omega());
-        }
-        OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
-        if (s.physics.L_lb.has_value()) {
-            OPENCAL_INFO("  L_lb = ", *s.physics.L_lb,
-                         "  Re = ", *s.physics.Re,
-                         "  u_lbm = ", *s.physics.u_lbm);
-            core::real_t nu_lb = (s.physics.tau - core::real_t(0.5)) / core::real_t(3.0);
-            OPENCAL_INFO("  nu_lb = ", nu_lb,
-                         "  tau = ", s.physics.tau,
-                         "  omega = ", s.physics.omega());
-        } else {
-            OPENCAL_INFO("  tau = ", s.physics.tau,
-                         "  omega = ", s.physics.omega(),
-                         "  (Nu direct)");
-        }
-        OPENCAL_INFO("──────────────────────────────");
-    }
-
-    // ═══ 9. Escape hatch ═══
-    model_->assemble(sim, s);
-
-    OPENCAL_INFO("Compilation complete: '", s.name, "'");
-    return sim;
-}
-
-void Simulation::run() {
-    namespace fs = std::filesystem;
-    fs::create_directories(output_dir_);
-    init_lbm_logger(output_dir_ + "/" + spec_.name + ".log");
-    OPENCAL_INFO("=== Case: ", spec_.name, " ===");
-
-    auto sim = compile();
-    auto &s = spec_;
-    core::Index max_steps = static_cast<core::Index>(s.execution.max_steps);
-    core::Index log_interval = static_cast<core::Index>(s.execution.log_interval);
-    core::Index step = 0;
-
-    observers::ObserverOutput obs_out(output_dir_);
-    obs_out.register_vti("field");
-
-    OPENCAL_INFO("Starting main loop: ", static_cast<long long>(max_steps),
-                 " steps, log every ", static_cast<long long>(log_interval));
-    for (; step < max_steps; ++step) {
-        sim.scheduler->execute_step();
-        if (sim.has_diverged()) {
-            OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step));
-            sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
-            return;
-        }
-        if (sim.has_converged()) {
-            if (sim.stats_conv_monitor_)
-                OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
-                             ", σ/E: ", sim.stats_relative_std());
+        // ═══ 8. Diagnostic dashboard ═══
+        {
+            OPENCAL_INFO("── Diagnostic Dashboard ──");
+            OPENCAL_INFO("  Grid: ", static_cast<long long>(s.grid.Nx), " × ",
+                         static_cast<long long>(s.grid.Ny), " × ",
+                         static_cast<long long>(s.grid.Nz),
+                         "  nodes=", static_cast<long long>(num_nodes));
+            OPENCAL_INFO("  Distributions: ", static_cast<int>(sim.distributions.size()));
+            for (auto &d : sim.distributions)
+            {
+                OPENCAL_INFO("    [", d.name, "] ", lattice_name(d.lattice_tag),
+                             " macro=", d.has_macro_fields, " force=", d.has_force_field,
+                             " tau=", d.tau, " omega=", d.omega());
+            }
+            OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
+            if (s.physics.L_lb.has_value())
+            {
+                OPENCAL_INFO("  L_lb = ", *s.physics.L_lb,
+                             "  Re = ", *s.physics.Re,
+                             "  u_lbm = ", *s.physics.u_lbm);
+                core::real_t nu_lb = (s.physics.tau - core::real_t(0.5)) / core::real_t(3.0);
+                OPENCAL_INFO("  nu_lb = ", nu_lb,
+                             "  tau = ", s.physics.tau,
+                             "  omega = ", s.physics.omega());
+            }
             else
-                OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
-                             ", residual: ", sim.residual());
-            break;
+            {
+                OPENCAL_INFO("  tau = ", s.physics.tau,
+                             "  omega = ", s.physics.omega(),
+                             "  (Nu direct)");
+            }
+            OPENCAL_INFO("──────────────────────────────");
         }
-        if (step % log_interval == 0) {
-            if (s.step_callback && !sim.distributions.empty() && sim.distributions[0].macro_view)
-                s.step_callback(step, *sim.distributions[0].macro_view, obs_out);
-            if (sim.distributions[0].macro_view)
-                obs_out.write_vti_snapshot("field", *sim.distributions[0].macro_view, step);
-        }
+
+        // ═══ 9. Escape hatch ═══
+        model_->assemble(sim, s);
+
+        OPENCAL_INFO("Compilation complete: '", s.name, "'");
+        return sim;
     }
 
-    // Write manifest at end of simulation
-    if (!sim.distributions.empty() && sim.distributions[0].macro_view) {
-        auto& mv = *sim.distributions[0].macro_view;
-        obs_out.write_manifest(mv.nx(), mv.ny(), mv.nz());
-    }
-
-    sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
-    OPENCAL_INFO("Simulation '", s.name, "' finished at step ", static_cast<long long>(step));
-}
-
-ExecutionSpec ExecutionSpec::from_view(cfg::View root_view) {
-    ExecutionSpec e;
-    e.max_steps = core::get_val_or<int64_t>(root_view, "Execution.MaxSteps", e.max_steps);
-    e.log_interval = core::get_val_or<int64_t>(root_view, "Execution.LogInterval", e.log_interval);
+    void Simulation::run()
     {
-        auto be = core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
-        if (be == "CpuOmp") e.backend = Backend::CpuOmp;
-        else e.backend = Backend::CpuSerial;
-    }
-    if (auto cv = root_view.lookup("Execution.Convergence")) {
-        const auto& cv_val = cv.value();
-        bool enabled = core::get_val_or<bool>(cv_val, "Enabled", true);
-        if (!enabled) {
-            e.convergence = std::monostate{};
-        } else {
-            std::string mode = core::get_val_or<std::string>(cv_val, "Mode", "Absolute");
-            core::Index interval = static_cast<core::Index>(
-                core::get_val_or<int64_t>(cv_val, "Interval", 100));
-            if (mode == "Statistics") {
-                e.convergence = StatisticsConvergence{
-                    static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "WindowSize", 20)),
-                    core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-5), interval};
-            } else if (mode == "Trend") {
-                e.convergence = TrendConvergence{
-                    core::get_val_or<core::real_t>(cv_val, "Factor", 0.1),
-                    static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "Warmup", 200)), interval};
-            } else {
-                e.convergence = AbsoluteConvergence{
-                    core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-6), interval};
+        namespace fs = std::filesystem;
+        fs::create_directories(output_dir_);
+        init_lbm_logger(output_dir_ + "/" + spec_.name + ".log");
+        OPENCAL_INFO("=== Case: ", spec_.name, " ===");
+
+        auto sim = compile();
+        auto &s = spec_;
+        core::Index max_steps = static_cast<core::Index>(s.execution.max_steps);
+        core::Index log_interval = static_cast<core::Index>(s.execution.log_interval);
+        core::Index step = 0;
+
+        observers::ObserverOutput obs_out(output_dir_);
+        obs_out.register_vti("field");
+
+        OPENCAL_INFO("Starting main loop: ", static_cast<long long>(max_steps),
+                     " steps, log every ", static_cast<long long>(log_interval));
+        for (; step < max_steps; ++step)
+        {
+            sim.scheduler->execute_step();
+            if (sim.has_diverged())
+            {
+                OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step));
+                sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
+                return;
+            }
+            if (sim.has_converged())
+            {
+                if (sim.stats_conv_monitor_)
+                    OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
+                                 ", σ/E: ", sim.stats_relative_std());
+                else
+                    OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
+                                 ", residual: ", sim.residual());
+                break;
+            }
+            if (step % log_interval == 0)
+            {
+                if (s.step_callback && !sim.distributions.empty() && sim.distributions[0].macro_view)
+                    s.step_callback(step, *sim.distributions[0].macro_view, obs_out);
+                if (sim.distributions[0].macro_view)
+                    obs_out.write_vti_snapshot("field", *sim.distributions[0].macro_view, step);
             }
         }
+
+        // Write manifest at end of simulation
+        if (!sim.distributions.empty() && sim.distributions[0].macro_view)
+        {
+            auto &mv = *sim.distributions[0].macro_view;
+            obs_out.write_manifest(mv.nx(), mv.ny(), mv.nz());
+        }
+
+        sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
+        OPENCAL_INFO("Simulation '", s.name, "' finished at step ", static_cast<long long>(step));
     }
-    if (auto obs_view = root_view.lookup("Execution.Observers")) {
-        if (auto obs_arr = obs_view->array_view()) {
-            for (size_t i = 0; i < obs_arr->size(); ++i) {
-                auto ov = root_view.lookup("Execution.Observers")->at(i);
-                if (!ov) continue;
-                ComponentSpec cs;
-                cs.type = core::get_val_or<std::string>(ov.value(), "type", std::string{});
-                if (cs.type.empty()) continue;
-                cs.params["interval"]    = core::get_val_or<int64_t>(ov.value(), "interval", int64_t(100));
-                cs.params["output_path"] = core::get_val_or<std::string>(ov.value(), "output_path", cs.type + ".csv");
-                e.observers.push_back(std::move(cs));
+
+    ExecutionSpec ExecutionSpec::from_view(cfg::View root_view)
+    {
+        ExecutionSpec e;
+        e.max_steps = core::get_val_or<int64_t>(root_view, "Execution.MaxSteps", e.max_steps);
+        e.log_interval = core::get_val_or<int64_t>(root_view, "Execution.LogInterval", e.log_interval);
+        {
+            auto be = core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
+            if (be == "CpuOmp")
+                e.backend = Backend::CpuOmp;
+            else
+                e.backend = Backend::CpuSerial;
+        }
+        if (auto cv = root_view.lookup("Execution.Convergence"))
+        {
+            const auto &cv_val = cv.value();
+            bool enabled = core::get_val_or<bool>(cv_val, "Enabled", true);
+            if (!enabled)
+            {
+                e.convergence = std::monostate{};
+            }
+            else
+            {
+                std::string mode = core::get_val_or<std::string>(cv_val, "Mode", "Absolute");
+                core::Index interval = static_cast<core::Index>(
+                    core::get_val_or<int64_t>(cv_val, "Interval", 100));
+                if (mode == "Statistics")
+                {
+                    e.convergence = StatisticsConvergence{
+                        static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "WindowSize", 20)),
+                        core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-5), interval};
+                }
+                else if (mode == "Trend")
+                {
+                    e.convergence = TrendConvergence{
+                        core::get_val_or<core::real_t>(cv_val, "Factor", 0.1),
+                        static_cast<core::Index>(core::get_val_or<int64_t>(cv_val, "Warmup", 200)), interval};
+                }
+                else
+                {
+                    e.convergence = AbsoluteConvergence{
+                        core::get_val_or<core::real_t>(cv_val, "Tolerance", 1e-6), interval};
+                }
             }
         }
+        if (auto obs_view = root_view.lookup("Execution.Observers"))
+        {
+            if (auto obs_arr = obs_view->array_view())
+            {
+                for (size_t i = 0; i < obs_arr->size(); ++i)
+                {
+                    auto ov = root_view.lookup("Execution.Observers")->at(i);
+                    if (!ov)
+                        continue;
+                    ComponentSpec cs;
+                    cs.type = core::get_val_or<std::string>(ov.value(), "type", std::string{});
+                    if (cs.type.empty())
+                        continue;
+                    cs.params["interval"] = core::get_val_or<int64_t>(ov.value(), "interval", int64_t(100));
+                    cs.params["output_path"] = core::get_val_or<std::string>(ov.value(), "output_path", cs.type + ".csv");
+                    e.observers.push_back(std::move(cs));
+                }
+            }
+        }
+        return e;
     }
-    return e;
-}
 
 } // namespace opencal

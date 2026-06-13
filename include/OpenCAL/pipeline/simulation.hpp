@@ -54,128 +54,141 @@
 #include <variant>
 #include <vector>
 
-namespace opencal {
+namespace opencal
+{
 
-// ============================================================================
-//  1. ParamValue + param_get — keeps existing definitions (compat w/ distribution_spec.hpp)
-// ============================================================================
+    // ============================================================================
+    //  1. ParamValue + param_get — keeps existing definitions (compat w/ distribution_spec.hpp)
+    // ============================================================================
 
-// ParamValue and param_get now live in distribution_spec.hpp
-using ParamValue = std::variant<int64_t, double, std::string, bool>;
+    // ParamValue and param_get now live in distribution_spec.hpp
+    using ParamValue = std::variant<int64_t, double, std::string, bool>;
 
-// ============================================================================
-//  2. ComponentSpec — keeps (used for boundaries, observers)
-// ============================================================================
+    // ============================================================================
+    //  2. ComponentSpec — keeps (used for boundaries, observers)
+    // ============================================================================
 
-struct ComponentSpec {
-    std::string type;
-    std::map<std::string, ParamValue> params;
-    ComponentSpec() = default;
-    ComponentSpec(std::string t, std::map<std::string, ParamValue> p = {})
-        : type(std::move(t)), params(std::move(p)) {}
-};
+    struct ComponentSpec
+    {
+        std::string type;
+        std::map<std::string, ParamValue> params;
+        ComponentSpec() = default;
+        ComponentSpec(std::string t, std::map<std::string, ParamValue> p = {})
+            : type(std::move(t)), params(std::move(p)) {}
+    };
 
-// ============================================================================
-//  3. Convergence config types (variant — no string-typed union)
-// ============================================================================
+    // ============================================================================
+    //  3. Convergence config types (variant — no string-typed union)
+    // ============================================================================
 
-struct AbsoluteConvergence {
-    core::real_t tolerance = 1e-6;
-    core::Index interval = 100;
-};
+    struct AbsoluteConvergence
+    {
+        core::real_t tolerance = 1e-6;
+        core::Index interval = 100;
+    };
 
-struct TrendConvergence {
-    core::real_t factor = 0.1;
-    core::Index warmup = 200;
-    core::Index interval = 100;
-};
+    struct TrendConvergence
+    {
+        core::real_t factor = 0.1;
+        core::Index warmup = 200;
+        core::Index interval = 100;
+    };
 
-struct StatisticsConvergence {
-    core::Index window_size = 20;
-    core::real_t tolerance = 1e-5;
-    core::Index interval = 100;
-};
+    struct StatisticsConvergence
+    {
+        core::Index window_size = 20;
+        core::real_t tolerance = 1e-5;
+        core::Index interval = 100;
+    };
 
-using ConvergenceConfig = std::variant<
-    std::monostate,
-    AbsoluteConvergence,
-    TrendConvergence,
-    StatisticsConvergence
->;
+    using ConvergenceConfig = std::variant<
+        std::monostate,
+        AbsoluteConvergence,
+        TrendConvergence,
+        StatisticsConvergence>;
 
-enum class Backend : int { CpuSerial, CpuOmp };
+    enum class Backend : int
+    {
+        CpuSerial,
+        CpuOmp
+    };
 
-// ============================================================================
-//  4. ExecutionSpec
-// ============================================================================
+    // ============================================================================
+    //  4. ExecutionSpec
+    // ============================================================================
 
-struct ExecutionSpec {
-    int64_t max_steps = 10000;
-    int64_t log_interval = 100;
-    Backend backend = Backend::CpuSerial;
-    ConvergenceConfig convergence = StatisticsConvergence{};
-    std::vector<ComponentSpec> observers;
+    struct ExecutionSpec
+    {
+        int64_t max_steps = 10000;
+        int64_t log_interval = 100;
+        Backend backend = Backend::CpuSerial;
+        ConvergenceConfig convergence = StatisticsConvergence{};
+        std::vector<ComponentSpec> observers;
 
-    static ExecutionSpec from_view(cfg::View root_view);
-};
+        static ExecutionSpec from_view(cfg::View root_view);
+    };
 
-// ============================================================================
-//  5. SimulationSpec — de-templated
-// ============================================================================
+    // ============================================================================
+    //  5. SimulationSpec — de-templated
+    // ============================================================================
 
-struct SimulationSpec {
-    std::string name;
-    GridSpec grid;
-    PhysicsSpec physics;
-    ExecutionSpec execution;
-    std::vector<ComponentSpec> boundaries;
-    ComponentSpec init{"Equilibrium", {}};
+    struct SimulationSpec
+    {
+        std::string name;
+        GridSpec grid;
+        PhysicsSpec physics;
+        ExecutionSpec execution;
+        std::vector<ComponentSpec> boundaries;
+        ComponentSpec init{"Equilibrium", {}};
 
-    using StepCallback = std::function<void(core::Index, domain::MacroView &,
-                                             observers::ObserverOutput &)>;
-    StepCallback step_callback;
-};
+        using StepCallback = std::function<void(core::Index, domain::MacroView &,
+                                                observers::ObserverOutput &)>;
+        StepCallback step_callback;
+    };
 
-// ============================================================================
-//  6. add_zones_to_pipeline — keeps existing implementation
-// ============================================================================
+    // ============================================================================
+    //  6. add_zones_to_pipeline — keeps existing implementation
+    // ============================================================================
 
-void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp, cfg::View zones_view);
+    void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp, cfg::View zones_view);
 
-// ============================================================================
-//  7. Simulation — de-templated unified API
-// ============================================================================
+    // ============================================================================
+    //  7. Simulation — de-templated unified API
+    // ============================================================================
 
-class Simulation {
-public:
-    static Simulation from_yaml(cfg::View root_view,
-                                 const std::string &name,
-                                 const std::string &output_dir = ".");
+    class Simulation
+    {
+    public:
+        static Simulation from_yaml(cfg::View root_view,
+                                    const std::string &name,
+                                    const std::string &output_dir = ".");
 
-    SimulationSpec& spec() { return spec_; }
-    const SimulationSpec& spec() const { return spec_; }
-    const std::string& output_dir() const { return output_dir_; }
+        SimulationSpec &spec() { return spec_; }
+        const SimulationSpec &spec() const { return spec_; }
+        const std::string &output_dir() const { return output_dir_; }
 
-    void add_observer(ComponentSpec obs) {
-        spec_.execution.observers.push_back(std::move(obs));
-    }
-    void on_step(SimulationSpec::StepCallback cb) {
-        spec_.step_callback = std::move(cb);
-    }
+        void add_observer(ComponentSpec obs)
+        {
+            spec_.execution.observers.push_back(std::move(obs));
+        }
+        void on_step(SimulationSpec::StepCallback cb)
+        {
+            spec_.step_callback = std::move(cb);
+        }
 
-    void run();
+        void run();
 
-private:
-    Simulation() = default;  // private — only from_yaml constructs
-    UntypedSimulationAssembly compile();
-    SimulationSpec spec_;
-    std::string output_dir_;
-    std::optional<cfg::View> root_view_;
-    std::unique_ptr<IPhysicsModel> model_;
+    private:
+        Simulation() = default; // private — only from_yaml constructs
+        SimulationAssembly compile();
+        SimulationSpec spec_;
+        std::string output_dir_;
+        std::optional<cfg::View> root_view_;
+        std::unique_ptr<IPhysicsModel> model_;
 
-    // Material scratch (populated in from_yaml, consumed in compile)
-    std::vector<int16_t> _material_ids_;
-    MaterialTable _material_table_;
-};
+        // Material scratch (populated in from_yaml, consumed in compile)
+        std::vector<int16_t> _material_ids_;
+        MaterialTable _material_table_;
+    };
 
 } // namespace opencal

@@ -1,6 +1,6 @@
 # 工业级 LBM 求解器框架设计文档
 
-**最后同步代码日期：** 2026-06-08（与 `dev/refactor` 分支同步）
+**最后同步代码日期：** 2026-06-13（与 `dev/multiphase` 分支同步）
 
 本文档从软件工程和架构设计的角度，对重构后的工业级 LBM 求解器进行模块化拆解。
 设计原则：**目标驱动**，而非对齐任何单一开源框架。四条核心结构约束贯穿所有决策：
@@ -16,15 +16,15 @@
 
 ## 一、框架模块组成与功能描述
 
-整个框架按**层次**而非简单按功能划分，共 11 个模块（新增 `physics/` 独立子系统）：
+整个框架按**层次**而非简单按功能划分，共 12 个模块（含新增的 `physics/` 独立子系统）：
 
 ---
 
 ### 1. `core` — 编译期基础底座与核心契约
 
-**功能**：提供整个求解器最底层的物理常量、数值类型、共享数据契约、运行时安全守卫以及所有顶层扩展点接口。集中暴露 5 个接口 + 2 个数据契约 + 4 组基础工具，打破其余模块间的循环依赖。
+**功能**：提供整个求解器最底层的物理常量、数值类型、共享数据契约、运行时安全守卫、组件注册基础设施以及所有顶层扩展点接口。集中暴露 5 个接口 + 2 个数据契约 + 8 组基础工具 + 2 个注册基础设施，打破其余模块间的循环依赖。
 
-**内部分层**：core 的内容按使用频率和依赖方向分为三层：
+**内部分层**：core 的内容按使用频率和依赖方向分为四层：
 
 ```
 core/
@@ -40,15 +40,21 @@ core/
 │   ├── math/vector.hpp        固定维度数值向量（含 cross, normalize）✅
 │   ├── math/tensor.hpp        张量运算辅助 ✅
 │   ├── lattice/               离散速度模型描述符（D2Q5/9, D3Q7/19/27）✅
+│   ├── lattice_defs.hpp       X-macro 格子系统 + LatticeTag + dispatch_by_lattice + LatticeFactory ✅
 │   ├── unit_conversion.hpp    物理↔格子单位转换 ✅
 │   └── geometry_data/         冷热共享数据契约 ✅
 │
-└── ── 接口层：所有扩展点（约束 C）──
-    └── interfaces/             ISweep, IDynamics, IBoundaryProcessor, IObserver,
-                                ContextTypes, ObserverConfig ✅
+├── ── 配置工具层：ConfigWeave 视图提取 ──
+│   └── config_utils.hpp       泛型配置值提取器（get_val_or/get_opt/get_vec_or）✅
+│
+└── ── 接口层 & 注册基础设施：所有扩展点（约束 C）──
+    ├── interfaces/             ISweep, IDynamics, IBoundaryProcessor, IObserver,
+    │                           ContextTypes, ObserverConfig ✅
+    ├── component_factory.hpp   ComponentFactory 模板 + ComponentRegistrar ✅
+    └── model_registry.hpp      ModelRegistry + ModelRegistrar ✅
 ```
 
-最底层可被所有模块零代价包含，工具层引入轻量依赖，接口层依赖最底层和工具层但不依赖任何运行时模块。三层之间严格单向依赖。
+最底层可被所有模块零代价包含，工具层引入轻量依赖，接口层依赖最底层和工具层但不依赖任何运行时模块。四层之间严格单向依赖。
 
 ---
 
@@ -103,9 +109,25 @@ core/
 
   **已优化**：`make_opp.hpp` 提供 `constexpr` 函数从 cx/cy/cz 自动生成 opp 数组，内含编译期完备性校验——若某方向找不到反方向则编译失败。
 
+- **`lattice_defs.hpp`**：X-macro 格子系统 + 运行时类型分发 + 集中工厂。✅ 已实现。
+
+  提供：
+  - `OPENCAL_FOR_EACH_LATTICE(X)`：单一格子定义点，新增类型（如 D3Q15）只需加一行
+  - `LatticeTag` 枚举：运行时刻画格子类型
+  - `lattice_tag_of<L>`：编译期 → 运行时映射
+  - `lattice_q(tag)` / `lattice_d(tag)`：从 tag 获取维数
+  - `dispatch_by_lattice(tag, f)`：运行时 tag → 编译期类型（5-way switch，完全内联）
+  - `LatticeFactory`：集中化的 PdfView 和 IDynamics 类型创建，消除各处重复的 `dispatch_by_lattice` 样板代码
+
+  这是方案 B 类型擦除架构的核心基础设施——`std::any` 仅在冷路径使用（< 5 次/分布），热路径通过 `pdf_view<L>()` 恢复为完全编译期内联。
+
 - **`unit_conversion.hpp`**：物理单位与格子单位转换映射。✅ 已实现。
 
   提供 `PhysicalParams` ↔ `LatticeParams` 的完整转换：dx、dt、τ、ω 均自动计算。使用冷路径断言验证 τ > 0.5 和 Ma < c_s。
+
+- **`config_utils.hpp`**：泛型 ConfigWeave 视图提取工具。✅ 已实现。
+
+  提供 `get_val_or<T>(view, path, default)`、`get_opt<T>(view, path)`、`get_vec_or<T,N>(view, path)` 等模板函数，统一处理 YAML 中 double/int64 的歧义提升（yaml-cpp 会将 `1.0` 解析为 int64）。
 
 - **`interfaces/`**：**所有**顶层扩展点接口的集中枢纽（约束 C）。✅ 已实现。
 
@@ -120,6 +142,14 @@ core/
 
   *共享上下文：*
   - `ContextTypes.hpp`：纯粹的 POD 上下文结构（`TopologyQuery`、`NodeContext`）。✅
+
+- **`component_factory.hpp`**：组件注册基础设施。✅ 已实现。
+
+  提供 `ComponentFactory<AbstractType, Args...>`（单例工厂，string → 实例创建）和 `ComponentRegistrar<AbstractType, ImplType, Args...>`（静态注册器，构造即注册）。配套 `OPENCAL_REGISTER` 和 `OPENCAL_REGISTER_PLAIN` 宏简化多格子变体的注册样板代码。所有 IDynamics、IBoundaryProcessor、IObserver 的子类型通过此设施自动注册。
+
+- **`model_registry.hpp`**：物理模型运行时工厂。✅ 已实现。
+
+  提供 `ModelRegistry`（单例，映射 `(model_name, LatticeTag)` → 模型工厂）和 `ModelRegistrar<ImplType>`（静态注册器）。`detect_lattice()` 从 YAML 配置推断格子类型：优先使用 `Physics.Lattice` 显式字段，否则从 Zones AABB 维度推断（3D → D3Q19，2D → D2Q9）。
 
 - **`geometry_data/`**：冷热共享的数据契约。✅ 已实现。
   - `node_flags.hpp`：定义 `NodeFlag` 枚举（9 种类型 + COUNT 哨兵）。✅
@@ -170,6 +200,8 @@ domain/
   | `PdfView<Lattice>` | 分布函数 $f_i$ | Ping-Pong 双缓冲（parity: 0/1），`f(idx, q, parity)` 访问 |
   | `MacroView` | 宏观量 $\rho, u_x, u_y, u_z$ | 单缓冲，`rho(idx)`, `ux(idx)` 等访问器；携带网格尺寸和周期标志 |
   | `ScalarView` | 单个标量场（如温度 T） | 用于双分布热模型 |
+
+  注意：`MacroView`、`ForceView`、`ScalarView` 不依赖格子模板参数，可直接存储，无需类型擦除。`PdfView<L>` 是唯一需要 `std::any` 类型擦除的场类型。
 
 - **`any_field_view.hpp`** — 类型擦除的场视图。✅ 已实现。
 
@@ -272,7 +304,7 @@ f_i(t) ──→ [① 宏观量计算] ──→ [② 求 f_eq] ──→ [③ �
 
 **关键设计决策**：所有碰撞松弛算子共享 `relaxation/relaxation_kernel.hpp` 提供的 **Gather-then-Collapse 两阶段模板**。✅ 已实现。
 
-**向后兼容**：`dynamics/collision/bgk.hpp` 保留为重定向头文件（`#include <OpenCAL/dynamics/relaxation/bgk.hpp>`），4 行。
+注意：`dynamics/collision/bgk.hpp` 向后兼容重定向已移除——现在通过 `ComponentFactory` + `LatticeFactory` 统一创建碰撞算子。
 
 ---
 
@@ -305,11 +337,13 @@ f_i(t) ──→ [① 宏观量计算] ──→ [② 求 f_eq] ──→ [③ �
 
 | 范式 | 子目录 | 状态 |
 |------|--------|------|
-| **Shan-Chen (伪势)** | `multiphase/shan_chen/` | ✅ 已实现（pseudopotential + interaction_force） |
+| **Shan-Chen (伪势)** | `multiphase/shan_chen/` | ✅ 已实现（eos + pseudopotential_dynamics） |
 | **Free Energy** | `multiphase/free_energy/` | ❌ 待实现 |
 | **Color-Gradient (R-K)** | `multiphase/color_gradient/` | ❌ 待实现 |
 
-Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaalsEOS、PengRobinsonEOS。
+Shan-Chen 实现：
+- `eos.hpp`：4 种 EOS — ShanChenEOS、CarnahanStarlingEOS、VanDerWaalsEOS、PengRobinsonEOS。提供 `pressure(ρ)`、`psi(ρ)`、`dp_drho(ρ)`。
+- `pseudopotential_dynamics.hpp`：`PseudopotentialDynamics<Lattice, EOS>` 包装 BGK 碰撞算子，通过 `pre_collision_hook`（Phase A）施加组分间伪势力。壁面润湿通过 `wall_psi` 控制，重力作为均匀体力在 pre_collision_hook 中直接加入力场（绕过 Scheduler 每步清空）。
 
 ---
 
@@ -349,6 +383,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 | **无滑移运动壁面** | `wall/moving_wall.hpp` | ✅ 已实现 |
 | **自由滑移 / 对称面** | `wall/specular_reflection.hpp` | ✅ 已实现 |
 | **曲面静止壁面 (IBB)** | `wall/interpolated_bb.hpp` | ✅ 已实现 |
+| **曲面壁面 (统一接口)** | `wall/curved_wall.hpp` | ✅ 已实现 |
 | **微纳尺度部分滑移** | `wall/partial_bb.hpp` | ✅ 已实现 |
 
 ---
@@ -399,7 +434,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 #### 4.5 边界注册与生命周期管理
 
-`boundary_registry.hpp`：统一管理所有边界子实例的注册。⚠️ 已存在但功能有限——当前仅做 include 聚合，尚未实现基于 `ComponentFactory` 的字符串→实例注册表模式（计划在后续重构中实现）。
+`boundary_registry.hpp`：统一管理所有边界子实例的注册。边界条件通过 `ComponentFactory<IBoundaryProcessor, ...>` 创建，不再需要手动注册表。
 
 ---
 
@@ -439,7 +474,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 - **Phase C**: Post-collision sweeps
 
 扩展功能：
-- ForceField 引用管理（每步清零）
+- 多 ForceField 管理（`std::vector<ForceView>`，支持多分布多力场）
 - Halo 交换回调（`set_halo_exchange`）
 - 崩溃/回滚处理器（`set_crash_handler`、`set_rollback_handler`）
 - 稳定性掩码聚合（从各 IDynamics 的 `last_error_mask()` 收集）
@@ -464,30 +499,85 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 6.4 SimulationBuilder（`simulation.hpp` 内部类）
+#### 6.4 Simulation — 去模板化统一 API (`simulation.hpp` + `simulation.cpp`)
 
-✅ `SimulationBuilder` + `SimulationAssembly` + `Simulation` 均位于 `simulation.hpp`（~877 行），不拆分。重构后 `detail::make_*` 已删除，Physics 解析已移入 `physics/` 模块，组件创建统一走 `ComponentFactory::create()`。详见 `docs/design_analysis_simulation_hpp.md`。
+✅ 已实现。`Simulation` 类**无模板参数**——格子类型由 YAML 配置决定。
+
+**公共 API**：
+```cpp
+auto sim = Simulation::from_yaml(params.view(), "cavity");
+sim.run();
+```
+
+**内部流程**（`from_yaml` → `compile` → `run`）：
+- `from_yaml()`：ModelRegistry 创建 IPhysicsModel → compute_grid → derive_physics → ExecutionSpec
+- `compile()`：几何预处理 → 按 DistributionSpec 分配存储 → LatticeFactory 创建 PdfView/dynamics → 碰撞扫描 → InteractionRegistry 应用耦合 → 边界 → Observers → 收敛检测
+- `run()`：主时间循环（含收敛/发散检查 + 日志 + VTI 快照）
+
+**支撑类型**：
+- `SimulationSpec`：聚合 GridSpec + PhysicsSpec + ExecutionSpec + 边界 + 初始条件
+- `ExecutionSpec`：max_steps、log_interval、Backend 枚举（CpuSerial/CpuOmp）、ConvergenceConfig（variant：Absolute/Trend/Statistics/monostate）、Observers
+- `GridSpec`：Nx/Ny/Nz、domain_min、dx、周期标志
+- `PhysicsSpec`：tau、omega、body_force、need_force_field、诊断值（L_lb/Re/u_lbm）
+- `Material` + `MaterialTable`：命名物性包（viscosity、density、temperature、thermal_diffusivity、body_force），按 material_id 索引
 
 ---
 
-#### 6.5 收敛与稳定性检测 (`convergence_monitor.hpp`)
+#### 6.5 SimulationAssembly (`simulation_assembly.hpp`)
 
-✅ 已实现。`ConvergenceMonitor` 实现了 `IObserver` 接口，支持两种模式：
-- **Absolute**：max |u^n - u^{n-1}| < tol
-- **Trend**：残差衰减趋势检测
+✅ 已实现。编译结果——所有分布的容器。
+
+核心结构：
+- `Distribution`：一个 LBM 演化方程的完整运行时状态
+  - **PDF 类型擦除**：`std::any pdf_view_any` + `pdf_view<L>()` 守卫恢复（冷路径 < 5 次）
+  - **直接存储字段**：`MacroView`、`ForceView`、`ScalarView` 不依赖格子模板，直接存储无需擦除
+  - **tau 是唯一真相源**：`omega() = 1.0 / tau`
+- `std::vector<Distribution> distributions`：所有分布平等，无主次之分
+- 混合速度（惰性分配，仅 ≥2 个流体分布时启用）
+- 材料系统（`material_ids` + `material_table`）
+- 收敛状态查询（`has_converged()`、`has_diverged()`、`residual()`、`stats_relative_std()`）
+
+---
+
+#### 6.6 Distribution 声明与耦合 (`distribution_spec.hpp`)
+
+✅ 已实现。纯数据声明类型：
+- `DistributionSpec`：name、lattice、has_macro_fields、has_force_field、scalar_fields、collision_type、tau、rho_init
+- `CouplingSpec`：type（"Pseudopotential" | "Boussinesq" | …）、sources、targets、params
+- `ParamValue`：`std::variant<int64_t, double, std::string, bool>` + `param_get<T>()` 类型安全访问器
+
+---
+
+#### 6.7 InteractionRegistry (`interaction_registry.hpp` + `interaction_registry.cpp`)
+
+✅ 已实现。将 CouplingSpec 声明翻译为实际的 Sweep 注册：
+- `register_pseudopotential`：创建 PseudopotentialDynamics 包装器，将伪势力 Sweep 注入 Phase A
+- `register_boussinesq`：将 Boussinesq 浮力注入目标分布的 Phase A
+
+---
+
+#### 6.8 收敛检测
+
+✅ 已实现三种收敛模式：
+
+| 模式 | 类 | 原理 |
+|------|-----|------|
+| **Absolute** | `ConvergenceMonitor` | max \|u^n - u^{n-1}\| < tol |
+| **Trend** | `ConvergenceMonitor` (enable_trend_mode) | 残差衰减趋势检测 |
+| **Statistics** | `StatisticsConvergenceMonitor` | σ(E)/Ē < tol（OpenLB ValueTracer 模式） |
 
 稳定性守卫（NaN/负密度/马赫数检测）已嵌入碰撞 Collapse 阶段，通过 `ASSERT_LBM_STABLE_MASK` 宏实现。收敛检测作为周期性 Observer 独立运行，与稳定性守卫解耦。
 
 ---
 
-#### 6.6 性能统计 (`performance_timer.hpp` + `simulation_timer.hpp`)
+#### 6.9 性能统计 (`performance_timer.hpp` + `simulation_timer.hpp`)
 
 - **`performance_timer.hpp`**：✅ 已实现。`PerformanceRegistry` + `PerformanceObserver`：按 Sweep 分类统计时间、MLUPS 计算、CSV 导出。
 - **`simulation_timer.hpp`**：✅ 已实现。`SimulationTimer`：总运行时间统计 + MLUPS 报告。
 
 ---
 
-#### 6.7 与其余模块的交互矩阵
+#### 6.10 与其余模块的交互矩阵
 
 | pipeline 消费 | 依赖模块 | 接口 | 频率 |
 |--------------|---------|------|------|
@@ -503,7 +593,56 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-### 7. `backend` — 纯并行执行器（对物理无知）
+### 7. `physics` — 物理模型抽象层（冷路径）
+
+**功能**：提供物理模型的统一接口，将格子参数推导、分布声明、场初始化、耦合声明封装在独立模块中。**仅在初始化阶段调用，永不进入时间步循环。**
+
+---
+
+#### 7.1 IPhysicsModel 接口 (`physics/IPhysicsModel.hpp`)
+
+✅ 已实现。去模板化接口——格子多样性由 `DistributionSpec` 承载，非 C++ 模板参数。
+
+```cpp
+class IPhysicsModel {
+    // Metadata
+    virtual std::string_view name() const = 0;
+    virtual std::string_view description() const = 0;
+    virtual std::vector<int> supported_dimensions() const;
+
+    // Configuration
+    virtual void configure(cfg::View full_config) = 0;
+    virtual PhysicsSpec derive_physics(const GridSpec& grid) const = 0;
+    virtual void set_L0(double L0) {}
+
+    // Declarations
+    virtual std::vector<DistributionSpec> distribution_specs() const = 0;
+    virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
+
+    // Initialization
+    virtual void init_fields(SimulationAssembly&, const SimulationSpec&,
+        const std::vector<ZoneDescriptor>&, const DistanceField* = nullptr) const = 0;
+
+    // Escape hatch
+    virtual void assemble(SimulationAssembly&, const SimulationSpec&) const {}
+};
+```
+
+---
+
+#### 7.2 已实现模型
+
+| 模型 | 类 | 格子 | 分布数 | 耦合 |
+|------|-----|------|--------|------|
+| **等温流动** | `IsothermalFlowModel<L>` | D2Q9, D3Q19 | 1 (fluid) | 无 |
+| **伪势多相** | `PseudopotentialModel<L>` | D2Q9, D3Q19, D3Q27 | 1 (fluid) | Pseudopotential (自耦合) |
+| **热对流** | `ThermalConvectionModel<FL, TL>` | D2Q9+D2Q5 | 2 (fluid+temp) | Boussinesq |
+
+所有模型通过 `ModelRegistrar<ImplType>` 在静态初始化时自动注册到 `ModelRegistry`。新增模型只需实现 `IPhysicsModel` 接口并添加一行 `ModelRegistrar` 声明。
+
+---
+
+### 8. `backend` — 纯并行执行器（对物理无知）
 
 **功能**：抹平 CPU/GPU 差异，将 Lambda 应用到 IndexList 上。
 
@@ -517,7 +656,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-### 8. `observers` — 原位分析与诊断探针
+### 9. `observers` — 原位分析与诊断探针
 
 **功能**：在运行时非侵入地提取工程宏观量和诊断信号。
 
@@ -525,27 +664,29 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 - **只读约束**（编译器强制）：`process(step, parity) const`
 - **时间序列基类**：`CsvTimeSeriesObserver` 基类集中管理 interval + CSV 文件头 + 行格式化
 - **公式可追溯**：涉及 LBM 特定算法的 Observer 标注文献引用和符号约定
+- **组件注册**：所有 Observer 通过 `ComponentFactory<IObserver, const ObserverConfig&>` 创建，YAML 配置中按名称引用
 
 ---
 
-#### 8.1 公共基类 (`observer_base.hpp`)
+#### 9.1 公共基类 (`csv_time_series.hpp`)
 
-✅ 已实现。`CsvTimeSeriesObserver` 基类。
+✅ 已实现。`CsvTimeSeriesObserver` 基类（原名 `observer_base.hpp`）。子类只需实现 `compute(step, parity) → vector<real_t>`，基类自动处理 interval 门控、CSV 文件头、行格式化。
 
 ---
 
-#### 8.2 气动力观测器
+#### 9.2 气动力观测器
 
 | Observer | 文件 | 状态 |
 |----------|------|------|
-| **Drag Force（总力）** | `drag_force.hpp` | ✅ 已实现（保留向后兼容，与 momentum_exchange_force 共存） |
-| **Momentum Exchange Force** | `momentum_exchange_force.hpp` | ✅ 已实现（改名自 drag_force，MEM 总力计算） |
+| **Momentum Exchange Force** | `momentum_exchange_force.hpp` | ✅ 已实现（MEM 总力计算） |
 | **Force Coefficients (Cd/Cl/Cs)** | `force_coefficients.hpp` | ✅ 已实现 |
 | **Strouhal Number** | `strouhal_number.hpp` | ✅ 已实现（滑动窗口 FFT，在线输出 St） |
 
+注意：`drag_force.hpp` 已移除——其 MEM 总力功能整合至 `momentum_exchange_force.hpp`。
+
 ---
 
-#### 8.3 守恒量监控（LBM 健康诊断）
+#### 9.3 守恒量监控（LBM 健康诊断）
 
 | Observer | 文件 | 状态 |
 |----------|------|------|
@@ -555,7 +696,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 8.4 点采样与截面探针
+#### 9.4 点采样与截面探针
 
 | Observer | 文件 | 状态 |
 |----------|------|------|
@@ -566,7 +707,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 8.5 运行时统计
+#### 9.5 运行时统计
 
 | Observer | 文件 | 状态 |
 |----------|------|------|
@@ -575,13 +716,13 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 8.6 Observer 输出的统一管理 (`observer_output.hpp`)
+#### 9.6 Observer 输出的统一管理 (`observer_output.hpp`)
 
 ✅ 已实现。`ObserverOutput` 类：统一管理 CSV/VTI 输出目录，支持 VTI snapshot 注册和写入。
 
 ---
 
-#### 8.7 Observer 配置结构体 (`core/interfaces/ObserverConfig.hpp`)
+#### 9.7 Observer 配置结构体 (`core/interfaces/ObserverConfig.hpp`)
 
 ✅ 已实现。定义类型化配置结构体体系：
 - `ObserverConfig`（基类：interval + output_path）
@@ -589,13 +730,13 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 - `PointProbeConfig`、`EnstrophyConfig`、`TimeAveragedFieldConfig`、`CuttingPlaneConfig`
 - `PdfObserverConfig`、`ForceCoefficientsConfig`、`MomentumExchangeConfig`
 - `NodeListObserverConfig`、`MassFlowRateConfig`、`FlowRateConfig`
-- `StrouhalNumberConfig`
+- `StrouhalNumberConfig`、`PerformanceObserverConfig`
 
-各 Observer 子类通过继承对应的 Config 结构体获取类型安全参数，lambda 内部 downcast 还原。
+各 Observer 通过 `ComponentFactory<IObserver, const ObserverConfig&>` 按名称创建，`simulation.cpp` 的 `compile()` 中根据类型名构造对应的配置子类并注入必要的运行时引用（MacroView 指针等）。
 
 ---
 
-### 9. `preprocessing` — 离线几何预处理（冷路径）
+### 10. `preprocessing` — 离线几何预处理（冷路径）
 
 **功能**：将外部 CAD 或内置几何描述转化为 LBM 运行时所需的全部数据契约。
 
@@ -614,24 +755,24 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
   | `IndicatorUnion` | ✅ |
   | `IndicatorDifference` | ✅ |
 
-- **`indicator_factory.hpp`**：从 YAML 创建指示器的工厂函数。✅ 已实现。
+- **`indicator_factory.hpp`**：从 YAML 创建指示器的工厂函数。✅ 已实现（含 src/ 实现文件）。
 - **`bvh.hpp`**：三角面 BVH 加速结构。✅ 已实现（含 src/ 实现文件）。
 - **`voxelizer.hpp`**：射线求交 + binary inside/outside 判定。✅ 已实现（含 src/ 实现文件）。
 - **`link_detector.hpp`**：Cut-Link 检测 → `SurfaceData`。✅ 已实现（含 src/ 实现文件）。
 - **`distance_field.hpp`**：全局 SDF 计算（可选，供 IBM 使用）。✅ 已实现。
 - **`preprocessing_pipeline.hpp`**：Zones → FlagField + SurfaceData + IndexLists 统一封装。✅ 已实现（含 src/ 实现文件）。
-
-**注意**：此前文档中的 `box_builder.hpp` 不存在——其功能（AABB + padding → DomainBox）已整合到 `preprocessing_pipeline` 和 `simulation.hpp` 的 `compute_grid()` 自由函数中。
+- **`grid_from_zones.hpp`**：从 YAML Zones 计算 GridSpec（含 `compute_grid()` 和 `detect_L0_from_zones()`）。✅ 已实现（含 src/ 实现文件，从 `simulation.hpp` 提取）。
+- **`zone_flag_mapping.hpp`**：YAML `boundary_kind` 字符串 → `NodeFlag` 枚举的单一映射表。✅ 已实现（从 `simulation.hpp` 提取）。
 
 ---
 
-### 10. `io` — 流场序列化与诊断基础设施
+### 11. `io` — 流场序列化与诊断基础设施
 
 **功能**：流场数据的序列化与反序列化（导出、重启、崩溃诊断）、配置参数管理、日志诊断、命令行参数解析。
 
 ---
 
-#### 10.1 流场导出
+#### 11.1 流场导出
 
 | 格式 | 文件 | 状态 | 说明 |
 |------|------|------|------|
@@ -641,7 +782,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 10.2 检查点与重启 (`checkpoint.hpp`)
+#### 11.2 检查点与重启 (`checkpoint.hpp`)
 
 ✅ 已实现（含 src/ 实现文件）。
 
@@ -649,7 +790,7 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 10.3 崩溃诊断导出 (`crash_dump.hpp`)
+#### 11.3 崩溃诊断导出 (`crash_dump.hpp`)
 
 ✅ 已实现（含 src/ 实现文件）。
 
@@ -660,9 +801,9 @@ Shan-Chen 实现包含 4 种 EOS：ShanChenEOS、CarnahanStarlingEOS、VanDerWaa
 
 ---
 
-#### 10.4 配置管理 — ParamWeave 直接集成
+#### 11.4 配置管理 — ConfigWeave 直接集成
 
-运行时参数配置与管理完全通过 **ParamWeave** 库实现。配置流程如下：
+运行时参数配置与管理完全通过 **ConfigWeave**（原 ParamWeave）库实现。配置流程如下：
 
 ##### Schema 定义
 
@@ -679,11 +820,12 @@ Section 结构示例：
 Domain:
   SizeX:    { type: int64,  required: false, min: 1 }
   Dx:       { type: number, required: false, default: 1.0, min: 0.000001 }
+  Resolution: { type: int64, required: true, min: 2 }
 
 Physics:
-  Re:       { type: number, required: true,  min: 0.0 }
+  Model:    { type: string, required: false, default: "IsothermalFlow" }
+  Re:       { type: number, required: false, min: 0.0 }
   LatticeVelocity: { type: number, required: false, default: 0.05 }
-  Ra:       { type: number, required: false }    # 仅热对流需要
 
 Execution:
   MaxSteps: { type: int64,  required: false, default: 10000 }
@@ -695,57 +837,33 @@ Execution:
 
 ##### 编译期键生成
 
-Schema 通过 ParamWeave 工具链编译生成 `build/generated/include/OpenCAL/config/lbm_keys.hpp`。生成的键类型为编译期强类型，例如：
-
-```cpp
-namespace paramweave {
-    using PhysicsReKey              = Key<number, "Physics.Re">;
-    using PhysicsLatticevelocityKey = Key<number, "Physics.LatticeVelocity">;
-    using PhysicsRaKey              = Key<number, "Physics.Ra">;
-    using DomainDxKey               = Key<number, "Domain.Dx">;
-    // ... 所有 schema 中定义的参数
-}
-```
+Schema 通过 ConfigWeave 工具链编译生成 `build/generated/include/OpenCAL/config/lbm_keys.hpp`。生成的键类型为编译期强类型。
 
 ##### 运行时使用
 
-所有示例通过 `paramweave::Parameter` 进行配置加载和访问：
+所有示例通过 `paramweave::Parameter`（底层使用 ConfigWeave）进行配置加载和访问：
 
 ```cpp
 paramweave::Parameter params;
 params.load(args.config_path());                                // 加载 YAML + 校验
-double Re    = params.get<paramweave::PhysicsReKey>();           // 必需参数（缺失则异常）
-double u_lbm = params.get_or<paramweave::PhysicsLatticevelocityKey>(0.05); // 可选参数 + 默认值
-auto view    = params.view();                                   // cfg::View（供 from_view 使用）
+auto sim = Simulation::from_yaml(params.view(), "cavity");     // 去模板化入口
 ```
 
-`Parameter::load()` 内部根据 schema 自动校验：
-- 类型匹配（number 不能接受字符串）
-- 范围约束（min/max）
-- 枚举约束（Backend 必须是 "CpuSerial" 或 "CpuOmp"）
-- 必需参数存在性
-
-##### `cfg::View` 与 `from_view`
-
-`params.view()` 返回 `cfg::View`，传递给 `Simulation::from_view()`。`simulation.hpp` 内部通过 `root_view.lookup("Physics.Re")`、`root_view.subobj("Zones")` 等方式访问配置树。Zones 数组的解析（遍历 zone 对象 → 创建 indicator → 计算网格）在 `simulation.hpp` 的 `compute_grid()` 和 `add_zones_to_pipeline()` 自由函数中完成。
+`core/config_utils.hpp` 提供 `get_val_or<T>()`、`get_opt<T>()`、`get_vec_or<T,N>()` 等模板工具，统一处理 ConfigWeave View 的值提取与类型提升（如 yaml-cpp 中 `1.0` 被解析为 int64 的歧义）。
 
 ##### 与 `simulation.hpp` 的耦合
 
-当前 `from_yaml()` 通过 `ComponentFactory<IPhysicsModel>::create()` 创建模型，`configure()` 和 `derive_physics()` 已移入 `physics/` 模块，`simulation.hpp` 仅负责管线装配。
-
-##### 已弃用的文件
-
-`io/config.hpp`（`LBMConfig` + `ZoneConfig` 类）是遗留代码，当前**未被任何示例或头文件引用**。其部分功能（如维度感知的包围盒计算）实际上已在 `simulation.hpp` 的 `compute_grid()` 中重新实现。该文件将在后续清理中移除。
+`Simulation::from_yaml()` 通过 `ModelRegistry::create()` 创建模型，`configure()` 和 `derive_physics()` 在 `physics/` 模块中实现，`simulation.hpp` 仅负责管线装配。
 
 ---
 
-#### 10.5 命令行参数 (`cli_args.hpp`)
+#### 11.5 命令行参数 (`cli_args.hpp`)
 
 ✅ 已实现（含 src/ 实现文件）。`CliArgs` 类：解析 `--config`、`--output`、`--help` 等标准参数。
 
 ---
 
-#### 10.6 日志诊断 (`logger.hpp`)
+#### 11.6 日志诊断 (`logger.hpp`)
 
 ✅ 已实现。`init_lbm_logger()` 配置 LogStream 异步文件写入 + 轮转。热路径安全守卫宏已提取至 `core/safety_guards.hpp`。
 
@@ -753,13 +871,13 @@ auto view    = params.view();                                   // cfg::View（�
 
 ## 二、目录组织结构
 
-以下反映当前 `dev/refactor` 分支的实际文件布局（2026-06-08 同步）。
+以下反映当前 `dev/multiphase` 分支的实际文件布局（2026-06-13 同步）。
 
 ```text
-opencal++/
+opencal/
 ├── CMakeLists.txt
 ├── schema/
-│   └── lbm_parameters.yaml        # ParamWeave schema 定义（生成 lbm_keys.hpp）
+│   └── lbm_parameters.yaml        # ConfigWeave schema 定义（生成 lbm_keys.hpp）
 │
 ├── include/
 │   └── OpenCAL/
@@ -771,7 +889,10 @@ opencal++/
 │       │   ├── safety_guards.hpp    #   运行时安全守卫宏 ✅
 │       │   ├── assert_policy.hpp    #   assertor 适配层 ✅
 │       │   ├── timer.hpp            #   通用高精度计时器 ✅
-│       │   ├── component_factory.hpp#   ComponentFactory 模板 ✅
+│       │   ├── config_utils.hpp     #   ConfigWeave 视图提取工具 ✅
+│       │   ├── component_factory.hpp#   ComponentFactory + ComponentRegistrar ✅
+│       │   ├── model_registry.hpp   #   ModelRegistry + ModelRegistrar ✅
+│       │   ├── lattice_defs.hpp     #   X-macro 格子系统 + LatticeFactory ✅
 │       │   ├── math/
 │       │   │   ├── vector.hpp       #   固定维度数值向量（含 cross, normalize）✅
 │       │   │   └── tensor.hpp       #   对称张量运算辅助 ✅
@@ -812,8 +933,6 @@ opencal++/
 │       │   ├── equilibrium.hpp      #   ✅
 │       │   ├── macroscopic.hpp      #   ✅
 │       │   ├── moment_transform.hpp #   ✅
-│       │   ├── collision/
-│       │   │   └── bgk.hpp          #   向后兼容重定向（→ relaxation/bgk.hpp）
 │       │   ├── relaxation/
 │       │   │   ├── relaxation_kernel.hpp # Gather-then-Collapse 模板 ✅
 │       │   │   ├── bgk.hpp          #     ✅
@@ -830,13 +949,13 @@ opencal++/
 │       │   ├── sgs/
 │       │   │   ├── sgs_decorator.hpp #    ✅
 │       │   │   ├── smagorinsky.hpp  #     纯模型 ✅
-│       │   │   ├── smagorinsky_dynamics.hpp # 特化（SmagorinskyBgk 等）✅
+│       │   │   ├── smagorinsky_dynamics.hpp # 特化 ✅
 │       │   │   ├── wale.hpp         #     纯模型 ✅
-│       │   │   └── wale_dynamics.hpp #    特化（WaleBgk 等）✅
+│       │   │   └── wale_dynamics.hpp #    特化 ✅
 │       │   ├── multiphase/
 │       │   │   └── shan_chen/
-│       │   │       ├── pseudopotential.hpp # 4 种 EOS ✅
-│       │   │       └── interaction_force.hpp # ✅
+│       │   │       ├── eos.hpp      #     4 种 EOS ✅
+│       │   │       └── pseudopotential_dynamics.hpp # ✅
 │       │   └── multi_distribution/
 │       │       └── thermal/
 │       │           ├── thermal_equilibrium.hpp # ✅
@@ -845,12 +964,13 @@ opencal++/
 │       │           └── thermal_boundary.hpp # ✅
 │       │
 │       ├── boundaries/              # 边界处理器
-│       │   ├── boundary_registry.hpp #   聚合头文件 ⚠️（待升级为注册表）
+│       │   ├── boundary_registry.hpp #   聚合头文件 ✅
 │       │   ├── wall/
 │       │   │   ├── bounce_back.hpp   #     ✅
 │       │   │   ├── moving_wall.hpp   #     ✅
 │       │   │   ├── specular_reflection.hpp # ✅
 │       │   │   ├── interpolated_bb.hpp #   ✅
+│       │   │   ├── curved_wall.hpp   #     曲面壁面统一接口 ✅
 │       │   │   └── partial_bb.hpp    #     ✅
 │       │   ├── inlet_outlet/
 │       │   │   ├── velocity_inlet/
@@ -874,14 +994,27 @@ opencal++/
 │       │   ├── decomposition.hpp    #     ⚠️ 占位
 │       │   └── halo_exchange.hpp    #     ⚠️ 占位
 │       │
+│       ├── physics/                 # 物理模型抽象层
+│       │   ├── IPhysicsModel.hpp    #     去模板化接口 ✅
+│       │   ├── isothermal_flow.hpp  #     IsothermalFlowModel<L> ✅
+│       │   ├── pseudopotential.hpp  #     PseudopotentialModel<L> ✅
+│       │   └── thermal_convection.hpp #  ThermalConvectionModel<FL,TL> ✅
+│       │
 │       ├── pipeline/                # 时间步调度与 Sweep 编排
 │       │   ├── time_step_manager.hpp #    ✅
-│       │   ├── scheduler.hpp         #    三阶段调度器（含 halo/crash/rollback）✅
+│       │   ├── scheduler.hpp         #    三阶段调度器（多力场）✅
 │       │   ├── sweeps.hpp            #    5 种 Sweep 适配器 ✅
-│       │   ├── simulation.hpp        #    Simulation<Lattice> + SimulationBuilder + SimulationAssembly ✅ 已重构
+│       │   ├── grid_spec.hpp         #    GridSpec 数据结构 ✅
+│       │   ├── physics_spec.hpp      #    PhysicsSpec 数据结构 ✅
+│       │   ├── material_spec.hpp     #    Material + MaterialTable ✅
+│       │   ├── distribution_spec.hpp #    DistributionSpec + CouplingSpec ✅
+│       │   ├── simulation_assembly.hpp #  SimulationAssembly ✅
+│       │   ├── interaction_registry.hpp # 耦合装配器 ✅
+│       │   ├── simulation.hpp        #    Simulation（去模板化）✅
 │       │   ├── simulation_timer.hpp  #    总运行时间统计 ✅
-│       │   ├── performance_timer.hpp #    性能统计注册表 + PerformanceObserver ✅
-│       │   └── convergence_monitor.hpp #  收敛检测（IObserver 实现）✅
+│       │   ├── performance_timer.hpp #    性能统计注册表 ✅
+│       │   ├── convergence_monitor.hpp #  收敛检测（Absolute + Trend）✅
+│       │   └── statistics_convergence_monitor.hpp # 统计收敛检测 ✅
 │       │
 │       ├── backend/                 # 纯执行器
 │       │   ├── policy.hpp           #     ✅
@@ -891,11 +1024,9 @@ opencal++/
 │       │   └── gpu_hip.hpp          #     ⚠️ 占位
 │       │
 │       ├── observers/               # 原位分析与诊断探针
-│       │   ├── observer_base.hpp     #   CsvTimeSeriesObserver 基类 ✅
+│       │   ├── csv_time_series.hpp   #   CsvTimeSeriesObserver 基类 ✅
 │       │   ├── observer_output.hpp   #   统一输出管理 ✅
-│       │   ├── interface.hpp         #   聚合头文件 ✅
 │       │   ├── point_probe.hpp       #   ✅（含 src/）
-│       │   ├── drag_force.hpp        #   ✅（向后兼容保留）
 │       │   ├── momentum_exchange_force.hpp # ✅（MEM 总力计算）
 │       │   ├── force_coefficients.hpp #   ✅（Cd, Cl, Cs）
 │       │   ├── strouhal_number.hpp   #   ✅（含 src/）
@@ -916,7 +1047,9 @@ opencal++/
 │       │   ├── voxelizer.hpp         #   体素化 ✅（含 src/）
 │       │   ├── link_detector.hpp     #   Cut-link 检测 ✅（含 src/）
 │       │   ├── distance_field.hpp    #   全局 SDF ✅
-│       │   └── preprocessing_pipeline.hpp # Zones → 数据契约统一封装 ✅（含 src/）
+│       │   ├── preprocessing_pipeline.hpp # Zones → 数据契约统一封装 ✅（含 src/）
+│       │   ├── grid_from_zones.hpp   #   compute_grid + detect_L0 ✅（含 src/）
+│       │   └── zone_flag_mapping.hpp #   boundary_kind → NodeFlag 映射 ✅
 │       │
 │       └── io/                      # 流场序列化与诊断
 │           ├── cli_args.hpp          #   命令行参数解析 ✅（含 src/）
@@ -928,6 +1061,8 @@ opencal++/
 │           └── crash_dump.hpp        #   崩溃诊断导出 ✅（含 src/）
 │
 ├── src/                             # 实现文件（.cpp）
+│   ├── core/
+│   │   └── model_registry.cpp       #   detect_lattice + ModelRegistry::create
 │   ├── io/
 │   │   ├── checkpoint.cpp
 │   │   ├── cli_args.cpp
@@ -947,27 +1082,35 @@ opencal++/
 │   │   └── time_averaged_field.cpp
 │   ├── pipeline/
 │   │   ├── convergence_monitor.cpp
-│   │   └── scheduler.cpp
+│   │   ├── interaction_registry.cpp
+│   │   ├── scheduler.cpp
+│   │   ├── simulation.cpp
+│   │   └── statistics_convergence_monitor.cpp
 │   └── preprocessing/
 │       ├── bvh.cpp
+│       ├── grid_from_zones.cpp
 │       ├── indicator_factory.cpp
 │       ├── link_detector.cpp
 │       ├── preprocessing_pipeline.cpp
 │       ├── stl_parser.cpp
 │       └── voxelizer.cpp
 │
-├── examples/                        # 9 个验证案例
-│   ├── cavity_2d/                   # 顶盖驱动流（D2Q9 BGK）
-│   ├── cylinder_2d/                 # 圆柱绕流（D3Q19 BGK）
-│   ├── cylinder_2d_ibb/             # 圆柱绕流 IBB（D2Q9 曲面边界）
-│   ├── cylinder_3d_turb/            # 三维湍流圆柱（D3Q19 LES）
-│   ├── poiseuille_2d/               # 泊肃叶流（D2Q9 体力驱动）
-│   ├── taylor_green_2d/             # 泰勒-格林涡（D2Q9 周期）
-│   ├── rayleigh_benard_2d/          # 瑞利-贝纳德对流（D2Q9+D2Q5 热）
-│   ├── bubble_rise_2d/              # 气泡上升（D2Q9 Shan-Chen）
-│   └── dam_break_2d/                # 溃坝（D2Q9 Shan-Chen）
+├── examples/                        # 验证案例（YAML 驱动 + 单入口）
+│   ├── CMakeLists.txt
+│   ├── main.cpp                     #   统一入口：Simulation::from_yaml() + sim.run()
+│   └── configs/                     #   9 个 YAML 案例配置
+│       ├── cavity_2d.yaml           #   顶盖驱动流（D2Q9 BGK）
+│       ├── cylinder_2d.yaml         #   圆柱绕流（D2Q9 BGK）
+│       ├── cylinder_2d_ibb.yaml     #   圆柱绕流 IBB（D2Q9 曲面边界）
+│       ├── cylinder_3d_turb.yaml    #   三维湍流圆柱（D3Q19 LES）
+│       ├── poiseuille_2d.yaml       #   泊肃叶流（D2Q9 体力驱动）
+│       ├── taylor_green_2d.yaml     #   泰勒-格林涡（D2Q9 周期）
+│       ├── rayleigh_benard_2d.yaml  #   瑞利-贝纳德对流（D2Q9+D2Q5 热）
+│       ├── bubble_rise_2d.yaml      #   气泡上升（D2Q9 Shan-Chen）
+│       └── dam_break_2d.yaml        #   溃坝（D2Q9 Shan-Chen）
 │
 ├── tests/                           # 单元测试
+│   ├── CMakeLists.txt
 │   ├── dummy_test.cpp
 │   ├── test_index_lists.cpp
 │   ├── test_indexing.cpp
@@ -991,7 +1134,7 @@ opencal++/
 | `communication/` 独立 | 负责物理分解 | 逻辑上解耦计算，物理上结合后端 | ⚠️ 占位 |
 | `pipeline/` 独立 | 调度逻辑有专属位置 | 支持 LBM 特有的碰撞-迁移-通信复杂重叠时序控制 | ✅ |
 | **显式单位转换** | `core/unit_conversion.hpp` | 避免 LBM 新手最常见的初始化错误 | ✅ |
-| **强类型配置驱动** | `paramweave::Parameter` + schema 生成的编译期键类型 | YAML schema 为单一定义源；编译期键值校验；`get<KeyType>()` 类型安全访问 | ✅ |
+| **强类型配置驱动** | ConfigWeave + `core/config_utils.hpp` | YAML schema 为单一定义源；编译期键值校验；`get_val_or<T>()` 类型安全访问 | ✅ |
 | **统一异常与零开销断言** | `assert_policy.hpp` + `safety_guards.hpp` | Debug 断言 + Release 宏消除；热路径安全守卫采用位掩码归约 | ✅ |
 | **边界条件的三维正交分类** | 按物理类型（WHAT）→ 实现技术（HOW）→ 几何精度（WHERE）三层组织 | 新物理类型或新实现技术可独立扩展 | ✅ |
 | **碰撞步骤的 5 可替换点模型** | `dynamics/` 按碰撞步骤的注入点组织 | `relaxation/` 替代原 `collision/` 精确描述内容 | ✅ |
@@ -1000,24 +1143,35 @@ opencal++/
 | **SGS 装饰器模板** | `SgsDecorator<CollisionOp, SgsModel>` 编译期组合 | 消除 M×N 组合爆炸，编译器内联零虚函数开销 | ✅ |
 | **Scheduler 三阶段调度** | Phase A → B1 → B2 → B3 → C，B1 在 Halo 通信前 | Pull 方案边界先于碰撞的物理硬约束；B2 与通信重叠 | ✅ |
 | **稳定性守卫嵌入碰撞循环** | `ASSERT_LBM_STABLE_MASK` 宏在 Collapse 阶段寄存器内检查 | 零额外访存；`last_error_mask()` 汇总至 Scheduler | ✅ |
-| **core 三层架构** | 最底层（types + constants + safety_guards + assert_policy + timer）→ 工具层 → 接口层 | 最底层零依赖，工具层轻量依赖，接口层单向依赖 | ✅ |
+| **core 四层架构** | 最底层 → 工具层 → 配置工具层 → 接口层 & 注册基础设施 | 严格单向依赖，最底层零依赖 | ✅ |
 | **安全守卫归 core 所有** | `LBM_HOT_ASSERT` / `ASSERT_LBM_STABLE_MASK` 从 `io/logger.hpp` 提取 | 消除热路径模块对 IO 的非必要依赖 | ✅ |
-| **所有扩展点集中 `core/interfaces/`** | `IObserver` 从 `observers/interface.hpp` 迁移至 `core/interfaces/IObserver.hpp` | 满足约束 C；`observers/interface.hpp` 保留为聚合头文件 | ✅ |
+| **所有扩展点集中 `core/interfaces/`** | IObserver 从 `observers/interface.hpp` 迁移至 `core/interfaces/IObserver.hpp` | 满足约束 C；原 `observers/interface.hpp` 已移除 | ✅ |
 | **neighbor_index 按使用场景分层** | 内部节点 `NeighborOffsets::gather_offset[Q]` 纯加法；外部节点 `neighbor_index()` 坐标运算 | > 90% 节点走快速路径，< 10% 支付坐标运算开销 | ✅ |
-| **ForceField 分配决策提升至 Builder** | 检查所有注册组件后统一决策 | IBM、Shan-Chen、显式体力共用一个 ForceField | ✅ |
+| **ForceField 多力场支持** | Scheduler 使用 `std::vector<ForceView>` 管理多个力场 | 支持多分布多力场（多相流+热对流等） | ✅ |
 | **MacroField 单缓冲并发契约** | Phase B 中禁止跨节点读取 MacroField | 无重叠地址的并发写入安全；跨节点读会产生 Data Race | ✅ |
 | **TimeStepManager 分离** | parity 翻转和 step 递增从 Scheduler 提取至独立类 | 时间状态管理不属于 Sweep 编排职责 | ✅ |
 | **IObserver::process(step, parity)** | Observer 接口接收 `parity` 参数，const 修饰 | 消除子类自行猜测 parity 的隐式契约；编译器强制只读 | ✅ |
-| **CsvTimeSeriesObserver 基类** | interval + CSV 文件头 + 行格式化公共逻辑 | 新增 Observer 从 ~45 行缩减到 ~15 行 | ✅ |
-| **DragForce → MomentumExchangeForce + ForceCoefficients** | 底层 MEM 总力 + 上层投影到 Cd/Cl/Cs | `drag_force.hpp` 保留向后兼容；`force_coefficients.hpp` 输出气动力系数 | ✅ |
+| **CsvTimeSeriesObserver 基类** | interval + CSV 文件头 + 行格式化公共逻辑（原名 observer_base.hpp） | 新增 Observer 从 ~45 行缩减到 ~15 行 | ✅ |
+| **Observer 通过 ComponentFactory 注册** | `ComponentFactory<IObserver, const ObserverConfig&>` 按名称创建 | YAML 中声明 Observer，compile() 中根据类型名构造对应 Config 子类并注入运行时引用 | ✅ |
 | **ObserverConfig 结构体体系** | 类型化配置结构体（PointProbeConfig 等），lambda downcast 还原 | Observer 构造参数类型安全；避免 `map<string, variant>` 的运行时类型擦除 | ✅ |
 | **Lattice opp 编译期推导** | `make_opp.hpp` constexpr 函数从 cx/cy/cz 自动生成 | 消除手工编码的维护风险；编译期完备性断言 | ✅ |
 | **NodeFlag COUNT 哨兵 + std::array** | `IndexLists` 使用 `std::array<vector<Index>, COUNT>` | 编译期数组大小确定；连续枚举值无空洞 | ✅ |
+| **X-macro 格子系统** | `lattice_defs.hpp` 单一格子定义点 + `dispatch_by_lattice` | 新增格子只需加一行；运行时 tag → 编译期类型零开销分发 | ✅ |
+| **LatticeFactory 集中工厂** | `create_pdf_view()` / `create_fluid_dynamics()` / `create_scalar_dynamics()` | 消除各处重复的 `dispatch_by_lattice` 样板 | ✅ |
+| **ComponentFactory + ComponentRegistrar** | 静态注册器模式，头文件 include 即注册 | 零手动注册代码；新增组件只需加一行 `OPENCAL_REGISTER` 或 `ComponentRegistrar` | ✅ |
+| **ModelRegistry + ModelRegistrar** | 双键 `(model_name, LatticeTag)` → 模型工厂 | 运行时按 YAML 创建模型；格子感知但接口去模板化 | ✅ |
+| **Simulation 去模板化** | `Simulation` 无 `<Lattice>` 模板参数 | 格子类型完全由 YAML 配置决定；用户 C++ 侧无需声明格子类型 | ✅ |
+| **SimulationAssembly** | 所有分布平等，无主次之分；PdfView<L> 通过 std::any 擦除 | 原生支持多分布多物理场；热路径零开销（碰撞核编译期内联） | ✅ |
+| **IPhysicsModel 去模板化** | 接口无模板参数；格子多样性由 `DistributionSpec` 承载 | 模型可运行时选择和组合；格子知识在具体模板实现类内部保留 | ✅ |
+| **InteractionRegistry** | 将 `CouplingSpec` 声明翻译为实际 Sweep | 新增耦合类型只需扩展此类，不碰 `compile()` | ✅ |
 | **预处理 4 阶段管道** | Phase 1 解析 → Phase 2 BVH → Phase 3 体素化 → Phase 4 Link 检测 | BVH 是工业可用性的临界优化 | ✅ |
+| **grid_from_zones 独立模块** | `compute_grid()` 和 `detect_L0_from_zones()` 从 simulation.hpp 提取 | L0 自动检测 + 分辨率驱动网格计算；独立的关注点 | ✅ |
+| **Material 系统** | 命名物性包 `Material` + `MaterialTable`；每细胞携带 `material_id` | 物性按材料组织而非按区域；模型可查询局部属性（粘度、温度等） | ✅ |
 | **架构扁平化重构** | 移除 `continuous/` 和 `discrete/` 模块，子模块提升至 `OpenCAL/` 顶层 | 消除冗余的 `lbm/` 层级 | ✅ |
-| **ParamWeave 直接集成** | 配置加载、校验、访问全部通过 ParamWeave；`io/config.hpp`（LBMConfig/ZoneConfig）已弃用 | 消除中间包装层；schema → 代码生成 → 编译期校验，闭环 | ✅ |
+| **ConfigWeave 直接集成** | 配置加载、校验、访问全部通过 ConfigWeave + `config_utils.hpp`；旧 `io/config.hpp`（LBMConfig/ZoneConfig）已弃用 | 消除中间包装层；schema → 代码生成 → 编译期校验，闭环 | ✅ |
 | **Crash Dump + Checkpoint 完整实现** | `crash_dump.hpp` + `checkpoint.hpp` 均有完整实现和 src/ 文件 | 崩溃诊断和断点续跑是 HPC 的基本可靠性契约 | ✅ |
 | **VTK legacy → VTK XML 迁移完成** | `vtk_xml.hpp` 实现 .vti 格式写入 | 无 2GB 上限，支持压缩 | ✅ |
+| **YAML 驱动示例** | 9 个案例共用一个 `main.cpp`，各自有独立的 YAML 配置文件 | 去模板化 Simulation 使案例配置可脱离 C++ 编译 | ✅ |
 
 ---
 
@@ -1026,37 +1180,53 @@ opencal++/
 ### 4.1 初始化阶段（冷路径）
 
 ```
-[examples/xxx_solver.cpp]
+[examples/main.cpp]
        │
        ├─ io::CliArgs  解析 --config, --output 等命令行参数
        │
        ├─ paramweave::Parameter::load(config.yaml)  ← YAML 解析 + schema 校验
        │       └─ 内部依据 schema/lbm_parameters.yaml 校验类型/范围/枚举
        │
-       ├─ Simulation<Lattice>::from_view(params.view(), name, dir)  ← 当前总入口
-       │   │   （✅ 已重构：from_yaml() → IPhysicsModel + ComponentFactory）
+       ├─ Simulation::from_yaml(params.view(), "cavity")  ← 去模板化总入口
+       │   │
+       │   ├─ ── 模型选择 ──
+       │   │   └─ ModelRegistry::create("IsothermalFlow", config)
+       │   │       ├─ detect_lattice(config)  ← Physics.Lattice 或 Zones AABB 推断
+       │   │       └─ model->configure(full_config)  ← 提取 Physics.* 和 Materials.* 参数
        │   │
        │   ├─ ── 网格计算 ──
-       │   │   └─ compute_grid(zones_view, dx)  ← 从 zones 包围盒并集推导 Nx/Ny/Nz
-       │   │       （simulation.hpp 自由函数，待迁移至 preprocessing/）
+       │   │   └─ compute_grid(zones, resolution, L0_phys)
+       │   │       ├─ detect_L0_from_zones()  ← 从几何图元自动检测特征长度
+       │   │       └─ Dx = L0 / resolution; N = round(extent / Dx) + 1
        │   │
-       │   ├─ ── 阶段 1: 几何预处理（PreprocessingPipeline）← 冷路径，单向管道 ──
-       │   │   ├─ add_zones_to_pipeline() → 解析 YAML zones → add_zone() → indicator 实例
-       │   │   ├─ PreprocessingPipeline::execute()
-       │   │   │   ├─ Voxelizer → FlagField
-       │   │   │   ├─ LinkDetector → SurfaceData（若需要 IBB）
-       │   │   │   └─ 构建 IndexLists（inner/outer 分离）
-       │   │   └─ 输出: PreprocessingResult
+       │   ├─ ── 物理推导 ──
+       │   │   └─ model->derive_physics(grid)  ← τ = 3ν + 0.5; ν = u_lbm * L_lb / Re
        │   │
-       │   └─ ── 阶段 2: 仿真装配（SimulationBuilder）← 冷路径 ──
-       │       ├─ 分配 PdfField + MacroField + (ForceField 若需要)
-       │       ├─ 构建 NeighborOffsets（冷路径一次性计算）
-       │       ├─ 创建 IDynamics 实例（+ 可选 SGS 装饰器）
-       │       ├─ 创建 IBoundaryProcessor 实例
-       │       ├─ 按 Pull 正确顺序注册三阶段 Sweep → Scheduler
-       │       └─ 返回 SimulationAssembly
+       │   └─ ── 执行配置 ──
+       │       └─ ExecutionSpec::from_view(config)  ← Backend, Convergence, Observers
        │
-       └─ SimulationAssembly.scheduler.execute_step() ← 进入热路径时间循环
+       └─ Simulation::compile()  ← Simulation::run() 内部调用
+           │
+           ├─ ── 阶段 1: 几何预处理（PreprocessingPipeline）──
+           │   ├─ add_zones_to_pipeline() → YAML zones → add_zone() → indicator
+           │   └─ PreprocessingPipeline::execute()
+           │       ├─ Voxelizer → FlagField
+           │       ├─ LinkDetector → SurfaceData（若需要 IBB）
+           │       └─ 构建 IndexLists（inner/outer 分离）
+           │
+           ├─ ── 阶段 2: 材料系统 ──
+           │   └─ 解析 Materials → MaterialTable；映射 zone→material_id
+           │
+           └─ ── 阶段 3: 仿真装配（SimulationAssembly）──
+               ├─ 按 DistributionSpec 分配 PdfView + MacroView + ForceView + ScalarView
+               ├─ LatticeFactory::create_pdf_view / create_fluid_dynamics（集中工厂）
+               ├─ model->init_fields() （恢复 typed PdfView，冷路径 < 5 次 any_cast）
+               ├─ 创建碰撞 Sweep（BackendDynamicsSweep<CpuSerial|CpuOmp>）
+               ├─ InteractionRegistry.apply(couplings) → 注册伪势力/Boussinesq Sweep
+               ├─ 创建边界 Sweep（ComponentFactory<IBoundaryProcessor>）
+               ├─ 创建 Observer（ComponentFactory<IObserver>）
+               ├─ 收敛检测（Absolute / Trend / Statistics）
+               └─ model->assemble() 逃生舱
 ```
 
 ### 4.2 时间推进阶段（热路径）
@@ -1066,9 +1236,9 @@ Scheduler 每个时间步按**三阶段调度模型**执行：
 ```
 Scheduler::execute_step():
 │
-├─ ForceView::clear() (若 active)  ← 每步清零力场
+├─ 遍历清空所有 ForceView  ← 每步清零（支持多力场）
 │
-├─ Phase A: PRE-COLLISION   ← Shan-Chen 交互力等
+├─ Phase A: PRE-COLLISION   ← Shan-Chen 交互力、Boussinesq 浮力等
 │   └─ PreCollisionSweep::execute()
 │
 ├─ Phase B: COLLISION
@@ -1080,7 +1250,7 @@ Scheduler::execute_step():
 │   ├─ endHaloExchange()
 │   └─ B3: OUTER COLLISION   ← 依赖 Halo 数据
 │
-├─ Phase C: POST-COLLISION  ← IBM 体力修正等
+├─ Phase C: POST-COLLISION  ← IBM 体力修正、温度壁面边界等
 │   └─ PostCollisionSweep::execute()
 │
 ├─ 稳定性归约汇总  ← 收集各 Sweep 的 last_error_mask
@@ -1089,9 +1259,9 @@ Scheduler::execute_step():
 ├─ TimeStepManager::advance()  ← parity 翻转 + step 递增
 │
 └─ 周期性 Observers (每 N 步)
-    ├─ ConvergenceMonitor::process()
+    ├─ ConvergenceMonitor / StatisticsConvergenceMonitor::process()
     ├─ ForceCoefficients::process()
-    ├─ Exporter::write()  (VTI，可选异步)
+    ├─ ObserverOutput::write_vti_snapshot()  (VTI 快照)
     └─ CheckpointManager::save()
 ```
 
@@ -1107,7 +1277,7 @@ Scheduler::execute_step():
 
 ### Q2: 不可压缩 LBM 变体的架构位置
 
-状态：开放。`IPhysicsModel`（见 `docs/design_analysis_simulation_hpp.md`）可在 `derive_physics` 中切换密度定义。
+状态：开放。`IPhysicsModel` 可在 `derive_physics` 中切换密度定义。
 
 ### Q3: 对称性保持的 Cache Blocking 遍历序
 
@@ -1133,13 +1303,21 @@ Scheduler::execute_step():
 
 状态：开放。`mass_flow_rate.hpp` Observer 可检测质量不守恒，但暂无自动修正。
 
-### Q9: `simulation.hpp` 的拆分（新增）
+### Q9: 多组分多相流的完整实现
 
-`simulation.hpp` 已重构为 ~877 行。Physics 解析移入 `physics/` 模块，`detail::make_*` 已被 `ComponentFactory::create()` 替代，`compute_grid` 等自由函数已提取到 `preprocessing/`。详细方案见 `docs/design_analysis_simulation_hpp.md`。
+状态：部分实现。PseudopotentialModel 支持单组分多相流。双组分模型（TwoComponentModel）和多组分耦合（DragForce）已在 `component_centric_architecture.md` 中设计，待实现。
 
-### Q10: 缺少的物理模型抽象层（新增）
+### Q10: 自由能 (Free Energy) 和 Color-Gradient 多相流模型
 
-框架目前没有 `IPhysicsModel` 接口——物理参数推导（τ 从 Re/Ra/Pr 计算）和模型特定装配（Shan-Chen、热对流、IBB）散落在各示例 `main.cpp` 中。这是当前架构最显著的缺失模块。建议新增 `physics/` 模块（8 个文件），详见 `docs/design_analysis_simulation_hpp.md`。
+状态：开放。`dynamics/multiphase/` 中预留了 `free_energy/` 和 `color_gradient/` 子目录。
+
+### Q11: Species 传输和 Passive Scalar 模型
+
+状态：开放。`dynamics/multi_distribution/` 中预留了子目录。
+
+### Q12: Entropic 碰撞算子
+
+状态：开放。`dynamics/relaxation/entropic.hpp` 待实现。
 
 ---
 

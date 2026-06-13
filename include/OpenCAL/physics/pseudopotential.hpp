@@ -25,179 +25,214 @@
 
 #include <algorithm>
 
-namespace opencal {
+namespace opencal
+{
 
-template <typename Lattice>
-class PseudopotentialModel : public IPhysicsModel {
-public:
-    std::string_view name() const override { return "Pseudopotential"; }
-    std::string_view description() const override { return "Pseudopotential multiphase flow"; }
-    std::vector<int> supported_dimensions() const override { return {2, 3}; }
+    template <typename Lattice>
+    class PseudopotentialModel : public IPhysicsModel
+    {
+    public:
+        std::string_view name() const override { return "Pseudopotential"; }
+        std::string_view description() const override { return "Pseudopotential multiphase flow"; }
+        std::vector<int> supported_dimensions() const override { return {2, 3}; }
 
-    void configure(cfg::View full_config) override {
-        auto phys = full_config.subobj("Physics");
-        cfg::View pv = phys ? *phys : full_config;
+        void configure(cfg::View full_config) override
+        {
+            auto phys = full_config.subobj("Physics");
+            cfg::View pv = phys ? *phys : full_config;
 
-        G_       = core::get_val_or<double>(pv, "G", -5.0);
-        gravity_ = core::get_val_or<double>(pv, "gravity", -5e-6);
-        eos_type_ = core::get_val_or<std::string>(pv, "EOS", "ShanChen");
-        tau_     = core::get_val_or<double>(pv, "tau", 0.8);
+            G_ = core::get_val_or<double>(pv, "G", -5.0);
+            gravity_ = core::get_val_or<double>(pv, "gravity", -5e-6);
+            eos_type_ = core::get_val_or<std::string>(pv, "EOS", "ShanChen");
+            tau_ = core::get_val_or<double>(pv, "tau", 0.8);
 
-        // ---- Detect density range from Materials --------------------------
-        double mat_rho_min = 1e30, mat_rho_max = -1e30;
-        bool   mat_found   = false;
-        if (auto mat = full_config.subobj("Materials")) {
-            auto obj = mat->object_view();
-            if (obj && *obj) {
-                for (const auto& [name, val] : (*obj)->props) {
-                    auto sub = std::get_if<std::shared_ptr<const cfg::Object>>(&val);
-                    if (!sub || !*sub) continue;
-                    auto it = (*sub)->props.find("density");
-                    if (it != (*sub)->props.end()) {
-                        if (auto pd = std::get_if<double>(&it->second)) {
-                            double d = *pd;
-                            if (d > 0.0) {
-                                mat_rho_min = std::min(mat_rho_min, d);
-                                mat_rho_max = std::max(mat_rho_max, d);
-                                mat_found = true;
+            // ---- Detect density range from Materials --------------------------
+            double mat_rho_min = 1e30, mat_rho_max = -1e30;
+            bool mat_found = false;
+            if (auto mat = full_config.subobj("Materials"))
+            {
+                auto obj = mat->object_view();
+                if (obj && *obj)
+                {
+                    for (const auto &[name, val] : (*obj)->props)
+                    {
+                        auto sub = std::get_if<std::shared_ptr<const cfg::Object>>(&val);
+                        if (!sub || !*sub)
+                            continue;
+                        auto it = (*sub)->props.find("density");
+                        if (it != (*sub)->props.end())
+                        {
+                            if (auto pd = std::get_if<double>(&it->second))
+                            {
+                                double d = *pd;
+                                if (d > 0.0)
+                                {
+                                    mat_rho_min = std::min(mat_rho_min, d);
+                                    mat_rho_max = std::max(mat_rho_max, d);
+                                    mat_found = true;
+                                }
                             }
                         }
                     }
                 }
             }
+
+            // rho_init: Physics override > lowest material density > 1.0
+            rho_init_ = core::get_val_or<double>(pv, "rho_init",
+                                                 mat_found ? mat_rho_min : 1.0);
+
+            // wall_psi: Physics explicit value > auto-computed from density range
+            wall_psi_ = core::get_opt<double>(pv, "wall_psi");
+            if (!wall_psi_.has_value() && mat_found && mat_rho_max > mat_rho_min + 0.01)
+            {
+                auto eos = make_eos();
+                core::real_t psi_max = eos.psi(static_cast<core::real_t>(mat_rho_max));
+                core::real_t psi_min = eos.psi(static_cast<core::real_t>(mat_rho_min));
+                wall_psi_ = static_cast<double>(0.5 * (psi_max + psi_min));
+            }
+
+            if (eos_type_ != "ShanChen")
+            {
+                OPENCAL_WARN("PseudopotentialModel: unsupported EOS type '", eos_type_,
+                             "'; only 'ShanChen' is currently implemented. Falling back to ShanChenEOS.");
+            }
+
+            OPENCAL_INFO("Pseudopotential: G=", G_, " gravity=", gravity_,
+                         " rho_init=", rho_init_,
+                         " rho_range=[", mat_rho_min, ", ", mat_rho_max, "]",
+                         " wall_psi=", wall_psi_.value_or(0.5),
+                         " EOS=", eos_type_);
         }
 
-        // rho_init: Physics override > lowest material density > 1.0
-        rho_init_ = core::get_val_or<double>(pv, "rho_init",
-            mat_found ? mat_rho_min : 1.0);
-
-        // wall_psi: Physics explicit value > auto-computed from density range
-        wall_psi_ = core::get_opt<double>(pv, "wall_psi");
-        if (!wall_psi_.has_value() && mat_found && mat_rho_max > mat_rho_min + 0.01) {
-            auto eos = make_eos();
-            core::real_t psi_max = eos.psi(static_cast<core::real_t>(mat_rho_max));
-            core::real_t psi_min = eos.psi(static_cast<core::real_t>(mat_rho_min));
-            wall_psi_ = static_cast<double>(0.5 * (psi_max + psi_min));
+        PhysicsSpec derive_physics(const GridSpec & /*grid*/) const override
+        {
+            PhysicsSpec ps;
+            ps.tau = static_cast<core::real_t>(tau_);
+            ps.need_force_field = true;
+            return ps;
         }
 
-        if (eos_type_ != "ShanChen") {
-            OPENCAL_WARN("PseudopotentialModel: unsupported EOS type '", eos_type_,
-                         "'; only 'ShanChen' is currently implemented. Falling back to ShanChenEOS.");
+        std::vector<DistributionSpec> distribution_specs() const override
+        {
+            return {{"fluid", lattice_tag_of<Lattice>, true /*macro*/, true /*force*/, {}, "BGK", tau_, rho_init_}};
         }
 
-        OPENCAL_INFO("Pseudopotential: G=", G_, " gravity=", gravity_,
-                     " rho_init=", rho_init_,
-                     " rho_range=[", mat_rho_min, ", ", mat_rho_max, "]",
-                     " wall_psi=", wall_psi_.value_or(0.5),
-                     " EOS=", eos_type_);
-    }
+        std::vector<CouplingSpec> coupling_specs() const override
+        {
+            return {{"Pseudopotential", {0}, {0}, {{"G", G_}, {"gravity", gravity_}, {"wall_psi", static_cast<double>(wall_psi())}, {"EOS", eos_type_}}}};
+        }
 
-    PhysicsSpec derive_physics(const GridSpec& /*grid*/) const override {
-        PhysicsSpec ps;
-        ps.tau = static_cast<core::real_t>(tau_);
-        ps.need_force_field = true;
-        return ps;
-    }
+        void init_fields(
+            SimulationAssembly &sim,
+            const SimulationSpec &spec,
+            const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
+            const preprocessing::DistanceField * /*sdf*/) const override
+        {
+            ASSERT_ENSURE(!sim.distributions.empty(), InvalidArgument, "distributions",
+                          "Pseudopotential: no distributions in assembly");
+            auto &d = sim.distributions[0];
+            auto &pdfs = d.pdf_view<Lattice>();
+            auto &macro = *d.macro_view;
+            auto num_nodes = spec.grid.num_nodes();
 
-    std::vector<DistributionSpec> distribution_specs() const override {
-        return {{"fluid", lattice_tag_of<Lattice>, true/*macro*/, true/*force*/,
-                 {}, "BGK", tau_, rho_init_}};
-    }
+            const bool has_materials = !sim.material_ids.empty() && !sim.material_table.empty();
+            core::Vector<core::real_t, Lattice::D> u{};
 
-    std::vector<CouplingSpec> coupling_specs() const override {
-        return {{"Pseudopotential", {0}, {0}, {
-            {"G", G_}, {"gravity", gravity_},
-            {"wall_psi", static_cast<double>(wall_psi())},
-            {"EOS", eos_type_}
-        }}};
-    }
-
-    void init_fields(
-        UntypedSimulationAssembly& sim,
-        const SimulationSpec& spec,
-        const std::vector<preprocessing::ZoneDescriptor>& /*zones*/,
-        const preprocessing::DistanceField* /*sdf*/) const override
-    {
-        ASSERT_ENSURE(!sim.distributions.empty(), InvalidArgument, "distributions",
-            "Pseudopotential: no distributions in assembly");
-        auto& d = sim.distributions[0];
-        auto& pdfs = d.pdf_view<Lattice>();
-        auto& macro = *d.macro_view;
-        auto num_nodes = spec.grid.num_nodes();
-
-        const bool has_materials = !sim.material_ids.empty() && !sim.material_table.empty();
-        core::Vector<core::real_t, Lattice::D> u{};
-
-        // Step 1: Set material-based densities
-        for (core::Index i = 0; i < num_nodes; ++i) {
-            core::real_t rho_val = static_cast<core::real_t>(rho_init_);
-            if (has_materials) {
-                int16_t mat_id = sim.material_ids[i];
-                if (mat_id >= 0 && static_cast<size_t>(mat_id) < sim.material_table.size()) {
-                    if (sim.material_table[mat_id].density.has_value()) {
-                        rho_val = *sim.material_table[mat_id].density;
+            // Step 1: Set material-based densities
+            for (core::Index i = 0; i < num_nodes; ++i)
+            {
+                core::real_t rho_val = static_cast<core::real_t>(rho_init_);
+                if (has_materials)
+                {
+                    int16_t mat_id = sim.material_ids[i];
+                    if (mat_id >= 0 && static_cast<size_t>(mat_id) < sim.material_table.size())
+                    {
+                        if (sim.material_table[mat_id].density.has_value())
+                        {
+                            rho_val = *sim.material_table[mat_id].density;
+                        }
                     }
                 }
+                macro.rho(i) = rho_val;
             }
-            macro.rho(i) = rho_val;
-        }
 
-        // Step 2: Smooth interface (Laplacian smoothing)
-        // Reduces the shock of sharp density jumps for SC stability
-        const core::Index Nx = spec.grid.Nx, Ny = spec.grid.Ny;
-        std::vector<core::real_t> tmp(num_nodes);
-        for (int pass = 0; pass < 8; ++pass) {
-            for (core::Index i = 0; i < num_nodes; ++i) {
-                core::real_t sum = macro.rho(i);
-                int count = 1;
-                core::Index xi, yi;
-                if constexpr (Lattice::D == 2) {
-                    yi = i / Nx;
-                    xi = i % Nx;
-                    if (xi > 0)      { sum += macro.rho(i - 1);    ++count; }
-                    if (xi + 1 < Nx) { sum += macro.rho(i + 1);    ++count; }
-                    if (yi > 0)      { sum += macro.rho(i - Nx);   ++count; }
-                    if (yi + 1 < Ny) { sum += macro.rho(i + Nx);   ++count; }
+            // Step 2: Smooth interface (Laplacian smoothing)
+            // Reduces the shock of sharp density jumps for SC stability
+            const core::Index Nx = spec.grid.Nx, Ny = spec.grid.Ny;
+            std::vector<core::real_t> tmp(num_nodes);
+            for (int pass = 0; pass < 8; ++pass)
+            {
+                for (core::Index i = 0; i < num_nodes; ++i)
+                {
+                    core::real_t sum = macro.rho(i);
+                    int count = 1;
+                    core::Index xi, yi;
+                    if constexpr (Lattice::D == 2)
+                    {
+                        yi = i / Nx;
+                        xi = i % Nx;
+                        if (xi > 0)
+                        {
+                            sum += macro.rho(i - 1);
+                            ++count;
+                        }
+                        if (xi + 1 < Nx)
+                        {
+                            sum += macro.rho(i + 1);
+                            ++count;
+                        }
+                        if (yi > 0)
+                        {
+                            sum += macro.rho(i - Nx);
+                            ++count;
+                        }
+                        if (yi + 1 < Ny)
+                        {
+                            sum += macro.rho(i + Nx);
+                            ++count;
+                        }
+                    }
+                    tmp[i] = sum / static_cast<core::real_t>(count);
                 }
-                tmp[i] = sum / static_cast<core::real_t>(count);
+                for (core::Index i = 0; i < num_nodes; ++i)
+                    macro.rho(i) = tmp[i];
             }
+
+            // Step 3: Initialize PDFs from smoothed density
             for (core::Index i = 0; i < num_nodes; ++i)
-                macro.rho(i) = tmp[i];
+            {
+                core::real_t rho_val = macro.rho(i);
+                for (int q = 0; q < Lattice::Q; ++q)
+                    pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
+                        dynamics::compute_feq<Lattice>(q, rho_val, u);
+            }
         }
 
-        // Step 3: Initialize PDFs from smoothed density
-        for (core::Index i = 0; i < num_nodes; ++i) {
-            core::real_t rho_val = macro.rho(i);
-            for (int q = 0; q < Lattice::Q; ++q)
-                pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                    dynamics::compute_feq<Lattice>(q, rho_val, u);
+        // ── Accessors ────────────────────────────────────────────────────────
+        double G() const { return G_; }
+        double gravity() const { return gravity_; }
+        double rho_init() const { return rho_init_; }
+        core::real_t wall_psi() const { return wall_psi_.value_or(core::real_t(0.5)); }
+
+        dynamics::multiphase::ShanChenEOS make_eos() const
+        {
+            return dynamics::multiphase::ShanChenEOS(1.0);
         }
-    }
 
-    // ── Accessors ────────────────────────────────────────────────────────
-    double G() const { return G_; }
-    double gravity() const { return gravity_; }
-    double rho_init() const { return rho_init_; }
-    core::real_t wall_psi() const { return wall_psi_.value_or(core::real_t(0.5)); }
+    private:
+        double G_ = -5.0, gravity_ = -5e-6;
+        double tau_ = 0.8;
+        double rho_init_ = 1.0;
+        std::string eos_type_ = "ShanChen";
+        mutable std::optional<double> wall_psi_;
+    };
 
-    dynamics::multiphase::ShanChenEOS make_eos() const {
-        return dynamics::multiphase::ShanChenEOS(1.0);
-    }
-
-private:
-    double G_ = -5.0, gravity_ = -5e-6;
-    double tau_ = 0.8;
-    double rho_init_ = 1.0;
-    std::string eos_type_ = "ShanChen";
-    mutable std::optional<double> wall_psi_;
-};
-
-// ── Self-registration ────────────────────────────────────────────────
-static const ModelRegistrar<PseudopotentialModel<core::lattice::D2Q9>>
-    _reg_pp_d2q9{ "Pseudopotential", LatticeTag::D2Q9 };
-static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q19>>
-    _reg_pp_d3q19{ "Pseudopotential", LatticeTag::D3Q19 };
-static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q27>>
-    _reg_pp_d3q27{ "Pseudopotential", LatticeTag::D3Q27 };
+    // ── Self-registration ────────────────────────────────────────────────
+    static const ModelRegistrar<PseudopotentialModel<core::lattice::D2Q9>>
+        _reg_pp_d2q9{"Pseudopotential", LatticeTag::D2Q9};
+    static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q19>>
+        _reg_pp_d3q19{"Pseudopotential", LatticeTag::D3Q19};
+    static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q27>>
+        _reg_pp_d3q27{"Pseudopotential", LatticeTag::D3Q27};
 
 } // namespace opencal
