@@ -28,7 +28,6 @@
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
@@ -106,11 +105,6 @@ using ConvergenceConfig = std::variant<
 
 enum class Backend : int { CpuSerial, CpuOmp };
 
-struct PerformanceConfig {
-    core::Index interval = 100;
-    std::string csv_path = "performance.csv";
-};
-
 // ============================================================================
 //  4. ExecutionSpec
 // ============================================================================
@@ -120,7 +114,7 @@ struct ExecutionSpec {
     int64_t log_interval = 100;
     Backend backend = Backend::CpuSerial;
     ConvergenceConfig convergence = StatisticsConvergence{};
-    std::optional<PerformanceConfig> performance;
+    std::vector<ComponentSpec> observers;
 
     static ExecutionSpec from_view(cfg::View root_view);
 };
@@ -135,7 +129,6 @@ struct SimulationSpec {
     PhysicsSpec physics;
     ExecutionSpec execution;
     std::vector<ComponentSpec> boundaries;
-    std::vector<ComponentSpec> observers;
     ComponentSpec init{"Equilibrium", {}};
 
     using StepCallback = std::function<void(core::Index, domain::MacroView &,
@@ -164,7 +157,7 @@ public:
     const std::string& output_dir() const { return output_dir_; }
 
     void add_observer(ComponentSpec obs) {
-        spec_.observers.push_back(std::move(obs));
+        spec_.execution.observers.push_back(std::move(obs));
     }
     void on_step(SimulationSpec::StepCallback cb) {
         spec_.step_callback = std::move(cb);
@@ -184,29 +177,5 @@ private:
     std::vector<int16_t> _material_ids_;
     MaterialTable _material_table_;
 };
-
-// ============================================================================
-//  8. from_yaml
-// ============================================================================
-
-
-
-// ============================================================================
-//  9. compile — declaration-driven assembly
-// ============================================================================
-
-
-
-// ============================================================================
-//  10. run — main time loop
-// ============================================================================
-
-
-
-// ============================================================================
-//  11. ExecutionSpec::from_view
-// ============================================================================
-
-
 
 } // namespace opencal

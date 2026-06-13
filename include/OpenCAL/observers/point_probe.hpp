@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <string>
 #include <vector>
@@ -27,14 +27,9 @@ public:
           macro_(*cfg.macro), probe_idx_(cfg.probe_idx)
     {}
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("PointProbe", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::PointProbeConfig&>(base);
-                return std::make_unique<PointProbe>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit PointProbe(const core::ObserverConfig& base)
+        : PointProbe(static_cast<const core::PointProbeConfig&>(base)) {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
@@ -45,3 +40,8 @@ private:
 };
 
 } // namespace opencal::observers
+
+// ── Self-registration ────────────────────────────────────────────────
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::PointProbe,
+                     (const opencal::core::ObserverConfig&), "PointProbe", point_probe);
+

@@ -126,6 +126,19 @@ public:
             // it survives the scheduler's ForceView::clear())
             if (gravity_dir_ < D) F[gravity_dir_] += gravity_;
 
+            // Step 3: Force clipping for Guo-scheme stability.
+            // Guo requires |F| * tau / rho < c_s.  Clip to safe margin.
+            core::real_t F_sq = 0;
+            for (int d = 0; d < D; ++d) F_sq += F[d] * F[d];
+            core::real_t F_mag = std::sqrt(F_sq);
+            core::real_t rho_x = macro_.rho(idx);
+            if (rho_x < core::real_t(1e-6)) rho_x = core::real_t(1e-6);
+            core::real_t F_max = core::real_t(0.15) * rho_x;
+            if (F_mag > F_max) {
+                core::real_t scale = F_max / F_mag;
+                for (int d = 0; d < D; ++d) F[d] *= scale;
+            }
+
             core::Vector<core::real_t, 3> F3;
             F3[0] = static_cast<core::real_t>(F[0]);
             F3[1] = static_cast<core::real_t>(F[1]);

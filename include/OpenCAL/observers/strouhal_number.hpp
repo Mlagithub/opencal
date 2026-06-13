@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <vector>
 #include <string>
@@ -32,14 +32,9 @@ public:
           window_size_(cfg.window_size)
     {}
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("StrouhalNumber", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::StrouhalNumberConfig&>(base);
-                return std::make_unique<StrouhalNumber>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit StrouhalNumber(const core::ObserverConfig& base)
+        : StrouhalNumber(static_cast<const core::StrouhalNumberConfig&>(base)) {}
 
     /// Feed a Cl value.
     void push_cl(core::real_t cl);
@@ -54,3 +49,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::StrouhalNumber,
+                     (const opencal::core::ObserverConfig&), "StrouhalNumber", strouhal_number);

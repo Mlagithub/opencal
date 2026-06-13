@@ -192,7 +192,7 @@ Simulation Simulation::from_yaml(cfg::View root_view,
     sim.spec_.physics = model->derive_physics(sim.spec_.grid);
     sim.spec_.physics.validate();
 
-    // 5. Execution spec
+    // 5. Execution spec (includes Backend, Convergence, Observers)
     sim.spec_.execution = ExecutionSpec::from_view(root_view);
 
     // 6. InitialCondition
@@ -346,6 +346,7 @@ UntypedSimulationAssembly Simulation::compile() {
             d.scalar_views.emplace(sf, domain::ScalarView(
                 *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
                 s.grid.per_x, s.grid.per_y, s.grid.per_z));
+            d.scalar_storages.push_back(std::move(st));  // keep FieldStorage alive
         }
     }
 
@@ -439,6 +440,9 @@ UntypedSimulationAssembly Simulation::compile() {
 
     // ═══ 6. Boundaries ═══
     for (const auto &zd : prep.zones) {
+        // Skip material-only zones (no boundary condition)
+        if (zd.boundary_kind.empty()) continue;
+
         auto indices = idx_lists.get_nodes(zd.flag_type);
         if (indices.empty()) continue;
         auto vec = std::vector<core::Index>(indices.begin(), indices.end());
@@ -462,26 +466,103 @@ UntypedSimulationAssembly Simulation::compile() {
     }
 
     // ═══ 7. Observers ═══
-    for (const auto &obs_spec : s.observers) {
-        auto obs = core::ComponentFactory<core::IObserver,
-            const core::ObserverConfig&
-        >::instance().create(obs_spec.type, core::ObserverConfig{});
-        if (obs)
-            sim.scheduler->add_periodic_observer(
-                std::shared_ptr<core::IObserver>(std::move(obs)),
-                static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "interval", int64_t(100))));
-    }
+    for (const auto &obs_spec : s.execution.observers) {
+        core::Index interval = static_cast<core::Index>(
+            param_get<int64_t>(obs_spec.params, "interval", int64_t(100)));
+        auto path_it = obs_spec.params.find("output_path");
+        std::string out_path = (path_it != obs_spec.params.end() && std::holds_alternative<std::string>(path_it->second))
+                                 ? std::get<std::string>(path_it->second) : obs_spec.type + ".csv";
 
-    // Performance observer
-    if (s.execution.performance) {
-        auto& p = *s.execution.performance;
-        sim.scheduler->perf_registry().set_active_nodes(s.grid.num_nodes());
-        sim.scheduler->add_periodic_observer(
-            std::make_shared<observers::PerformanceObserver>(
-                sim.scheduler->perf_registry(), p.csv_path,
-                s.grid.num_nodes(),
-                static_cast<core::Index>(p.interval)),
-            static_cast<core::Index>(p.interval));
+        std::shared_ptr<core::IObserver> obs;
+
+        // ── Build the right config type per observer ──────────────────
+        if (obs_spec.type == "PerformanceObserver") {
+            sim.scheduler->perf_registry().set_active_nodes(s.grid.num_nodes());
+            core::PerformanceObserverConfig c;
+            c.reg = static_cast<void*>(&sim.scheduler->perf_registry());
+            c.output_path = out_path;
+            c.num_nodes   = s.grid.num_nodes();
+            c.interval    = interval;
+            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                ::instance().create("PerformanceObserver", static_cast<const core::ObserverConfig&>(c));
+
+        } else if (obs_spec.type == "KineticEnergy" || obs_spec.type == "Enstrophy" ||
+                   obs_spec.type == "PointProbe" || obs_spec.type == "LineProbe" ||
+                   obs_spec.type == "MassFlowRate" || obs_spec.type == "FlowRate" ||
+                   obs_spec.type == "TimeAveragedField" || obs_spec.type == "CuttingPlane") {
+            // MacroObserver-based: inject MacroView reference
+            core::MacroObserverConfig c;
+            c.interval    = interval;
+            c.output_path = out_path;
+            c.macro       = sim.distributions.empty() ? nullptr : &*sim.distributions[0].macro_view;
+            if (obs_spec.type == "PointProbe") {
+                core::PointProbeConfig pc;
+                pc.interval = interval; pc.output_path = out_path;
+                pc.macro = c.macro;
+                pc.probe_idx = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "probe_idx", int64_t(0)));
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(pc));
+            } else if (obs_spec.type == "LineProbe") {
+                core::NodeListObserverConfig nc;
+                nc.interval = interval; nc.output_path = out_path;
+                nc.macro = c.macro;
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(nc));
+            } else if (obs_spec.type == "MassFlowRate") {
+                core::MassFlowRateConfig mc;
+                mc.interval = interval; mc.output_path = out_path;
+                mc.macro = c.macro; mc.flag_field = &*sim.flag_field;
+                mc.normal_dir = static_cast<int>(param_get<int64_t>(obs_spec.params, "normal_dir", int64_t(0)));
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(mc));
+            } else if (obs_spec.type == "FlowRate") {
+                core::FlowRateConfig fc;
+                fc.interval = interval; fc.output_path = out_path;
+                fc.macro = c.macro;
+                fc.face_area = 1.0;
+                fc.normal = core::Vector<core::real_t, 3>{1, 0, 0};
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(fc));
+            } else if (obs_spec.type == "TimeAveragedField") {
+                core::TimeAveragedFieldConfig tc;
+                tc.interval = interval; tc.output_path = out_path;
+                tc.macro = c.macro; tc.Nx = s.grid.Nx; tc.Ny = s.grid.Ny; tc.Nz = s.grid.Nz;
+                tc.start_step = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "start_step", int64_t(1000)));
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(tc));
+            } else if (obs_spec.type == "CuttingPlane") {
+                core::CuttingPlaneConfig cc;
+                cc.interval = interval; cc.output_path = out_path;
+                cc.macro = c.macro; cc.Nx = s.grid.Nx; cc.Ny = s.grid.Ny; cc.Nz = s.grid.Nz;
+                cc.plane_axis = static_cast<int>(param_get<int64_t>(obs_spec.params, "plane_axis", int64_t(2)));
+                cc.plane_pos  = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "plane_pos", int64_t(0)));
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(cc));
+            } else {
+                obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                    ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(c));
+            }
+
+        } else if (obs_spec.type == "StrouhalNumber") {
+            core::StrouhalNumberConfig c;
+            c.interval    = interval;
+            c.output_path = out_path;
+            c.ref_length  = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_length", 1.0));
+            c.ref_vel     = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_vel", 1.0));
+            c.window_size = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "window_size", int64_t(500)));
+            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                ::instance().create(obs_spec.type, static_cast<const core::ObserverConfig&>(c));
+
+        } else {
+            // Generic fallback — base ObserverConfig only (for observers that need no injection)
+            core::ObserverConfig c;
+            c.interval = interval; c.output_path = out_path;
+            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig&>
+                ::instance().create(obs_spec.type, c);
+        }
+
+        if (obs)
+            sim.scheduler->add_periodic_observer(std::move(obs), interval);
     }
 
     // Convergence
@@ -643,13 +724,18 @@ ExecutionSpec ExecutionSpec::from_view(cfg::View root_view) {
             }
         }
     }
-    if (auto pv = root_view.lookup("Execution.Performance")) {
-        const auto& pv_val = pv.value();
-        bool enabled = core::get_val_or<bool>(pv_val, "Enabled", false);
-        if (enabled) {
-            e.performance = PerformanceConfig{
-                static_cast<core::Index>(core::get_val_or<int64_t>(pv_val, "Interval", 100)),
-                core::get_val_or<std::string>(pv_val, "CsvPath", "performance.csv")};
+    if (auto obs_view = root_view.lookup("Execution.Observers")) {
+        if (auto obs_arr = obs_view->array_view()) {
+            for (size_t i = 0; i < obs_arr->size(); ++i) {
+                auto ov = root_view.lookup("Execution.Observers")->at(i);
+                if (!ov) continue;
+                ComponentSpec cs;
+                cs.type = core::get_val_or<std::string>(ov.value(), "type", std::string{});
+                if (cs.type.empty()) continue;
+                cs.params["interval"]    = core::get_val_or<int64_t>(ov.value(), "interval", int64_t(100));
+                cs.params["output_path"] = core::get_val_or<std::string>(ov.value(), "output_path", cs.type + ".csv");
+                e.observers.push_back(std::move(cs));
+            }
         }
     }
     return e;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
@@ -27,14 +27,9 @@ public:
         , macro_(*cfg.macro), face_nodes_(cfg.node_list)
         , normal_(cfg.normal), face_area_(cfg.face_area) {}
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("FlowRate", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::FlowRateConfig&>(base);
-                return std::make_unique<FlowRateObserver>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit FlowRateObserver(const core::ObserverConfig& base)
+        : FlowRateObserver(static_cast<const core::FlowRateConfig&>(base)) {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
@@ -47,3 +42,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::FlowRateObserver,
+                     (const opencal::core::ObserverConfig&), "FlowRate", flow_rate);

@@ -1,9 +1,19 @@
 cmake_minimum_required(VERSION 3.14)
 project(OpenCAL++ VERSION 1.0.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_DEBUG_POSTFIX ".g")
+
+# Force executables to also use DEBUG_POSTFIX since CMAKE_DEBUG_POSTFIX only applies to non-executable targets automatically
+function(add_executable target)
+    _add_executable(${target} ${ARGN})
+    if(TARGET ${target})
+        set_property(TARGET ${target} PROPERTY DEBUG_POSTFIX "${CMAKE_DEBUG_POSTFIX}")
+    endif()
+endfunction()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -25,7 +35,7 @@ else()
 endif()
 
 # Performance monitoring (zero-overhead when OFF)
-option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" OFF)
+option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON)
 
 
 # Core engine library target

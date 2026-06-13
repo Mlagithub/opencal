@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>

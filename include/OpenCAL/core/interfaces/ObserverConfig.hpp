@@ -74,6 +74,12 @@ struct FlowRateConfig : NodeListObserverConfig {
     core::real_t face_area = 1.0;
 };
 
+// ── 性能监控 ──
+struct PerformanceObserverConfig : ObserverConfig {
+    void* reg = nullptr;                 ///< pipeline::PerformanceRegistry* (opaque to avoid dependency)
+    core::Index num_nodes = 0;
+};
+
 // ── 纯信号处理（不需场数据）──
 struct StrouhalNumberConfig : ObserverConfig {
     core::real_t ref_length = 1.0;

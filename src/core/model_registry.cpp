@@ -74,10 +74,8 @@ std::unique_ptr<IPhysicsModel> ModelRegistry::create(
         ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Lattice", "Lattice type not supported by model");
         return nullptr;
     }
-    // Extract Physics sub-view for configure()
-    auto phys_view = full_config.subobj("Physics");
-    cfg::View phys = phys_view ? *phys_view : full_config;
-    return it_lat->second(phys);
+    // Pass full config so models can access Materials in addition to Physics
+    return it_lat->second(full_config);
 }
 
 std::vector<std::string> ModelRegistry::model_names() const {

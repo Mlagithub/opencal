@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/indexing.hpp>
@@ -34,14 +34,9 @@ public:
 
     explicit CuttingPlane(const core::CuttingPlaneConfig& cfg);
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("CuttingPlane", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::CuttingPlaneConfig&>(base);
-                return std::make_unique<CuttingPlane>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit CuttingPlane(const core::ObserverConfig& base)
+        : CuttingPlane(static_cast<const core::CuttingPlaneConfig&>(base)) {}
 
     void write_snapshot(const std::string& filepath,
                         core::Index /*step*/, int /*parity*/) const;
@@ -65,3 +60,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::CuttingPlane,
+                     (const opencal::core::ObserverConfig&), "CuttingPlane", cutting_plane);

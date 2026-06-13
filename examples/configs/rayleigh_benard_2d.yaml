@@ -24,6 +24,13 @@ Execution:
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
+  Observers:
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 200
+      output_path: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:

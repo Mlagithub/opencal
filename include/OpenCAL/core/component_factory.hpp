@@ -85,5 +85,21 @@ struct ComponentRegistrar {
 #define OPENCAL_UNWRAP(x)        OPENCAL_UNWRAP_IMPL x
 
 #define OPENCAL_REGISTER(Base, Impl, Lat, ArgsTuple, RegName, suffix)          \
-    static const core::ComponentRegistrar<Base, Impl<Lat>,                      \
+    static const opencal::core::ComponentRegistrar<Base, Impl<Lat>,             \
+        OPENCAL_UNWRAP(ArgsTuple)> _reg_##suffix{ RegName }
+
+// ============================================================================
+//  OPENCAL_REGISTER_PLAIN — for non-template types (no Lattice parameter)
+// ============================================================================
+//  Usage:
+//    OPENCAL_REGISTER_PLAIN(core::IObserver, opencal::observers::PointProbe,
+//                           const core::ObserverConfig&, "PointProbe", point_probe)
+//
+//  Expands to:
+//    static const core::ComponentRegistrar<core::IObserver,
+//        opencal::observers::PointProbe, const core::ObserverConfig&>
+//        _reg_point_probe{ "PointProbe" };
+
+#define OPENCAL_REGISTER_PLAIN(Base, Impl, ArgsTuple, RegName, suffix)         \
+    static const opencal::core::ComponentRegistrar<Base, Impl,                  \
         OPENCAL_UNWRAP(ArgsTuple)> _reg_##suffix{ RegName }

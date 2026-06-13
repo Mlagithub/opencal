@@ -54,7 +54,10 @@ PreprocessingResult PreprocessingPipeline::execute() {
             zs.temperature,
             zs.wall_dir,
             zs.wall_axis,
-            zs.material_name
+            zs.material_name,
+            zs.indicator,       // preserve for CurvedWall / LinkDetector
+            domain_min_,        // needed by LinkDetector
+            dx_                 // needed by LinkDetector
         });
     }
 

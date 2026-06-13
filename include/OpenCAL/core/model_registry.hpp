@@ -52,7 +52,8 @@ public:
     }
 
     /// Create a model instance.  Lattice tag is detected from the full config;
-    /// the Physics sub-view is extracted and passed to the creator.
+    /// the full config is passed to configure() so models can read Physics
+    /// and Materials sections.
 std::unique_ptr<IPhysicsModel> create(
         const std::string& model_name,
         cfg::View full_config) const;
@@ -63,6 +64,27 @@ std::vector<std::string> model_names() const;
 private:
     std::unordered_map<std::string,
         std::unordered_map<LatticeTag, Creator>> registry_;
+};
+
+// ============================================================================
+//  ModelRegistrar — static variable, constructor → auto-register
+// ============================================================================
+//  Usage (at namespace scope, after the class is fully defined):
+//    static const ModelRegistrar<IsothermalFlowModel<D2Q9>>
+//        _reg_iso_d2q9{ "IsothermalFlow", LatticeTag::D2Q9 };
+//
+//  Same pattern as ComponentRegistrar: one declaration, construct → registered.
+
+template <typename ImplType>
+struct ModelRegistrar {
+    ModelRegistrar(const std::string& name, LatticeTag tag) {
+        ModelRegistry::instance().regist(name, tag,
+            [](cfg::View v) -> std::unique_ptr<IPhysicsModel> {
+                auto m = std::make_unique<ImplType>();
+                m->configure(v);
+                return m;
+            });
+    }
 };
 
 } // namespace opencal

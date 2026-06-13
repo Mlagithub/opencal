@@ -99,7 +99,7 @@ Physics:
     required: false
     default: -5e-6
     description: Gravitational body force magnitude. Negative = downward. For bubble rise, try -1e-4 to -5e-4.
-  tau_multiphase:
+  tau:
     type: number
     required: false
     default: 0.8
@@ -111,6 +111,13 @@ Physics:
     required: false
     default: 0.5
     description: Wall pseudopotential controlling contact angle. 0.5 = neutral (~90°). Auto-computed from rho_l/rho_v if not set.
+  rho_init:
+    type: number
+    required: false
+    default: 1.0
+    min: 0.05
+    max: 3.0
+    description: Default density for nodes without a material assignment. Auto-detected from Materials if not set.
   EOS:
     type: string
     required: false
@@ -225,24 +232,6 @@ Execution:
       default: 200
       min: 0
       description: Steps to skip before tracking residual (avoids initial transient spike)
-  # ── Performance monitoring ──
-  Performance:
-    Enabled:
-      type: bool
-      required: false
-      default: false
-      description: Enable sweep-level MLUPS and per-phase timing reports
-    Interval:
-      type: int64
-      required: false
-      default: 100
-      min: 1
-      description: Steps between performance reports
-    CsvPath:
-      type: string
-      required: false
-      default: "performance.csv"
-      description: Output path for performance CSV data
   # ── In-situ observers ──
   # Array of observer specifications.  Each entry is an object with:
   #   type:       string (required) — observer class name

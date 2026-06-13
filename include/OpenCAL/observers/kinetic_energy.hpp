@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/constants.hpp>
@@ -30,14 +30,9 @@ public:
           macro_(*cfg.macro)
     {}
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("KineticEnergy", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::MacroObserverConfig&>(base);
-                return std::make_unique<KineticEnergy>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit KineticEnergy(const core::ObserverConfig& base)
+        : KineticEnergy(static_cast<const core::MacroObserverConfig&>(base)) {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
@@ -47,3 +42,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::KineticEnergy,
+                     (const opencal::core::ObserverConfig&), "KineticEnergy", kinetic_energy);

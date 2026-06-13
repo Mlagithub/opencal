@@ -1,6 +1,6 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
-#include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/dynamics/force/boussinesq.hpp>
 
 namespace opencal {

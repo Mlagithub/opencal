@@ -38,6 +38,9 @@ struct ZoneDescriptor {
     int wall_dir = 1;                       ///< Direction from boundary to interior (+1 or -1)
     int wall_axis = 0;                      ///< Axis of boundary (0=x, 1=y, 2=z)
     std::string material_name;              ///< Material name (references Materials section)
+    std::shared_ptr<IGeometryIndicator> indicator;  ///< Geometry indicator (for CurvedWall / LinkDetector)
+    core::Vector<float, 3> domain_min{};    ///< Physical domain origin (for LinkDetector)
+    core::Vector<float, 3> dx{};            ///< Grid spacing (for LinkDetector)
 };
 
 // =============================================================================

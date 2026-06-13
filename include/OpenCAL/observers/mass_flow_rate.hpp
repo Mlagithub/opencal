@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
@@ -35,14 +35,9 @@ public:
           plane_nodes_(cfg.node_list), normal_dir_(cfg.normal_dir)
     {}
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("MassFlowRate", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::MassFlowRateConfig&>(base);
-                return std::make_unique<MassFlowRate>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit MassFlowRate(const core::ObserverConfig& base)
+        : MassFlowRate(static_cast<const core::MassFlowRateConfig&>(base)) {}
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
@@ -55,3 +50,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::MassFlowRate,
+                     (const opencal::core::ObserverConfig&), "MassFlowRate", mass_flow_rate);

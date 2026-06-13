@@ -9,7 +9,6 @@
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -30,10 +29,13 @@ public:
     std::string_view description() const override { return "Boussinesq thermal convection with per-zone materials"; }
     std::vector<int> supported_dimensions() const override { return {2}; }
 
-    void configure(cfg::View physics_view) override {
-        Ra_ = core::get_val_or<double>(physics_view, "Ra", 0.0);
-        Pr_ = core::get_val_or<double>(physics_view, "Pr", 0.71);
-        thermal_dynamics_type_ = core::get_val_or<std::string>(physics_view, "ThermalDynamics", "ThermalBGK");
+    void configure(cfg::View full_config) override {
+        auto phys = full_config.subobj("Physics");
+        cfg::View pv = phys ? *phys : full_config;
+
+        Ra_ = core::get_val_or<double>(pv, "Ra", 0.0);
+        Pr_ = core::get_val_or<double>(pv, "Pr", 0.71);
+        thermal_dynamics_type_ = core::get_val_or<std::string>(pv, "ThermalDynamics", "ThermalBGK");
 
         ASSERT_ENSURE(Ra_ > 0, ConfigValidationFailed, "Physics.Ra",
             "ThermalConvection: Physics.Ra is required and must be > 0");
@@ -208,23 +210,10 @@ private:
     std::string thermal_dynamics_type_ = "ThermalBGK";
     mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;
     mutable double g_beta_ = 0, T_ref_ = 0.5;
-
-    // ── Self-registration ──────────────────────────────────────────
-    template <typename F, typename T>
-    inline static const bool _reg = [] {
-        if constexpr (F::D == T::D && T::Q >= 5) {
-            ModelRegistry::instance().regist("ThermalConvection", lattice_tag_of<F>,
-                [](cfg::View v) -> std::unique_ptr<IPhysicsModel> {
-                    auto m = std::make_unique<ThermalConvectionModel<F, T>>();
-                    m->configure(v);
-                    return m;
-                });
-        }
-        return true;
-    }();
 };
 
-template const bool ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>
-    ::_reg<core::lattice::D2Q9, core::lattice::D2Q5>;
+// ── Self-registration ────────────────────────────────────────────────
+static const ModelRegistrar<ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>>
+    _reg_tc_d2q9_d2q5{ "ThermalConvection", LatticeTag::D2Q9 };
 
 } // namespace opencal

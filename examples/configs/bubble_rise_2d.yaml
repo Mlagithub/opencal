@@ -1,56 +1,74 @@
-# 3D Bubble Rise — Pseudopotential Multiphase Flow
+# 2D Bubble Rise — Pseudopotential Multiphase Flow
 #
 # A light bubble rises through a dense fluid under gravity.
-# Sphere geometry creates true 3D domain (D3Q19 lattice).
+# L0 auto-detected from cylinder zone (2 × radius = 0.06).
+#
+# Grid (Dx = L0 / Resolution = 0.06 / 50 = 0.0012):
+#   Bubble radius: 0.03 / 0.0012 = 25 lu  (well resolved)
+#   Domain: 134 × 268 ≈ 35.9K nodes
+#
+# Density range and wall_psi are auto-detected from Materials section.
+# Force clipping is active (see pseudopotential_dynamics.hpp) for stability.
 
 Materials:
   dense: { density: 1.8 }
   light: { density: 0.2 }
 
 Domain:
-  Resolution: 200
+  Resolution: 50
 
 Physics:
   Model: "Pseudopotential"
-  L0: 1.0
   Nu: 0.001
   G: -5.0
-  gravity: -5e-5
-  tau_multiphase: 0.6
+  gravity: -2e-4
+  tau: 0.6
 
 Execution:
   MaxSteps: 20000
   LogInterval: 100
   Convergence:
     Enabled: true
-    Tolerance: 1e-3
-    Interval: 100
-    Mode: "Statistics"
+    Tolerance: 1e-6
+    Interval: 500
+    Mode: "Absolute"
     Factor: 0.3
-    Warmup: 100
+    Warmup: 200
+  Observers:
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 100
+      output_path: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:
   - name: "ambient_fluid"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.202, 0.402, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.16, 0.32, 0.0] }
     material: "dense"
 
   - name: "bubble"
-    geometry: { type: "Cylinder", center: [0.1, 0.1, 0.0], radius: 0.03, axis: "z", height: 0.0 }
+    geometry:
+      type: "Cylinder"
+      center: [0.08, 0.08, 0.0]
+      radius: 0.03
+      axis: "z"
+      height: 0.0
     material: "light"
 
   - name: "walls_left"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.4, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.002, 0.32, 0.0] }
     boundary: "BounceBack"
 
   - name: "walls_right"
-    geometry: { type: "Box", min: [0.2, 0.0, 0.0], max: [0.202, 0.4, 0.0] }
+    geometry: { type: "Box", min: [0.158, 0.0, 0.0], max: [0.16, 0.32, 0.0] }
     boundary: "BounceBack"
 
   - name: "walls_bottom"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.202, 0.002, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.16, 0.002, 0.0] }
     boundary: "BounceBack"
 
   - name: "walls_top"
-    geometry: { type: "Box", min: [0.0, 0.4, 0.0], max: [0.202, 0.402, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.318, 0.0], max: [0.16, 0.32, 0.0] }
     boundary: "BounceBack"

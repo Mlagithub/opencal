@@ -61,9 +61,10 @@ public:
 
     // ── Configuration ──────────────────────────────────────────────────
 
-    /// Extract and validate physics parameters from the YAML Physics sub-tree.
+    /// Extract and validate physics parameters from the full YAML config.
+    /// Models can read Physics.* and Materials.* sections.
     /// Called once; grid is not yet determined at this point.
-    virtual void configure(cfg::View physics_view) = 0;
+    virtual void configure(cfg::View full_config) = 0;
 
     /// Derive lattice-scale parameters from physical parameters and grid size.
     virtual PhysicsSpec derive_physics(const GridSpec& grid) const = 0;

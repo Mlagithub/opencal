@@ -12,7 +12,7 @@ Physics:
   LatticeVelocity: 0.05
 
 Execution:
-  MaxSteps: 5000
+  MaxSteps: 10000
   LogInterval: 100
   Convergence:
     Enabled: true
@@ -21,10 +21,13 @@ Execution:
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 100
-  Performance:
-    Enabled: false
-    Interval: 100
-    CsvPath: "perf.csv"
+  Observers:
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 100
+      output_path: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:
@@ -32,13 +35,13 @@ Zones:
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
     boundary: "BounceBack"
   - name: "east_face"
-    geometry: { type: "Box", min: [1.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
+    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 0.5, 0.0] }
     boundary: "BounceBack"
   - name: "south_face"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.0, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [2.0, 0.0, 0.0] }
     boundary: "BounceBack"
   - name: "north_face"
-    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.0, 0.5, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [2.0, 0.5, 0.0] }
     boundary: "BounceBack"
 
   - name: "cylinder"
@@ -56,7 +59,7 @@ Zones:
     velocity: [0.05, 0.0, 0.0]
 
   - name: "outlet"
-    geometry: { type: "Box", min: [1.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
+    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 0.5, 0.0] }
     boundary: "ConvectiveOutflow"
     wall_axis: 0
     wall_dir: -1

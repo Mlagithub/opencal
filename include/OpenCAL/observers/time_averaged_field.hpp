@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -42,14 +42,9 @@ public:
 
     explicit TimeAveragedField(const core::TimeAveragedFieldConfig& cfg);
 
-    // self-registration
-    inline static const bool _registered = [] {
-        return core::ComponentFactory<core::IObserver, const core::ObserverConfig&>::instance()
-            .regist("TimeAveragedField", [](const core::ObserverConfig& base) {
-                auto& cfg = static_cast<const core::TimeAveragedFieldConfig&>(base);
-                return std::make_unique<TimeAveragedField>(cfg);
-            });
-    }();
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit TimeAveragedField(const core::ObserverConfig& base)
+        : TimeAveragedField(static_cast<const core::TimeAveragedFieldConfig&>(base)) {}
 
     ~TimeAveragedField() override {
         finalize();
@@ -84,3 +79,6 @@ private:
 };
 
 } // namespace opencal::observers
+// -- Self-registration -------------------------------------------------
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::TimeAveragedField,
+                     (const opencal::core::ObserverConfig&), "TimeAveragedField", time_averaged_field);

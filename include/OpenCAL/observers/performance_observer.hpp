@@ -1,6 +1,8 @@
 #pragma once
 
 #include <OpenCAL/core/interfaces/IObserver.hpp>
+#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
@@ -31,14 +33,23 @@ public:
     PerformanceObserver(pipeline::PerformanceRegistry& reg,
                         const std::string& csv_path,
                         core::Index num_nodes,
-                        core::Index interval)
+                        core::Index /*interval*/)
         : reg_(reg)
         , csv_path_(csv_path)
         , num_nodes_(num_nodes)
     {
-        // Init session clock
         session_start_ = std::chrono::steady_clock::now();
     }
+
+    /// Factory constructor (matches IObserver ComponentFactory signature)
+    explicit PerformanceObserver(const core::ObserverConfig& base)
+        : PerformanceObserver(
+            *static_cast<pipeline::PerformanceRegistry*>(
+                static_cast<const core::PerformanceObserverConfig&>(base).reg),
+            base.output_path,
+            static_cast<const core::PerformanceObserverConfig&>(base).num_nodes,
+            base.interval)
+    {}
 
     void process(core::Index step, int /*parity*/) const override {
         const auto elapsed = reg_.elapsed_steps();
@@ -81,21 +92,42 @@ public:
             << " | Steps: " << elapsed;
         OPENCAL_INFO("[Perf] Step ", step, " | ", oss.str());
 
-        OPENCAL_INFO("  Phase A  (Pre-collision):   ",
-                     std::fixed, std::setprecision(2), pa,  " us (",
-                     std::setprecision(1), pct(pa),  "%)");
-        OPENCAL_INFO("  Phase B1 (Boundaries):      ",
-                     std::fixed, std::setprecision(2), pb1, " us (",
-                     std::setprecision(1), pct(pb1), "%)");
-        OPENCAL_INFO("  Phase B2 (Inner collision):  ",
-                     std::fixed, std::setprecision(2), pb2, " us (",
-                     std::setprecision(1), pct(pb2), "%)");
-        OPENCAL_INFO("  Phase B3 (Outer collision):  ",
-                     std::fixed, std::setprecision(2), pb3, " us (",
-                     std::setprecision(1), pct(pb3), "%)");
-        OPENCAL_INFO("  Phase C  (Post-collision):   ",
-                     std::fixed, std::setprecision(2), pc,  " us (",
-                     std::setprecision(1), pct(pc),  "%)");
+        // Phase breakdown
+        {
+            std::ostringstream ps;
+            ps << std::fixed << std::setprecision(2)
+               << "  Phase A  (Pre-collision):   " << pa  << " us ("
+               << std::setprecision(1) << pct(pa)  << "%)";
+            OPENCAL_INFO(ps.str());
+        }
+        {
+            std::ostringstream ps;
+            ps << std::fixed << std::setprecision(2)
+               << "  Phase B1 (Boundaries):      " << pb1 << " us ("
+               << std::setprecision(1) << pct(pb1) << "%)";
+            OPENCAL_INFO(ps.str());
+        }
+        {
+            std::ostringstream ps;
+            ps << std::fixed << std::setprecision(2)
+               << "  Phase B2 (Inner collision):  " << pb2 << " us ("
+               << std::setprecision(1) << pct(pb2) << "%)";
+            OPENCAL_INFO(ps.str());
+        }
+        {
+            std::ostringstream ps;
+            ps << std::fixed << std::setprecision(2)
+               << "  Phase B3 (Outer collision):  " << pb3 << " us ("
+               << std::setprecision(1) << pct(pb3) << "%)";
+            OPENCAL_INFO(ps.str());
+        }
+        {
+            std::ostringstream ps;
+            ps << std::fixed << std::setprecision(2)
+               << "  Phase C  (Post-collision):   " << pc  << " us ("
+               << std::setprecision(1) << pct(pc)  << "%)";
+            OPENCAL_INFO(ps.str());
+        }
 
         // Per-sweep breakdown
         const auto& sweeps = reg_.sweeps();
@@ -103,10 +135,12 @@ public:
             OPENCAL_INFO("  Sweeps:");
             for (const auto& s : sweeps) {
                 double us = static_cast<double>(s.total_ns) * 1e-3;
-                OPENCAL_INFO("    ", s.label, ":  ",
-                             std::fixed, std::setprecision(2), us, " us (",
-                             std::setprecision(1), pct(us), "%)  [",
-                             s.call_count, " calls]");
+                std::ostringstream ss;
+                ss << "    " << s.label << ":  "
+                   << std::fixed << std::setprecision(2) << us << " us ("
+                   << std::setprecision(1) << pct(us) << "%)  ["
+                   << s.call_count << " calls]";
+                OPENCAL_INFO(ss.str());
             }
         }
 
@@ -157,3 +191,7 @@ private:
 };
 
 } // namespace opencal::observers
+
+// ── Self-registration ────────────────────────────────────────────────
+OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::PerformanceObserver,
+                     (const opencal::core::ObserverConfig&), "PerformanceObserver", performance_observer);

@@ -6,7 +6,6 @@
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -23,13 +22,16 @@ public:
     std::string_view description() const override { return "Weakly compressible isothermal flow"; }
     std::vector<int> supported_dimensions() const override { return {2, 3}; }
 
-    void configure(cfg::View physics_view) override {
-        u_lbm_ = core::get_val_or<double>(physics_view, "LatticeVelocity", 0.05);
-        Re_ = core::get_val_or<double>(physics_view, "Re", 0.0);
-        nu_direct_ = core::get_opt<double>(physics_view, "Nu");
-        L0_ = core::get_opt<double>(physics_view, "L0");
+    void configure(cfg::View full_config) override {
+        auto phys = full_config.subobj("Physics");
+        cfg::View pv = phys ? *phys : full_config;
+
+        u_lbm_ = core::get_val_or<double>(pv, "LatticeVelocity", 0.05);
+        Re_ = core::get_val_or<double>(pv, "Re", 0.0);
+        nu_direct_ = core::get_opt<double>(pv, "Nu");
+        L0_ = core::get_opt<double>(pv, "L0");
         body_force_ = std::nullopt;
-        if (auto v = physics_view.lookup("BodyForce")) {
+        if (auto v = pv.lookup("BodyForce")) {
             auto arr = v.value().array_view();
             if (arr && arr->size() >= Lattice::D) {
                 core::Vector<core::real_t, 3> bf{};
@@ -40,8 +42,8 @@ public:
                 body_force_ = bf;
             }
         }
-        dynamics_type_ = core::get_val_or<std::string>(physics_view, "Dynamics", "BGK");
-        sgs_type_ = core::get_opt<std::string>(physics_view, "Sgs");
+        dynamics_type_ = core::get_val_or<std::string>(pv, "Dynamics", "BGK");
+        sgs_type_ = core::get_opt<std::string>(pv, "Sgs");
 
         ASSERT_ENSURE(Re_ > 0 || nu_direct_.has_value(), ConfigValidationFailed, "Physics.Re",
                 "IsothermalFlow: Physics.Re or Physics.Nu is required");
@@ -117,24 +119,12 @@ private:
     std::optional<core::Vector<core::real_t, 3>> body_force_;
     std::string dynamics_type_ = "BGK";
     std::optional<std::string> sgs_type_;
-
-    // ── Self-registration via ModelRegistry ────────────────────────
-    template <typename L>
-    inline static const bool _reg = [] {
-        if constexpr (L::D >= 2 && L::D <= 3 && L::Q >= 9) {
-            ModelRegistry::instance().regist("IsothermalFlow", lattice_tag_of<L>,
-                [](cfg::View v) -> std::unique_ptr<IPhysicsModel> {
-                    auto m = std::make_unique<IsothermalFlowModel<L>>();
-                    m->configure(v);
-                    return m;
-                });
-        }
-        return true;
-    }();
 };
 
-// Explicit instantiation for common lattices
-template const bool IsothermalFlowModel<core::lattice::D2Q9>::_reg<core::lattice::D2Q9>;
-template const bool IsothermalFlowModel<core::lattice::D3Q19>::_reg<core::lattice::D3Q19>;
+// ── Self-registration ────────────────────────────────────────────────
+static const ModelRegistrar<IsothermalFlowModel<core::lattice::D2Q9>>
+    _reg_iso_d2q9{ "IsothermalFlow", LatticeTag::D2Q9 };
+static const ModelRegistrar<IsothermalFlowModel<core::lattice::D3Q19>>
+    _reg_iso_d3q19{ "IsothermalFlow", LatticeTag::D3Q19 };
 
 } // namespace opencal

@@ -59,7 +59,7 @@
 #include "dynamics/multi_distribution/thermal/thermal_boundary.hpp"
 
 // Dynamics — multiphase (Shan-Chen)
-#include "dynamics/multiphase/shan_chen/pseudopotential.hpp"
+#include "dynamics/multiphase/shan_chen/eos.hpp"
 #include "dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp"
 
 // Dynamics — force schemes
@@ -72,6 +72,7 @@
 #include "boundaries/wall/bounce_back.hpp"
 #include "boundaries/wall/moving_wall.hpp"
 #include "boundaries/wall/interpolated_bb.hpp"
+#include "boundaries/wall/curved_wall.hpp"
 #include "boundaries/wall/specular_reflection.hpp"
 #include "boundaries/wall/partial_bb.hpp"
 #include "boundaries/periodic/periodic.hpp"
@@ -124,7 +125,7 @@
 #include "communication/halo_exchange.hpp"
 
 // Observers — in-situ analysis
-#include "observers/observer_base.hpp"
+#include "observers/csv_time_series.hpp"
 #include "observers/point_probe.hpp"
 #include "observers/kinetic_energy.hpp"
 #include "observers/enstrophy.hpp"

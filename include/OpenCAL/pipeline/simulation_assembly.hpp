@@ -85,6 +85,8 @@ struct UntypedSimulationAssembly {
 
         // ── Scalar fields (keys are the field names — single source of truth)
         std::unordered_map<std::string, domain::ScalarView> scalar_views;
+        /// Owning storage for scalar fields (kept alive for the lifetime of this distribution).
+        std::vector<std::shared_ptr<domain::FieldStorage>> scalar_storages;
 
         // ── Collision ─────────────────────────────────────────────────
         std::shared_ptr<core::IDynamics> dynamics;
