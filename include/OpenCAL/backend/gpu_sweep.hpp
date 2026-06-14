@@ -24,6 +24,53 @@
 namespace opencal::backend {
 
 // ============================================================================
+//  GpuDataFetchPolicy — unified on-demand D2H management (P1+P2+P7)
+// ============================================================================
+//
+//  Manages dirty/clean state for device-side macro and PDF data.  The sweep
+//  marks data as dirty after kernel execution; observers (or checkpoint) trigger
+//  a fetch before reading host-side fields.
+//
+//  Fetch callbacks are set once during compile() and capture the necessary
+//  device pointers, host pointers, stream handles, and byte sizes.
+
+struct GpuDataFetchPolicy {
+    bool macros_dirty = false;
+    bool pdfs_dirty   = false;
+
+    /// Callbacks that perform the actual D2H transfer.
+    /// Set during compile(); empty by default (no-op fetch).
+    std::function<void()> fetch_macro;
+    std::function<void()> fetch_pdf;
+
+    /// Mark all device-side data as dirty (called after kernel execution).
+    void mark_all_dirty() {
+        macros_dirty = true;
+        pdfs_dirty   = true;
+    }
+
+    /// Download macro from device if dirty.  Returns true if a transfer occurred.
+    bool fetch_macro_if_needed() {
+        if (macros_dirty && fetch_macro) {
+            fetch_macro();
+            macros_dirty = false;
+            return true;
+        }
+        return false;
+    }
+
+    /// Download PDF from device if dirty.  Returns true if a transfer occurred.
+    bool fetch_pdf_if_needed() {
+        if (pdfs_dirty && fetch_pdf) {
+            fetch_pdf();
+            pdfs_dirty = false;
+            return true;
+        }
+        return false;
+    }
+};
+
+// ============================================================================
 //  GpuCollisionSweep
 // ============================================================================
 
@@ -114,10 +161,16 @@ public:
         for (std::size_t g = 0; g < launchers_.size(); ++g) {
             launchers_[g](parity, streams_[g]);
         }
+        // After kernel execution, device-side macro and PDF are ahead of host.
+        fetch_policy_.mark_all_dirty();
     }
 
     /// Number of registered GPUs.
     std::size_t gpu_count() const { return launchers_.size(); }
+
+    /// Access the fetch policy (for observer-driven D2H and checkpoint).
+    GpuDataFetchPolicy& fetch_policy() { return fetch_policy_; }
+    const GpuDataFetchPolicy& fetch_policy() const { return fetch_policy_; }
 
 private:
     std::vector<KernelLauncher> launchers_;
@@ -125,6 +178,7 @@ private:
     std::shared_ptr<core::IDynamics> dynamics_;
     IDeviceSyncable* syncable_ = nullptr;  // cached, may be null
     std::function<void()> param_uploader_; // re-uploads DeviceDynamics params
+    GpuDataFetchPolicy fetch_policy_;      // on-demand D2H state + callbacks
 };
 
 } // namespace opencal::backend

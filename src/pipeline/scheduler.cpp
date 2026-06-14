@@ -107,6 +107,10 @@ bool Scheduler::execute_step() {
     const core::Index new_step = time_step_.step();
     const int new_parity = time_step_.parity();
 
+    // Pre-observer callback: GPU backend uses this to trigger on-demand
+    // D2H transfers (GpuDataFetchPolicy) before observers read host fields.
+    if (pre_observer_cb_) pre_observer_cb_();
+
     for (auto& obs : observers_) {
         obs->process(new_step, new_parity);
     }

@@ -137,6 +137,16 @@ public:
         rollback_handler_ = std::move(rollback_fn);
     }
 
+    /**
+     * @brief Register a callback invoked before observer processing each step.
+     *
+     * Used by the GPU backend to trigger on-demand D2H transfers
+     * (GpuDataFetchPolicy) before observers read host-side fields.
+     */
+    void set_pre_observer_callback(std::function<void()> cb) {
+        pre_observer_cb_ = std::move(cb);
+    }
+
     // =========================================================================
     // Execution — one time step
     // =========================================================================
@@ -190,11 +200,12 @@ private:
     // Time state
     TimeStepManager time_step_;
 
-    // Halo / crash / rollback callbacks
+    // Halo / crash / rollback / pre-observer callbacks
     std::function<void(int)>      halo_begin_;
     std::function<void()>         halo_end_;
     std::function<void(uint64_t)> crash_handler_;
     std::function<void()>         rollback_handler_;
+    std::function<void()>         pre_observer_cb_;
 };
 
 } // namespace opencal::pipeline

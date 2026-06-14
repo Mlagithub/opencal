@@ -1,0 +1,90 @@
+# 2D Fluidic Oscillator
+#
+# A simple fluidic oscillator (sweeping jet actuator) consisting of an inlet nozzle,
+# a mixing chamber, two central islands, a main oscillation chamber, and an outlet.
+# The flow relies on the Coanda effect and feedback loops to create a self-sustaining
+# oscillating jet at the outlet.
+
+Domain:
+  Resolution: 500 # 100 cells per meter
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 5000.0
+  LatticeVelocity: 0.1
+  Dynamics: "Cumulant"  # Using advanced Cumulant collision model for high-Re stability
+
+Execution:
+  MaxSteps: 10000
+  LogInterval: 100
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-3
+    Interval: 100
+    Mode: "Statistics"
+    Factor: 0.3
+    Warmup: 200
+  Backend: "CpuOmp"
+
+Zones:
+  # ==========================================
+  # Outer Bounds (Forming the casing)
+  # ==========================================
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.05, 0.0] }
+    boundary: "BounceBack"
+  
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0.0, 0.75, 0.0], max: [1.0, 0.8, 0.0] }
+    boundary: "BounceBack"
+
+  # ==========================================
+  # West side (Inlet nozzle region)
+  # ==========================================
+  - name: "west_wall_top"
+    geometry: { type: "Box", min: [0.0, 0.45, 0.0], max: [0.1, 0.75, 0.0] }
+    boundary: "BounceBack"
+  
+  - name: "west_wall_bot"
+    geometry: { type: "Box", min: [0.0, 0.05, 0.0], max: [0.1, 0.35, 0.0] }
+    boundary: "BounceBack"
+
+  # ==========================================
+  # East side (Outlet nozzle region)
+  # ==========================================
+  - name: "east_wall_top"
+    geometry: { type: "Box", min: [0.8, 0.45, 0.0], max: [1.0, 0.75, 0.0] }
+    boundary: "BounceBack"
+  
+  - name: "east_wall_bot"
+    geometry: { type: "Box", min: [0.8, 0.05, 0.0], max: [1.0, 0.35, 0.0] }
+    boundary: "BounceBack"
+
+  # ==========================================
+  # Internal Islands (Creates the feedback loops)
+  # ==========================================
+  # Top Island separates the main chamber from the top feedback channel
+  - name: "island_top"
+    geometry: { type: "Box", min: [0.2, 0.55, 0.0], max: [0.7, 0.65, 0.0] }
+    boundary: "BounceBack"
+  
+  # Bottom Island separates the main chamber from the bottom feedback channel
+  - name: "island_bottom"
+    geometry: { type: "Box", min: [0.2, 0.15, 0.0], max: [0.7, 0.25, 0.0] }
+    boundary: "BounceBack"
+
+  # ==========================================
+  # Fluid Boundaries (Inlet & Outlet)
+  # ==========================================
+  # Inlet: Shooting jet directly into the center
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.35, 0.0], max: [0.0, 0.45, 0.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.1, 0.0, 0.0]
+
+  # Outlet: Convective outflow to prevent reflections
+  - name: "outlet"
+    geometry: { type: "Box", min: [1.0, 0.35, 0.0], max: [1.0, 0.45, 0.0] }
+    boundary: "ConvectiveOutflow"
+    wall_axis: 0
+    wall_dir: -1

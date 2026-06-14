@@ -144,7 +144,10 @@ if(OPENCAL_ENABLE_CUDA)
         src/backend/gpu_boundary.cu
         src/backend/gpu_halo.cu
     )
-    set_target_properties(OpenCAL_Cuda PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+    set_target_properties(OpenCAL_Cuda PROPERTIES 
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_RESOLVE_DEVICE_SYMBOLS ON
+    )
     target_include_directories(OpenCAL_Cuda PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )

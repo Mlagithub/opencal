@@ -30,6 +30,16 @@ public:
      *               Valid values: 0 or 1.
      */
     virtual void process(Index step, int parity) const = 0;
+
+    /// Return true if this observer needs host-side macro fields (rho, u)
+    /// to be up-to-date before process() is called.
+    /// Default: true (conservative — works with CPU and GPU backends).
+    virtual bool needs_host_macro() const { return true; }
+
+    /// Return true if this observer needs host-side PDF fields to be
+    /// up-to-date before process() is called.
+    /// Default: false (most observers only read macro fields).
+    virtual bool needs_host_pdf() const { return false; }
 };
 
 } // namespace opencal::core

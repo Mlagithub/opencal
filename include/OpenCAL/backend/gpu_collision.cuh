@@ -29,8 +29,14 @@ static constexpr uint64_t GPU_ERR_MACH_EXCEEDED     = 1ULL << 2;
 //  RelaxOp must provide:
 //    __device__ void relax(f_in, rho, u, d_params, f_out) const
 
+/// GPU_THREADS_PER_BLOCK: 128 for D2Q9 (low reg pressure), 256 for 3D lattices.
+/// Set at compile time; the kernel launch in gpu_collision.cu uses the same value.
 template <typename Lattice, typename RelaxOp>
-__global__ void launch_generic_collision_kernel(
+__global__ void
+#ifdef __CUDACC__
+__launch_bounds__(256, 2)  // max 256 threads, min 2 blocks per SM
+#endif
+launch_generic_collision_kernel(
     core::real_t*       d_pdfs,
     core::real_t*       d_macro,
     const core::real_t* d_force,

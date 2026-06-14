@@ -19,7 +19,7 @@ public:
         const long long size = static_cast<long long>(indices.size());
         #pragma omp parallel for
         for (long long i = 0; i < size; ++i) {
-            func(static_cast<core::Index>(i));
+            func(indices[i]);
         }
     }
 
@@ -32,7 +32,7 @@ public:
         long long e = static_cast<long long>(end);
         #pragma omp parallel for
         for (long long idx = s; idx < e; ++idx) {
-            func(static_cast<core::Index>(idx));
+            func(idx);
         }
     }
 };

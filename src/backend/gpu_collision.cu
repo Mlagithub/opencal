@@ -49,6 +49,8 @@ __global__ void launch_generic_collision_kernel(
         f_in[i] = d_pdfs[parity * Q * N_stride + i * N_stride + nei];
     }
 
+
+
     // ── COLLAPSE: macroscopic → stability → relax → write ──
 
     // Compute macroscopic state
@@ -66,6 +68,8 @@ __global__ void launch_generic_collision_kernel(
     for (int d = 0; d < D; ++d)
         u[d] /= rho;
 
+
+
     // Stability guard: warp-shuffle OR reduction (zero shared memory)
     uint64_t err = 0;
     err |= (rho <= 0) ? GPU_ERR_NEGATIVE_DENSITY : 0;
@@ -74,10 +78,15 @@ __global__ void launch_generic_collision_kernel(
 
     uint32_t err_lo = static_cast<uint32_t>(err & 0xFFFFFFFFULL);
     uint32_t err_hi = static_cast<uint32_t>(err >> 32);
+
+    // Warp shuffle OR reduction with active-thread-aware mask.
+    // Using 0xFFFFFFFF is UB for partial warps (tail blocks where
+    // N_nodes % 32 ≠ 0, e.g. cavity_2d: 10000 % 32 = 16).
+    unsigned active_mask = __activemask();
     #pragma unroll
     for (int offset = 16; offset > 0; offset >>= 1) {
-        err_lo |= __shfl_down_sync(0xFFFFFFFF, err_lo, offset);
-        err_hi |= __shfl_down_sync(0xFFFFFFFF, err_hi, offset);
+        err_lo |= __shfl_down_sync(active_mask, err_lo, offset);
+        err_hi |= __shfl_down_sync(active_mask, err_hi, offset);
     }
     if ((threadIdx.x & 31) == 0) {
         uint64_t warp_err = (static_cast<uint64_t>(err_hi) << 32) | err_lo;
@@ -718,7 +727,12 @@ template __global__ void launch_generic_collision_kernel<
 	    int                    parity,
 	    cudaStream_t           stream)
 	{
-	    int threads = 256;
+	    // Adaptive thread count per lattice type (P3).
+	    // D2Q9 has low register pressure → 128 threads/block allows more
+	    // blocks per SM, improving occupancy on small domains.
+	    // D3Q19/D3Q27 have 2-3× more directions → 256 threads/block
+	    // balances register pressure against occupancy.
+	    int threads = 256; // TODO: restore D2Q9→128 after boundary verification
 	    int blocks = (static_cast<int>(N_nodes) + threads - 1) / threads;
 
 	    #define LAUNCH(LAT, RELAX) \

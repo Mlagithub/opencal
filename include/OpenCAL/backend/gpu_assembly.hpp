@@ -60,6 +60,10 @@ struct DeviceAssembly {
     /// One DeviceDistribution per LBM distribution (fluid, thermal, …)
     std::vector<DeviceDistribution> distributions;
 
+    /// Pinned-memory guards for host-side storages (P4).
+    /// Lifetime tied to DeviceAssembly — unpin on destruction.
+    std::vector<PinnedMemoryGuard> pinned_guards;
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     /// Number of distributions on this GPU.

@@ -143,4 +143,73 @@ void upload_gather_offsets(const domain::NeighborOffsets<Lattice>& host_offsets)
 
 #endif // OPENCAL_ENABLE_CUDA
 
+// ============================================================================
+//  PinnedMemoryGuard — RAII wrapper for cudaHostRegister / cudaHostUnregister
+// ============================================================================
+//
+//  Registers an existing host allocation as pinned (page-locked) memory,
+//  accelerating host↔device transfers by 3–5×.  The guard automatically
+//  unregisters on destruction.
+//
+//  On WSL2 / Windows, some memory types are not pinnable — the guard degrades
+//  gracefully (pinned_ == false) and transfers fall back to pageable bandwidth.
+
+struct PinnedMemoryGuard {
+    void*       ptr    = nullptr;
+    std::size_t bytes  = 0;
+    bool        pinned = false;
+
+    PinnedMemoryGuard() = default;
+
+    /// Register an existing host allocation.  Non-fatal on failure.
+    static PinnedMemoryGuard pin(domain::FieldStorage& fs) {
+        PinnedMemoryGuard g;
+        g.ptr   = static_cast<void*>(fs.data());
+        g.bytes = static_cast<std::size_t>(fs.num_nodes())
+                * static_cast<std::size_t>(fs.num_components())
+                * sizeof(core::real_t);
+        if (g.ptr && g.bytes > 0) {
+            cudaError_t err = cudaHostRegister(g.ptr, g.bytes, cudaHostRegisterDefault);
+            if (err == cudaSuccess) {
+                g.pinned = true;
+            } else if (err == cudaErrorInvalidValue) {
+                // WSL2 / Windows: memory type not pinnable → fall back silently
+                OPENCAL_DEBUG("cudaHostRegister: memory type not pinnable "
+                              "(bytes=", g.bytes, "), using pageable transfer");
+            } else {
+                OPENCAL_WARN("cudaHostRegister failed (bytes=", g.bytes,
+                             "): ", cudaGetErrorString(err));
+            }
+        }
+        return g;
+    }
+
+    ~PinnedMemoryGuard() {
+        if (pinned && ptr) {
+            cudaHostUnregister(ptr);
+        }
+    }
+
+    PinnedMemoryGuard(const PinnedMemoryGuard&) = delete;
+    PinnedMemoryGuard& operator=(const PinnedMemoryGuard&) = delete;
+
+    PinnedMemoryGuard(PinnedMemoryGuard&& other) noexcept
+        : ptr(other.ptr), bytes(other.bytes), pinned(other.pinned) {
+        other.pinned = false;
+        other.ptr    = nullptr;
+    }
+
+    PinnedMemoryGuard& operator=(PinnedMemoryGuard&& other) noexcept {
+        if (this != &other) {
+            if (pinned && ptr) cudaHostUnregister(ptr);
+            ptr    = other.ptr;
+            bytes  = other.bytes;
+            pinned = other.pinned;
+            other.pinned = false;
+            other.ptr    = nullptr;
+        }
+        return *this;
+    }
+};
+
 } // namespace opencal::backend

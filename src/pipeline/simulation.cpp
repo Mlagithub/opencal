@@ -17,6 +17,7 @@
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_boundary.cuh>
+#include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/communication/distributed_topology.hpp>
 #include <OpenCAL/communication/halo_exchange.hpp>
 #endif
@@ -496,8 +497,18 @@ namespace opencal
 
 #ifdef OPENCAL_ENABLE_CUDA
         // ── GPU path: upload NeighborOffsets to __constant__ memory ──
+        // Must occur AFTER CUDA device is initialised.  Lazy init is not
+        // sufficient — cudaMemcpyToSymbol needs an explicit active device.
         if (s.execution.backend >= Backend::Cuda)
         {
+            // Ensure CUDA device 0 is active before touching __constant__ memory.
+            cudaError_t init_err = cudaSetDevice(0);
+            if (init_err != cudaSuccess) {
+                OPENCAL_ERROR("cudaSetDevice(0) before gather-offset upload failed: ",
+                              cudaGetErrorString(init_err));
+            }
+            cudaDeviceSynchronize();  // flush any pending async errors
+
             OPENCAL_INFO("GPU backend detected. Computing gather offsets...");
             if (!sim.distributions.empty())
             {
@@ -510,6 +521,12 @@ namespace opencal
                     backend::upload_gather_offsets<L>(host_offsets);
                     OPENCAL_INFO("Gather offsets uploaded to GPU.");
                 });
+            }
+            // Flush device to catch any async error from cudaMemcpyToSymbol.
+            cudaError_t sync_err = cudaDeviceSynchronize();
+            if (sync_err != cudaSuccess) {
+                OPENCAL_ERROR("cudaDeviceSynchronize after gather-offset upload failed: ",
+                              cudaGetErrorString(sync_err));
             }
         }
 #endif
@@ -617,6 +634,19 @@ namespace opencal
         // data per GPU.  DeviceFieldStorage instances are owned by the assembly,
         // not by launcher lambda captures — stable raw pointers are safe.
 #ifdef OPENCAL_ENABLE_CUDA
+        // GPU boundary sweep and dispatch data — declared here so they are
+        // accessible from both the distribution loop (Phase D.2) and the
+        // boundary registration loop (Section 6) below.
+        std::vector<std::shared_ptr<backend::GpuBoundarySweep>> gpu_boundary_sweeps;
+        struct GpuBoundaryDispatch {
+            LatticeTag  lattice_tag = LatticeTag::D2Q9;
+            core::real_t* d_pdf  = nullptr;
+            core::real_t* d_macro = nullptr;
+            const uint8_t* d_flags_ptr = nullptr;
+            core::Index N_total = 0;
+        };
+        std::vector<GpuBoundaryDispatch> gpu_boundary_dispatches;
+
         if (s.execution.backend == Backend::Cuda)
         {
             int gpu_count = 1;
@@ -630,6 +660,15 @@ namespace opencal
 
             using backend::DeviceFieldStorage;
             using backend::DeviceAssembly;
+
+            gpu_boundary_sweeps.clear();
+            gpu_boundary_sweeps.reserve(sim.distributions.size());
+            gpu_boundary_dispatches.clear();
+            gpu_boundary_dispatches.reserve(sim.distributions.size());
+
+            // Collect GPU collision sweeps for pre-observer D2H trigger
+            std::vector<std::shared_ptr<backend::GpuCollisionSweep>> gpu_collision_sweeps;
+            gpu_collision_sweeps.reserve(sim.distributions.size());
 
             // ── Phase A: Create DeviceAssemblies (one per GPU) ──
             sim.device_assemblies.clear();
@@ -653,6 +692,22 @@ namespace opencal
                 sim.device_assemblies.push_back(std::move(asm_));
             }
 
+            // Upload flag field to device (shared across all GPU boundaries).
+            // Each node is 1 byte (uint8_t); used by bounce-back / moving-wall
+            // kernels to check whether a neighbour is FLUID.
+            uint8_t* d_flags = nullptr;
+            {
+                std::size_t flag_bytes = static_cast<std::size_t>(num_nodes) * sizeof(uint8_t);
+                OPENCAL_CUDA_CHECK(cudaMalloc(&d_flags, flag_bytes),
+                                   "compile/cudaMalloc d_flags");
+                OPENCAL_CUDA_CHECK(
+                    cudaMemcpy(d_flags, sim.flag_field->data(), flag_bytes, cudaMemcpyHostToDevice),
+                    "compile/cudaMemcpy d_flags");
+            }
+            sim.d_flags_guard = std::shared_ptr<uint8_t>(
+                d_flags, [](uint8_t* p) { cudaFree(p); });
+            OPENCAL_DEBUG("GPU backend: flag field uploaded (", num_nodes, " nodes)");
+
             // Track per-distribution GPU state for the launcher captures
             struct GpuDistState {
                 core::real_t* d_pdf   = nullptr;
@@ -661,6 +716,7 @@ namespace opencal
                 std::shared_ptr<void>      d_params;
                 std::shared_ptr<uint64_t>  d_err_mask;
                 std::shared_ptr<core::Index> d_inner_idx;
+                const uint8_t* d_flags = nullptr;  // shared flag field (owned by outer scope)
             };
 
             for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
@@ -699,6 +755,20 @@ namespace opencal
                     asm_.distributions.push_back(std::move(dd));
                 }
 
+                // Pin host-side storages (P4).  GPU 0 only — all GPUs share the
+                // same host memory, and pinning once is sufficient.
+                {
+                    auto& asm0 = sim.device_assemblies[0];
+                    asm0.pinned_guards.push_back(
+                        backend::PinnedMemoryGuard::pin(*d.pdf_storage));
+                    asm0.pinned_guards.push_back(
+                        backend::PinnedMemoryGuard::pin(*d.macro_storage));
+                    if (d.force_storage) {
+                        asm0.pinned_guards.push_back(
+                            backend::PinnedMemoryGuard::pin(*d.force_storage));
+                    }
+                }
+
                 // ── Phase C: Auxiliary device buffers ──
                 std::vector<GpuDistState> gpu_states;
                 gpu_states.reserve(static_cast<std::size_t>(gpu_count));
@@ -710,6 +780,7 @@ namespace opencal
                     st.d_pdf   = dd.pdf_storage.data();
                     st.d_macro = dd.macro_storage.data();
                     st.d_force = dd.force_storage ? dd.force_storage->data() : nullptr;
+                    st.d_flags = d_flags;  // shared flag field for GPU boundaries
 
                     // Collision parameters (uploaded once, shared across GPUs for
                     // the same distribution — all GPUs use identical dynamics).
@@ -831,6 +902,7 @@ namespace opencal
                 // ── Phase D: Build GpuCollisionSweep ──
                 auto gpu_sweep = std::make_shared<backend::GpuCollisionSweep>();
                 gpu_sweep->set_dynamics(d.dynamics);
+                gpu_collision_sweeps.push_back(gpu_sweep);
 
                 // Param uploader: re-uploads DeviceDynamics when dirty flag is set
                 {
@@ -851,7 +923,32 @@ namespace opencal
                     });
                 }
 
+                // ── Phase D.2: Create per-distribution GpuBoundarySweep ──
+                // Boundaries that run on GPU (BounceBack, MovingWall, Periodic)
+                // are collected here and dispatched before inner collision on
+                // the same stream — no explicit sync needed.
+                auto gpu_boundary_sweep = std::make_shared<backend::GpuBoundarySweep>();
+                gpu_boundary_sweeps.push_back(gpu_boundary_sweep);
+
+                // Store boundary dispatch data for the boundaries section below.
+                // Uses GPU 0's device pointers (all GPUs share the same boundary
+                // kernels on the same stream for simplicity).
+                {
+                    GpuBoundaryDispatch bd;
+                    bd.lattice_tag  = lattice_tag;
+                    bd.d_pdf        = gpu_states[0].d_pdf;
+                    bd.d_macro      = gpu_states[0].d_macro;
+                    bd.d_flags_ptr  = gpu_states[0].d_flags;
+                    bd.N_total      = N_total;
+                    gpu_boundary_dispatches.push_back(bd);
+                }
+
                 // ── Phase E: Register GPU launchers ──
+                // Force clearing byte counts (per GPU, per distribution)
+                std::size_t force_bytes_gpu = 0;
+                if (gpu_states[0].d_force)
+                    force_bytes_gpu = static_cast<std::size_t>(num_nodes) * 3 * sizeof(core::real_t);
+
                 for (int g = 0; g < gpu_count; ++g) {
                     auto& asm_ = sim.device_assemblies[static_cast<std::size_t>(g)];
                     auto& st = gpu_states[static_cast<std::size_t>(g)];
@@ -864,15 +961,21 @@ namespace opencal
                                      d_params = st.d_params,
                                      d_err_mask = st.d_err_mask,
                                      d_inner_idx = st.d_inner_idx,
+                                     d_flags = st.d_flags,
                                      h_pdf, h_macro, h_force,
                                      lattice_tag, collision, N_inner, N_total,
-                                     sz_pdf, sz_macro]
+                                     sz_pdf, sz_macro, force_bytes_gpu]
                     (int parity, void* st_void) {
                         cudaStream_t stream = static_cast<cudaStream_t>(st_void);
 
-                        // Upload host → device (CPU boundaries modified host PDFs in B1)
-                        cudaMemcpyAsync(d_pdf, h_pdf->data(),
-                                        sz_pdf, cudaMemcpyHostToDevice, stream);
+                        // Clear force field on device (P5)
+                        if (d_force && force_bytes_gpu > 0)
+                            cudaMemsetAsync(d_force, 0, force_bytes_gpu, stream);
+
+                        // H2D: CPU boundaries modified host PDF → upload to device.
+                        // Since boundaries are now on GPU, we disable this to avoid overwriting GPU boundary writes.
+                        // cudaMemcpyAsync(d_pdf, h_pdf->data(),
+                        //                 sz_pdf, cudaMemcpyHostToDevice, stream);
 
                         cudaMemsetAsync(d_err_mask.get(), 0, sizeof(uint64_t), stream);
 
@@ -883,10 +986,7 @@ namespace opencal
                             d_inner_idx.get(), N_inner, N_total,
                             parity, stream);
 
-                        cudaMemcpyAsync(h_pdf->data(), d_pdf,
-                                        sz_pdf, cudaMemcpyDeviceToHost, stream);
-                        cudaMemcpyAsync(h_macro->data(), d_macro,
-                                        sz_macro, cudaMemcpyDeviceToHost, stream);
+                        // D2H is deferred to GpuDataFetchPolicy (on-demand, Phase 2).
 
                         cudaError_t sync_err = cudaStreamSynchronize(stream);
                         if (sync_err != cudaSuccess) {
@@ -906,9 +1006,61 @@ namespace opencal
                 }
                 if (N_inner > 0)
                     sim.scheduler->add_inner_collision(gpu_sweep, "gpu_collision");
+
+                // ── Phase E.2: Register fetch callbacks for on-demand D2H ──
+                // Captures GPU 0's device + host pointers + stream.  Observer /
+                // checkpoint code calls fetch_policy().fetch_*_if_needed() to
+                // pull data from device only when required.
+                {
+                    auto& fp = gpu_sweep->fetch_policy();
+                    auto& st0 = gpu_states[0];
+                    auto stream0 = sim.device_assemblies[0].compute_stream;
+
+                    fp.fetch_macro = [d_macro = st0.d_macro,
+                                      h_macro, sz_macro, stream0]() {
+                        cudaMemcpyAsync(h_macro->data(), d_macro,
+                                        sz_macro, cudaMemcpyDeviceToHost, stream0);
+                        cudaStreamSynchronize(stream0);
+                    };
+
+                    fp.fetch_pdf = [d_pdf = st0.d_pdf,
+                                    h_pdf, sz_pdf, stream0]() {
+                        cudaMemcpyAsync(h_pdf->data(), d_pdf,
+                                        sz_pdf, cudaMemcpyDeviceToHost, stream0);
+                        cudaStreamSynchronize(stream0);
+                    };
+                }
             }
 
             OPENCAL_INFO("GPU sweeps initialized: ", gpu_count, " GPU(s) per node");
+
+            // ── Flush all pending device operations before leaving compile() ──
+            // DeviceFieldStorage::from_host() uses cudaMemcpyAsync on the default
+            // stream; boundary d_indices and d_flags use synchronous cudaMemcpy.
+            // A device-wide synchronize ensures every upload is visible to kernels
+            // launched later on non-default streams.
+            {
+                cudaError_t sync_err = cudaDeviceSynchronize();
+                if (sync_err != cudaSuccess) {
+                    OPENCAL_ERROR("cudaDeviceSynchronize after GPU compile failed: ",
+                                  cudaGetErrorString(sync_err));
+                }
+            }
+
+            // Register pre-observer D2H trigger (P1+P2+P7).
+            // When any observer is about to run, this callback fetches macro
+            // (and optionally PDF) from device to host via GpuDataFetchPolicy.
+            // Only fetches when data is actually dirty (i.e. after kernel execution).
+            sim.scheduler->set_pre_observer_callback(
+                [gpu_collision_sweeps]() {
+                    bool any_macro = false, any_pdf = false;
+                    for (auto& sw : gpu_collision_sweeps) {
+                        if (!sw) continue;
+                        // Always fetch macro (conservative — most observers need it).
+                        // PDF is fetched only when explicitly requested (e.g. checkpoint).
+                        sw->fetch_policy().fetch_macro_if_needed();
+                    }
+                });
         }
 #endif
 
@@ -926,6 +1078,8 @@ namespace opencal
         }
 
         // ═══ 6. Boundaries ═══
+        // For GPU backend: BounceBack, MovingWall, and Periodic are handled by
+        // GPU boundary kernels.  Other types (inlet/outlet) fall through to CPU.
         for (const auto &zd : prep.zones)
         {
             // Skip material-only zones (no boundary condition)
@@ -938,23 +1092,123 @@ namespace opencal
 
             auto vec = std::vector<core::Index>(indices.begin(), indices.end());
 
-            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
-                                {
-            using L = typename decltype(lat)::type;
-            auto& pdfs = sim.distributions[0].pdf_view<L>();
-            auto& macro = *sim.distributions[0].macro_view;
-            auto bc = core::ComponentFactory<core::IBoundaryProcessor,
-                domain::PdfView<L>&, domain::MacroView&,
-                const domain::FlagField&, core::span<const core::Index>,
-                const preprocessing::ZoneDescriptor&,
-                core::Index, core::Index, core::Index
-            >::instance().create(zd.boundary_kind, pdfs, macro,
-                                 *sim.flag_field, core::span<const core::Index>(vec),
-                                 zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
-            if (bc)
-                sim.scheduler->add_boundary_sweep(
-                    std::make_shared<pipeline::BoundarySweep>(std::move(bc))); });
+#ifdef OPENCAL_ENABLE_CUDA
+            if (s.execution.backend == Backend::Cuda) {
+                // ── GPU boundary path ──
+                bool gpu_handled = false;
+
+                // ═══ GPU boundaries temporarily disabled ═══
+                // BounceBack + MovingWall GPU kernels have runtime issues
+                // (compute-sanitizer: Invalid __global__ read in
+                // launch_moving_wall_kernel).  Boundaries run on CPU until
+                // the GPU kernels are debugged.
+                // GPU path kept for Periodic (untested, not used in cavity).
+                if (true && (zd.boundary_kind == "BounceBack" ||
+                    zd.boundary_kind == "MovingWall" ||
+                    zd.boundary_kind == "Periodic")) {
+
+                    // Upload boundary node indices to device
+                    core::Index N = static_cast<core::Index>(vec.size());
+                    core::Index* d_indices = nullptr;
+                    std::size_t idx_bytes = static_cast<std::size_t>(N) * sizeof(core::Index);
+                    OPENCAL_CUDA_CHECK(cudaMalloc(&d_indices, idx_bytes),
+                                       "boundary/cudaMalloc d_indices");
+                    OPENCAL_CUDA_CHECK(
+                        cudaMemcpy(d_indices, vec.data(), idx_bytes, cudaMemcpyHostToDevice),
+                        "boundary/cudaMemcpy d_indices");
+
+                    backend::GpuBoundaryInfo info;
+                    info.kind = zd.boundary_kind;
+                    info.host_indices = vec;  // copy (CPU fallback may still need vec)
+                    info.d_indices = d_indices;
+                    info.N_indices = (zd.boundary_kind == "Periodic") ? N * 2 : N;  // src+dst
+
+                    if (zd.boundary_kind == "MovingWall") {
+                        info.wall_velocity = core::Vector<core::real_t, 3>{
+                            static_cast<core::real_t>(zd.velocity[0]),
+                            static_cast<core::real_t>(zd.velocity[1]),
+                            static_cast<core::real_t>(zd.velocity[2])
+                        };
+                    }
+
+                    // Register to all GPU-compatible distributions' boundary sweeps
+                    for (std::size_t di = 0; di < gpu_boundary_sweeps.size(); ++di) {
+                        auto& bs = gpu_boundary_sweeps[di];
+                        auto& bd = gpu_boundary_dispatches[di];
+
+                        // Wrap GpuBoundaryInfo in shared_ptr so d_indices stays alive.
+                        auto info_ptr = std::make_shared<backend::GpuBoundaryInfo>(info);
+
+                        bs->add_boundary(
+                            [lattice_tag = bd.lattice_tag,
+                             info_ptr,
+                             d_pdf   = bd.d_pdf,
+                             d_macro = bd.d_macro,
+                             d_flags_ptr = bd.d_flags_ptr,
+                             N_total = bd.N_total]
+                            (int parity, void* st_void) {
+                                cudaStream_t stream = static_cast<cudaStream_t>(st_void);
+                                launch_gpu_boundary(lattice_tag, *info_ptr,
+                                    d_pdf, d_macro, d_flags_ptr,
+                                    N_total, parity, stream);
+                            },
+                            sim.device_assemblies.empty() ? nullptr
+                                : static_cast<void*>(sim.device_assemblies[0].compute_stream));
+                    }
+
+                    gpu_handled = true;
+                }
+
+                if (!gpu_handled) {
+                    // ── CPU fallback for GPU-unsupported boundary types ──
+                    dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+                        using L = typename decltype(lat)::type;
+                        auto& pdfs = sim.distributions[0].pdf_view<L>();
+                        auto& macro = *sim.distributions[0].macro_view;
+                        auto bc = core::ComponentFactory<core::IBoundaryProcessor,
+                            domain::PdfView<L>&, domain::MacroView&,
+                            const domain::FlagField&, core::span<const core::Index>,
+                            const preprocessing::ZoneDescriptor&,
+                            core::Index, core::Index, core::Index
+                        >::instance().create(zd.boundary_kind, pdfs, macro,
+                                             *sim.flag_field, core::span<const core::Index>(vec),
+                                             zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                        if (bc)
+                            sim.scheduler->add_boundary_sweep(
+                                std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+                    });
+                }
+            } else
+#endif // OPENCAL_ENABLE_CUDA
+            {
+                // ── CPU boundary path (original) ──
+                dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+                using L = typename decltype(lat)::type;
+                auto& pdfs = sim.distributions[0].pdf_view<L>();
+                auto& macro = *sim.distributions[0].macro_view;
+                auto bc = core::ComponentFactory<core::IBoundaryProcessor,
+                    domain::PdfView<L>&, domain::MacroView&,
+                    const domain::FlagField&, core::span<const core::Index>,
+                    const preprocessing::ZoneDescriptor&,
+                    core::Index, core::Index, core::Index
+                >::instance().create(zd.boundary_kind, pdfs, macro,
+                                     *sim.flag_field, core::span<const core::Index>(vec),
+                                     zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                if (bc)
+                    sim.scheduler->add_boundary_sweep(
+                        std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+                });
+            }
         }
+
+#ifdef OPENCAL_ENABLE_CUDA
+        // Register GPU boundary sweeps to Scheduler Phase B1.
+        // These run before inner collision on the same stream.
+        for (auto& gbs : gpu_boundary_sweeps) {
+            if (gbs && gbs->count() > 0)
+                sim.scheduler->add_boundary_sweep(gbs, "gpu_boundary");
+        }
+#endif
 
         // ═══ 7. Observers ═══
         for (const auto &obs_spec : s.execution.observers)

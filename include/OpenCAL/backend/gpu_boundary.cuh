@@ -49,7 +49,17 @@ __global__ void launch_moving_wall_kernel(
     const core::Index*  d_wall_nodes,
     core::Index         N_wall,
     core::Index         N_total,
-    core::real_t        wall_u[3],     // wall velocity (3 components)
+    core::Vector<core::real_t, 3> wall_u, // wall velocity (3 components)
+    int                 parity);
+
+/// Periodic boundary: copies PDFs from src nodes to dst nodes.
+/// d_src_dst_map is interleaved: [src0, dst0, src1, dst1, ...].
+template <typename Lattice>
+__global__ void launch_periodic_kernel(
+    core::real_t*       d_pdfs,
+    const core::Index*  d_src_dst_map,
+    core::Index         N_pairs,
+    core::Index         N_total,
     int                 parity);
 
 // ============================================================================

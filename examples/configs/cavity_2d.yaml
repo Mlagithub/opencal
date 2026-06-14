@@ -12,15 +12,15 @@ Physics:
 
 Execution:
   MaxSteps: 20000
-  LogInterval: 10000
+  LogInterval: 1000
   Convergence:
     Enabled: true
-    Tolerance: 1e-3
+    Tolerance: 1e-4
     Interval: 10000
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
-  Backend: "Cuda"
+  Backend: "CpuOmp"
 
 Zones:
   - name: "left_wall"
