@@ -5,7 +5,6 @@
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/domain/force_field.hpp>
-#include <span>
 #include <vector>
 
 namespace opencal::dynamics::force {
@@ -27,7 +26,7 @@ class BoussinesqForce : public core::ISweep {
 public:
     BoussinesqForce(const domain::ScalarView& temperature,
                     domain::ForceView& force_field,
-                    std::span<const core::Index> fluid_nodes,
+                    core::span<const core::Index> fluid_nodes,
                     core::real_t g_beta,
                     core::real_t T_ref,
                     int gravity_dir = 1)

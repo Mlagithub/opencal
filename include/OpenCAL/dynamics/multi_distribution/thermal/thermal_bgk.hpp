@@ -10,7 +10,6 @@
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>
 #include <array>
-#include <span>
 #include <cstdint>
 
 namespace opencal::dynamics::thermal {
@@ -55,7 +54,7 @@ public:
     {}
 
     void collide_and_stream_batch(
-        std::span<const core::Index> indices, int current_parity) override
+        core::span<const core::Index> indices, int current_parity) override
     {
         constexpr int Q = ThermalLattice::Q;
         constexpr int D = ThermalLattice::D;

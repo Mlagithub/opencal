@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "cpu",
+      "displayName": "CPU (MSVC 2022)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "OPENCAL_ENABLE_CUDA": "OFF",
+        "OPENCAL_ENABLE_MPI": "OFF"
+      }
+    },
+    {
+      "name": "cuda",
+      "displayName": "CUDA (Ninja + MSVC 2022)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "OPENCAL_ENABLE_CUDA": "ON",
+        "OPENCAL_ENABLE_MPI": "OFF",
+        "CMAKE_CUDA_ARCHITECTURES": "75",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ]
+}

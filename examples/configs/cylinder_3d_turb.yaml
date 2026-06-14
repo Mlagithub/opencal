@@ -35,7 +35,7 @@ Execution:
     - type: "PerformanceObserver"
       interval: 500
       output_path: "perf.csv"
-  Backend: "CpuOmp"
+  Backend: "Cuda"
 
 Zones:
   - name: "south_wall"

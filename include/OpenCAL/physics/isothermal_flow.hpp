@@ -12,6 +12,7 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
+#include <algorithm>
 
 namespace opencal
 {
@@ -123,10 +124,21 @@ namespace opencal
             auto &pdfs = d.pdf_view<Lattice>();
             auto num_nodes = spec.grid.num_nodes();
             core::Vector<core::real_t, Lattice::D> u{};
-            for (core::Index i = 0; i < num_nodes; ++i)
-                for (int q = 0; q < Lattice::Q; ++q)
-                    pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                        dynamics::compute_feq<Lattice>(q, core::RHO_0, u);
+
+            // Precompute feq once (same for all nodes when u=0, rho=RHO_0).
+            // This avoids ~57M heavy debug-mode feq computations (each
+            // std::array::operator[] gets STL bounds-checking in MSVC debug).
+            core::real_t feq[Lattice::Q];
+            for (int q = 0; q < Lattice::Q; ++q)
+                feq[q] = dynamics::compute_feq<Lattice>(q, core::RHO_0, u);
+
+            // Fill each component contiguously (SoA layout: parity * Q * N + q * N)
+            core::real_t* const base = pdfs.data();
+            const core::Index QN = static_cast<core::Index>(Lattice::Q) * num_nodes;
+            for (int q = 0; q < Lattice::Q; ++q) {
+                std::fill_n(base + 0 * QN + q * num_nodes, num_nodes, feq[q]); // parity 0
+                std::fill_n(base + 1 * QN + q * num_nodes, num_nodes, feq[q]); // parity 1
+            }
         }
 
     private:

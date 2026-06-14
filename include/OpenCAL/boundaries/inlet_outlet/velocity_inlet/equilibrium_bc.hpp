@@ -5,7 +5,6 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <vector>
-#include <span>
 
 namespace opencal::boundaries {
 
@@ -21,7 +20,7 @@ template <typename Lattice>
 class EquilibriumVelocity : public core::IBoundaryProcessor {
 public:
     EquilibriumVelocity(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
-                        std::span<const core::Index> indices,
+                        core::span<const core::Index> indices,
                         core::real_t rho_target, core::Vector<core::real_t, Lattice::D> u_target)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
           rho_target_(rho_target), u_target_(u_target) {}
@@ -64,7 +63,7 @@ template <typename Lattice>
 class ZeroGradientOutlet : public core::IBoundaryProcessor {
 public:
     ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        int dir_x, int dir_y, int dir_z)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
           dir_x_(dir_x), dir_y_(dir_y), dir_z_(dir_z) {}

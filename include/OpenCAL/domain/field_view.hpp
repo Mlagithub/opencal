@@ -270,6 +270,10 @@ public:
         return data_[parity * (Lattice::Q * num_nodes_) + q * num_nodes_ + idx];
     }
 
+    /// Raw pointer to the flat SoA buffer (parity-major: parity * Q*N + q * N + idx).
+    core::real_t* data() { return data_; }
+    const core::real_t* data() const { return data_; }
+
     // Cold path
     static constexpr int num_components() { return 2 * Lattice::Q; }
 

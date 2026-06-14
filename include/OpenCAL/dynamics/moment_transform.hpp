@@ -32,7 +32,7 @@ namespace detail {
 
 /// Unweighted dot product: Σ a[i] * b[i]
 template <std::size_t Q>
-constexpr auto dot(const std::array<core::real_t, Q>& a,
+OPENCAL_HOST_DEVICE constexpr auto dot(const std::array<core::real_t, Q>& a,
                    const std::array<core::real_t, Q>& b) -> core::real_t {
     core::real_t s = 0;
     for (std::size_t i = 0; i < Q; ++i) s += a[i] * b[i];
@@ -41,7 +41,7 @@ constexpr auto dot(const std::array<core::real_t, Q>& a,
 
 /// Weighted dot product: Σ w[i] * a[i] * b[i]
 template <std::size_t Q>
-constexpr auto wdot(const std::array<core::real_t, Q>& a,
+OPENCAL_HOST_DEVICE constexpr auto wdot(const std::array<core::real_t, Q>& a,
                     const std::array<core::real_t, Q>& b,
                     const std::array<core::real_t, Q>& w) -> core::real_t {
     core::real_t s = 0;
@@ -51,7 +51,7 @@ constexpr auto wdot(const std::array<core::real_t, Q>& a,
 
 /// Generic matrix-vector multiply: y = A * x
 template <std::size_t N>
-constexpr auto mat_vec_mul(const std::array<std::array<core::real_t, N>, N>& A,
+OPENCAL_HOST_DEVICE constexpr auto mat_vec_mul(const std::array<std::array<core::real_t, N>, N>& A,
                            const std::array<core::real_t, N>& x)
     -> std::array<core::real_t, N> {
     std::array<core::real_t, N> y{};
@@ -66,7 +66,7 @@ constexpr auto mat_vec_mul(const std::array<std::array<core::real_t, N>, N>& A,
 /// M^{-1} via unweighted orthogonal formula: M_inv[i][k] = M[k][i] / ||M[k]||²
 /// Exact when rows of M are orthogonal (unweighted). Used for D'Humières bases.
 template <std::size_t Q>
-auto inv_orthogonal(const std::array<std::array<core::real_t, Q>, Q>& M)
+OPENCAL_HOST_DEVICE auto inv_orthogonal(const std::array<std::array<core::real_t, Q>, Q>& M)
     -> std::array<std::array<core::real_t, Q>, Q> {
     std::array<std::array<core::real_t, Q>, Q> Mi{};
     std::array<core::real_t, Q> ns{};
@@ -80,7 +80,7 @@ auto inv_orthogonal(const std::array<std::array<core::real_t, Q>, Q>& M)
 /// Exact when rows of M are orthogonal under weighted inner product.
 /// Used for Gram-Schmidt-generated bases.
 template <std::size_t Q>
-auto inv_weighted(const std::array<std::array<core::real_t, Q>, Q>& M,
+OPENCAL_HOST_DEVICE auto inv_weighted(const std::array<std::array<core::real_t, Q>, Q>& M,
                   const std::array<core::real_t, Q>& w)
     -> std::array<std::array<core::real_t, Q>, Q> {
     std::array<std::array<core::real_t, Q>, Q> Mi{};
@@ -93,7 +93,7 @@ auto inv_weighted(const std::array<std::array<core::real_t, Q>, Q>& M,
 
 /// Weighted Gram-Schmidt: generate orthogonal basis from monomials.
 template <typename Lattice>
-constexpr auto gram_schmidt_M()
+OPENCAL_HOST_DEVICE constexpr auto gram_schmidt_M()
     -> std::array<std::array<core::real_t, Lattice::Q>, Lattice::Q>
 {
     constexpr int Q = Lattice::Q, D = Lattice::D;
@@ -185,10 +185,10 @@ struct MomentTransform<core::lattice::D2Q9> {
     }};
     static inline const auto M_inv = detail::inv_orthogonal<Q>(M);
 
-    static array_t to_moments(const array_t& f) { return detail::mat_vec_mul<Q>(M, f); }
-    static array_t to_populations(const array_t& m) { return detail::mat_vec_mul<Q>(M_inv, m); }
+    OPENCAL_HOST_DEVICE static array_t to_moments(const array_t& f) { return detail::mat_vec_mul<Q>(M, f); }
+    OPENCAL_HOST_DEVICE static array_t to_populations(const array_t& m) { return detail::mat_vec_mul<Q>(M_inv, m); }
 
-    static array_t equilibrium(real_t rho, real_t jx, real_t jy) {
+    OPENCAL_HOST_DEVICE static array_t equilibrium(real_t rho, real_t jx, real_t jy) {
         array_t m_eq{};
         real_t j2 = (jx*jx + jy*jy) / rho;
         m_eq[0] = rho;  m_eq[1] = -2*rho + 3*j2;  m_eq[2] = rho - 3*j2;
@@ -234,7 +234,7 @@ struct MomentTransform<core::lattice::D3Q19> {
     static inline const auto M_inv = detail::inv_orthogonal<Q>(M);
 
     /// Hand-verified forward transform (structurally factored for accuracy).
-    static array_t to_moments(const array_t& f) {
+    OPENCAL_HOST_DEVICE static array_t to_moments(const array_t& f) {
         array_t m{};
         for (int i = 0; i < Q; ++i) m[0] += f[i];
         real_t sa = f[1]+f[2]+f[3]+f[4]+f[5]+f[6];
@@ -261,7 +261,7 @@ struct MomentTransform<core::lattice::D3Q19> {
     }
     /// Hand-verified inverse transform from Lallemand & Luo (2000).
     /// Uses structurally-factored form for numerical accuracy.
-    static array_t to_populations(const array_t& m) {
+    OPENCAL_HOST_DEVICE static array_t to_populations(const array_t& m) {
         array_t f{};
         real_t r19=1.0/19.0, r6=1.0/6.0, r8=1.0/8.0, r12=1.0/12.0;
         real_t r18=1.0/18.0, r24=1.0/24.0, r36=1.0/36.0, r72=1.0/72.0;
@@ -292,7 +292,7 @@ struct MomentTransform<core::lattice::D3Q19> {
         return f;
     }
 
-    static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
+    OPENCAL_HOST_DEVICE static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
         array_t m_eq{};
         real_t inv_rho = 1.0/rho, j2 = (jx*jx+jy*jy+jz*jz)*inv_rho;
         m_eq[0]=rho; m_eq[1]=-11*rho+19*j2; m_eq[2]=3*rho-5.5*j2;
@@ -355,7 +355,7 @@ struct MomentTransform<core::lattice::D3Q27> {
     static inline const auto M_inv = detail::inv_orthogonal<Q>(M);
 
     /// Hand-verified forward transform (polynomial evaluation).
-    static array_t to_moments(const array_t& f) {
+    OPENCAL_HOST_DEVICE static array_t to_moments(const array_t& f) {
         array_t m{};
         for (int i = 0; i < Q; ++i) m[0] += f[i];
         real_t mx=0,my=0,mz=0, me=0,meps=0, mx2=0,my2=0,mz2=0,mxy=0,mxz=0,myz=0;
@@ -382,7 +382,7 @@ struct MomentTransform<core::lattice::D3Q27> {
     }
     /// Inverse transform via Hermite reconstruction of 2nd-order moments.
     /// This is the established approach for D3Q27 MRT.
-    static array_t to_populations(const array_t& m) {
+    OPENCAL_HOST_DEVICE static array_t to_populations(const array_t& m) {
         array_t f{};
         real_t rho=m[0], jx=m[3], jy=m[5], jz=m[7];
         real_t inv_rho=1.0/rho;
@@ -406,7 +406,7 @@ struct MomentTransform<core::lattice::D3Q27> {
         return f;
     }
 
-    static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
+    OPENCAL_HOST_DEVICE static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
         array_t m_eq{};
         real_t inv_rho=1.0/rho, ux=jx*inv_rho, uy=jy*inv_rho, uz=jz*inv_rho, u2=ux*ux+uy*uy+uz*uz;
         m_eq[0]=rho; m_eq[1]=rho*(3*u2-2); m_eq[2]=rho*((9*u2*u2-15*u2+2)*0.5);
@@ -431,10 +431,10 @@ struct MomentTransform {
     /// M⁻¹ via weighted orthogonal inverse (Gram-Schmidt guarantees orthogonality under w).
     static inline const auto M_inv = detail::inv_weighted<Q>(M, Lattice::w);
 
-    static array_t to_moments(const array_t& f) { return detail::mat_vec_mul<Q>(M, f); }
-    static array_t to_populations(const array_t& m) { return detail::mat_vec_mul<Q>(M_inv, m); }
+    OPENCAL_HOST_DEVICE static array_t to_moments(const array_t& f) { return detail::mat_vec_mul<Q>(M, f); }
+    OPENCAL_HOST_DEVICE static array_t to_populations(const array_t& m) { return detail::mat_vec_mul<Q>(M_inv, m); }
 
-    static array_t equilibrium(real_t rho, real_t jx, real_t jy) {
+    OPENCAL_HOST_DEVICE static array_t equilibrium(real_t rho, real_t jx, real_t jy) {
         static_assert(Lattice::D == 2);
         array_t f_eq{};
         real_t inv_rho=1.0/rho, ux=jx*inv_rho, uy=jy*inv_rho, usq=ux*ux+uy*uy;
@@ -446,7 +446,7 @@ struct MomentTransform {
         }
         return to_moments(f_eq);
     }
-    static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
+    OPENCAL_HOST_DEVICE static array_t equilibrium(real_t rho, real_t jx, real_t jy, real_t jz) {
         static_assert(Lattice::D == 3);
         array_t f_eq{};
         real_t inv_rho=1.0/rho, ux=jx*inv_rho, uy=jy*inv_rho, uz=jz*inv_rho, usq=ux*ux+uy*uy+uz*uz;

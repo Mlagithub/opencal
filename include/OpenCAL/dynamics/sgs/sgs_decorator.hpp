@@ -10,7 +10,6 @@
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <array>
-#include <span>
 #include <cstdint>
 #include <cmath>
 #include <type_traits>
@@ -74,7 +73,7 @@ public:
     // =========================================================================
 
     void collide_and_stream_batch(
-        std::span<const core::Index> indices, int current_parity) override
+        core::span<const core::Index> indices, int current_parity) override
     {
         err_mask_ = 0;
         for (core::Index idx : indices) {

@@ -6,7 +6,6 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <array>
-#include <span>
 #include <vector>
 
 namespace opencal::domain {
@@ -56,29 +55,29 @@ public:
   // =========================================================================
 
   /// Get the list of all nodes with the given flag.
-  std::span<const core::Index> get_nodes(core::NodeFlag flag) const {
+  core::span<const core::Index> get_nodes(core::NodeFlag flag) const {
     auto id = static_cast<size_t>(flag);
     ASSERT_INDEX_IN(id, NUM_FLAGS);
     return lists_by_flag_[id];
   }
 
   /// Convenience: all FLUID nodes (inner + outer).
-  std::span<const core::Index> fluid() const {
+  core::span<const core::Index> fluid() const {
     return get_nodes(core::NodeFlag::FLUID);
   }
 
   /// Convenience: all solid bounce-back nodes.
-  std::span<const core::Index> solid_bounce_back() const {
+  core::span<const core::Index> solid_bounce_back() const {
     return get_nodes(core::NodeFlag::SOLID_BOUNCE_BACK);
   }
 
   /// Convenience: velocity inlet nodes.
-  std::span<const core::Index> inlet_velocity() const {
+  core::span<const core::Index> inlet_velocity() const {
     return get_nodes(core::NodeFlag::INLET_VELOCITY);
   }
 
   /// Convenience: outlet nodes.
-  std::span<const core::Index> outlet() const {
+  core::span<const core::Index> outlet() const {
     return get_nodes(core::NodeFlag::OUTLET);
   }
 
@@ -164,10 +163,10 @@ public:
   }
 
   /// Inner FLUID nodes: all Q neighbors guaranteed in-bounds.
-  std::span<const core::Index> inner_nodes() const { return inner_list_; }
+  core::span<const core::Index> inner_nodes() const { return inner_list_; }
 
   /// Outer FLUID nodes: at least one neighbor out of bounds.
-  std::span<const core::Index> outer_nodes() const { return outer_list_; }
+  core::span<const core::Index> outer_nodes() const { return outer_list_; }
 
   // =========================================================================
   // Management

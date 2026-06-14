@@ -110,7 +110,8 @@ namespace opencal
     enum class Backend : int
     {
         CpuSerial,
-        CpuOmp
+        CpuOmp,
+        Cuda
     };
 
     // ============================================================================

@@ -1,4 +1,11 @@
 cmake_minimum_required(VERSION 3.14)
+
+# CUDA flags must be set BEFORE project() / enable_language(CUDA)
+# for compiler ID detection to pick them up.
+if(NOT DEFINED CMAKE_CUDA_FLAGS)
+    set(CMAKE_CUDA_FLAGS "-allow-unsupported-compiler" CACHE STRING "CUDA compiler flags")
+endif()
+
 project(OpenCAL++ VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -29,13 +36,18 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 if(MSVC)
-    add_compile_options(/W4 /utf-8 /Zc:preprocessor)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8> $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>)
 else()
-    add_compile_options(-Wall -Wextra -pedantic)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra> $<$<COMPILE_LANGUAGE:CXX>:-pedantic>)
 endif()
 
 # Performance monitoring (zero-overhead when OFF)
 option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON)
+
+# GPU backend
+option(OPENCAL_ENABLE_CUDA "Enable CUDA GPU backend" OFF)
+# MPI support (multi-node GPU backend)
+option(OPENCAL_ENABLE_MPI  "Enable MPI support via compi" OFF)
 
 
 # Core engine library target
@@ -102,6 +114,51 @@ add_subdirectory(contrib/paramweave)
 add_subdirectory(contrib/assertor)
 # logStream is implicitly brought in by assertor to avoid duplicate target exports
 target_link_libraries(OpenCAL++ PUBLIC assertor::assertor)
+
+# COMPI — Communication + MPI library (multi-node GPU backend)
+if(OPENCAL_ENABLE_MPI)
+    set(COMPI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(contrib/compi EXCLUDE_FROM_ALL)
+    target_link_libraries(OpenCAL++ PRIVATE compi)
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_MPI)
+    message(STATUS "MPI support: ENABLED (via compi)")
+else()
+    message(STATUS "MPI support: DISABLED")
+endif()
+
+# CUDA GPU backend
+if(OPENCAL_ENABLE_CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING "CUDA architectures")
+    # Allow constexpr functions to be called from __device__/__global__ code
+    string(APPEND CMAKE_CUDA_FLAGS " --expt-relaxed-constexpr")
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+
+    add_library(OpenCAL_Cuda STATIC
+        src/backend/gpu_memory.cu
+        src/backend/gpu_collision.cu
+        src/backend/gpu_shan_chen.cu
+        src/backend/gpu_sgs_collision.cu
+        src/backend/gpu_boundary.cu
+        src/backend/gpu_halo.cu
+    )
+    set_target_properties(OpenCAL_Cuda PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+    target_include_directories(OpenCAL_Cuda PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(OpenCAL_Cuda PUBLIC
+        OpenCAL++
+        CUDA::cudart
+    )
+    target_compile_definitions(OpenCAL_Cuda PRIVATE OPENCAL_ENABLE_CUDA)
+    target_compile_definitions(OpenCAL++   PRIVATE OPENCAL_ENABLE_CUDA)
+    target_include_directories(OpenCAL++   PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    message(STATUS "CUDA backend: ENABLED (architectures: ${CMAKE_CUDA_ARCHITECTURES})")
+else()
+    message(STATUS "CUDA backend: DISABLED")
+endif()
 
 # LBM Parameters Schema Code Generation
 set(LBM_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/schema/lbm_parameters.yaml")

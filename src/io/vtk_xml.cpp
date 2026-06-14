@@ -95,7 +95,11 @@ bool VtkXmlWriter::write() {
 
 bool VtkPvtiWriter::write() {
     std::ofstream out(filepath_);
-    if (!out.is_open()) return false;
+    if (!out.is_open()) {
+        OPENCAL_ERROR("VtkPvtiWriter: cannot open ", filepath_);
+        return false;
+    }
+
     out << "<?xml version=\"1.0\"?>\n"
         << "<VTKFile type=\"PImageData\" version=\"1.0\""
         << " byte_order=\"BigEndian\">\n"

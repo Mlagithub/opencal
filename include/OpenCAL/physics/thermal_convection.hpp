@@ -187,7 +187,7 @@ namespace opencal
                 auto &pdfs_t = td.pdf_view<TL>();
                 // Create wall sweep directly
                 auto tw_sweep = std::make_shared<MaterialTemperatureWallSweep<TL>>(
-                    pdfs_t, std::span<const core::Index>(wall_nodes),
+                    pdfs_t, core::span<const core::Index>(wall_nodes),
                     sim.material_ids, sim.material_table);
                 sim.scheduler->add_post_collision_sweep(std::move(tw_sweep));
             }
@@ -200,7 +200,7 @@ namespace opencal
         public:
             MaterialTemperatureWallSweep(
                 domain::PdfView<ThermalLattice> &g_pdfs,
-                std::span<const core::Index> wall_nodes,
+                core::span<const core::Index> wall_nodes,
                 const std::vector<int16_t> &material_ids,
                 const MaterialTable &material_table)
                 : g_pdfs_(g_pdfs),

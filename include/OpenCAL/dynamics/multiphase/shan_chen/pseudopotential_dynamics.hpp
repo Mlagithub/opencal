@@ -11,7 +11,6 @@
 #include <memory>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <array>
-#include <span>
 #include <vector>
 #include <cmath>
 #include <cstdint>
@@ -52,7 +51,7 @@ public:
     // =========================================================================
 
     void collide_and_stream_batch(
-        std::span<const core::Index> indices, int current_parity) override
+        core::span<const core::Index> indices, int current_parity) override
     {
         base_dyn_->collide_and_stream_batch(indices, current_parity);
     }
@@ -76,7 +75,7 @@ public:
      * so the written force survives to be consumed by Phase B collision.
      */
     void pre_collision_hook(
-        std::span<const core::Index> indices, int /*parity*/) override
+        core::span<const core::Index> indices, int /*parity*/) override
     {
         if (!force_field_) return;
 

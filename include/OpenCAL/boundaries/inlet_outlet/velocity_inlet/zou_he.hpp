@@ -3,7 +3,6 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <vector>
-#include <span>
 
 namespace opencal::boundaries {
 
@@ -19,7 +18,7 @@ template <typename Lattice>
 class ZouHeVelocityWest : public core::IBoundaryProcessor {
 public:
     ZouHeVelocityWest(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
-                      std::span<const core::Index> indices, core::real_t ux, core::real_t uy)
+                      core::span<const core::Index> indices, core::real_t ux, core::real_t uy)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
           ux_target_(ux), uy_target_(uy) {}
 
@@ -77,7 +76,7 @@ template <typename Lattice>
 class ZouHeVelocityNorth : public core::IBoundaryProcessor {
 public:
     ZouHeVelocityNorth(domain::PdfView<Lattice>& pdfs, domain::MacroView& macro,
-                       std::span<const core::Index> indices, core::real_t ux, core::real_t uy)
+                       core::span<const core::Index> indices, core::real_t ux, core::real_t uy)
         : pdfs_(pdfs), macro_(macro), indices_(indices.begin(), indices.end()),
           ux_target_(ux), uy_target_(uy) {}
 

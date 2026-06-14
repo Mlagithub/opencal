@@ -2,7 +2,6 @@
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <span>
 
 namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
@@ -21,7 +20,7 @@ class NeePressureBC : public core::IBoundaryProcessor {
 public:
     NeePressureBC(domain::PdfView<Lattice>& /*pdfs*/,
                   domain::MacroView& /*macro*/,
-                  std::span<const core::Index> /*indices*/,
+                  core::span<const core::Index> /*indices*/,
                   core::real_t /*rho_target*/)
     {
         // TODO: Phase 5+ implementation

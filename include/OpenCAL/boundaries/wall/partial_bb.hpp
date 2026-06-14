@@ -6,7 +6,6 @@
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
-#include <span>
 #include <optional>
 
 namespace opencal::boundaries::wall {
@@ -49,7 +48,7 @@ public:
      */
     PartialBB(domain::PdfView<Lattice>& pdfs,
               const domain::FlagField& flag_field,
-              std::span<const core::Index> indices,
+              core::span<const core::Index> indices,
               core::real_t alpha,
               int wall_axis)
         : pdfs_(pdfs), flag_field_(flag_field),

@@ -2,7 +2,6 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <span>
 
 namespace opencal::domain { class ForceView; }
 
@@ -44,14 +43,14 @@ public:
      *                        The operator writes to (1 - current_parity).
      */
     virtual void collide_and_stream_batch(
-        std::span<const Index> indices, int current_parity) = 0;
+        core::span<const Index> indices, int current_parity) = 0;
 
     /// Per-node collision entry point for backend-parallel execution.
     /// Default delegates to collide_and_stream_batch with a single-element span.
     /// Override for direct gather_then_collapse call (avoids span construction).
     virtual void collide_one(Index idx, int current_parity) {
         const Index arr[1] = {idx};
-        collide_and_stream_batch(std::span<const Index>(arr, 1), current_parity);
+        collide_and_stream_batch(core::span<const Index>(arr, 1), current_parity);
     }
 
     // =========================================================================
@@ -65,14 +64,14 @@ public:
     /// Pre-collision scan (Phase A).  E.g. compute Shan-Chen interaction
     /// force from neighbor densities and write to ForceView.
     virtual void pre_collision_hook(
-        std::span<const Index> /*indices*/, int /*parity*/) {}
+        core::span<const Index> /*indices*/, int /*parity*/) {}
 
     /// Whether this collision operator needs a post-collision correction.
     virtual bool needs_post_collision_hook() const { return false; }
 
     /// Post-collision correction (Phase C).  E.g. IBM body-force correction.
     virtual void post_collision_hook(
-        std::span<const Index> /*indices*/, int /*parity*/) {}
+        core::span<const Index> /*indices*/, int /*parity*/) {}
 
     // =========================================================================
     // Stability guard mask (written by collision kernel, read by Scheduler)

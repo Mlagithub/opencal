@@ -6,7 +6,6 @@
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
-#include <span>
 #include <optional>
 
 namespace opencal::boundaries::wall {
@@ -53,7 +52,7 @@ public:
      */
     SpecularReflection(domain::PdfView<Lattice>& pdfs,
                        const domain::FlagField& flag_field,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        int wall_axis, int wall_sign = 0)
         : pdfs_(pdfs), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),

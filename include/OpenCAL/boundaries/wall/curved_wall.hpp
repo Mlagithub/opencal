@@ -7,7 +7,6 @@
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/preprocessing/link_detector.hpp>
 #include <OpenCAL/boundaries/wall/interpolated_bb.hpp>
-#include <span>
 #include <memory>
 #include <unordered_map>
 
@@ -34,7 +33,7 @@ public:
     CurvedWall(domain::PdfView<Lattice>& pdfs,
                domain::MacroView& /*macro*/,
                const domain::FlagField& flag_field,
-               std::span<const core::Index> /*indices*/,
+               core::span<const core::Index> /*indices*/,
                const preprocessing::ZoneDescriptor& zd,
                core::Index Nx, core::Index Ny, core::Index Nz)
     {
@@ -68,19 +67,19 @@ private:
 // NOLINTBEGIN(cert-err58-cpp)
 OPENCAL_REGISTER(core::IBoundaryProcessor, CurvedWall, core::lattice::D2Q9,
                  (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "CurvedWall", cw_d2q9);
 OPENCAL_REGISTER(core::IBoundaryProcessor, CurvedWall, core::lattice::D3Q19,
                  (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "CurvedWall", cw_d3q19);
 OPENCAL_REGISTER(core::IBoundaryProcessor, CurvedWall, core::lattice::D3Q27,
                  (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "CurvedWall", cw_d3q27);

@@ -5,7 +5,6 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <memory>
-#include <span>
 
 namespace opencal::pipeline {
 
@@ -20,7 +19,7 @@ namespace opencal::pipeline {
 class DynamicsSweep : public core::ISweep {
 public:
     /// Span constructor (backward compat — inner/outer split sweeps).
-    DynamicsSweep(core::IDynamics& dynamics, std::span<const core::Index> indices)
+    DynamicsSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
         : dynamics_(dynamics), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
@@ -40,7 +39,7 @@ public:
 
 protected:
     core::IDynamics& dynamics_;
-    std::span<const core::Index> indices_{};
+    core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
     core::NodeFlag flag_{};
 };
@@ -53,7 +52,7 @@ template <typename Backend>
 class BackendDynamicsSweep : public core::ISweep {
 public:
     /// Span constructor (backward compat — inner/outer split sweeps).
-    BackendDynamicsSweep(core::IDynamics& dynamics, std::span<const core::Index> indices)
+    BackendDynamicsSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
         : dynamics_(dynamics), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
@@ -73,7 +72,7 @@ public:
 
 private:
     core::IDynamics& dynamics_;
-    std::span<const core::Index> indices_{};
+    core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
     core::NodeFlag flag_{};
 };
@@ -100,7 +99,7 @@ private:
 class PreCollisionSweep : public core::ISweep {
 public:
     /// Span constructor (backward compat).
-    PreCollisionSweep(core::IDynamics& dynamics, std::span<const core::Index> indices)
+    PreCollisionSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
         : dynamics_(dynamics), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
@@ -116,7 +115,7 @@ public:
 
 private:
     core::IDynamics& dynamics_;
-    std::span<const core::Index> indices_{};
+    core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
     core::NodeFlag flag_{};
 };
@@ -127,7 +126,7 @@ private:
 class PostCollisionSweep : public core::ISweep {
 public:
     /// Span constructor (backward compat).
-    PostCollisionSweep(core::IDynamics& dynamics, std::span<const core::Index> indices)
+    PostCollisionSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
         : dynamics_(dynamics), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
@@ -143,7 +142,7 @@ public:
 
 private:
     core::IDynamics& dynamics_;
-    std::span<const core::Index> indices_{};
+    core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
     core::NodeFlag flag_{};
 };

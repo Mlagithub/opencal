@@ -1,3 +1,7 @@
 add_executable(opencal_examples main.cpp)
-target_link_libraries(opencal_examples PRIVATE OpenCAL++)
+if(OPENCAL_ENABLE_CUDA)
+    target_link_libraries(opencal_examples PRIVATE OpenCAL_Cuda)
+else()
+    target_link_libraries(opencal_examples PRIVATE OpenCAL++)
+endif()
 target_compile_definitions(opencal_examples PRIVATE OPENCAL_ENABLE_HOT_ASSERTIONS)

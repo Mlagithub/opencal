@@ -18,6 +18,9 @@
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_assembly.hpp>
+#endif
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
@@ -101,6 +104,14 @@ namespace opencal
         // =========================================================================
 
         std::vector<Distribution> distributions;
+
+        // ── GPU device assemblies (one per GPU, each owns device-side fields) ──
+        // Populated during compile() when Backend::Cuda is selected.
+        // Each DeviceAssembly holds DeviceDistributions that mirror the host
+        // Distribution vector above.
+#ifdef OPENCAL_ENABLE_CUDA
+        std::vector<backend::DeviceAssembly> device_assemblies;
+#endif
 
         Distribution *find(std::string_view name)
         {

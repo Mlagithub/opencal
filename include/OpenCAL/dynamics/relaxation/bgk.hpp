@@ -12,9 +12,11 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#endif
 #include <array>
 #include <cstdint>
-#include <span>
 
 namespace opencal::dynamics::relaxation {
 
@@ -31,7 +33,12 @@ namespace opencal::dynamics::relaxation {
  *
  * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, D3Q27).
  */
-template <typename Lattice> class BgkDynamics : public core::IDynamics {
+template <typename Lattice>
+class BgkDynamics : public core::IDynamics
+#ifdef OPENCAL_ENABLE_CUDA
+                  , public backend::IDeviceSyncable
+#endif
+{
 public:
   /**
    * @param pdfs   Distribution function field (carries grid dims &
@@ -48,7 +55,7 @@ public:
   // Level 1: Core fused collide-and-stream
   // =========================================================================
 
-  void collide_and_stream_batch(std::span<const core::Index> indices,
+  void collide_and_stream_batch(core::span<const core::Index> indices,
                                 int current_parity) override {
     err_mask_ = 0;
     for (core::Index idx : indices)
@@ -111,7 +118,14 @@ public:
   void set_body_force(const core::Vector<core::real_t, 3> &F) override {
     for (int d = 0; d < Lattice::D; ++d)
       body_force_[d] = F[d];
+    params_dirty_ = true;
   }
+
+  // ── IDeviceSyncable ──
+#ifdef OPENCAL_ENABLE_CUDA
+  bool device_params_dirty() const override { return params_dirty_; }
+  void clear_device_params_dirty() override { params_dirty_ = false; }
+#endif
 
   /// Set the per-node ForceView (used in preference to body_force_).
   void set_force_field(const domain::ForceView *ff) override {
@@ -131,6 +145,7 @@ private:
   const domain::ForceView *force_field_ = nullptr;
   const domain::NeighborOffsets<Lattice> *offsets_ = nullptr;
   uint64_t err_mask_ = 0;
+  mutable bool params_dirty_ = false;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

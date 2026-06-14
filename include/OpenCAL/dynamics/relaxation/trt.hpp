@@ -6,7 +6,6 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <array>
-#include <span>
 #include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::dynamics::relaxation {
@@ -53,7 +52,7 @@ public:
     }
 
     void collide_and_stream_batch(
-        std::span<const core::Index> indices, int current_parity) override
+        core::span<const core::Index> indices, int current_parity) override
     {
         err_mask_ = 0;
         for (core::Index idx : indices) {

@@ -8,8 +8,10 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#endif
 #include <array>
-#include <span>
 #include <cstdint>
 #include <OpenCAL/core/component_factory.hpp>
 
@@ -37,7 +39,11 @@ namespace opencal::dynamics::relaxation {
  * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, D3Q27).
  */
 template <typename Lattice>
-class RegularizedDynamics : public core::IDynamics {
+class RegularizedDynamics : public core::IDynamics
+#ifdef OPENCAL_ENABLE_CUDA
+                           , public backend::IDeviceSyncable
+#endif
+{
 public:
     /**
      * @param pdfs, macro  Fields.
@@ -56,7 +62,7 @@ public:
     // =========================================================================
 
     void collide_and_stream_batch(
-        std::span<const core::Index> indices, int current_parity) override
+        core::span<const core::Index> indices, int current_parity) override
     {
         err_mask_ = 0;
         for (core::Index idx : indices) {
@@ -149,7 +155,13 @@ public:
 
     void set_body_force(const core::Vector<core::real_t, 3>& F) override {
         for (int d = 0; d < Lattice::D; ++d) body_force_[d] = F[d];
+        params_dirty_ = true;
     }
+
+#ifdef OPENCAL_ENABLE_CUDA
+    bool device_params_dirty() const override { return params_dirty_; }
+    void clear_device_params_dirty() override { params_dirty_ = false; }
+#endif
 
 private:
     domain::PdfView<Lattice>& pdfs_;
@@ -157,6 +169,7 @@ private:
     core::real_t omega_;
     core::Vector<core::real_t, Lattice::D> body_force_{};
     uint64_t err_mask_ = 0;
+    mutable bool params_dirty_ = false;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

@@ -113,7 +113,7 @@ inline std::string_view lattice_name(LatticeTag tag) {
 //    });
 
 #define DISPATCH_CASE(name, q, d) \
-    case LatticeTag::name: f(std::type_identity<core::lattice::name>{}); break;
+    case LatticeTag::name: f(core::type_identity<core::lattice::name>{}); break;
 
 template <typename F>
 void dispatch_by_lattice(LatticeTag tag, F&& f) {
@@ -141,7 +141,7 @@ public:
         dispatch_by_lattice(tag, [&](auto lat) {
             using L = typename decltype(lat)::type;
             result = std::make_any<domain::PdfView<L>>(
-                storage, Nx, Ny, Nz, per_x, per_y, per_z);
+                storage, Nx, Ny, Nz, bool{per_x}, bool{per_y}, bool{per_z});
         });
         return result;
     }

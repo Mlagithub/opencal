@@ -3,6 +3,12 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <cmath>
+
+#ifndef __CUDA_ARCH__
+#define OPENCAL_EOS_HD
+#else
+#define OPENCAL_EOS_HD OPENCAL_HOST_DEVICE
+#endif
 #include <algorithm>
 
 namespace opencal::dynamics::multiphase {
@@ -44,17 +50,17 @@ struct ShanChenEOS {
 
     explicit ShanChenEOS(core::real_t r0 = 1.0) : rho0(r0) {}
 
-    core::real_t psi(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t psi(core::real_t rho) const {
         return rho0 * (1.0 - std::exp(-rho / rho0));
     }
 
-    core::real_t pressure(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t pressure(core::real_t rho) const {
         core::real_t p_ideal = rho * cs_sq;
         // Effective EOS from the pseudopotential
         return p_ideal;
     }
 
-    core::real_t dp_drho(core::real_t /*rho*/) const {
+OPENCAL_EOS_HD     core::real_t dp_drho(core::real_t /*rho*/) const {
         return cs_sq;
     }
 };
@@ -86,7 +92,7 @@ struct CarnahanStarlingEOS {
                                   core::real_t RT_ = 1.0 / 3.0)
         : a(a_), b(b_), RT(RT_) {}
 
-    core::real_t pressure(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t pressure(core::real_t rho) const {
         core::real_t eta = b * rho / 4.0;
         if (eta >= 1.0) eta = 0.999;  // clamp below close-packing
         core::real_t eta_c = 1.0 - eta;
@@ -95,7 +101,7 @@ struct CarnahanStarlingEOS {
         return p_hs - a * rho * rho;
     }
 
-    core::real_t psi(core::real_t rho, core::real_t G) const {
+OPENCAL_EOS_HD     core::real_t psi(core::real_t rho, core::real_t G) const {
         core::real_t p = pressure(rho);
         core::real_t diff = 2.0 * (p - rho * cs_sq());
         if (diff <= 0.0) return 0.0;
@@ -104,7 +110,7 @@ struct CarnahanStarlingEOS {
 
     static constexpr core::real_t cs_sq() { return 1.0 / 3.0; }
 
-    core::real_t dp_drho(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t dp_drho(core::real_t rho) const {
         // Numerical derivative for simplicity
         core::real_t dr = 0.001;
         return (pressure(rho + dr) - pressure(rho - dr)) / (2.0 * dr);
@@ -138,13 +144,13 @@ struct VanDerWaalsEOS {
                              core::real_t RT_ = 1.0 / 3.0)
         : a(a_), b(b_), RT(RT_) {}
 
-    core::real_t pressure(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t pressure(core::real_t rho) const {
         core::real_t denom = 1.0 - b * rho;
         if (denom <= 0.0) return 0.0;
         return rho * RT / denom - a * rho * rho;
     }
 
-    core::real_t psi(core::real_t rho, core::real_t G) const {
+OPENCAL_EOS_HD     core::real_t psi(core::real_t rho, core::real_t G) const {
         core::real_t p = pressure(rho);
         core::real_t diff = 2.0 * (p - rho * cs_sq());
         if (diff <= 0.0) return 0.0;
@@ -182,7 +188,7 @@ struct PengRobinsonEOS {
                               core::real_t omega_ = 0.344)
         : a(a_), b(b_), RT(RT_), omega(omega_) {}
 
-    core::real_t alpha_T() const {
+    OPENCAL_EOS_HD core::real_t alpha_T() const {
         // Simplified: use a fixed reduced temperature
         core::real_t kappa = 0.37464 + 1.54226 * omega - 0.26992 * omega * omega;
         core::real_t Tr = RT / (a / (0.45724 * b));  // approximate T/T_c
@@ -191,7 +197,7 @@ struct PengRobinsonEOS {
         return val * val;
     }
 
-    core::real_t pressure(core::real_t rho) const {
+OPENCAL_EOS_HD     core::real_t pressure(core::real_t rho) const {
         core::real_t denom = 1.0 - b * rho;
         if (denom <= 0.0) return 0.0;
         core::real_t alpha = alpha_T();
@@ -201,7 +207,7 @@ struct PengRobinsonEOS {
         return p_rep - p_att;
     }
 
-    core::real_t psi(core::real_t rho, core::real_t G) const {
+OPENCAL_EOS_HD     core::real_t psi(core::real_t rho, core::real_t G) const {
         core::real_t p = pressure(rho);
         core::real_t diff = 2.0 * (p - rho * cs_sq());
         if (diff <= 0.0) return 0.0;
@@ -210,5 +216,7 @@ struct PengRobinsonEOS {
 
     static constexpr core::real_t cs_sq() { return 1.0 / 3.0; }
 };
+
+#undef OPENCAL_EOS_HD
 
 } // namespace opencal::dynamics::multiphase

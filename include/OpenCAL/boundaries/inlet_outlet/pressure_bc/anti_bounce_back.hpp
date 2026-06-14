@@ -6,7 +6,6 @@
 #include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
-#include <span>
 
 namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
@@ -32,7 +31,7 @@ class AntiBounceBackWest : public core::IBoundaryProcessor {
 public:
     AntiBounceBackWest(domain::PdfView<Lattice>& pdfs,
                        domain::MacroView& macro,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
           indices_(indices.begin(), indices.end()),

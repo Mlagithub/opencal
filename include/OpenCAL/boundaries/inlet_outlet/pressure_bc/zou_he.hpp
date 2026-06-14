@@ -3,7 +3,6 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <vector>
-#include <span>
 
 namespace opencal::boundaries::inlet_outlet::pressure_bc {
 
@@ -26,7 +25,7 @@ class ZouHePressureWest : public core::IBoundaryProcessor {
 public:
     ZouHePressureWest(domain::PdfView<Lattice>& pdfs,
                       domain::MacroView& macro,
-                      std::span<const core::Index> indices,
+                      core::span<const core::Index> indices,
                       core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
           indices_(indices.begin(), indices.end()),
@@ -74,7 +73,7 @@ class ZouHePressureEast : public core::IBoundaryProcessor {
 public:
     ZouHePressureEast(domain::PdfView<Lattice>& pdfs,
                       domain::MacroView& macro,
-                      std::span<const core::Index> indices,
+                      core::span<const core::Index> indices,
                       core::real_t rho_target)
         : pdfs_(pdfs), macro_(macro),
           indices_(indices.begin(), indices.end()),

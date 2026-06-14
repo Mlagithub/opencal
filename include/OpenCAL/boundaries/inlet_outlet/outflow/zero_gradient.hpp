@@ -3,7 +3,6 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/indexing.hpp>
-#include <span>
 #include <vector>
 #include <algorithm>
 #include <OpenCAL/core/component_factory.hpp>
@@ -15,7 +14,7 @@ template <typename Lattice>
 class ZeroGradientOutlet : public core::IBoundaryProcessor {
 public:
     ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        int dir_x, int dir_y, int dir_z)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
           dir_x_(dir_x), dir_y_(dir_y), dir_z_(dir_z) {}
@@ -24,7 +23,7 @@ public:
     ZeroGradientOutlet(domain::PdfView<Lattice>& pdfs,
                        domain::MacroView& /*macro*/,
                        const domain::FlagField& /*flag_field*/,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        const preprocessing::ZoneDescriptor& zd,
                        core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
@@ -62,31 +61,31 @@ private:
 // NOLINTBEGIN(cert-err58-cpp)
 OPENCAL_REGISTER(core::IBoundaryProcessor, ZeroGradientOutlet, core::lattice::D2Q5,
                  (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "ZeroGradientOutlet", zg_d2q5);
 OPENCAL_REGISTER(core::IBoundaryProcessor, ZeroGradientOutlet, core::lattice::D2Q9,
                  (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "ZeroGradientOutlet", zg_d2q9);
 OPENCAL_REGISTER(core::IBoundaryProcessor, ZeroGradientOutlet, core::lattice::D3Q7,
                  (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "ZeroGradientOutlet", zg_d3q7);
 OPENCAL_REGISTER(core::IBoundaryProcessor, ZeroGradientOutlet, core::lattice::D3Q19,
                  (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "ZeroGradientOutlet", zg_d3q19);
 OPENCAL_REGISTER(core::IBoundaryProcessor, ZeroGradientOutlet, core::lattice::D3Q27,
                  (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "ZeroGradientOutlet", zg_d3q27);

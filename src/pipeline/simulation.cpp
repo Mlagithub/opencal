@@ -11,6 +11,15 @@
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_memory.hpp>
+#include <OpenCAL/backend/gpu_sweep.hpp>
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/backend/gpu_collision.cuh>
+#include <OpenCAL/backend/gpu_boundary.cuh>
+#include <OpenCAL/communication/distributed_topology.hpp>
+#include <OpenCAL/communication/halo_exchange.hpp>
+#endif
 
 #include <filesystem>
 #include <cmath>
@@ -418,6 +427,7 @@ namespace opencal
         sim.scheduler = std::make_unique<pipeline::Scheduler>();
         sim.material_ids = std::move(_material_ids_);
         sim.material_table = std::move(_material_table_);
+        OPENCAL_INFO("Assembly base created.");
 
         auto &idx_lists = *sim.index_lists;
 
@@ -464,10 +474,15 @@ namespace opencal
             }
         }
 
+        OPENCAL_INFO("Storage allocated: ", sim.distributions.size(), " distribution(s).");
+
         // ═══ 2. Model initialises PDF fields ═══
+        OPENCAL_INFO("Initializing PDF fields...");
         model_->init_fields(sim, s, prep.zones, /*sdf*/ nullptr);
+        OPENCAL_INFO("PDF fields initialized.");
 
         // Build inner/outer node lists (requires lattice type + populated distributions)
+        OPENCAL_INFO("Building inner/outer node lists...");
         if (!sim.distributions.empty())
         {
             dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
@@ -478,8 +493,37 @@ namespace opencal
         }
 
         // ═══ 3. Collision sweeps ═══
+
+#ifdef OPENCAL_ENABLE_CUDA
+        // ── GPU path: upload NeighborOffsets to __constant__ memory ──
+        if (s.execution.backend >= Backend::Cuda)
+        {
+            OPENCAL_INFO("GPU backend detected. Computing gather offsets...");
+            if (!sim.distributions.empty())
+            {
+                dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
+                {
+                    using L = typename decltype(lat)::type;
+                    domain::NeighborOffsets<L> host_offsets =
+                        domain::NeighborOffsets<L>::compute(s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                    OPENCAL_INFO("Uploading gather offsets to GPU constant memory...");
+                    backend::upload_gather_offsets<L>(host_offsets);
+                    OPENCAL_INFO("Gather offsets uploaded to GPU.");
+                });
+            }
+        }
+#endif
+
         auto make_sweep = [&](auto &dyn, auto span) -> std::shared_ptr<core::ISweep>
         {
+#ifdef OPENCAL_ENABLE_CUDA
+            if (s.execution.backend >= Backend::Cuda)
+            {
+                // GPU sweep: launcher is set up below in the per-distribution loop
+                // Return a placeholder; actual GPU sweep is created separately.
+                return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
+            }
+#endif
             if (s.execution.backend == Backend::CpuOmp)
                 return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(dyn, span);
             return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
@@ -515,24 +559,35 @@ namespace opencal
             if (!d.dynamics)
                 continue;
 
-            // Register collision sweeps — use inner/outer for primary lattice,
-            // full fluid list for additional distributions (inner/outer split is lattice-specific)
-            bool is_primary = (d.lattice_tag == sim.distributions[0].lattice_tag);
-            auto inner = idx_lists.inner_nodes();
-            auto outer = idx_lists.outer_nodes();
-            auto fluid_all = idx_lists.fluid();
+            // ── Collision sweep registration ──
+            // When GPU backend is active, CPU collision sweeps are SKIPPED;
+            // the GPU sweep (registered in §3b) does the collision instead.
+            // Pre/post-collision hooks and boundaries still run on CPU.
+#ifdef OPENCAL_ENABLE_CUDA
+            bool const use_gpu = (s.execution.backend == Backend::Cuda);
+#else
+            bool const use_gpu = false;
+#endif
+            auto fluid_all = idx_lists.fluid();  // used by pre/post hooks below
 
-            if (is_primary && !inner.empty() && !outer.empty())
+            if (!use_gpu)
             {
-                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    {
-                sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, inner));
-                sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
-            }
-            else if (!fluid_all.empty())
-            {
-                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all)); });
+                bool is_primary = (d.lattice_tag == sim.distributions[0].lattice_tag);
+                auto inner = idx_lists.inner_nodes();
+                auto outer = idx_lists.outer_nodes();
+
+                if (is_primary && !inner.empty() && !outer.empty())
+                {
+                    dispatch_by_lattice(d.lattice_tag, [&](auto lat)
+                                        {
+                    sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, inner));
+                    sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
+                }
+                else if (!fluid_all.empty())
+                {
+                    dispatch_by_lattice(d.lattice_tag, [&](auto lat)
+                                        { sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all)); });
+                }
             }
 
             if (d.dynamics->needs_pre_collision_hook() && !fluid_all.empty())
@@ -552,6 +607,310 @@ namespace opencal
         {
             sim.distributions[0].dynamics->set_body_force(*s.physics.body_force);
         }
+
+        // ═══ 3b. GPU collision sweeps (Backend::Cuda) ═══
+        // Collision runs only over INNER nodes where the offset-based gather
+        // is guaranteed safe.  CPU boundaries still run (B1) and modify host
+        // PDFs, so we must upload host→device before each collision.
+        //
+        // DeviceAssembly (§4 of gpu_backend_design.md) groups all device-side
+        // data per GPU.  DeviceFieldStorage instances are owned by the assembly,
+        // not by launcher lambda captures — stable raw pointers are safe.
+#ifdef OPENCAL_ENABLE_CUDA
+        if (s.execution.backend == Backend::Cuda)
+        {
+            int gpu_count = 1;
+            {
+                auto be = core::get_val_or<int64_t>(*root_view_, "Execution.GpusPerNode", int64_t(1));
+                gpu_count = static_cast<int>(be);
+            }
+            ASSERT_ENSURE(gpu_count >= 1, InvalidArgument,
+                          "Execution.GpusPerNode", "GpusPerNode must be >= 1");
+            OPENCAL_DEBUG("GPU backend: using ", gpu_count, " GPU(s)");
+
+            using backend::DeviceFieldStorage;
+            using backend::DeviceAssembly;
+
+            // ── Phase A: Create DeviceAssemblies (one per GPU) ──
+            sim.device_assemblies.clear();
+            sim.device_assemblies.reserve(static_cast<std::size_t>(gpu_count));
+            for (int g = 0; g < gpu_count; ++g) {
+                DeviceAssembly asm_;
+                asm_.gpu_id = g;
+                OPENCAL_DEBUG("GPU backend: creating compute stream for GPU ", g);
+                cudaError_t se = cudaSetDevice(g);
+                if (se != cudaSuccess) {
+                    OPENCAL_ERROR("cudaSetDevice(", g, ") failed: ", cudaGetErrorString(se),
+                                  " — skipping GPU ", g);
+                    continue;
+                }
+                cudaError_t err = cudaStreamCreate(&asm_.compute_stream);
+                if (err != cudaSuccess) {
+                    OPENCAL_ERROR("cudaStreamCreate failed for GPU ", g, ": ", cudaGetErrorString(err));
+                    continue;
+                }
+                OPENCAL_DEBUG("GPU backend: GPU ", g, " stream created");
+                sim.device_assemblies.push_back(std::move(asm_));
+            }
+
+            // Track per-distribution GPU state for the launcher captures
+            struct GpuDistState {
+                core::real_t* d_pdf   = nullptr;
+                core::real_t* d_macro = nullptr;
+                core::real_t* d_force = nullptr;  // may be null
+                std::shared_ptr<void>      d_params;
+                std::shared_ptr<uint64_t>  d_err_mask;
+                std::shared_ptr<core::Index> d_inner_idx;
+            };
+
+            for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
+            {
+                auto& d = sim.distributions[i];
+                if (!d.dynamics) continue;
+                auto& spec = dist_specs[i];
+
+                if (spec.collision_type != "BGK" &&
+                    spec.collision_type != "TRT" &&
+                    spec.collision_type != "MRT" &&
+                    spec.collision_type != "Cumulant" &&
+                    spec.collision_type != "Regularized")
+                {
+                    OPENCAL_INFO("GPU: collision type '", spec.collision_type,
+                                 "' not GPU-accelerated; using CPU for '", d.name, "'");
+                    continue;
+                }
+
+                auto nbytes_pdf   = static_cast<std::size_t>(num_nodes) *
+                                    static_cast<std::size_t>(d.pdf_storage->num_components()) *
+                                    sizeof(core::real_t);
+                auto nbytes_macro = static_cast<std::size_t>(num_nodes) * 4 * sizeof(core::real_t);
+
+                // ── Phase B: Create DeviceDistributions in each DeviceAssembly ──
+                // Each GPU gets its own device-side copy of the distribution fields.
+                for (int g = 0; g < gpu_count; ++g) {
+                    auto& asm_ = sim.device_assemblies[static_cast<std::size_t>(g)];
+                    cudaSetDevice(asm_.gpu_id);
+                    auto d_pdf  = DeviceFieldStorage::from_host(*d.pdf_storage, asm_.gpu_id);
+                    auto d_macro = DeviceFieldStorage::from_host(*d.macro_storage, asm_.gpu_id);
+                    backend::DeviceDistribution dd(std::move(d_pdf), std::move(d_macro));
+                    if (d.force_storage) {
+                        dd.force_storage = DeviceFieldStorage::from_host(*d.force_storage, asm_.gpu_id);
+                    }
+                    asm_.distributions.push_back(std::move(dd));
+                }
+
+                // ── Phase C: Auxiliary device buffers ──
+                std::vector<GpuDistState> gpu_states;
+                gpu_states.reserve(static_cast<std::size_t>(gpu_count));
+
+                for (int g = 0; g < gpu_count; ++g) {
+                    auto& asm_ = sim.device_assemblies[static_cast<std::size_t>(g)];
+                    auto& dd = asm_.distributions.back();  // just pushed above
+                    GpuDistState st;
+                    st.d_pdf   = dd.pdf_storage.data();
+                    st.d_macro = dd.macro_storage.data();
+                    st.d_force = dd.force_storage ? dd.force_storage->data() : nullptr;
+
+                    // Collision parameters (uploaded once, shared across GPUs for
+                    // the same distribution — all GPUs use identical dynamics).
+                    // Dispatch on collision type to create the correct POD struct.
+                    {
+                        auto& coll_type = spec.collision_type;
+                        if (coll_type == "BGK" || coll_type == "Regularized") {
+                            backend::DeviceBgkParams hp;
+                            hp.omega = d.omega();
+                            hp.tau   = d.tau;
+                            hp.body_force = core::Vector<core::real_t, 3>{};
+                            if (s.physics.body_force)
+                                hp.body_force = *s.physics.body_force;
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else if (coll_type == "TRT") {
+                            // TODO: read omega_minus from TrtDynamics (needs getter or
+                            // dynamic_cast in dispatch_by_lattice).  Fallback: use
+                            // default lambda values matching the TRT constructor.
+                            backend::DeviceTrtParams hp;
+                            hp.omega_plus  = d.omega();
+                            core::real_t tau_plus = d.tau;
+                            core::real_t lambda = (d.d() == 2)
+                                ? core::real_t(0.25)
+                                : core::real_t(1.0 / 12.0);
+                            core::real_t tau_minus = core::real_t(0.5)
+                                + lambda / (tau_plus - core::real_t(0.5));
+                            hp.omega_minus = core::real_t(1.0) / tau_minus;
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else if (coll_type == "MRT") {
+                            // TODO: read s[] from MrtDynamics (needs getter or
+                            // dynamic_cast).  Fallback: compute from omega using
+                            // the standard Lallemand & Luo (2000) values.
+                            backend::DeviceMrtParams hp{};
+                            int Q = d.q();
+                            core::real_t s_nu = d.omega();
+                            auto s_q = [](core::real_t sn) -> core::real_t {
+                                return core::real_t(8.0) * (core::real_t(2.0) - sn)
+                                     / (core::real_t(8.0) - sn);
+                            };
+                            if (Q >= 9) {
+                                hp.s[0] = 0;       hp.s[1] = core::real_t(1.19);
+                                hp.s[2] = core::real_t(1.4);  hp.s[3] = 0;
+                                hp.s[4] = s_q(s_nu);  hp.s[5] = 0;
+                                hp.s[6] = s_q(s_nu);  hp.s[7] = s_nu;
+                                hp.s[8] = s_nu;
+                            }
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else if (coll_type == "Cumulant") {
+                            // TODO: read omega_bulk/omega_3/omega_4 from
+                            // CumulantDynamics (needs getter or dynamic_cast).
+                            backend::DeviceCumulantParams hp;
+                            hp.omega_nu   = d.omega();
+                            hp.omega_bulk = core::real_t(1.19);
+                            hp.omega_3    = core::real_t(1.0);
+                            hp.omega_4    = core::real_t(1.0);
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else {
+                            // Fallback (should not reach here due to earlier filter)
+                            backend::DeviceBgkParams hp;
+                            hp.omega = d.omega();
+                            hp.tau   = d.tau;
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        }
+                    }
+
+                    // Per-GPU error mask
+                    uint64_t* d_err_raw = nullptr;
+                    OPENCAL_CUDA_CHECK(cudaSetDevice(asm_.gpu_id),
+                                       "compile/cudaSetDevice for error mask");
+                    OPENCAL_CUDA_CHECK(cudaMalloc(&d_err_raw, sizeof(uint64_t)),
+                                       "compile/cudaMalloc d_err_raw");
+                    OPENCAL_CUDA_CHECK(cudaMemset(d_err_raw, 0, sizeof(uint64_t)),
+                                       "compile/cudaMemset d_err_raw");
+                    st.d_err_mask = std::shared_ptr<uint64_t>(
+                        d_err_raw, [](uint64_t* p) { cudaFree(p); });
+
+                    // Inner node index list (shared — same indices for all GPUs of same distribution)
+                    auto inner_nodes = idx_lists.inner_nodes();
+                    core::Index N_inner = static_cast<core::Index>(inner_nodes.size());
+                    core::Index* d_indices = nullptr;
+                    OPENCAL_DEBUG("GPU backend: uploading ", N_inner, " inner node indices to GPU ", asm_.gpu_id);
+                    OPENCAL_CUDA_CHECK(cudaMalloc(&d_indices, N_inner * sizeof(core::Index)),
+                                       "compile/cudaMalloc d_indices");
+                    OPENCAL_CUDA_CHECK(
+                        cudaMemcpy(d_indices, inner_nodes.data(),
+                                   N_inner * sizeof(core::Index), cudaMemcpyHostToDevice),
+                        "compile/cudaMemcpy d_indices");
+                    st.d_inner_idx = std::shared_ptr<core::Index>(
+                        d_indices, [](core::Index* p) { cudaFree(p); });
+
+                    gpu_states.push_back(std::move(st));
+                }
+
+                // Host-side references (shared across GPUs)
+                auto h_pdf   = d.pdf_storage;
+                auto h_macro = d.macro_storage;
+                auto h_force = d.force_storage;
+                auto lattice_tag = d.lattice_tag;
+                auto collision   = spec.collision_type;
+                std::size_t sz_pdf   = nbytes_pdf;
+                std::size_t sz_macro = nbytes_macro;
+                core::Index N_total = num_nodes;
+                auto inner_nodes = idx_lists.inner_nodes();
+                core::Index N_inner = static_cast<core::Index>(inner_nodes.size());
+
+                OPENCAL_INFO("GPU sweep '", d.name, "': lattice=", lattice_name(lattice_tag),
+                             " N_inner=", static_cast<long long>(N_inner));
+
+                // ── Phase D: Build GpuCollisionSweep ──
+                auto gpu_sweep = std::make_shared<backend::GpuCollisionSweep>();
+                gpu_sweep->set_dynamics(d.dynamics);
+
+                // Param uploader: re-uploads DeviceDynamics when dirty flag is set
+                {
+                    auto coll_type = spec.collision_type;
+                    auto& d_params_shared = gpu_states[0].d_params;  // all GPUs share the same params
+                    gpu_sweep->set_param_uploader([&d, d_params_shared, &s, coll_type]() {
+                        if (coll_type == "BGK") {
+                            backend::DeviceBgkParams hp;
+                            hp.omega = d.omega();
+                            hp.tau   = d.tau;
+                            hp.body_force = core::Vector<core::real_t, 3>{};
+                            if (s.physics.body_force)
+                                hp.body_force = *s.physics.body_force;
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceBgkParams),
+                                      cudaMemcpyHostToDevice);
+                        }
+                        // TODO: TRT/MRT/Cumulant/Regularized param re-upload
+                    });
+                }
+
+                // ── Phase E: Register GPU launchers ──
+                for (int g = 0; g < gpu_count; ++g) {
+                    auto& asm_ = sim.device_assemblies[static_cast<std::size_t>(g)];
+                    auto& st = gpu_states[static_cast<std::size_t>(g)];
+
+                    // Launcher captures raw device pointers (stable — owned by DeviceAssembly
+                    // which lives in sim.device_assemblies for the simulation lifetime).
+                    auto launcher = [d_pdf   = st.d_pdf,
+                                     d_macro = st.d_macro,
+                                     d_force = st.d_force,
+                                     d_params = st.d_params,
+                                     d_err_mask = st.d_err_mask,
+                                     d_inner_idx = st.d_inner_idx,
+                                     h_pdf, h_macro, h_force,
+                                     lattice_tag, collision, N_inner, N_total,
+                                     sz_pdf, sz_macro]
+                    (int parity, void* st_void) {
+                        cudaStream_t stream = static_cast<cudaStream_t>(st_void);
+
+                        // Upload host → device (CPU boundaries modified host PDFs in B1)
+                        cudaMemcpyAsync(d_pdf, h_pdf->data(),
+                                        sz_pdf, cudaMemcpyHostToDevice, stream);
+
+                        cudaMemsetAsync(d_err_mask.get(), 0, sizeof(uint64_t), stream);
+
+                        backend::launch_gpu_collision(
+                            lattice_tag, collision,
+                            d_pdf, d_macro, d_force,
+                            d_params.get(), d_err_mask.get(),
+                            d_inner_idx.get(), N_inner, N_total,
+                            parity, stream);
+
+                        cudaMemcpyAsync(h_pdf->data(), d_pdf,
+                                        sz_pdf, cudaMemcpyDeviceToHost, stream);
+                        cudaMemcpyAsync(h_macro->data(), d_macro,
+                                        sz_macro, cudaMemcpyDeviceToHost, stream);
+
+                        cudaError_t sync_err = cudaStreamSynchronize(stream);
+                        if (sync_err != cudaSuccess) {
+                            OPENCAL_ERROR("GPU stream sync failed: ", cudaGetErrorString(sync_err));
+                        }
+
+                        uint64_t host_err = 0;
+                        cudaMemcpy(&host_err, d_err_mask.get(), sizeof(uint64_t), cudaMemcpyDeviceToHost);
+                        if (host_err) {
+                            OPENCAL_ERROR("GPU stability violation at parity ", parity,
+                                          ": mask=", host_err);
+                        }
+                    };
+
+                    gpu_sweep->add_gpu(std::move(launcher),
+                                       static_cast<void*>(asm_.compute_stream));
+                }
+                if (N_inner > 0)
+                    sim.scheduler->add_inner_collision(gpu_sweep, "gpu_collision");
+            }
+
+            OPENCAL_INFO("GPU sweeps initialized: ", gpu_count, " GPU(s) per node");
+        }
+#endif
 
         // ═══ 4. Interactions ═══
         InteractionRegistry ir;
@@ -576,6 +935,7 @@ namespace opencal
             auto indices = idx_lists.get_nodes(zd.flag_type);
             if (indices.empty())
                 continue;
+
             auto vec = std::vector<core::Index>(indices.begin(), indices.end());
 
             dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
@@ -585,11 +945,11 @@ namespace opencal
             auto& macro = *sim.distributions[0].macro_view;
             auto bc = core::ComponentFactory<core::IBoundaryProcessor,
                 domain::PdfView<L>&, domain::MacroView&,
-                const domain::FlagField&, std::span<const core::Index>,
+                const domain::FlagField&, core::span<const core::Index>,
                 const preprocessing::ZoneDescriptor&,
                 core::Index, core::Index, core::Index
             >::instance().create(zd.boundary_kind, pdfs, macro,
-                                 *sim.flag_field, std::span<const core::Index>(vec),
+                                 *sim.flag_field, core::span<const core::Index>(vec),
                                  zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
             if (bc)
                 sim.scheduler->add_boundary_sweep(
@@ -715,8 +1075,14 @@ namespace opencal
                 obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, c);
             }
 
-            if (obs)
+            if (obs) {
+                OPENCAL_DEBUG("Observer '", obs_spec.type, "' registered at interval=", interval);
                 sim.scheduler->add_periodic_observer(std::move(obs), interval);
+            } else {
+                OPENCAL_WARN("Observer type '", obs_spec.type,
+                             "' not found in ComponentFactory \u2014 observer will NOT run. "
+                             "Check that the observer is registered before compile().");
+            }
         }
 
         // Convergence
@@ -749,7 +1115,7 @@ namespace opencal
             if (!sim.distributions.empty() && sim.distributions[0].macro_view && !fluid_span.empty()) {
                 auto sm = std::make_shared<pipeline::StatisticsConvergenceMonitor>(
                     *sim.distributions[0].macro_view,
-                    std::span<const core::Index>(fluid_span.data(), fluid_span.size()),
+                    core::span<const core::Index>(fluid_span.data(), fluid_span.size()),
                     static_cast<core::Index>(config.interval),
                     static_cast<core::Index>(config.window_size),
                     config.tolerance);
@@ -865,6 +1231,8 @@ namespace opencal
             auto be = core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
             if (be == "CpuOmp")
                 e.backend = Backend::CpuOmp;
+            else if (be == "Cuda")
+                e.backend = Backend::Cuda;
             else
                 e.backend = Backend::CpuSerial;
         }

@@ -3,7 +3,6 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <vector>
-#include <span>
 
 namespace opencal::boundaries::periodic {
 
@@ -29,7 +28,7 @@ public:
     /// @param indices   Nodes at one boundary that should copy from `source_map`.
     /// @param source_map  Map from local node index → source node index on opposite face.
     Periodic(domain::PdfView<Lattice>& pdfs,
-             std::span<const core::Index> indices,
+             core::span<const core::Index> indices,
              std::vector<core::Index> source_map)
         : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
           source_map_(std::move(source_map))

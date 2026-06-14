@@ -1,7 +1,6 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
-#include <span>
 
 namespace opencal::backend {
 
@@ -11,7 +10,7 @@ namespace opencal::backend {
  * Any ExecutionPolicy must provide static methods:
  * 
  *   template <typename Callable>
- *   static void execute(std::span<const core::Index> indices, Callable&& func);
+ *   static void execute(core::span<const core::Index> indices, Callable&& func);
  * 
  *   template <typename Callable>
  *   static void execute_range(core::Index start, core::Index end, Callable&& func);

@@ -12,22 +12,15 @@ Physics:
 
 Execution:
   MaxSteps: 20000
-  LogInterval: 200
+  LogInterval: 10000
   Convergence:
     Enabled: true
     Tolerance: 1e-3
-    Interval: 200
+    Interval: 10000
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
-  Observers:
-    - type: "KineticEnergy"
-      interval: 100
-      output_path: "kinetic_energy.csv"
-    - type: "PerformanceObserver"
-      interval: 100
-      output_path: "perf.csv"
-  Backend: "CpuOmp"
+  Backend: "Cuda"
 
 Zones:
   - name: "left_wall"

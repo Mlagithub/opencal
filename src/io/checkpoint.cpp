@@ -1,9 +1,12 @@
 #include <OpenCAL/io/checkpoint.hpp>
+#include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 
 namespace opencal::io {
+
 
 template <typename Lattice>
 bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
@@ -79,9 +82,16 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
         }
     }
 
-    // --- Footer checksum ---
+    // Footer checksum
     uint64_t chk = compute_checksum(out);
     write_uint64(out, chk);
+
+    // Verify the stream is still healthy after all writes.
+    if (!out.good()) {
+        OPENCAL_ERROR("CheckpointManager: stream error while writing ", fname,
+                      " — checkpoint may be corrupt");
+        return false;
+    }
 
     OPENCAL_INFO("Checkpoint saved: ", fname, " (step=", step, ")");
 
@@ -193,8 +203,13 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
         }
     }
 
-    // Set time state: advance to the restored step
-    // (time_step starts at step=0, parity=0; we need to forward it)
+    // Set time state: advance to the restored step.
+    // NOTE: This loops step times — O(step) cost.  Warn if step is large.
+    if (step > 1'000'000) {
+        OPENCAL_WARN("CheckpointManager::restore_from: advancing TimeStepManager ",
+                     step, " steps — this is O(n) and may be slow. "
+                     "Consider adding a direct TimeStepManager::set_step() accessor.");
+    }
     time_step = pipeline::TimeStepManager{};  // reset
     for (core::Index s = 0; s < step; ++s)
         time_step.advance();
@@ -212,7 +227,12 @@ std::vector<core::Index> CheckpointManager<Lattice>::list() const {
             try {
                 core::Index s = std::stoull(name.substr(0, name.size() - 5));
                 steps.push_back(s);
-            } catch (...) {}
+            } catch (const std::exception& ex) {
+                OPENCAL_WARN("CheckpointManager::list: failed to parse filename '",
+                             name, "': ", ex.what());
+            } catch (...) {
+                OPENCAL_WARN("CheckpointManager::list: unknown error parsing '", name, "'");
+            }
         }
     }
     std::sort(steps.begin(), steps.end());
@@ -230,10 +250,16 @@ template <typename Lattice>
 void CheckpointManager<Lattice>::cleanup() {
     auto cps = list();
     if (static_cast<int>(cps.size()) <= keep_count_) return;
-    // Delete oldest checkpoints
     int to_delete = static_cast<int>(cps.size()) - keep_count_;
     for (int i = 0; i < to_delete; ++i) {
-        std::filesystem::remove(checkpoint_path(cps[i]));
+        std::string path = checkpoint_path(cps[i]);
+        try {
+            std::filesystem::remove(path);
+            OPENCAL_DEBUG("CheckpointManager::cleanup: removed ", path);
+        } catch (const std::exception& ex) {
+            OPENCAL_WARN("CheckpointManager::cleanup: failed to remove '",
+                         path, "': ", ex.what());
+        }
     }
 }
 
@@ -281,7 +307,9 @@ core::real_t CheckpointManager<Lattice>::read_real(std::ifstream& in) {
 
 template <typename Lattice>
 uint64_t CheckpointManager<Lattice>::compute_checksum(std::ofstream& /*out*/) {
-    // Simple deterministic marker for now
+    // STUB: returns a fixed sentinel value, not a real checksum.
+    // A real implementation should use xxHash or CRC32 over the written bytes.
+    OPENCAL_DEBUG("CheckpointManager::compute_checksum: using stub sentinel 0xDEADBEEFCAFEBABE");
     return 0xDEADBEEFCAFEBABEULL;
 }
 

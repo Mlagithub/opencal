@@ -1,0 +1,67 @@
+site_name: OpenCAL++ Documentation
+site_description: Technical Manual and Architecture Design for OpenCAL++ LBM Framework
+site_author: keepone
+
+docs_dir: 'doc'
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - toc.integrate
+    - search.suggest
+    - search.highlight
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+markdown_extensions:
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - admonition
+  - toc:
+      permalink: true
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://polyfill.io/v3/polyfill.min.js?features=es6
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - "Home": index.md
+  - "Architecture":
+    - "Framework Design": framework_design.md
+    - "Component Centric": component_centric_architecture.md
+    - "GPU Backend Design": gpu_backend_design.md
+  - "LBM Theory Manual":
+    - "00. Introduction": theory_manual/00_Introduction.md
+    - "01. Lattice & Geometry": theory_manual/01_Lattice_and_Geometry.md
+    - "02. Macroscopics & Equilibrium": theory_manual/02_Macroscopics_and_Eq.md
+    - "03. Collision & Streaming": theory_manual/03_Collision_Streaming.md
+    - "04. Relaxation Models": theory_manual/04_Relaxation_Models.md
+    - "05. Boundary Conditions": theory_manual/05_Boundary_Conditions.md
+    - "06. Advanced Physics": theory_manual/06_Advanced_Physics.md
+    - "07. Execution Pipeline & Data Flow": theory_manual/07_Execution_Pipeline.md

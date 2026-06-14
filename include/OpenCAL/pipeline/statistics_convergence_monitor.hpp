@@ -43,7 +43,7 @@ public:
     /// @param window_size     Number of recent samples in the sliding window
     /// @param tolerance       σ/Ē threshold for convergence
     StatisticsConvergenceMonitor(domain::MacroView macro,
-                                 std::span<const core::Index> fluid_nodes,
+                                 core::span<const core::Index> fluid_nodes,
                                  core::Index check_interval = 100,
                                  core::Index window_size = 10,
                                  core::real_t tolerance = 1e-5)

@@ -7,7 +7,6 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
-#include <span>
 #include <optional>
 #include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
@@ -33,7 +32,7 @@ public:
     MovingWall(domain::PdfView<Lattice>& pdfs,
                domain::MacroView& macro,
                const domain::FlagField& flag_field,
-               std::span<const core::Index> indices,
+               core::span<const core::Index> indices,
                const core::Vector<core::real_t, Lattice::D>& wall_u)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
@@ -44,7 +43,7 @@ public:
     MovingWall(domain::PdfView<Lattice>& pdfs,
                domain::MacroView& macro,
                const domain::FlagField& flag_field,
-               std::span<const core::Index> indices,
+               core::span<const core::Index> indices,
                const preprocessing::ZoneDescriptor& zd,
                core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
@@ -104,31 +103,31 @@ private:
 // NOLINTBEGIN(cert-err58-cpp)
 OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D2Q5,
                  (domain::PdfView<core::lattice::D2Q5>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "MovingWall", mw_d2q5);
 OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D2Q9,
                  (domain::PdfView<core::lattice::D2Q9>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "MovingWall", mw_d2q9);
 OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q7,
                  (domain::PdfView<core::lattice::D3Q7>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "MovingWall", mw_d3q7);
 OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q19,
                  (domain::PdfView<core::lattice::D3Q19>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "MovingWall", mw_d3q19);
 OPENCAL_REGISTER(core::IBoundaryProcessor, MovingWall, core::lattice::D3Q27,
                  (domain::PdfView<core::lattice::D3Q27>&, domain::MacroView&,
-                  const domain::FlagField&, std::span<const core::Index>,
+                  const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
                  "MovingWall", mw_d3q27);

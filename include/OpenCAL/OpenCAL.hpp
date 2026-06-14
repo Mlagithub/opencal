@@ -86,7 +86,6 @@
 #include "boundaries/inlet_outlet/velocity_inlet/regularized.hpp"
 #include "boundaries/inlet_outlet/pressure_bc/nee.hpp"
 #include "boundaries/ibm/ibm_lbm.hpp"
-#include "boundaries/boundary_registry.hpp"
 
 // Pipeline — scheduler, sweeps, simulation, convergence
 #include "pipeline/time_step_manager.hpp"
@@ -117,11 +116,17 @@
 #include "backend/policy.hpp"
 #include "backend/cpu_serial.hpp"
 #include "backend/cpu_omp.hpp"
-// #include "backend/gpu_cuda.hpp"   // uncomment when implemented
-// #include "backend/gpu_hip.hpp"    // uncomment when implemented
+#include "backend/gpu_memory.hpp"     // DeviceFieldStorage + __constant__ offsets
+#include "backend/gpu_dynamics.hpp"   // IDeviceSyncable + DeviceXxxParams
+#include "backend/gpu_sweep.hpp"      // GpuCollisionSweep
+#include "backend/gpu_collision.cuh"   // GPU collision kernel declarations
+#include "backend/gpu_cuda.hpp"       // CUDA backend placeholder
+#include "backend/gpu_hip.hpp"        // HIP  backend placeholder (future)
 
 // Communication — MPI domain decomposition & halo exchange
 #include "communication/decomposition.hpp"
+#include "communication/distributed_topology.hpp"
+#include "communication/halo_pack.hpp"
 #include "communication/halo_exchange.hpp"
 
 // Observers — in-situ analysis

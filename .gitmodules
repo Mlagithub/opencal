@@ -17,3 +17,6 @@
 [submodule "contrib/logStream"]
 	path = contrib/logStream
 	url = git@gitee.com:keep-one/logStream.git
+[submodule "contrib/compi"]
+	path = contrib/compi
+	url = git@gitee.com:keep-one/compi.git

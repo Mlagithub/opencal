@@ -2,7 +2,6 @@
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <span>
 
 namespace opencal::boundaries::inlet_outlet::velocity_inlet {
 
@@ -22,7 +21,7 @@ class RegularizedVelocityInlet : public core::IBoundaryProcessor {
 public:
     RegularizedVelocityInlet(domain::PdfView<Lattice>& /*pdfs*/,
                              domain::MacroView& /*macro*/,
-                             std::span<const core::Index> /*indices*/,
+                             core::span<const core::Index> /*indices*/,
                              core::Vector<core::real_t, Lattice::D> /*u_target*/)
     {
         // TODO: Phase 5+ implementation

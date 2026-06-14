@@ -1,7 +1,6 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
-#include <span>
 
 namespace opencal::backend {
 
@@ -21,7 +20,7 @@ public:
      * @param func The kernel function to execute per index.
      */
     template <typename Callable>
-    static void execute(std::span<const core::Index> indices, Callable&& func) {
+    static void execute(core::span<const core::Index> indices, Callable&& func) {
         for (core::Index idx : indices) {
             func(idx);
         }

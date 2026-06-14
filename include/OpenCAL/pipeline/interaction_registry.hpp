@@ -12,7 +12,6 @@
 #include <OpenCAL/core/assert_policy.hpp>
 
 #include <memory>
-#include <span>
 #include <string>
 
 namespace opencal

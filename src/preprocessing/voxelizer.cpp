@@ -95,9 +95,9 @@ void Voxelizer::voxelize(
     #ifdef _OPENMP
     #pragma omp parallel for collapse(3) schedule(static)
     #endif
-    for (core::Index z = 0; z < Nz; ++z) {
-        for (core::Index y = 0; y < Ny; ++y) {
-            for (core::Index x = 0; x < Nx; ++x) {
+    for (long long z = 0; z < static_cast<long long>(Nz); ++z) {
+        for (long long y = 0; y < static_cast<long long>(Ny); ++y) {
+            for (long long x = 0; x < static_cast<long long>(Nx); ++x) {
                 core::Vector<float, 3> p{
                     domain_min[0] + static_cast<float>(x) * dx[0],
                     domain_min[1] + static_cast<float>(y) * dx[1],
@@ -123,9 +123,9 @@ std::vector<bool> Voxelizer::voxelize(
     const core::Vector<float, 3>& dx)
 {
     std::vector<bool> is_solid(Nx * Ny * Nz, false);
-    for (core::Index z = 0; z < Nz; ++z) {
-        for (core::Index y = 0; y < Ny; ++y) {
-            for (core::Index x = 0; x < Nx; ++x) {
+    for (long long z = 0; z < static_cast<long long>(Nz); ++z) {
+        for (long long y = 0; y < static_cast<long long>(Ny); ++y) {
+            for (long long x = 0; x < static_cast<long long>(Nx); ++x) {
                 core::Vector<float, 3> p{
                     domain_min[0] + static_cast<float>(x) * dx[0],
                     domain_min[1] + static_cast<float>(y) * dx[1],

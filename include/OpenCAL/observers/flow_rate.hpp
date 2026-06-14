@@ -4,7 +4,6 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <span>
 #include <OpenCAL/core/interfaces/ObserverConfig.hpp>
 #include <OpenCAL/core/component_factory.hpp>
 
@@ -15,7 +14,7 @@ class FlowRateObserver : public CsvTimeSeriesObserver {
 public:
     FlowRateObserver(const std::string& filepath, core::Index interval,
                      const domain::MacroView& macro,
-                     std::span<const core::Index> face_nodes,
+                     core::span<const core::Index> face_nodes,
                      core::Vector<core::real_t, 3> normal,
                      core::real_t face_area)
         : CsvTimeSeriesObserver(filepath, interval, {"mass_flow", "vol_flow"})

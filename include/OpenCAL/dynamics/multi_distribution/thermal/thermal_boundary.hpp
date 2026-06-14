@@ -9,7 +9,6 @@
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
-#include <span>
 #include <optional>
 
 namespace opencal::dynamics::thermal {
@@ -41,7 +40,7 @@ public:
     ThermalDirichletBC(domain::PdfView<ThermalLattice>& g_pdfs,
                        domain::ScalarView& temperature,
                        const domain::FlagField& flag_field,
-                       std::span<const core::Index> indices,
+                       core::span<const core::Index> indices,
                        core::real_t T_wall)
         : g_pdfs_(g_pdfs), temperature_(temperature),
           flag_field_(flag_field),

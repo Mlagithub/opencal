@@ -117,7 +117,7 @@ namespace opencal
         {
             auto bf = std::make_shared<dynamics::force::BoussinesqForce>(
                 it_T->second, *tgt_dist.force_view,
-                std::span<const core::Index>(fluid.data(), fluid.size()),
+                core::span<const core::Index>(fluid.data(), fluid.size()),
                 static_cast<core::real_t>(g_beta),
                 static_cast<core::real_t>(T_ref),
                 gravity_dir);

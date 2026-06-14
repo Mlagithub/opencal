@@ -187,7 +187,7 @@ Execution:
     type: string
     required: false
     default: "CpuSerial"
-    enum: ["CpuSerial", "CpuOmp", "GpuCuda", "GpuHip"]
+    enum: ["CpuSerial", "CpuOmp", "Cuda", "GpuHip"]
     description: Parallel execution backend
   # ── Convergence monitoring ──
   Convergence:

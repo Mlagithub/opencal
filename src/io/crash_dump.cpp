@@ -1,4 +1,5 @@
 #include <OpenCAL/io/crash_dump.hpp>
+#include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -33,7 +34,12 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
             << std::setw(8) << std::setfill('0') << step;
 
     std::string dir = dirname.str();
-    std::filesystem::create_directories(dir);
+    try {
+        std::filesystem::create_directories(dir);
+    } catch (const std::exception& ex) {
+        OPENCAL_ERROR("CrashDump: failed to create directory '", dir, "': ", ex.what());
+        return;  // Cannot write dump without a directory
+    }
 
     OPENCAL_ERROR("=== CRASH DUMP at step ", std::to_string(step),
                   " err_mask=0x", std::to_string(err_mask),
@@ -44,6 +50,9 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
     // 1. Metadata
     {
         std::ofstream out(dir + "/metadata.txt");
+        if (!out.is_open()) {
+            OPENCAL_WARN("CrashDump: cannot write metadata.txt in '", dir, "'");
+        } else {
         out << "Crash Dump Report\n"
             << "=================\n"
             << "Timestamp: " << std::put_time(&tm_buf, "%Y-%m-%d %H:%M:%S") << "\n"
@@ -54,20 +63,32 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
             << "  Bit 0 (neg ρ):   " << ((err_mask & 1) ? "YES" : "no") << "\n"
             << "  Bit 1 (NaN ρ):   " << ((err_mask & 2) ? "YES" : "no") << "\n"
             << "  Bit 2 (Ma≥cs):   " << ((err_mask & 4) ? "YES" : "no") << "\n";
+        OPENCAL_DEBUG("CrashDump: metadata.txt written");
+        }
     }
 
     // 2. PDFs raw binary (for potential restart from debugger)
     {
         std::ofstream out(dir + "/pdfs_parity0.bin", std::ios::binary);
-        for (int q = 0; q < Q; ++q)
-            for (core::Index i = 0; i < N; ++i)
-                out.write(reinterpret_cast<const char*>(&pdfs.f(i, q, 0)), sizeof(core::real_t));
+        if (!out.is_open()) {
+            OPENCAL_WARN("CrashDump: cannot write pdfs_parity0.bin in '", dir, "'");
+        } else {
+            for (int q = 0; q < Q; ++q)
+                for (core::Index i = 0; i < N; ++i)
+                    out.write(reinterpret_cast<const char*>(&pdfs.f(i, q, 0)), sizeof(core::real_t));
+            OPENCAL_DEBUG("CrashDump: pdfs_parity0.bin written (", Q * N, " values)");
+        }
     }
     {
         std::ofstream out(dir + "/pdfs_parity1.bin", std::ios::binary);
-        for (int q = 0; q < Q; ++q)
-            for (core::Index i = 0; i < N; ++i)
-                out.write(reinterpret_cast<const char*>(&pdfs.f(i, q, 1)), sizeof(core::real_t));
+        if (!out.is_open()) {
+            OPENCAL_WARN("CrashDump: cannot write pdfs_parity1.bin in '", dir, "'");
+        } else {
+            for (int q = 0; q < Q; ++q)
+                for (core::Index i = 0; i < N; ++i)
+                    out.write(reinterpret_cast<const char*>(&pdfs.f(i, q, 1)), sizeof(core::real_t));
+            OPENCAL_DEBUG("CrashDump: pdfs_parity1.bin written");
+        }
     }
 
     // 3. Macro VTK for ParaView visualization
@@ -83,6 +104,9 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
     // 4. Divergence report: find worst nodes
     {
         std::ofstream out(dir + "/divergence_report.txt");
+        if (!out.is_open()) {
+            OPENCAL_WARN("CrashDump: cannot write divergence_report.txt in '", dir, "'");
+        } else {
         out << "# Divergence Report — worst 50 nodes\n"
             << "# idx,x,y,z,rho,ux,uy,uz,flag\n";
 
@@ -115,6 +139,8 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
                 << macro.uy(i) << "," << macro.uz(i) << ","
                 << static_cast<int>(flag_field.get_flag(i)) << "\n";
         }
+        OPENCAL_DEBUG("CrashDump: divergence_report.txt written (", count, " nodes)");
+        }  // end if (out.is_open())
     }
 
     OPENCAL_ERROR("Crash dump complete: ", dir);
