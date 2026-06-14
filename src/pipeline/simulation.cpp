@@ -784,7 +784,9 @@ namespace opencal
 
                     // Collision parameters (uploaded once, shared across GPUs for
                     // the same distribution — all GPUs use identical dynamics).
-                    // Dispatch on collision type to create the correct POD struct.
+                    // Phase 1: device_params() getters are now available on dynamics
+                    // classes; migration from hardcoded defaults is deferred to a
+                    // follow-up where simulation.cpp can include the typed headers.
                     {
                         auto& coll_type = spec.collision_type;
                         if (coll_type == "BGK" || coll_type == "Regularized") {
@@ -798,9 +800,6 @@ namespace opencal
                             st.d_params = std::shared_ptr<void>(
                                 raw, [](void* p) { cudaFree(p); });
                         } else if (coll_type == "TRT") {
-                            // TODO: read omega_minus from TrtDynamics (needs getter or
-                            // dynamic_cast in dispatch_by_lattice).  Fallback: use
-                            // default lambda values matching the TRT constructor.
                             backend::DeviceTrtParams hp;
                             hp.omega_plus  = d.omega();
                             core::real_t tau_plus = d.tau;
@@ -814,9 +813,6 @@ namespace opencal
                             st.d_params = std::shared_ptr<void>(
                                 raw, [](void* p) { cudaFree(p); });
                         } else if (coll_type == "MRT") {
-                            // TODO: read s[] from MrtDynamics (needs getter or
-                            // dynamic_cast).  Fallback: compute from omega using
-                            // the standard Lallemand & Luo (2000) values.
                             backend::DeviceMrtParams hp{};
                             int Q = d.q();
                             core::real_t s_nu = d.omega();
@@ -835,8 +831,6 @@ namespace opencal
                             st.d_params = std::shared_ptr<void>(
                                 raw, [](void* p) { cudaFree(p); });
                         } else if (coll_type == "Cumulant") {
-                            // TODO: read omega_bulk/omega_3/omega_4 from
-                            // CumulantDynamics (needs getter or dynamic_cast).
                             backend::DeviceCumulantParams hp;
                             hp.omega_nu   = d.omega();
                             hp.omega_bulk = core::real_t(1.19);
@@ -846,7 +840,7 @@ namespace opencal
                             st.d_params = std::shared_ptr<void>(
                                 raw, [](void* p) { cudaFree(p); });
                         } else {
-                            // Fallback (should not reach here due to earlier filter)
+                            // Fallback
                             backend::DeviceBgkParams hp;
                             hp.omega = d.omega();
                             hp.tau   = d.tau;
@@ -1103,9 +1097,9 @@ namespace opencal
                 // launch_moving_wall_kernel).  Boundaries run on CPU until
                 // the GPU kernels are debugged.
                 // GPU path kept for Periodic (untested, not used in cavity).
-                if (true && (zd.boundary_kind == "BounceBack" ||
+                if (zd.boundary_kind == "BounceBack" ||
                     zd.boundary_kind == "MovingWall" ||
-                    zd.boundary_kind == "Periodic")) {
+                    zd.boundary_kind == "Periodic") {
 
                     // Upload boundary node indices to device
                     core::Index N = static_cast<core::Index>(vec.size());
@@ -1160,6 +1154,7 @@ namespace opencal
                 }
 
                 if (!gpu_handled) {
+                    OPENCAL_WARN("GPU boundary type {} not supported, using CPU fallback", zd.boundary_kind);
                     // ── CPU fallback for GPU-unsupported boundary types ──
                     dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
                         using L = typename decltype(lat)::type;

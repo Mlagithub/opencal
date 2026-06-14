@@ -154,6 +154,7 @@ void upload_gather_offsets(const domain::NeighborOffsets<Lattice>& host_offsets)
 //  On WSL2 / Windows, some memory types are not pinnable — the guard degrades
 //  gracefully (pinned_ == false) and transfers fall back to pageable bandwidth.
 
+#ifdef OPENCAL_ENABLE_CUDA
 struct PinnedMemoryGuard {
     void*       ptr    = nullptr;
     std::size_t bytes  = 0;
@@ -211,5 +212,6 @@ struct PinnedMemoryGuard {
         return *this;
     }
 };
+#endif  // OPENCAL_ENABLE_CUDA
 
 } // namespace opencal::backend

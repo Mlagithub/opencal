@@ -20,7 +20,7 @@ Execution:
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
-  Backend: "CpuOmp"
+  Backend: "Cuda"
 
 Zones:
   - name: "left_wall"

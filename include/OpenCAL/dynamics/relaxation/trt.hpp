@@ -5,6 +5,9 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#endif
 #include <array>
 #include <OpenCAL/core/component_factory.hpp>
 
@@ -31,7 +34,11 @@ namespace opencal::dynamics::relaxation {
  * @tparam Lattice  Lattice descriptor.
  */
 template <typename Lattice>
-class TrtDynamics : public core::IDynamics {
+class TrtDynamics : public core::IDynamics
+#ifdef OPENCAL_ENABLE_CUDA
+                  , public backend::IDeviceSyncable
+#endif
+{
 public:
     /**
      * @param pdfs, macro  Fields.
@@ -91,11 +98,31 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
+    // ── IDeviceSyncable ──
+#ifdef OPENCAL_ENABLE_CUDA
+    bool device_params_dirty() const override { return params_dirty_; }
+    void clear_device_params_dirty() override { params_dirty_ = false; }
+
+    backend::DeviceTrtParams device_params() const {
+        backend::DeviceTrtParams p{};
+        p.omega_plus  = omega_plus_;
+        p.omega_minus = omega_minus_;
+        return p;
+    }
+#endif
+
+    void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) override {
+        // TRT body force currently not supported via device_params;
+        // use set_force_field instead.
+        params_dirty_ = true;
+    }
+
 private:
     domain::PdfView<Lattice>& pdfs_;
     domain::MacroView& macro_;
     core::real_t omega_plus_, omega_minus_;
     uint64_t err_mask_ = 0;
+    mutable bool params_dirty_ = false;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

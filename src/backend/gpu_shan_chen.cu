@@ -5,7 +5,6 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/backend/gpu_memory.hpp>
-#include <OpenCAL/backend/gpu_lattice.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
@@ -85,7 +84,7 @@ __global__ void launch_sc_pre_collision_kernel(
             bool is_rest = true;
             #pragma unroll
             for (int d = 0; d < D; ++d)
-                if (gpu::lattice_c<Lattice>(i, d) != 0) { is_rest = false; break; }
+                if (Lattice::c_at(i, d) != 0) { is_rest = false; break; }
             if (is_rest) continue;
 
             // Neighbour index (fast path: idx + gather_offset)
@@ -94,10 +93,10 @@ __global__ void launch_sc_pre_collision_kernel(
             core::real_t psi_nb = 0;
             if (nei < N) psi_nb = d_psi[nei];
 
-            core::real_t coeff = G * psi_x * gpu::lattice_w<Lattice>(i) * psi_nb;
+            core::real_t coeff = G * psi_x * Lattice::w_at(i) * psi_nb;
             #pragma unroll
             for (int d = 0; d < D; ++d)
-                F[d] -= coeff * static_cast<core::real_t>(gpu::lattice_c<Lattice>(i, d));
+                F[d] -= coeff * static_cast<core::real_t>(Lattice::c_at(i, d));
         }
 
         // Gravity

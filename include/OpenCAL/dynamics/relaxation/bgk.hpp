@@ -125,6 +125,16 @@ public:
 #ifdef OPENCAL_ENABLE_CUDA
   bool device_params_dirty() const override { return params_dirty_; }
   void clear_device_params_dirty() override { params_dirty_ = false; }
+
+  /// Return POD struct for GPU upload.
+  backend::DeviceBgkParams device_params() const {
+      backend::DeviceBgkParams p{};
+      p.omega = omega_;
+      p.tau = core::real_t(1.0) / omega_;
+      for (int d = 0; d < 3; ++d)
+          p.body_force[d] = (d < Lattice::D) ? body_force_[d] : core::real_t(0);
+      return p;
+  }
 #endif
 
   /// Set the per-node ForceView (used in preference to body_force_).

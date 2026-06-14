@@ -9,7 +9,6 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/communication/halo_pack.hpp>
-#include <OpenCAL/backend/gpu_lattice.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>

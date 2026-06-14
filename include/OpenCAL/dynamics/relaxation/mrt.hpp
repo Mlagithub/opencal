@@ -5,6 +5,9 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#endif
 #include <array>
 #include <OpenCAL/core/component_factory.hpp>
 
@@ -25,7 +28,11 @@ namespace opencal::dynamics::relaxation {
  * @tparam Lattice  Lattice descriptor (D2Q9).
  */
 template <typename Lattice>
-class MrtDynamics : public core::IDynamics {
+class MrtDynamics : public core::IDynamics
+#ifdef OPENCAL_ENABLE_CUDA
+                  , public backend::IDeviceSyncable
+#endif
+{
 public:
     /**
      * @param pdfs, macro  Fields.
@@ -70,8 +77,13 @@ public:
     {
         using MT = MomentTransform<Lattice>;
 
-        auto m    = MT::to_moments(f_in);
-        auto m_eq = MT::equilibrium(rho, rho*u[0], rho*u[1]);
+        auto m = MT::to_moments(f_in);
+        decltype(m) m_eq;
+        if constexpr (Lattice::D == 2) {
+            m_eq = MT::equilibrium(rho, rho*u[0], rho*u[1]);
+        } else {
+            m_eq = MT::equilibrium(rho, rho*u[0], rho*u[1], rho*u[2]);
+        }
 
         for (int k = 0; k < Lattice::Q; ++k)
             m[k] -= s_[k] * (m[k] - m_eq[k]);
@@ -80,6 +92,22 @@ public:
     }
 
     uint64_t last_error_mask() const override { return err_mask_; }
+
+    // ── IDeviceSyncable ──
+#ifdef OPENCAL_ENABLE_CUDA
+    bool device_params_dirty() const override { return params_dirty_; }
+    void clear_device_params_dirty() override { params_dirty_ = false; }
+
+    backend::DeviceMrtParams device_params() const {
+        backend::DeviceMrtParams p{};
+        for (int k = 0; k < Lattice::Q; ++k) p.s[k] = s_[k];
+        return p;
+    }
+#endif
+
+    void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) override {
+        params_dirty_ = true;
+    }
 
 private:
     static core::real_t s_q(core::real_t s_nu) {
@@ -90,6 +118,7 @@ private:
     domain::MacroView& macro_;
     core::real_t s_[Lattice::Q];
     uint64_t err_mask_ = 0;
+    mutable bool params_dirty_ = false;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

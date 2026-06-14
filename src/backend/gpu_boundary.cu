@@ -6,7 +6,8 @@
 
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_memory.hpp>
-#include <OpenCAL/backend/gpu_lattice.hpp>
+#include <OpenCAL/boundaries/wall/bounce_back_op.hpp>
+#include <OpenCAL/boundaries/wall/moving_wall_op.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -46,7 +47,7 @@ __global__ void launch_bounce_back_kernel(
         if (nei >= N_total) continue;  // unsigned: nei < 0 is always false
         if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
         core::real_t f_fluid = d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
-                                      + gpu::lattice_opp<Lattice>(i) * static_cast<int>(N_total)
+                                      + Lattice::opp_at(i) * static_cast<int>(N_total)
                                       + static_cast<int>(nei)];
         d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
                + i * static_cast<int>(N_total)
@@ -129,7 +130,7 @@ __global__ void launch_moving_wall_kernel(
         if (nei >= N_total) continue;   // unsigned: nei < 0 is always false
         if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
 
-        int opp = gpu::lattice_opp<Lattice>(i);
+        int opp = Lattice::opp_at(i);
 
         // Bounce-back term: f_opp[i] from fluid neighbour
         core::real_t f_bounce = d_pdfs[parity * Q * static_cast<int>(N_total)
@@ -143,8 +144,8 @@ __global__ void launch_moving_wall_kernel(
         core::real_t cu = 0;
         #pragma unroll
         for (int d = 0; d < D; ++d)
-            cu += static_cast<core::real_t>(gpu::lattice_c<Lattice>(i, d)) * wall_u[d];
-        core::real_t w = gpu::lattice_w<Lattice>(i);
+            cu += static_cast<core::real_t>(Lattice::c_at(i, d)) * wall_u[d];
+        core::real_t w = Lattice::w_at(i);
         core::real_t correction = core::real_t(2.0) * w * rho * cu / Lattice::cs_sq;
 
 

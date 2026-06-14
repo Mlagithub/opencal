@@ -7,6 +7,9 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+#endif
 #include <array>
 #include <cstdint>
 #include <cmath>
@@ -45,7 +48,11 @@ namespace opencal::dynamics::relaxation {
  * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, D3Q27).
  */
 template <typename Lattice>
-class CumulantDynamics : public core::IDynamics {
+class CumulantDynamics : public core::IDynamics
+#ifdef OPENCAL_ENABLE_CUDA
+                       , public backend::IDeviceSyncable
+#endif
+{
 public:
     /**
      * @param pdfs, macro  Fields.
@@ -88,6 +95,25 @@ public:
     }
 
     uint64_t last_error_mask() const override { return err_mask_; }
+
+    // ── IDeviceSyncable ──
+#ifdef OPENCAL_ENABLE_CUDA
+    bool device_params_dirty() const override { return params_dirty_; }
+    void clear_device_params_dirty() override { params_dirty_ = false; }
+
+    backend::DeviceCumulantParams device_params() const {
+        backend::DeviceCumulantParams p{};
+        p.omega_nu   = omega_nu_;
+        p.omega_bulk = omega_bulk_;
+        p.omega_3    = omega_3_;
+        p.omega_4    = omega_4_;
+        return p;
+    }
+#endif
+
+    void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) override {
+        params_dirty_ = true;
+    }
 
 private:
     // =========================================================================
@@ -336,6 +362,7 @@ private:
     domain::MacroView& macro_;
     core::real_t omega_nu_, omega_bulk_, omega_3_, omega_4_;
     uint64_t err_mask_ = 0;
+    mutable bool params_dirty_ = false;
 };
 
 // ── Self-registration ────────────────────────────────────────────────
