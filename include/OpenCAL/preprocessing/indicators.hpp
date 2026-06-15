@@ -51,7 +51,7 @@ public:
  *
  * The cylinder axis is aligned with one of the coordinate axes ("x", "y", or "z").
  * If height is not specified (height <= 0), the cylinder extends infinitely
- * along its axis â€?suitable for 2D cross-sections extruded in the third dimension.
+ * along its axis suitable for 2D cross-sections extruded in the third dimension.
  *
  * Convention: "inside" means distance from the axis <= radius
  *             AND within [axis_min, axis_max] along the axial direction.
@@ -124,7 +124,7 @@ public:
  * the normal vector:  dot(p - origin, normal) >= 0.
  *
  * This is the natural way to define inlet, outlet, and symmetry planes.
- * Example: a west inlet is PlaneIndicator({0,0,0}, {1,0,0}) â€?everything
+ * Example: a west inlet is PlaneIndicator({0,0,0}, {1,0,0}) ï¿½?everything
  * with x >= 0 is "inside" the inlet zone.
  */
 class PlaneIndicator : public IGeometryIndicator {
@@ -171,7 +171,7 @@ public:
 // =============================================================================
 
 /**
- * @brief Boolean union: A âˆ?B.  Inside if inside either A or B.
+ * @brief Boolean union: A ï¿½?B.  Inside if inside either A or B.
  */
 class IndicatorUnion : public IGeometryIndicator {
     std::shared_ptr<IGeometryIndicator> a;

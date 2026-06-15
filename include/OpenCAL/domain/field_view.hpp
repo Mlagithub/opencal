@@ -139,7 +139,7 @@ public:
 
     /// Vector groups: one group {rho=0, ux=1, uy=2, uz=3} → Velocity (indices 1,2,3)
     static constexpr int num_vec_groups() { return 1; }
-    static VecGroupInfo vec_group(int g) {
+    static VecGroupInfo vec_group(int /*g*/) {
         // g == 0: velocity vector from ux/uy/uz
         return {"Velocity", /*x=*/1, /*y=*/2, /*z=*/3};
     }

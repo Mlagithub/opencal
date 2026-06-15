@@ -1,3 +1,4 @@
+#include "OpenCAL/core/geometry_data/node_flags.hpp"
 #include <OpenCAL/preprocessing/link_detector.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
@@ -14,7 +15,7 @@ std::vector<CutLink> LinkDetector<Lattice>::detect() {
 
         for (int i = 0; i < Lattice::Q; ++i) {
             // Check neighbor in direction i (from solid TOWARD fluid)
-            core::Index neighbor;
+            core::Index neighbor = 0; // dummy init
             bool in_bounds = false;
             if constexpr (Lattice::D == 2) {
                 core::Index x, y;

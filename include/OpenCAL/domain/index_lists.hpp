@@ -95,7 +95,7 @@ public:
    * Complexity: O(|FLUID| × Q).  For typical 3D blocks, |FLUID| is
    * ~90% of N³ and this is a cold-path initialization cost.
    */
-  void build_inner_outer(core::Index Nx, core::Index Ny, core::Index Nz) {
+  void build_inner_outer(core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/) {
     inner_list_.clear();
     outer_list_.clear();
 

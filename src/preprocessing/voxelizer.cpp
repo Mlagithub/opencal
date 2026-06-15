@@ -93,7 +93,11 @@ void Voxelizer::voxelize(
     core::NodeFlag solid_flag)
 {
     #ifdef _OPENMP
+    #if _OPENMP >= 200805
     #pragma omp parallel for collapse(3) schedule(static)
+    #else
+    #pragma omp parallel for schedule(static)
+    #endif
     #endif
     for (long long z = 0; z < static_cast<long long>(Nz); ++z) {
         for (long long y = 0; y < static_cast<long long>(Ny); ++y) {
