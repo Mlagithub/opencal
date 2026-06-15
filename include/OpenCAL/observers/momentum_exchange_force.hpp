@@ -51,8 +51,11 @@ public:
     {}
 
     /// Factory constructor (matches IObserver ComponentFactory signature)
+    /// Uses dynamic_cast for safety: throws std::bad_cast if the runtime type
+    /// is not actually MomentumExchangeConfig, preventing the silent UB that
+    /// occurs when a bare ObserverConfig is accidentally passed.
     explicit MomentumExchangeForce(const core::ObserverConfig& base)
-        : MomentumExchangeForce(static_cast<const core::MomentumExchangeConfig&>(base))
+        : MomentumExchangeForce(dynamic_cast<const core::MomentumExchangeConfig&>(base))
     {}
 
 protected:

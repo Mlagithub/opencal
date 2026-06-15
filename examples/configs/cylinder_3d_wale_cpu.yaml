@@ -1,0 +1,91 @@
+# 3D Turbulent Cylinder Flow — Re = 3900 (Subcritical)
+# LES-WALE on CpuOmp
+#
+# Reference values (literature):
+#   Cd ≈ 0.98, St ≈ 0.21, L_r/D ≈ 1.5
+#
+# Grid: D/Δx = 20, domain = 15D × 6D × 3.2D
+#   dx = 0.005 m, D = 0.1 m → 20 cells across diameter
+#   Nx = 300, Ny = 120, Nz = 64 → 2.30M nodes
+# 20,000 steps transient + 60,000 steps statistics ≈ 80,000 total steps
+
+Domain:
+  Resolution: 20  # cells across cylinder diameter
+
+Physics:
+  Model: "IsothermalFlow"
+  Lattice: "D3Q27"          # MUST specify explicitly — auto-detection defaults to D3Q19
+  Re: 3900.0
+  LatticeVelocity: 0.05
+  Sgs: "Wale"
+  WaleCw: 0.35
+
+Execution:
+  MaxSteps: 80000
+  LogInterval: 500
+  Backend: "CpuOmp"
+  Convergence:
+    Enabled: true
+    Tolerance: 5e-3           # Relaxed tolerance for oscillatory flow
+    Interval: 500             # Check every ~1/4 shedding cycle
+    Mode: "Statistics"
+    WindowSize: 40            # ~20 shedding cycles in window
+    Warmup: 40                # Skip initial transient
+  Observers:
+    - type: "KineticEnergy"
+      interval: 500
+      output_path: "kinetic_energy.csv"
+    - type: "Enstrophy"
+      interval: 500
+      output_path: "enstrophy.csv"
+    - type: "ForceCoefficients"
+      interval: 50            # ~38 samples per shedding cycle
+      output_path: "force_coefficients.csv"
+      flow_dir: [1.0, 0.0, 0.0]
+      ref_area: 0.032         # D × L_z = 0.1 × 0.32 = 0.032 m²
+      ref_velocity: 0.05
+    - type: "StrouhalNumber"
+      interval: 50
+      output_path: "strouhal.csv"
+      ref_length: 0.1
+      ref_velocity: 0.05
+      window_size: 6000       # ~3 shedding cycles
+    - type: "TimeAveragedField"
+      interval: 50
+      start_step: 30000       # Start after transient
+      output_path: "time_avg/"
+      prefix: "stats_"
+    - type: "PerformanceObserver"
+      interval: 500
+      output_path: "perf.csv"
+
+Zones:
+  # ── Channel walls ──
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.5, 0.0, 0.32] }
+    boundary: "BounceBack"
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0.0, 0.6, 0.0], max: [1.5, 0.6, 0.32] }
+    boundary: "BounceBack"
+
+  # ── Cylinder (D = 0.1 m) ──
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [0.3, 0.3, 0.16]   # z-center = L_z/2 = 0.16
+      radius: 0.05
+      axis: "z"
+      height: 0.32                # full span = L_z
+    boundary: "BounceBack"
+
+  # ── Inlet / Outlet ──
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.6, 0.32] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+
+  - name: "outlet"
+    geometry: { type: "Box", min: [1.5, 0.0, 0.0], max: [1.5, 0.6, 0.32] }
+    boundary: "ConvectiveOutflow"
+    wall_axis: 0
+    wall_dir: -1

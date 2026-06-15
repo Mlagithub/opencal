@@ -114,7 +114,7 @@ namespace opencal
 
         std::vector<DistributionSpec> distribution_specs() const override
         {
-            return {{"fluid", lattice_tag_of<Lattice>, true /*macro*/, true /*force*/, {}, "BGK", tau_, rho_init_}};
+            return {{"fluid", lattice_tag_of<Lattice>, true /*macro*/, true /*force*/, {}, "BGK", tau_, rho_init_, {}}};
         }
 
         std::vector<CouplingSpec> coupling_specs() const override

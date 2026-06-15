@@ -11,6 +11,11 @@
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
+#include <OpenCAL/dynamics/sgs/sgs_decorator.hpp>
+#include <OpenCAL/dynamics/sgs/smagorinsky.hpp>
+#include <OpenCAL/dynamics/sgs/wale.hpp>
+#include <OpenCAL/observers/force_coefficients.hpp>
+#include <OpenCAL/observers/momentum_exchange_force.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_sweep.hpp>
@@ -561,6 +566,25 @@ namespace opencal
                     // Wire ForceView so BGK applies Guo force shift during collision
                     if (d.has_force_field && d.force_view)
                         d.dynamics->set_force_field(&d.force_view.value());
+                    // Inject SGS model constants (Cs, Cw, ...) from YAML config
+                    if (!dist_specs[i].sgs_params.empty()) {
+                        dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
+                            using L = typename decltype(lat)::type;
+                            if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
+                                dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
+                                if (auto it = dist_specs[i].sgs_params.find("Cs");
+                                    it != dist_specs[i].sgs_params.end())
+                                    sgs->sgs_model().set_Cs(static_cast<core::real_t>(
+                                        std::get<double>(it->second)));
+                            } else if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
+                                dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
+                                if (auto it = dist_specs[i].sgs_params.find("Cw");
+                                    it != dist_specs[i].sgs_params.end())
+                                    sgs->sgs_model().set_Cw(static_cast<core::real_t>(
+                                        std::get<double>(it->second)));
+                            }
+                        });
+                    }
                 }
                 else if (!d.scalar_views.empty())
                 {
@@ -1166,7 +1190,7 @@ namespace opencal
                             const preprocessing::ZoneDescriptor&,
                             core::Index, core::Index, core::Index
                         >::instance().create(zd.boundary_kind, pdfs, macro,
-                                             *sim.flag_field, core::span<const core::Index>(vec),
+                                             *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
                                              zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
                         if (bc)
                             sim.scheduler->add_boundary_sweep(
@@ -1187,7 +1211,7 @@ namespace opencal
                     const preprocessing::ZoneDescriptor&,
                     core::Index, core::Index, core::Index
                 >::instance().create(zd.boundary_kind, pdfs, macro,
-                                     *sim.flag_field, core::span<const core::Index>(vec),
+                                     *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
                                      zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
                 if (bc)
                     sim.scheduler->add_boundary_sweep(
@@ -1314,6 +1338,78 @@ namespace opencal
                 c.ref_vel = static_cast<core::real_t>(param_get<double>(obs_spec.params, "ref_vel", 1.0));
                 c.window_size = static_cast<core::Index>(param_get<int64_t>(obs_spec.params, "window_size", int64_t(500)));
                 obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, static_cast<const core::ObserverConfig &>(c));
+            }
+            else if (obs_spec.type == "ForceCoefficients" || obs_spec.type == "MomentumExchangeForce" || obs_spec.type == "MomentumExchange")
+            {
+                // PdfObserver-based: requires PdfView + boundary_indices injection.
+                if (sim.distributions.empty())
+                {
+                    OPENCAL_WARN("Observer '", obs_spec.type, "' requires a distribution — skipping.");
+                    continue;
+                }
+
+                // Collect boundary indices from all solid (BounceBack) zones.
+                // For a cylinder-flow setup this captures the body surface nodes;
+                // domain-wall contributions to the x-force are negligible for Cd.
+                std::vector<core::Index> boundary_nodes;
+                for (const auto &zd : prep.zones)
+                {
+                    if (zd.boundary_kind == "BounceBack")
+                    {
+                        auto indices = idx_lists.get_nodes(zd.flag_type);
+                        boundary_nodes.insert(boundary_nodes.end(), indices.begin(), indices.end());
+                    }
+                }
+
+                if (boundary_nodes.empty())
+                {
+                    OPENCAL_WARN("Observer '", obs_spec.type, "': no BounceBack boundary nodes — skipping.");
+                    continue;
+                }
+
+                OPENCAL_INFO("Observer '", obs_spec.type, "': collected ",
+                             static_cast<long long>(boundary_nodes.size()),
+                             " boundary nodes from BounceBack zones.");
+
+                // Read force-coefficient params from YAML (populated by from_view above).
+                core::real_t flow_dir_x = static_cast<core::real_t>(
+                    param_get<double>(obs_spec.params, "flow_dir_x", 1.0));
+                core::real_t flow_dir_y = static_cast<core::real_t>(
+                    param_get<double>(obs_spec.params, "flow_dir_y", 0.0));
+                core::real_t flow_dir_z = static_cast<core::real_t>(
+                    param_get<double>(obs_spec.params, "flow_dir_z", 0.0));
+                core::real_t ref_area = static_cast<core::real_t>(
+                    param_get<double>(obs_spec.params, "ref_area", 1.0));
+                core::real_t ref_vel = static_cast<core::real_t>(
+                    param_get<double>(obs_spec.params, "ref_velocity", 1.0));
+
+                // Create the observer directly (bypass ComponentFactory to preserve
+                // the correct Lattice type — the factory only remembers the last
+                // registered lattice variant).
+                dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
+                {
+                    using L = typename decltype(lat)::type;
+                    auto &pdfs = sim.distributions[0].pdf_view<L>();
+
+                    if (obs_spec.type == "ForceCoefficients")
+                    {
+                        // Build L::D-dimensional flow direction vector inside the
+                        // lattice dispatch so the dimension always matches.
+                        core::Vector<core::real_t, L::D> flow_dir{};
+                        if constexpr (L::D >= 1) flow_dir[0] = flow_dir_x;
+                        if constexpr (L::D >= 2) flow_dir[1] = flow_dir_y;
+                        if constexpr (L::D >= 3) flow_dir[2] = flow_dir_z;
+
+                        obs = std::make_shared<observers::ForceCoefficients<L>>(
+                            pdfs, boundary_nodes, interval, out_path,
+                            flow_dir, ref_area, ref_vel);
+                    }
+                    else
+                    {
+                        obs = std::make_shared<observers::MomentumExchangeForce<L>>(
+                            pdfs, boundary_nodes, interval, out_path);
+                    }
+                });
             }
             else
             {
@@ -1532,6 +1628,46 @@ namespace opencal
                         continue;
                     cs.params["interval"] = core::get_val_or<int64_t>(ov.value(), "interval", int64_t(100));
                     cs.params["output_path"] = core::get_val_or<std::string>(ov.value(), "output_path", cs.type + ".csv");
+
+                    // ── Parse observer-specific YAML params ─────────────────
+                    if (cs.type == "ForceCoefficients" || cs.type == "MomentumExchangeForce")
+                    {
+                        // flow_dir: array of 3 floats → store as flow_dir_x/y/z
+                        if (auto fd_view = ov.value().lookup("flow_dir"))
+                        {
+                            auto arr = fd_view->array_view();
+                            if (arr && arr->size() >= 3)
+                            {
+                                static const char* flow_keys[] = {"flow_dir_x", "flow_dir_y", "flow_dir_z"};
+                                for (size_t j = 0; j < 3; ++j)
+                                {
+                                    auto child = fd_view->at(j);
+                                    cs.params[flow_keys[j]] = child
+                                        ? core::get_val_or<double>(child.value(), 0.0)
+                                        : double(0.0);
+                                }
+                            }
+                        }
+                        if (auto v = ov.value().lookup("ref_area"))
+                            cs.params["ref_area"] = core::get_val_or<double>(v.value(), 1.0);
+                        if (auto v = ov.value().lookup("ref_velocity"))
+                            cs.params["ref_velocity"] = core::get_val_or<double>(v.value(), 1.0);
+                    }
+                    else if (cs.type == "StrouhalNumber")
+                    {
+                        if (auto v = ov.value().lookup("ref_length"))
+                            cs.params["ref_length"] = core::get_val_or<double>(v.value(), 1.0);
+                        if (auto v = ov.value().lookup("ref_velocity"))
+                            cs.params["ref_velocity"] = core::get_val_or<double>(v.value(), 1.0);
+                        if (auto v = ov.value().lookup("window_size"))
+                            cs.params["window_size"] = core::get_val_or<int64_t>(v.value(), int64_t(500));
+                    }
+                    else if (cs.type == "TimeAveragedField")
+                    {
+                        if (auto v = ov.value().lookup("start_step"))
+                            cs.params["start_step"] = core::get_val_or<int64_t>(v.value(), int64_t(1000));
+                    }
+                    // ── End observer-specific params ────────────────────────
                     e.observers.push_back(std::move(cs));
                 }
             }

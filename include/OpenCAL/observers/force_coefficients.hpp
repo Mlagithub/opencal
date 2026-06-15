@@ -62,8 +62,11 @@ public:
     }
 
     /// Factory constructor (matches IObserver ComponentFactory signature)
+    /// Uses dynamic_cast for safety: throws std::bad_cast if the runtime type
+    /// is not actually ForceCoefficientsConfig, preventing the silent UB that
+    /// occurs when a bare ObserverConfig is accidentally passed.
     explicit ForceCoefficients(const core::ObserverConfig& base)
-        : ForceCoefficients(static_cast<const core::ForceCoefficientsConfig&>(base))
+        : ForceCoefficients(dynamic_cast<const core::ForceCoefficientsConfig&>(base))
     {}
 
 protected:

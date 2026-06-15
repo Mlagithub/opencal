@@ -58,7 +58,8 @@ public:
   core::span<const core::Index> get_nodes(core::NodeFlag flag) const {
     auto id = static_cast<size_t>(flag);
     ASSERT_INDEX_IN(id, NUM_FLAGS);
-    return lists_by_flag_[id];
+    const auto& vec = lists_by_flag_[id];
+    return {vec.data(), vec.size()};
   }
 
   /// Convenience: all FLUID nodes (inner + outer).
@@ -163,10 +164,10 @@ public:
   }
 
   /// Inner FLUID nodes: all Q neighbors guaranteed in-bounds.
-  core::span<const core::Index> inner_nodes() const { return inner_list_; }
+  core::span<const core::Index> inner_nodes() const { return {inner_list_.data(), inner_list_.size()}; }
 
   /// Outer FLUID nodes: at least one neighbor out of bounds.
-  core::span<const core::Index> outer_nodes() const { return outer_list_; }
+  core::span<const core::Index> outer_nodes() const { return {outer_list_.data(), outer_list_.size()}; }
 
   // =========================================================================
   // Management

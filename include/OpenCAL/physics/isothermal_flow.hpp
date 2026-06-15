@@ -52,6 +52,13 @@ namespace opencal
             }
             dynamics_type_ = core::get_val_or<std::string>(pv, "Dynamics", "BGK");
             sgs_type_ = core::get_opt<std::string>(pv, "Sgs");
+            if (sgs_type_ && *sgs_type_ != "None") {
+                if (*sgs_type_ == "Smagorinsky") {
+                    sgs_cs_ = core::get_val_or<double>(pv, "SmagorinskyCs", 0.1);
+                } else if (*sgs_type_ == "Wale") {
+                    sgs_cw_ = core::get_val_or<double>(pv, "WaleCw", 0.5);
+                }
+            }
 
             ASSERT_ENSURE(Re_ > 0 || nu_direct_.has_value(), ConfigValidationFailed, "Physics.Re",
                           "IsothermalFlow: Physics.Re or Physics.Nu is required");
@@ -107,7 +114,13 @@ namespace opencal
         std::vector<DistributionSpec> distribution_specs() const override
         {
             std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
-            return {{"fluid", lattice_tag_of<Lattice>, true /*macro*/, false /*force*/, {}, ct, tau_(), 1.0}};
+            DistributionSpec ds{"fluid", lattice_tag_of<Lattice>, true /*macro*/, false /*force*/,
+                                {}, ct, tau_(), 1.0};
+            if (sgs_type_ && *sgs_type_ != "None") {
+                if (sgs_cs_) ds.sgs_params["Cs"] = *sgs_cs_;
+                if (sgs_cw_) ds.sgs_params["Cw"] = *sgs_cw_;
+            }
+            return {ds};
         }
 
         void set_L0(double val) override { L0_ = val; }
@@ -150,6 +163,8 @@ namespace opencal
         std::optional<core::Vector<core::real_t, 3>> body_force_;
         std::string dynamics_type_ = "BGK";
         std::optional<std::string> sgs_type_;
+        std::optional<double> sgs_cs_;   // Smagorinsky constant (from YAML)
+        std::optional<double> sgs_cw_;   // WALE constant (from YAML)
     };
 
     // ── Self-registration ────────────────────────────────────────────────
@@ -157,5 +172,7 @@ namespace opencal
         _reg_iso_d2q9{"IsothermalFlow", LatticeTag::D2Q9};
     static const ModelRegistrar<IsothermalFlowModel<core::lattice::D3Q19>>
         _reg_iso_d3q19{"IsothermalFlow", LatticeTag::D3Q19};
+    static const ModelRegistrar<IsothermalFlowModel<core::lattice::D3Q27>>
+        _reg_iso_d3q27{"IsothermalFlow", LatticeTag::D3Q27};
 
 } // namespace opencal

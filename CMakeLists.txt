@@ -41,6 +41,13 @@ else()
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra> $<$<COMPILE_LANGUAGE:CXX>:-pedantic>)
 endif()
 
+# MinGW COFF object format has a 2^16 section limit — heavy template code
+# (lattice × dynamics × boundary × observer instantiations) can exceed it.
+# -Wa,-mbig-obj enables the extended COFF format with 2^31 section capacity.
+if(MINGW)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>)
+endif()
+
 # Performance monitoring (zero-overhead when OFF)
 option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON)
 

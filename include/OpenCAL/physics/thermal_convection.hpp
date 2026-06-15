@@ -63,8 +63,8 @@ namespace opencal
         std::vector<DistributionSpec> distribution_specs() const override
         {
             return {
-                {"fluid", lattice_tag_of<FL>, true, true, {}, "BGK", 0.55, 1.0},
-                {"temperature", lattice_tag_of<TL>, false, false, {"temperature"}, thermal_dynamics_type_, tau_T_, 0.0},
+                {"fluid", lattice_tag_of<FL>, true, true, {}, "BGK", 0.55, 1.0, {}},
+                {"temperature", lattice_tag_of<TL>, false, false, {"temperature"}, thermal_dynamics_type_, tau_T_, 0.0, {}},
             };
         }
 
@@ -187,7 +187,7 @@ namespace opencal
                 auto &pdfs_t = td.pdf_view<TL>();
                 // Create wall sweep directly
                 auto tw_sweep = std::make_shared<MaterialTemperatureWallSweep<TL>>(
-                    pdfs_t, core::span<const core::Index>(wall_nodes),
+                    pdfs_t, core::span<const core::Index>(wall_nodes.data(), wall_nodes.size()),
                     sim.material_ids, sim.material_table);
                 sim.scheduler->add_post_collision_sweep(std::move(tw_sweep));
             }

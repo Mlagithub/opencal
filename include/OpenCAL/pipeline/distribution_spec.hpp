@@ -41,6 +41,7 @@ struct DistributionSpec {
     std::string collision_type = "BGK";
     double tau   = 0.8;
     double rho_init = 1.0;
+    std::map<std::string, ParamValue> sgs_params{};  // SGS model constants (Cs, Cw, ...)
 };
 
 // ============================================================================
