@@ -87,34 +87,38 @@ Step 2: collision kernel 从 parity buffer 拉取邻居 PDF
 
 ---
 
-## 2. 推荐架构：四阶段演进路线
+## 2. 推荐架构：两阶段演进路线
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│  Phase 1          Phase 2           Phase 3       Phase 4    │
-│  消除重复         统一 kernel        扩展性框架     性能极致   │
-│                                                               │
-│  __host__         Unified           Device-side    A-A pattern│
-│  __device__       Flag-Field        Component      (单缓冲)   │
-│  共享数学库       Kernel            Registry                  │
-│                                                               │
-│  ~200 行          ~300 行           ~400 行        ~500 行    │
-│  风险: 中         风险: 中          风险: 中       风险: 高    │
-└──────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────┐
+│  Phase 1              Phase 2        │
+│  消除重复             扩展性框架       │
+│                                       │
+│  __host__             Device-side     │
+│  __device__           Component       │
+│  共享数学库           Registry        │
+│                                       │
+│  ~200 行              ~400 行         │
+│  风险: 中             风险: 中         │
+└──────────────────────────────────────┘
 ```
+
+> **已废弃:**
+> - **原 Phase 2 统一 Flag-Field Kernel** — 因与通用框架的扩展性冲突移除。详见 [§4 废弃方案记录](#4-废弃方案记录统一-flag-field-kernel)。
+> - **原 Phase 4 A-A 单缓冲** — 仅适用于无任何非局部相互作用的单相层流（与多相流、SGS、FSI、热对流均不兼容），因适用范围过窄且与通用框架定位冲突，于 2026-06-15 废弃。其多相流不兼容性分析已保留在 backlog 中。
 
 ### 2.1 与 TASK.md 的关系
 
-本文档是 TASK.md 的上层设计，TASK.md 中的具体 P 项（P0-P9）是本方案的实施细节。两者的关系：
+本文档是 TASK.md 的上层设计。
 
 | TASK.md 项 | 本文档 Phase | 说明 |
 |-----------|-------------|------|
 | P6 warp safety | Phase 0（前置） | 已在 gpu_collision.cu 中修复 |
-| P0 + P5 GPU 边界 | Phase 1→2 | Phase 1 统一数学库 + Phase 2 统一 kernel |
+| P0 + P5 GPU 边界 | Phase 1 | Phase 1 统一数学库消除 CPU/GPU 重复 |
 | P1 + P2 + P7 D2H | 独立优化 | 与架构无关的传输优化，保留 TASK.md 设计 |
-| P3 占用率调优 | Phase 2 附带 | 统一 kernel 自带线程数自适应 |
+| P3 占用率调优 | Phase 2 附带 | Device Registry 后独立 kernel 可各自调优 |
 | P4 Pinned Memory | 独立优化 | 保留 TASK.md 设计 |
-| P9 参数读取 | Phase 1 附带 | `__host__ __device__` 后 getter 可被 GPU 侧直接调用 |
+| P9 参数读取 | Phase 1 | `__host__ __device__` 后 getter 可被 GPU 侧直接调用 |
 
 ---
 
@@ -268,179 +272,39 @@ CPU `BounceBack<L>::apply()` 和 GPU `launch_bounce_back_kernel` 都调用同一
 
 ---
 
-## 4. Phase 2：统一 Flag-Field Kernel
+## 4. 废弃方案记录：统一 Flag-Field Kernel
 
-**核心思想**：利用 pull scheme 的隐式 bounce-back 属性，将 BounceBack 从独立 kernel 消除，并向统一 kernel 演进。
+### 4.1 原方案
 
-### 4.1 隐式 Bounce-Back 原理
+将 collision kernel 和 boundary kernel 合并为一个 `launch_unified_kernel`，利用 pull scheme 的**隐式 bounce-back**（SOLID 节点 PDF 不写入 → fluid 邻居自动读到等价值）消除 BounceBack kernel，并将 MovingWall 内联到碰撞 kernel 中。
 
-在 pull scheme （A-B 双缓冲）下，时间步的数据流是：
+### 4.2 废弃原因
 
-```
-Step N:
-  1. Fluid 节点从 parity buffer 拉取邻居 PDF  → f_in
-  2. 碰撞 → f_out
-  3. f_out 写入 (1-parity) buffer
+统一 kernel 与 OpenCAL 的**通用、可扩展 LBM 框架**定位根本冲突：
 
-Step N+1:
-  parity flip → 原来的 (1-parity) 变成新的 parity
-  1. Fluid 节点从新 parity buffer 拉取邻居 PDF
-```
+| 维度 | 统一 kernel | 通用框架需要 |
+|------|-----------|------------|
+| 新增边界 | 修改 kernel 内部 if/else 分发 | 写新 kernel + 一行宏注册（开闭原则） |
+| 边界生态 | 仅支持 SOLID / MovingWall | 支持 15+ 种边界类型，各自独立 |
+| 调试 | 所有逻辑混在一起，难以隔离 | 每个边界独立 kernel，独立 sanitizer |
+| Warp divergence | 边界占比 > 10% 时性能退化 | 独立 kernel 无此问题 |
+| 复杂物理 | 入口/出口/热边界/多相流边界无法合并 | 每种边界独立调度 |
 
-如果 **wall 节点的 PDF 永远不写入**（碰撞 kernel 跳过 wall 节点）：
-- Wall 节点的 parity buffer 中保存的是初始值
-- Fluid 节点 pull 时从 wall 读取 `f_i`（即上一步 parity 中的值）
-- 初始时 wall 节点的 `f_i` 来自流体侧的初始化填充
+**结论**：统一 kernel 是面向 cavity 级别验证案例的 micro-optimization，牺牲通用性换取 wall-bounded 单相流的局部性能。与项目的工业级通用框架目标矛盾，已废弃。
 
-这等价于 **half-way bounce-back**，且完全不需要显式的 boundary kernel。
+### 4.3 保留的洞察
 
-**关键约束**：wall PDF 的初始值必须正确设置。在 `init_fields()` 阶段，wall 节点的 PDF 应被初始化为其流体邻居的 `f_opp[i]` 值（或等价的平衡态分布）。
+废弃的是统一 kernel 的**实现方案**，但其背后的部分洞察已吸收到其他 Phase：
 
-> 参考: Lehmann (2022) 在 Esoteric Pull 方案中首次系统化描述了此特性，并被 lbmpy 框架采用。HemeLB 也从最初的 6 种独立 kernel 合并为统一的 flag-field kernel。
-
-### 4.2 统一 Kernel 设计
-
-```cpp
-template <typename Lattice, typename CollisionOp>
-__global__ void launch_unified_kernel(
-    core::real_t*       d_pdfs,
-    core::real_t*       d_macro,
-    const core::real_t* d_force,
-    const uint8_t*      d_flags,           // ★ per-node 类型标记
-    const void*         d_collision_params,
-    const void*         d_boundary_params, // per-zone 参数数组
-    const uint8_t*      d_zone_ids,        // node → boundary zone 映射 (0 = fluid)
-    uint64_t*           d_global_err_mask,
-    core::Index         N,
-    int                 parity)
-{
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= N) return;
-
-    constexpr int Q = Lattice::Q;
-    constexpr int D = Lattice::D;
-    uint8_t flag = d_flags[idx];
-
-    // ═══ GATHER：所有节点统一执行 ═══
-    core::real_t f_in[Q];
-    #pragma unroll
-    for (int i = 0; i < Q; ++i) {
-        core::Index nei = idx + d_gather_offset<Lattice>(i);
-        f_in[i] = d_pdfs[parity * Q * N + i * N + nei];
-    }
-
-    // ═══ 宏观量计算：所有节点统一执行 ═══
-    core::real_t rho = 0;
-    core::real_t u[D] = {};
-    #pragma unroll
-    for (int i = 0; i < Q; ++i) {
-        rho += f_in[i];
-        for (int d = 0; d < D; ++d)
-            u[d] += f_in[i] * Lattice::c(i, d);
-    }
-    for (int d = 0; d < D; ++d) u[d] /= rho;
-
-    // ═══ 稳定性守卫 ═══
-    uint64_t err = 0;
-    err |= (rho <= 0) ? GPU_ERR_NEGATIVE_DENSITY : 0;
-    err |= isnan(rho) ? GPU_ERR_NAN_DENSITY : 0;
-    err |= (u_norm_sq(u, D) >= Lattice::cs_sq) ? GPU_ERR_MACH_EXCEEDED : 0;
-    reduce_err_mask(err, d_global_err_mask);
-
-    // ═══ 根据 flag 分发 ═══
-    int next_parity = 1 - parity;
-
-    if (flag == FLUID) {
-        // ── 标准碰撞 ──
-        core::real_t f_out[Q];
-        CollisionOp::relax(f_in, rho, u, d_collision_params, f_out);
-
-        // Guo force shift
-        apply_guo_force_shift(u, d_force, d_collision_params, idx, N, D);
-
-        // 写入
-        #pragma unroll
-        for (int i = 0; i < Q; ++i)
-            d_pdfs[next_parity * Q * N + i * N + idx] = f_out[i];
-        write_macro(d_macro, idx, N, rho, u, D);
-
-    } else if (flag == SOLID || flag == BOUNCE_BACK) {
-        // ── 隐式 Bounce-Back：什么都不做 ──
-        // PDF 保持当前值，fluid 邻居 pull 时自动读到
-        // f_opp[i](上次碰撞写入的值)，等价于 half-way bounce-back。
-        return;
-
-    } else if (flag == MOVING_WALL) {
-        // ── Moving Wall：需要动量修正 ──
-        uint8_t zone = d_zone_ids[idx];
-        const auto* bw = &static_cast<const DeviceMovingWallParams*>(
-            d_boundary_params)[zone - 1];
-
-        core::real_t f_out[Q];
-        #pragma unroll
-        for (int i = 0; i < Q; ++i) {
-            core::Index nei = idx + d_gather_offset<Lattice>(i);
-            uint8_t nei_flag = d_flags[nei];
-
-            if (nei_flag == FLUID) {
-                // 从 gather 阶段已读取的 f_in[opp(i)] 获取 bounce-back 项
-                core::real_t f_bounce = f_in[Lattice::opp(i)];
-                core::real_t rho_nei = d_macro[0 * N + nei];
-
-                core::real_t cu = 0;
-                for (int d = 0; d < D; ++d)
-                    cu += Lattice::c(i, d) * bw->velocity[d];
-                core::real_t correction = core::real_t(2.0)
-                    * Lattice::w(i) * rho_nei * cu / Lattice::cs_sq;
-
-                f_out[i] = f_bounce + correction;
-            } else {
-                f_out[i] = f_in[i];  // wall-to-wall: no change
-            }
-        }
-        #pragma unroll
-        for (int i = 0; i < Q; ++i)
-            d_pdfs[next_parity * Q * N + i * N + idx] = f_out[i];
-    }
-    // 其他 flag（INLET, OUTLET, etc.）—— 此 kernel 不处理，走 CPU 回退
-}
-```
-
-### 4.3 优势分析
-
-| 维度 | 当前（分离 kernel） | 统一 kernel |
-|------|-------------------|------------|
-| BounceBack | 独立 kernel（遍历 wall nodes） | **零代码**（隐式） |
-| MovingWall | 独立 kernel | 内联在碰撞 kernel 中 |
-| 每步 kernel launch | 1(碰撞) + N(boundary zones) | **1** |
-| 全局内存读取 | 碰撞读 1 次 + boundary 读 1 次 | **1 次**（共享 gather） |
-| Warp divergence | 无（分离遍历） | 有（<5% wall 占比时可忽略） |
-| 代码行数 | ~260 行 (boundary) | ~80 行 |
-
-### 4.4 适用条件与回退策略
-
-统一 kernel 在 **boundary 占比 < 10%** 时最优。当 boundary 占比高或 boundary 计算复杂时，使用 disaggregated 策略：
-
-```cpp
-// compile() 中的自动选择
-double boundary_fraction = static_cast<double>(N_boundary) / N_total;
-bool has_complex_boundary = has_moving_wall || has_inlet || has_outlet;
-
-if (boundary_fraction < 0.10 && !has_complex_boundary) {
-    // 方案 A：统一 kernel
-    launch_unified_kernel<<<...>>>(...);
-} else {
-    // 方案 B：disaggregated kernels
-    launch_fluid_kernel<<<...>>>(...);      // 高 occupancy
-    launch_boundary_kernel<<<...>>>(...);   // 复杂 BC，低 occupancy
-}
-```
-
-> 参考: HemeLB 最初使用 6 种独立 kernel（Interior/Wall/Inlet/Outlet/InletWall/OutletWall），后期将 Interior 和 Wall 合并为统一 kernel。Meneghin & Mahmoud (2025) 的 disaggregated design 在 boundary > 10% 时获得 2× speedup。
+| 洞察 | 去向 |
+|------|------|
+| 隐式 bounce-back 零开销原理 | 保留为设计知识，可为特定 wall kernel 的内部细节提供参考 |
+| Flag-field per-node 类型标记 | 已存在于现有 `d_flags` 设计中，独立 kernel 也使用 |
+| 线程数自适应 | Phase 2 GpuCompiler 中集成 |
 
 ---
 
-## 5. Phase 3：Device 端组件注册机制
+## 5. Phase 2：Device 端组件注册 + 按需传输
 
 **核心思想**：将 CPU 的 `ComponentFactory` 模式扩展到 GPU，让边界条件和碰撞模型**自注册**到 GPU dispatch 系统。
 
@@ -550,7 +414,7 @@ if (info.kind == "BounceBack") {
 // ... 每个 boundary kind 重复
 ```
 
-**Phase 3 后**（注册表查找）：
+**Phase 2 后**（注册表查找）：
 ```cpp
 auto* entry = GpuBoundaryRegistry::instance().find(info.kind, lattice_tag);
 if (entry) {
@@ -645,55 +509,27 @@ if (s.execution.backend == Backend::Cuda) {
 
 ---
 
-## 6. Phase 4：A-A 单缓冲模式（远期）
-
-当 GPU 显存成为瓶颈时（大尺度 3D 模拟），实现 Esoteric Pull/Push 单缓冲方案。
-
-### 6.1 对比
-
-| 维度 | A-B 双缓冲（当前） | A-A 单缓冲（Esoteric Pull） |
-|------|-------------------|---------------------------|
-| PDF 存储 | 2 × Q × N × sizeof(real_t) | **1 × Q × N × sizeof(real_t)** |
-| 内存节省 | 0% | **~50%** |
-| 隐式 bounce-back | 需显式 kernel 或 flag dispatch | **完全自动**（跳过 boundary 节点即可） |
-| Kernel 变体 | 1 套 | 2 套（EVEN / ODD time step） |
-| Moving wall 等复杂 BC | 独立 kernel | 仍需独立 kernel（EVEN/ODD 各一套） |
-| 指针 swap | 每步 swap parity | swap 正/负方向指针 |
-
-### 6.2 实施策略
-
-Phase 4 的触发条件：
-1. 用户报告显存不足
-2. 3D 模拟成为主要用例
-3. 超大 domain（>10^8 节点）
-
-建议先实现 Phase 2（统一 kernel），在其稳定运行 3-6 个月后再启动 Phase 4。届时 Esoteric Pull 的 EVEN/ODD 两套逻辑可以基于 Phase 2 的统一 kernel 改进。
-
-> 参考: Lehmann (2022) 的详细算法伪代码见 "Esoteric Pull and Esoteric Push" 论文 Listing A5。
-
----
-
-## 7. GPU 边界条件覆盖规划
+## 6. GPU 边界条件覆盖规划
 
 ### 7.1 当前状态
 
-| 边界类型 | CPU | GPU 现状 | Phase 1 | Phase 2 | Phase 3 |
-|---------|:---:|:-------:|:------:|:------:|:------:|
-| BounceBack | ✅ | ⚠️ 禁用 | ✅ 共享算子 | ✅ **隐式（零代码）** | ✅ |
-| MovingWall | ✅ | ⚠️ 禁用 | ✅ 共享算子 | ✅ 内联 | ✅ |
-| Periodic | ✅ | ⚠️ 未测试 | ✅ 共享算子 | ✅ 独立 kernel | ✅ |
-| VelocityInlet (NEE) | ✅ | ❌ | ✅ 共享算子 | — | ✅ 注册 |
-| VelocityInlet (Zou-He) | ✅ | ❌ | — | — | ✅ 注册 |
-| VelocityInlet (Regularized) | ✅ | ❌ | — | — | ✅ 注册 |
-| VelocityInlet (Equilibrium) | ✅ | ❌ | — | — | ✅ 注册 |
-| Pressure (Zou-He) | ✅ | ❌ | — | — | ✅ 注册 |
-| Pressure (NEE) | ✅ | ❌ | — | — | ✅ 注册 |
-| Pressure (Anti-BB) | ✅ | ❌ | — | — | ✅ 注册 |
-| ConvectiveOutflow | ✅ | ❌ | — | — | ✅ 注册 |
-| SpecularReflection | ✅ | ❌ | — | — | ✅ 注册 |
-| CurvedWall | ✅ | ❌ | — | — | ✅ 注册 |
-| PartialBounceBack | ✅ | ❌ | — | — | ✅ 注册 |
-| Thermal BC | ✅ | ❌ | — | — | ✅ 注册 |
+| 边界类型 | CPU | GPU 现状 | Phase 1 | Phase 2 |
+|---------|:---:|:-------:|:------:|:------:|
+| BounceBack | ✅ | ⚠️ 禁用 | ✅ 共享算子 | ✅ 注册 |
+| MovingWall | ✅ | ⚠️ 禁用 | ✅ 共享算子 | ✅ 注册 |
+| Periodic | ✅ | ⚠️ 未测试 | ✅ 共享算子 | ✅ 注册 |
+| VelocityInlet (NEE) | ✅ | ❌ | ✅ 共享算子 | ✅ 注册 |
+| VelocityInlet (Zou-He) | ✅ | ❌ | — | ✅ 注册 |
+| VelocityInlet (Regularized) | ✅ | ❌ | — | ✅ 注册 |
+| VelocityInlet (Equilibrium) | ✅ | ❌ | — | ✅ 注册 |
+| Pressure (Zou-He) | ✅ | ❌ | — | ✅ 注册 |
+| Pressure (NEE) | ✅ | ❌ | — | ✅ 注册 |
+| Pressure (Anti-BB) | ✅ | ❌ | — | ✅ 注册 |
+| ConvectiveOutflow | ✅ | ❌ | — | ✅ 注册 |
+| SpecularReflection | ✅ | ❌ | — | ✅ 注册 |
+| CurvedWall | ✅ | ❌ | — | ✅ 注册 |
+| PartialBounceBack | ✅ | ❌ | — | ✅ 注册 |
+| Thermal BC | ✅ | ❌ | — | ✅ 注册 |
 
 ### 7.2 实现优先级
 
@@ -709,7 +545,7 @@ Phase 4 的触发条件：
 
 ---
 
-## 8. 多 Lattice 支持规划
+## 7. 多 Lattice 支持规划
 
 ### 8.1 当前状态
 
@@ -731,65 +567,60 @@ Phase 1（`__host__ __device__` 共享）后，lattice 常量直接来自 Lattic
 
 ---
 
-## 9. 与现有文档和代码的关系
+## 8. 与现有文档和代码的关系
 
 | 文件 | 关系 | 本文档的影响 |
 |------|------|------------|
 | [gpu_backend_design.md](gpu_backend_design.md) | 总体架构设计 | 本文档是 GPU backend 的**上层优化设计**，不改变四层抽象结构 |
-| [TASK.md](TASK.md) | 具体实施计划（P0-P9） | 本文档的 Phase 1-4 **替代和扩展** TASK.md 的部分 P 项 |
+| [TASK.md](TASK.md) | 具体实施计划 | 本文档的 Phase 1-3 **替代和扩展** TASK.md 的部分 P 项 |
 | [framework_design.md](framework_design.md) | 12 模块架构 | 本文档仅影响 `backend/` 和 `dynamics/` 模块的 GPU 部分 |
-| `gpu_collision.cu` | 碰撞 kernel 实现 | Phase 1→2 重构，共享 RelaxOp |
-| `gpu_boundary.cu` | 边界 kernel 实现 | Phase 1→2 重构，共享边界算子 |
+| `gpu_collision.cu` | 碰撞 kernel 实现 | Phase 1 重构，共享 RelaxOp |
+| `gpu_boundary.cu` | 边界 kernel 实现 | Phase 1 重构，共享边界算子 |
 | `gpu_lattice.hpp` | Lattice wrapper | Phase 1 删除 |
-| `simulation.cpp` | compile() GPU 段 | Phase 3 提取为 GpuCompiler |
+| `simulation.cpp` | compile() GPU 段 | Phase 2 提取为 GpuCompiler |
 
 ### 9.1 对 TASK.md 的变更
 
 | TASK.md 原项 | 变更 | 原因 |
 |-------------|------|------|
-| P0 (GPU 边界) | **被 Phase 1→2 覆盖** | Phase 2 统一 kernel 替代分离的 boundary kernel |
+| P0 (GPU 边界) | **保留独立 kernel + Registry** | 统一 kernel 已废弃；每个边界独立 kernel，通过 Registry 注册 |
 | P1+P2+P7 (D2H) | 保留不变 | 传输优化与架构无关 |
-| P3 (占用率) | **被 Phase 2 覆盖** | 统一 kernel 自带线程数自适应 |
+| P3 (占用率) | **Phase 2 集成** | GpuCompiler 中集成线程配置 |
 | P4 (Pinned) | 保留不变 | 独立优化 |
-| P5 (force 清零) | **被 Phase 2 覆盖** | 统一 kernel 中 force 清零合并 |
+| P5 (force 清零) | 保留不变 | 在 collision kernel 中处理 |
 | P6 (warp safety) | 已完成 | — |
-| P9 (参数读取) | **被 Phase 1 覆盖** | `__host__ __device__` 后 getter 可被 GPU 侧直接调用 |
+| P9 (参数读取) | **Phase 1 完成** | `__host__ __device__` + `device_params()` getter |
 
 ---
 
-## 10. 风险与缓解
+## 9. 风险与缓解
 
-| 风险 | 等级 | 缓解 |
-|------|------|------|
-| `__host__ __device__` constexpr 与 nvcc 兼容性 | 🟡 中 | CUDA 10+ 完整支持 `__host__ __device__ constexpr`；用 `#ifdef __CUDACC__` 条件宏 |
-| 统一 kernel 的 warp divergence | 🟡 中 | 自动检测 boundary 占比；超过 10% 回退 disaggregated |
-| 隐式 bounce-back 的 PDF 初始化 | 🟡 中 | `init_fields()` 中 wall 节点需设置正确的初始值；单元测试逐方向验证 |
-| `GpuBoundaryRegistry` 静态初始化顺序 | 🟢 低 | 使用函数内 static 变量（Meyer's Singleton），C++11 保证线程安全 |
-| 重构期间回归 | 🟡 中 | Phase 1→2→3 各自独立可测试；每个 Phase 有独立的验证标准 |
-| MovingWall 内联到碰撞 kernel 的寄存器压力 | 🟢 低 | MovingWall 只在 boundary 节点上执行额外计算；fluid 节点不受影响 |
+| 风险 | 等级 | Phase | 缓解 |
+|------|------|-------|------|
+| `__host__ __device__` constexpr 与 nvcc/C++23 host 兼容性 | 🟡 中 | 1 | `#ifdef __CUDACC__` 条件宏；C++23 host 端忽略 `__host__ __device__` |
+| `GpuBoundaryRegistry` 静态初始化顺序 | 🟢 低 | 2 | Meyer's Singleton（函数内 static），C++11 保证线程安全 |
+| GpuCompiler 重构引入回归 | 🟡 中 | 2 | 保留旧 compile() 代码路径作为回退；分步替换 |
+| `GpuBoundaryLaunchArgs` 无法表达空间非均匀 BC | 🟢 低（远期）| 2+ | 预留 `d_spatial_field` 指针（`nullptr`）；未来扩展不破坏 ABI |
+| Phase 1→2 变更原子性 | 🟡 中 | 1→2 | Phase 1 独立可测试；Phase 2 独立展开 |
 
 ---
 
-## 11. 验证策略
+## 10. 验证策略
 
 | Phase | 测试用例 | 验证内容 |
 |-------|---------|---------|
 | 1 | cavity_2d (D2Q9) | 共享 RelaxOp 结果与重构前一致 |
 | 1 | cavity_3d (D3Q19) | D3Q19/D3Q27 所有碰撞模型结果不变 |
 | 1 | 编译测试 | D2Q5/D3Q7 CPU 路径不受影响 |
-| 2 | cavity_2d (D2Q9) | 隐式 bounce-back vs 显式结果逐节点一致 |
-| 2 | cavity_2d + MovingWall | 统一 kernel MovingWall vs 分离 kernel 结果一致 |
-| 2 | `compute-sanitizer` | 无非法内存访问 |
-| 2 | `nvprof --metrics achieved_occupancy` | 占用率 ≥ 60% |
-| 3 | 新边界类型注册 | NeeVelocityInlet GPU 结果 vs CPU 一致 |
-| 3 | D3Q27 + all boundaries | 所有注册的 GPU 边界可用 |
-| 4 | 大尺度 3D | A-A 模式内存使用减少 ~50%，结果无退化 |
+| 1 | `compute-sanitizer` | 无非法内存访问 |
+| 2 | 新边界类型注册 | NeeVelocityInlet GPU 结果 vs CPU 一致 |
+| 2 | cavity_2d (logInterval=200) | 99.5% 步无 macro D2H，仅 err_mask 8 字节 |
+| 2 | compile() GPU 段 | 从 ~400 行缩减到 ~50 行 |
+| 2 | 所有 observer | 输出正确，checkpoint 正常恢复 |
 
 ---
 
-## 12. 实施建议
+## 11. 实施建议
 
-1. **Phase 1 可以立即开始**——低风险，高回报（消除代码重复），与当前 bug 修复并行
-2. **Phase 2 应在 Phase 1 完成后实施**——依赖共享算子
-3. **Phase 3 与 Phase 2 有一定独立性**——Device Registry 可以先用于 boundary，后扩展到 collision
-4. **Phase 4 是远期目标**——等到显存真正成为瓶颈时再启动
+1. **Phase 1 已完成**——`__host__ __device__` 共享数学库、共享碰撞/边界算子、删除 `gpu_lattice.hpp`
+2. **Phase 2 是下一步**——Device Boundary Registry + GpuCompiler 解耦 + D2H 按需传输。每个边界 = 独立 kernel + 一行宏注册，遵循开闭原则

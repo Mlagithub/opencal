@@ -147,8 +147,8 @@ if(OPENCAL_ENABLE_CUDA)
         src/backend/gpu_memory.cu
         src/backend/gpu_collision.cu
         src/backend/gpu_shan_chen.cu
-        src/backend/gpu_sgs_collision.cu
         src/backend/gpu_boundary.cu
+        src/backend/gpu_boundary_register.cu
         src/backend/gpu_halo.cu
     )
     set_target_properties(OpenCAL_Cuda PROPERTIES 

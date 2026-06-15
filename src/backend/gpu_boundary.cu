@@ -46,12 +46,13 @@ __global__ void launch_bounce_back_kernel(
         core::Index nei = idx - goff;  // +c_i direction for boundary lookup
         if (nei >= N_total) continue;  // unsigned: nei < 0 is always false
         if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
-        core::real_t f_fluid = d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
-                                      + Lattice::opp_at(i) * static_cast<int>(N_total)
-                                      + static_cast<int>(nei)];
-        d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
-               + i * static_cast<int>(N_total)
-               + static_cast<int>(idx)] = f_fluid;
+        std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
+        core::real_t f_fluid = d_pdfs[base
+                                      + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
+                                      + static_cast<std::size_t>(nei)];
+        d_pdfs[base
+               + static_cast<std::size_t>(i) * N_total
+               + static_cast<std::size_t>(idx)] = f_fluid;
     }
 }
 
@@ -79,12 +80,13 @@ __global__ void launch_periodic_kernel(
 
     #pragma unroll
     for (int q = 0; q < Lattice::Q; ++q) {
-        core::real_t val = d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
-                                  + q * static_cast<int>(N_total)
-                                  + static_cast<int>(src)];
-        d_pdfs[parity * Lattice::Q * static_cast<int>(N_total)
-               + q * static_cast<int>(N_total)
-               + static_cast<int>(dst)] = val;
+        std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
+        core::real_t val = d_pdfs[base
+                                  + static_cast<std::size_t>(q) * N_total
+                                  + static_cast<std::size_t>(src)];
+        d_pdfs[base
+               + static_cast<std::size_t>(q) * N_total
+               + static_cast<std::size_t>(dst)] = val;
     }
 }
 
@@ -117,30 +119,24 @@ __global__ void launch_moving_wall_kernel(
 
 
     core::Index idx = d_wall_nodes[t];
-    // Boundaries write to current parity (same as CPU bounce-back semantics)
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
+    std::size_t base = static_cast<std::size_t>(parity) * Q * N_total;
 
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
         core::Index goff = d_gather_offset<Lattice>(i);
-        // goff is unsigned (size_t); the subtraction below relies on modular
-        // wrap-around for directions whose logical offset is negative.
         core::Index nei = idx - goff;
-        if (nei >= N_total) continue;   // unsigned: nei < 0 is always false
+        if (nei >= N_total) continue;
         if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
 
         int opp = Lattice::opp_at(i);
+        std::size_t nei_sz = static_cast<std::size_t>(nei);
 
-        // Bounce-back term: f_opp[i] from fluid neighbour
-        core::real_t f_bounce = d_pdfs[parity * Q * static_cast<int>(N_total)
-                                        + opp * static_cast<int>(N_total)
-                                        + static_cast<int>(nei)];
+        core::real_t f_bounce = d_pdfs[base
+                                        + static_cast<std::size_t>(opp) * N_total + nei_sz];
+        core::real_t rho = d_macro[nei_sz];
 
-        // Density from fluid neighbour (stored at macro[0 * N_total + nei])
-        core::real_t rho = d_macro[static_cast<int>(nei)];
-
-        // Momentum correction: 2 * w_i * rho * (c_i · u_w) / cs^2
         core::real_t cu = 0;
         #pragma unroll
         for (int d = 0; d < D; ++d)
@@ -148,11 +144,8 @@ __global__ void launch_moving_wall_kernel(
         core::real_t w = Lattice::w_at(i);
         core::real_t correction = core::real_t(2.0) * w * rho * cu / Lattice::cs_sq;
 
-
-
-        d_pdfs[parity * Q * static_cast<int>(N_total)
-               + i * static_cast<int>(N_total)
-               + static_cast<int>(idx)] = f_bounce + correction;
+        d_pdfs[base + static_cast<std::size_t>(i) * N_total + static_cast<std::size_t>(idx)]
+            = f_bounce + correction;
     }
 }
 

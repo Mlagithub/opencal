@@ -23,6 +23,10 @@
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
+#include <OpenCAL/backend/gpu_boundary_registry.hpp>
+// NOTE: GPU boundary registration headers (gpu_bounce_back.hpp etc.)
+// contain <<<...>>> kernel launch syntax and are ONLY compiled by nvcc
+// via src/backend/gpu_boundary_register.cu.  Do NOT include them here.
 #include <OpenCAL/communication/distributed_topology.hpp>
 #include <OpenCAL/communication/halo_exchange.hpp>
 #endif
@@ -749,11 +753,16 @@ namespace opencal
                 if (!d.dynamics) continue;
                 auto& spec = dist_specs[i];
 
+                // Wale is not yet GPU-accelerated (Smagorinsky formula differs
+                // — WALE needs velocity gradient tensor invariants).
+                // Only Smagorinsky SGS runs on GPU for now.
+                bool is_sgs_gpu = (spec.collision_type == "Smagorinsky" || spec.collision_type == "Wale");
                 if (spec.collision_type != "BGK" &&
                     spec.collision_type != "TRT" &&
                     spec.collision_type != "MRT" &&
                     spec.collision_type != "Cumulant" &&
-                    spec.collision_type != "Regularized")
+                    spec.collision_type != "Regularized" &&
+                    !is_sgs_gpu)
                 {
                     OPENCAL_INFO("GPU: collision type '", spec.collision_type,
                                  "' not GPU-accelerated; using CPU for '", d.name, "'");
@@ -860,6 +869,34 @@ namespace opencal
                             hp.omega_bulk = core::real_t(1.19);
                             hp.omega_3    = core::real_t(1.0);
                             hp.omega_4    = core::real_t(1.0);
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else if (coll_type == "Smagorinsky") {
+                            backend::DeviceSmagorinskyParams hp;
+                            hp.Cs         = core::real_t(0.1);  // default Smagorinsky constant
+                            hp.base_omega = d.omega();
+                            hp.base_tau   = d.tau;
+                            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
+                                using L = typename decltype(lat)::type;
+                                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
+                                    hp.Cs = sgs->sgs_model().Cs();
+                                }
+                            });
+                            auto* raw = backend::upload_device_params(hp);
+                            st.d_params = std::shared_ptr<void>(
+                                raw, [](void* p) { cudaFree(p); });
+                        } else if (coll_type == "Wale") {
+                            backend::DeviceWaleParams hp;
+                            hp.Cw         = core::real_t(0.5);  // default WALE constant
+                            hp.base_omega = d.omega();
+                            hp.base_tau   = d.tau;
+                            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
+                                using L = typename decltype(lat)::type;
+                                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
+                                    hp.Cw = sgs->sgs_model().Cw();
+                                }
+                            });
                             auto* raw = backend::upload_device_params(hp);
                             st.d_params = std::shared_ptr<void>(
                                 raw, [](void* p) { cudaFree(p); });
@@ -1111,42 +1148,70 @@ namespace opencal
             auto vec = std::vector<core::Index>(indices.begin(), indices.end());
 
 #ifdef OPENCAL_ENABLE_CUDA
-            if (s.execution.backend == Backend::Cuda) {
-                // ── GPU boundary path ──
-                bool gpu_handled = false;
+            bool use_gpu_boundaries = (s.execution.backend == Backend::Cuda);
 
-                // ═══ GPU boundaries temporarily disabled ═══
-                // BounceBack + MovingWall GPU kernels have runtime issues
-                // (compute-sanitizer: Invalid __global__ read in
-                // launch_moving_wall_kernel).  Boundaries run on CPU until
-                // the GPU kernels are debugged.
-                // GPU path kept for Periodic (untested, not used in cavity).
-                if (zd.boundary_kind == "BounceBack" ||
-                    zd.boundary_kind == "MovingWall" ||
-                    zd.boundary_kind == "Periodic") {
+            if (use_gpu_boundaries) {
+                // ── GPU boundary path via Registry (Phase 2) ──
+                auto lattice_tag = sim.distributions[0].lattice_tag;
+                auto* entry = backend::GpuBoundaryRegistry::instance().find(
+                    zd.boundary_kind.c_str(), lattice_tag);
 
+                if (entry && !gpu_boundary_sweeps.empty()) {
                     // Upload boundary node indices to device
                     core::Index N = static_cast<core::Index>(vec.size());
+                    core::Index N_indices = (zd.boundary_kind == "Periodic") ? N * 2 : N;
                     core::Index* d_indices = nullptr;
-                    std::size_t idx_bytes = static_cast<std::size_t>(N) * sizeof(core::Index);
+                    std::size_t idx_bytes = static_cast<std::size_t>(N_indices) * sizeof(core::Index);
                     OPENCAL_CUDA_CHECK(cudaMalloc(&d_indices, idx_bytes),
                                        "boundary/cudaMalloc d_indices");
                     OPENCAL_CUDA_CHECK(
-                        cudaMemcpy(d_indices, vec.data(), idx_bytes, cudaMemcpyHostToDevice),
+                        cudaMemcpy(d_indices, vec.data(),
+                                   static_cast<std::size_t>(N) * sizeof(core::Index),
+                                   cudaMemcpyHostToDevice),
                         "boundary/cudaMemcpy d_indices");
 
-                    backend::GpuBoundaryInfo info;
-                    info.kind = zd.boundary_kind;
-                    info.host_indices = vec;  // copy (CPU fallback may still need vec)
-                    info.d_indices = d_indices;
-                    info.N_indices = (zd.boundary_kind == "Periodic") ? N * 2 : N;  // src+dst
-
+                    // Per-zone params upload
+                    void* d_boundary_params = nullptr;
                     if (zd.boundary_kind == "MovingWall") {
-                        info.wall_velocity = core::Vector<core::real_t, 3>{
+                        auto vel = core::Vector<core::real_t, 3>{
                             static_cast<core::real_t>(zd.velocity[0]),
                             static_cast<core::real_t>(zd.velocity[1]),
                             static_cast<core::real_t>(zd.velocity[2])
                         };
+                        OPENCAL_CUDA_CHECK(
+                            cudaMalloc(&d_boundary_params, sizeof(vel)),
+                            "boundary/cudaMalloc d_boundary_params");
+                        OPENCAL_CUDA_CHECK(
+                            cudaMemcpy(d_boundary_params, &vel, sizeof(vel),
+                                       cudaMemcpyHostToDevice),
+                            "boundary/cudaMemcpy d_boundary_params");
+                    } else if (zd.boundary_kind == "VelocityInlet") {
+                        backend::DeviceEquilibriumInletParams hp;
+                        hp.rho = zd.density > 0 ? static_cast<core::real_t>(zd.density) : core::real_t(1.0);
+                        hp.u[0] = static_cast<core::real_t>(zd.velocity[0]);
+                        hp.u[1] = static_cast<core::real_t>(zd.velocity[1]);
+                        hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
+                        OPENCAL_CUDA_CHECK(
+                            cudaMalloc(&d_boundary_params, sizeof(hp)),
+                            "boundary/cudaMalloc VelocityInlet params");
+                        OPENCAL_CUDA_CHECK(
+                            cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
+                                       cudaMemcpyHostToDevice),
+                            "boundary/cudaMemcpy VelocityInlet params");
+                    } else if (zd.boundary_kind == "ConvectiveOutflow") {
+                        backend::DeviceConvectiveOutflowParams hp;
+                        core::Index stride = 1;
+                        if (zd.wall_axis == 0) stride = 1;
+                        else if (zd.wall_axis == 1) stride = s.grid.Nx;
+                        else stride = s.grid.Nx * s.grid.Ny;
+                        hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
+                        OPENCAL_CUDA_CHECK(
+                            cudaMalloc(&d_boundary_params, sizeof(hp)),
+                            "boundary/cudaMalloc ConvectiveOutflow params");
+                        OPENCAL_CUDA_CHECK(
+                            cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
+                                       cudaMemcpyHostToDevice),
+                            "boundary/cudaMemcpy ConvectiveOutflow params");
                     }
 
                     // Register to all GPU-compatible distributions' boundary sweeps
@@ -1154,33 +1219,42 @@ namespace opencal
                         auto& bs = gpu_boundary_sweeps[di];
                         auto& bd = gpu_boundary_dispatches[di];
 
-                        // Wrap GpuBoundaryInfo in shared_ptr so d_indices stays alive.
-                        auto info_ptr = std::make_shared<backend::GpuBoundaryInfo>(info);
+                        auto d_idx_ptr = std::shared_ptr<core::Index>(
+                            d_indices, [](core::Index* p) { cudaFree(p); });
+                        auto d_param_ptr = std::shared_ptr<void>(
+                            d_boundary_params, [](void* p) { if (p) cudaFree(p); });
 
                         bs->add_boundary(
-                            [lattice_tag = bd.lattice_tag,
-                             info_ptr,
+                            [launcher = entry->launcher,
                              d_pdf   = bd.d_pdf,
                              d_macro = bd.d_macro,
                              d_flags_ptr = bd.d_flags_ptr,
-                             N_total = bd.N_total]
+                             N_total = bd.N_total,
+                             N_idx   = N_indices,
+                             d_idx   = d_idx_ptr,
+                             d_par   = d_param_ptr]
                             (int parity, void* st_void) {
-                                cudaStream_t stream = static_cast<cudaStream_t>(st_void);
-                                launch_gpu_boundary(lattice_tag, *info_ptr,
-                                    d_pdf, d_macro, d_flags_ptr,
-                                    N_total, parity, stream);
+                                backend::GpuBoundaryLaunchArgs args{};
+                                args.d_pdfs    = d_pdf;
+                                args.d_macro   = d_macro;
+                                args.d_flags   = d_flags_ptr;
+                                args.d_indices = d_idx.get();
+                                args.N_indices = N_idx;
+                                args.N_total   = N_total;
+                                args.d_params  = d_par.get();
+                                args.d_spatial_field = nullptr;
+                                args.parity    = parity;
+                                launcher(args, static_cast<cudaStream_t>(st_void));
                             },
                             sim.device_assemblies.empty() ? nullptr
                                 : static_cast<void*>(sim.device_assemblies[0].compute_stream));
                     }
-
-                    gpu_handled = true;
-                }
-
-                if (!gpu_handled) {
-                    OPENCAL_WARN("GPU boundary type {} not supported, using CPU fallback", zd.boundary_kind);
-                    // ── CPU fallback for GPU-unsupported boundary types ──
-                    dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+                } else
+                {
+                    // ═══ CPU fallback (Registry miss or no GPU sweeps) ═══
+                    OPENCAL_DEBUG("GPU boundary '{}' not in Registry, using CPU fallback", zd.boundary_kind);
+                    // ── CPU fallback ──
+                    dispatch_by_lattice(lattice_tag, [&](auto lat) {
                         using L = typename decltype(lat)::type;
                         auto& pdfs = sim.distributions[0].pdf_view<L>();
                         auto& macro = *sim.distributions[0].macro_view;

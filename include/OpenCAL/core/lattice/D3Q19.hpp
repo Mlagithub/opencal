@@ -49,7 +49,7 @@ struct D3Q19 {
         return vals[i];
     }
     static OPENCAL_HOST_DEV constexpr int opp_at(int i) {
-        constexpr int vals[19] = {0, 3, 4, 1, 2, 7, 8, 5, 6, 11, 12, 9, 10, 15, 16, 13, 14, 17, 18};
+        constexpr int vals[19] = {0, 2, 1, 4, 3, 6, 5, 10, 9, 8, 7, 14, 13, 12, 11, 18, 17, 16, 15};
         return vals[i];
     }
 };

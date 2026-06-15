@@ -13,10 +13,94 @@
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/dynamics/relaxation/smagorinsky_relax_op.hpp>
+#include <OpenCAL/dynamics/relaxation/wale_relax_op.hpp>
 
 namespace opencal::backend {
 
 using namespace opencal::dynamics::relaxation;
+
+// ============================================================================
+//  CollisionParamExtractor — compile-time traits for model parameters
+// ============================================================================
+
+template <typename RelaxOp, typename Lattice>
+struct CollisionParamExtractor {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceBgkParams*>(d_params);
+        return p->tau;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* d_params) {
+        const auto* p = static_cast<const DeviceBgkParams*>(d_params);
+        return p->body_force;
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<SmagorinskyRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceSmagorinskyParams*>(d_params);
+        return p->base_tau;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<TrtRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceTrtParams*>(d_params);
+        return core::real_t(1.0) / p->omega_plus;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<MrtRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceMrtParams*>(d_params);
+        return core::real_t(1.0) / p->s[7];
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<CumulantRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceCumulantParams*>(d_params);
+        return core::real_t(1.0) / p->omega_nu;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<RegularizedRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceRegularizedParams*>(d_params);
+        return core::real_t(1.0) / p->omega;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
+
+template <typename Lattice>
+struct CollisionParamExtractor<WaleRelaxOp<Lattice>, Lattice> {
+    __device__ static inline core::real_t get_tau(const void* d_params) {
+        const auto* p = static_cast<const DeviceWaleParams*>(d_params);
+        return p->base_tau;
+    }
+    __device__ static inline core::Vector<core::real_t, 3> get_body_force(const void* /*d_params*/) {
+        return core::Vector<core::real_t, 3>{};
+    }
+};
 
 // ============================================================================
 //  launch_generic_collision_kernel
@@ -86,12 +170,12 @@ __global__ void launch_generic_collision_kernel(
     }
 
     // ── Guo force shift ──
-    const auto* bgk_params = static_cast<const DeviceBgkParams*>(d_params);
-    core::real_t tau = bgk_params->tau;
+    core::real_t tau = CollisionParamExtractor<RelaxOp, Lattice>::get_tau(d_params);
+    core::Vector<core::real_t, 3> bf = CollisionParamExtractor<RelaxOp, Lattice>::get_body_force(d_params);
     core::real_t u_eff[3] = {0, 0, 0};
     #pragma unroll
     for (int d = 0; d < D; ++d) {
-        core::real_t Fd = (d_force != nullptr) ? d_force[d * N_stride + idx] : bgk_params->body_force[d];
+        core::real_t Fd = (d_force != nullptr) ? d_force[d * N_stride + idx] : bf[d];
         u_eff[d] = u[d] + tau * Fd / rho;
     }
 
@@ -174,6 +258,20 @@ void launch_gpu_collision(
             case LatticeTag::D3Q19: LAUNCH(D3Q19, RegularizedRelaxOp); break;
             case LatticeTag::D3Q27: LAUNCH(D3Q27, RegularizedRelaxOp); break;
             default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Regularized"); break;
+        }
+    } else if (collision_type == "Smagorinsky") {
+        switch (lattice_tag) {
+            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  SmagorinskyRelaxOp); break;
+            case LatticeTag::D3Q19: LAUNCH(D3Q19, SmagorinskyRelaxOp); break;
+            case LatticeTag::D3Q27: LAUNCH(D3Q27, SmagorinskyRelaxOp); break;
+            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Smagorinsky"); break;
+        }
+    } else if (collision_type == "Wale") {
+        switch (lattice_tag) {
+            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  WaleRelaxOp); break;
+            case LatticeTag::D3Q19: LAUNCH(D3Q19, WaleRelaxOp); break;
+            case LatticeTag::D3Q27: LAUNCH(D3Q27, WaleRelaxOp); break;
+            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Wale"); break;
         }
     } else {
         OPENCAL_INFO("launch_gpu_collision: '", collision_type,
@@ -265,6 +363,34 @@ template __global__ void launch_generic_collision_kernel<
     const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, RegularizedRelaxOp<core::lattice::D3Q27>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+
+// Smagorinsky SGS
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D2Q9, SmagorinskyRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D3Q19, SmagorinskyRelaxOp<core::lattice::D3Q19>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D3Q27, SmagorinskyRelaxOp<core::lattice::D3Q27>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+
+// WALE SGS
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D2Q9, WaleRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D3Q19, WaleRelaxOp<core::lattice::D3Q19>>(
+    core::real_t*, core::real_t*, const core::real_t*,
+    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+template __global__ void launch_generic_collision_kernel<
+    core::lattice::D3Q27, WaleRelaxOp<core::lattice::D3Q27>>(
     core::real_t*, core::real_t*, const core::real_t*,
     const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 

@@ -51,6 +51,10 @@ public:
             base.interval)
     {}
 
+    /// PerformanceObserver reads ONLY the GPU performance counters;
+    /// it never touches host-side macro or PDF fields — no D2H needed.
+    bool needs_host_macro() const override { return false; }
+
     void process(core::Index step, int /*parity*/) const override {
         const auto elapsed = reg_.elapsed_steps();
         if (elapsed == 0) return;

@@ -23,7 +23,7 @@ Physics:
 Execution:
   MaxSteps: 80000
   LogInterval: 500
-  Backend: "CpuOmp"
+  Backend: "Cuda"
   Convergence:
     Enabled: true
     Tolerance: 5e-3           # Relaxed tolerance for oscillatory flow
@@ -55,9 +55,6 @@ Execution:
       start_step: 30000       # Start after transient
       output_path: "time_avg/"
       prefix: "stats_"
-    - type: "PerformanceObserver"
-      interval: 500
-      output_path: "perf.csv"
 
 Zones:
   # ── Channel walls ──

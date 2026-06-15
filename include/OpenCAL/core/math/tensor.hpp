@@ -16,10 +16,8 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #define OPENCAL_TENSOR_ASSERT(idx, limit) \
     ASSERT_INDEX_IN(static_cast<std::size_t>(idx), static_cast<std::size_t>(limit))
-#define OPENCAL_HOST_DEVICE
 #else
 #define OPENCAL_TENSOR_ASSERT(idx, limit) ((void)0)
-#define OPENCAL_HOST_DEVICE OPENCAL_HOST_DEVICE
 #endif
 
 namespace opencal::core {

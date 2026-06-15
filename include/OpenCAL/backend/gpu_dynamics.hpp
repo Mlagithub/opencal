@@ -104,6 +104,21 @@ struct DeviceWaleParams {
 };
 
 // ============================================================================
+//  Boundary device-parameter PODs
+// ============================================================================
+
+/// VelocityInlet (Equilibrium) device parameters.
+struct DeviceEquilibriumInletParams {
+    core::real_t u[3];    // target velocity
+    core::real_t rho;     // target density (default 1.0)
+};
+
+/// ConvectiveOutflow device parameters.
+struct DeviceConvectiveOutflowParams {
+    core::Index interior_offset;  // signed offset from outlet to interior neighbour
+};
+
+// ============================================================================
 //  upload helpers (cold path — called during compile())
 // ============================================================================
 

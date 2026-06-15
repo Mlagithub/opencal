@@ -32,9 +32,6 @@ Execution:
     - type: "KineticEnergy"
       interval: 500
       output_path: "kinetic_energy.csv"
-    - type: "PerformanceObserver"
-      interval: 500
-      output_path: "perf.csv"
   Backend: "Cuda"
 
 Zones:

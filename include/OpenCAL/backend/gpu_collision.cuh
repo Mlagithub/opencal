@@ -19,6 +19,8 @@
 #include <OpenCAL/dynamics/relaxation/mrt_relax_op.hpp>
 #include <OpenCAL/dynamics/relaxation/cumulant_relax_op.hpp>
 #include <OpenCAL/dynamics/relaxation/regularized_relax_op.hpp>
+#include <OpenCAL/dynamics/relaxation/smagorinsky_relax_op.hpp>
+#include <OpenCAL/dynamics/relaxation/wale_relax_op.hpp>
 
 namespace opencal::backend {
 
