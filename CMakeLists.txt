@@ -194,6 +194,8 @@ target_include_directories(OpenCAL_LBM_Config PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(OpenCAL_LBM_Config PUBLIC ParamWeave::paramweave)
+# 解决循环依赖：paramweave 依赖 LBM_Config 生成的 parameter_template_items()
+target_link_libraries(paramweave INTERFACE OpenCAL_LBM_Config)
 target_link_libraries(OpenCAL++ PUBLIC OpenCAL_LBM_Config)
 
 # Enable testing
