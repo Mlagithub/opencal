@@ -1,0 +1,494 @@
+// ============================================================================
+//  test_domain_decomposer.cpp — Unit tests for Phase 1 MPI components
+// ============================================================================
+
+#include <gtest/gtest.h>
+
+#include <OpenCAL/domain/block_forest.hpp>
+#include <OpenCAL/domain/domain_decomposer.hpp>
+#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/communication/mpi_block_info.hpp>
+#include <OpenCAL/communication/halo_topology_builder.hpp>
+#include <OpenCAL/decomposition/load_balancer.hpp>
+
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+#include <vector>
+
+using namespace opencal;
+
+// ============================================================================
+//  DomainDecomposer
+// ============================================================================
+
+TEST(DomainDecomposer, GenerateUniform1D)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 1, 1};
+    spec.halo_radius = 1;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(
+        /*global_Nx=*/100, /*global_Ny=*/10, /*global_Nz=*/10, spec);
+
+    EXPECT_EQ(forest.num_blocks(), 4);
+
+    // Block 0: offset_x=0,  inner ≈ 25
+    EXPECT_EQ(forest.global_offset(0).x, 0);
+    // Block 3: last block
+    EXPECT_EQ(forest.global_offset(3).y, 0);
+    EXPECT_EQ(forest.global_offset(3).z, 0);
+
+    // +X neighbour of block 0 should be block 1, -X neighbour of block 1 → 0
+    EXPECT_EQ(forest.get_neighbor_block(0, 1), 1);   // dir 1 = (+1,0,0)
+    EXPECT_EQ(forest.get_neighbor_block(1, 2), 0);   // dir 2 = (-1,0,0)
+
+    // Domain boundary
+    EXPECT_EQ(forest.get_neighbor_block(0, 2), static_cast<core::Index>(-1));
+    EXPECT_EQ(forest.get_neighbor_block(3, 1), static_cast<core::Index>(-1));
+}
+
+TEST(DomainDecomposer, TwoDRectangular1DDecomp)
+{
+    // 2D domain (Nz=1), 1D decomposition (X only): halo in X only.
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(
+        /*Nx=*/101, /*Ny=*/101, /*Nz=*/1, spec);
+
+    ASSERT_EQ(forest.num_blocks(), 2);
+    {
+        auto& blocks = forest.blocks();
+        // Block 0: inner_Nx ≈ 51, Ny=101, Nz=1, halo_x=1, halo_y=0, halo_z=0
+        EXPECT_EQ(blocks[0]->nx(), 53);   // 51 + 2
+        EXPECT_EQ(blocks[0]->ny(), 101);  // no Y halo
+        EXPECT_EQ(blocks[0]->nz(), 1);    // no Z halo
+        EXPECT_EQ(blocks[0]->halo_x(), 1);
+        EXPECT_EQ(blocks[0]->halo_y(), 0);
+        EXPECT_EQ(blocks[0]->halo_z(), 0);
+        EXPECT_EQ(blocks[0]->inner_x_begin(), 1);
+        EXPECT_EQ(blocks[0]->inner_x_end(), 52);   // 53 - 1
+        EXPECT_EQ(blocks[0]->inner_y_begin(), 0);
+        EXPECT_EQ(blocks[0]->inner_y_end(), 101);  // full range (halo_y=0)
+    }
+}
+
+TEST(DomainDecomposer, GenerateUniform2D)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 3, 1};
+    spec.halo_radius = 1;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(
+        60, 30, 10, spec);
+
+    EXPECT_EQ(forest.num_blocks(), 6);
+
+    // Block 0 → block 1 (+X)
+    EXPECT_EQ(forest.get_neighbor_block(0, 1), 1);
+
+    // Block 0 → block 2 (+Y, dir 3)
+    EXPECT_EQ(forest.get_neighbor_block(0, 3), 2);
+}
+
+TEST(DomainDecomposer, ThrowsOnInvalidSpec)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {0, 1, 1};  // invalid Bx
+    EXPECT_THROW(
+        domain::DomainDecomposer::generate_uniform(100, 10, 10, spec),
+        std::invalid_argument);
+}
+
+// ============================================================================
+//  GreedyBalancer
+// ============================================================================
+
+TEST(GreedyBalancer, Assign4Blocks2Ranks)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 1, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(100, 10, 10, spec);
+
+    decomposition::GreedyBalancer balancer;
+    auto mapping = balancer.assign(forest, 2, nullptr);
+
+    EXPECT_EQ(mapping.size(), 2);
+    EXPECT_EQ(mapping[0].size() + mapping[1].size(), 4);
+
+    // Each rank should get exactly 2 blocks (all blocks are identical size)
+    EXPECT_EQ(mapping[0].size(), 2);
+    EXPECT_EQ(mapping[1].size(), 2);
+}
+
+TEST(GreedyBalancer, AllBlocksToOneRank)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {3, 1, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(30, 10, 10, spec);
+
+    decomposition::GreedyBalancer balancer;
+    auto mapping = balancer.assign(forest, 1, nullptr);
+
+    EXPECT_EQ(mapping.size(), 1);
+    EXPECT_EQ(mapping[0].size(), 3);
+}
+
+// ============================================================================
+//  MortonBalancer
+// ============================================================================
+
+TEST(MortonBalancer, Assign4Blocks2Ranks_SpatialLocality)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 1, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(100, 10, 10, spec);
+
+    decomposition::MortonBalancer balancer;
+    auto mapping = balancer.assign(forest, 2, nullptr);
+
+    EXPECT_EQ(mapping.size(), 2);
+    EXPECT_EQ(mapping[0].size() + mapping[1].size(), 4);
+
+    // Morton should assign spatially contiguous blocks to the same rank
+    // Rank 0 should get {0, 1}, Rank 1 should get {2, 3}
+    std::set<core::Index> r0(mapping[0].begin(), mapping[0].end());
+    std::set<core::Index> r1(mapping[1].begin(), mapping[1].end());
+
+    // Check spatial contiguity: {0,1} and {2,3}
+    EXPECT_TRUE((r0 == std::set<core::Index>{0, 1} &&
+                 r1 == std::set<core::Index>{2, 3}) ||
+                (r0 == std::set<core::Index>{2, 3} &&
+                 r1 == std::set<core::Index>{0, 1}));
+}
+
+// ============================================================================
+//  MetisBalancer (stub)
+// ============================================================================
+
+TEST(MetisBalancer, ThrowsAsStub)
+{
+    domain::BlockForest forest;
+    forest.add_block(0, 10, 10, 10, 1);
+
+    decomposition::MetisBalancer balancer;
+    EXPECT_THROW(balancer.assign(forest, 2, nullptr), std::runtime_error);
+}
+
+// ============================================================================
+//  HaloTopologyBuilder
+// ============================================================================
+
+TEST(HaloTopologyBuilder, Build1DTwoBlocks)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    // Assign block 0 → rank 0, block 1 → rank 1 (cross-rank boundary)
+    std::vector<std::vector<core::Index>> rank_to_blocks = {
+        {0}, {1}
+    };
+
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+
+    ASSERT_EQ(infos.size(), 2);
+
+    // Block 0 should have a +X halo to rank 1
+    auto& info0 = infos[0];
+    EXPECT_EQ(info0.block_id, 0);
+    EXPECT_EQ(info0.owner_rank, 0);
+    EXPECT_FALSE(info0.communication_halos.empty());
+
+    // Find the +X direction halo
+    auto it0 = info0.communication_halos.find(1);  // dir 1 = (+1,0,0)
+    ASSERT_NE(it0, info0.communication_halos.end());
+    EXPECT_EQ(it0->second.neighbor_block, 1);
+    EXPECT_EQ(it0->second.neighbor_rank, 1);
+    EXPECT_EQ(it0->second.send_nodes.size(), it0->second.recv_nodes.size());
+
+    // Block 1 should have a -X halo to rank 0
+    auto& info1 = infos[1];
+    auto it1 = info1.communication_halos.find(2);  // dir 2 = (-1,0,0)
+    ASSERT_NE(it1, info1.communication_halos.end());
+    EXPECT_EQ(it1->second.neighbor_block, 0);
+    EXPECT_EQ(it1->second.neighbor_rank, 0);
+}
+
+TEST(HaloTopologyBuilder, SameRankNoCommunication)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    // Both blocks on same rank → no MPI communication needed
+    std::vector<std::vector<core::Index>> rank_to_blocks = {
+        {0, 1}
+    };
+
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+
+    ASSERT_EQ(infos.size(), 2);
+    // Same rank → communication_halos should be empty
+    EXPECT_TRUE(infos[0].communication_halos.empty());
+    EXPECT_TRUE(infos[1].communication_halos.empty());
+}
+
+TEST(HaloTopologyBuilder, FaceNodeCount)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    std::vector<std::vector<core::Index>> rank_to_blocks = {{0}, {1}};
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+
+    auto it = infos[0].communication_halos.find(1);  // +X
+    ASSERT_NE(it, infos[0].communication_halos.end());
+
+    // Face area = Ny × Nz = (10+2halo) × (10+2halo) → inner Ny=10, Nz=10
+    // Send layer is 1 node thick in X, covering full YZ face: 10 × 10 = 100
+    EXPECT_EQ(it->second.send_nodes.size(), 10 * 10);
+    EXPECT_EQ(it->second.recv_nodes.size(), 10 * 10);
+}
+
+// ============================================================================
+//  BlockForest global offsets
+// ============================================================================
+
+TEST(BlockForest, GlobalOffsets)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {3, 1, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(30, 10, 10, spec);
+
+    // Block 0 starts at global offset (0, 0, 0)
+    EXPECT_EQ(forest.global_offset(0).x, 0);
+    EXPECT_EQ(forest.global_offset(0).y, 0);
+    EXPECT_EQ(forest.global_offset(0).z, 0);
+
+    // Block 1 starts after block 0's inner_Nx
+    auto off1 = forest.global_offset(1);
+    EXPECT_GT(off1.x, 0);
+}
+
+// ============================================================================
+//  MpiBlockInfo structure
+// ============================================================================
+
+TEST(MpiBlockInfo, DefaultConstruction)
+{
+    communication::MpiBlockInfo info;
+    EXPECT_EQ(info.block_id, 0);
+    EXPECT_EQ(info.owner_rank, 0);
+    EXPECT_TRUE(info.communication_halos.empty());
+    EXPECT_FALSE(info.has_halo());
+}
+
+TEST(MpiBlockInfo, HasHaloDetectsDecomposedAxes)
+{
+    communication::MpiBlockInfo info;
+    // No halos
+    info.halo_x = 0; info.halo_y = 0; info.halo_z = 0;
+    EXPECT_FALSE(info.has_halo());
+    // X-decomposed only
+    info.halo_x = 1;
+    EXPECT_TRUE(info.has_halo());
+    // Y-decomposed
+    info.halo_x = 0; info.halo_y = 1;
+    EXPECT_TRUE(info.has_halo());
+}
+
+TEST(DirectionalHalo, DefaultResolutionRatio)
+{
+    communication::MpiBlockInfo::DirectionalHalo halo;
+    EXPECT_EQ(halo.resolution_ratio, 1);
+    EXPECT_EQ(halo.resolution_denom, 1);  // same-resolution sentinel
+    EXPECT_EQ(halo.neighbor_block, static_cast<core::Index>(-1));
+    EXPECT_EQ(halo.neighbor_rank, -1);
+    EXPECT_FALSE(halo.is_regular_face);
+    EXPECT_TRUE(halo.send_nodes.empty());
+    EXPECT_TRUE(halo.recv_nodes.empty());
+}
+
+// ============================================================================
+//  HaloTopologyBuilder — lattice-aware Q parameter
+// ============================================================================
+
+TEST(HaloTopologyBuilder, RespectsLatticeQParameter)
+{
+    // 2-block 1D decomposition
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    // Both blocks on different ranks
+    std::vector<std::vector<core::Index>> rank_to_blocks = {{0}, {1}};
+
+    // With Q=9 (D2Q9), we only get face-neighbour halos
+    auto infos_q9 = communication::HaloTopologyBuilder::build(
+        forest, rank_to_blocks, /*max_lattice_directions=*/9);
+
+    ASSERT_EQ(infos_q9.size(), 2);
+    // Block 0: only face directions (±X, ±Y, ±Z) should have halos.
+    // For a 1D X-decomposition, only +X (dir 1) crosses a rank boundary.
+    EXPECT_EQ(infos_q9[0].communication_halos.size(), 1);
+    EXPECT_NE(infos_q9[0].communication_halos.find(1),
+              infos_q9[0].communication_halos.end());
+
+    // With Q=27 (D3Q27), we also get edge and corner direction halos
+    auto infos_q27 = communication::HaloTopologyBuilder::build(
+        forest, rank_to_blocks, /*max_lattice_directions=*/27);
+
+    ASSERT_EQ(infos_q27.size(), 2);
+    // D3Q27 has 9 directions with non-zero X component crossing the boundary
+    // (face +X, edges: +X±Y, +X±Z, corners: +X±Y±Z) = 1 + 4 + 4 = 9
+    EXPECT_EQ(infos_q27[0].communication_halos.size(), 9);
+    // +X face direction must be present
+    EXPECT_NE(infos_q27[0].communication_halos.find(1),
+              infos_q27[0].communication_halos.end());
+}
+
+TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
+{
+    // 2×2 block decomposition — tests edge/corner halo detection
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 2, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 20, 10, spec);
+
+    // Block 0 (lower-left) neighbours: +X=1, +Y=2
+    // All 4 blocks on different ranks
+    std::vector<std::vector<core::Index>> rank_to_blocks = {
+        {0}, {1}, {2}, {3}
+    };
+
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+
+    ASSERT_EQ(infos.size(), 4);
+
+    // Block 0: should have halos with block 1 (+X), block 2 (+Y),
+    // and block 3 (diagonal +X+Y)
+    auto& info0 = infos[0];
+    EXPECT_GE(info0.communication_halos.size(), 3);  // at least face + edge halos
+
+    // Check that the diagonal direction (+1,+1,0 = dir 7) reaches block 3
+    auto diag_it = info0.communication_halos.find(7);
+    if (diag_it != info0.communication_halos.end()) {
+        EXPECT_EQ(diag_it->second.neighbor_block, 3);
+    }
+
+    // Verify send/recv node counts match for all halos
+    for (auto& info : infos) {
+        for (auto& [dir, halo] : info.communication_halos) {
+            EXPECT_EQ(halo.send_nodes.size(), halo.recv_nodes.size())
+                << "Mismatch for block " << info.block_id
+                << " dir " << dir;
+            EXPECT_GT(halo.send_nodes.size(), 0)
+                << "Empty send_nodes for block " << info.block_id
+                << " dir " << dir;
+        }
+    }
+}
+
+// ============================================================================
+//  DomainDecomposer — edge cases
+// ============================================================================
+
+TEST(DomainDecomposer, SingleBlockNoDecomposition)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {1, 1, 1};
+    spec.halo_radius = 1;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(50, 50, 50, spec);
+
+    EXPECT_EQ(forest.num_blocks(), 1);
+    // Single block: no neighbours in any direction
+    EXPECT_EQ(forest.get_neighbor_block(0, 1), static_cast<core::Index>(-1));
+    EXPECT_EQ(forest.get_neighbor_block(0, 2), static_cast<core::Index>(-1));
+
+    auto& blocks = forest.blocks();
+    // No decomposition → no halo, grid size = global
+    EXPECT_EQ(blocks[0]->nx(), 50);
+    EXPECT_EQ(blocks[0]->halo_x(), 0);
+    EXPECT_EQ(blocks[0]->halo_y(), 0);
+    EXPECT_EQ(blocks[0]->halo_z(), 0);
+}
+
+TEST(DomainDecomposer, UnevenRemainderDistribution)
+{
+    // 100 / 3 = 33 rem 1 → block 0 gets 34, blocks 1,2 get 33
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {3, 1, 1};
+    spec.halo_radius = 1;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(100, 10, 10, spec);
+
+    ASSERT_EQ(forest.num_blocks(), 3);
+
+    auto& blocks = forest.blocks();
+    // Block 0: inner = 34, local = 36 (34 + 2*halo)
+    EXPECT_EQ(blocks[0]->nx(), 36);
+    // Block 1: inner = 33, local = 35
+    EXPECT_EQ(blocks[1]->nx(), 35);
+    // Block 2: inner = 33, local = 35
+    EXPECT_EQ(blocks[2]->nx(), 35);
+
+    // Global offsets should respect inner sizes
+    EXPECT_EQ(forest.global_offset(0).x, 0);
+    EXPECT_EQ(forest.global_offset(1).x, 34);
+    EXPECT_EQ(forest.global_offset(2).x, 67);
+}
+
+// ============================================================================
+//  GreedyBalancer — edge cases
+// ============================================================================
+
+TEST(GreedyBalancer, MoreBlocksThanRanks)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {6, 1, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(60, 10, 10, spec);
+
+    decomposition::GreedyBalancer balancer;
+    auto mapping = balancer.assign(forest, 2, nullptr);
+
+    EXPECT_EQ(mapping.size(), 2);
+    // 6 identical blocks → 3 each
+    EXPECT_EQ(mapping[0].size(), 3);
+    EXPECT_EQ(mapping[1].size(), 3);
+}
+
+// ============================================================================
+//  MortonBalancer — spatial locality verification
+// ============================================================================
+
+TEST(MortonBalancer, SpatialContiguity2D)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {3, 3, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(30, 30, 10, spec);
+
+    decomposition::MortonBalancer balancer;
+    auto mapping = balancer.assign(forest, 3, nullptr);
+
+    EXPECT_EQ(mapping.size(), 3);
+    // All 9 blocks assigned
+    size_t total = 0;
+    for (auto& r : mapping) total += r.size();
+    EXPECT_EQ(total, 9);
+
+    // Each rank should get ~3 blocks
+    for (auto& r : mapping) {
+        EXPECT_GE(r.size(), 2);
+        EXPECT_LE(r.size(), 4);
+    }
+}

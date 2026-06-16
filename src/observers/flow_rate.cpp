@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/flow_rate.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 
 namespace opencal::observers {
 
@@ -11,6 +12,8 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index /*step*/, int /*
         mass_flow += rho * un * face_area_;
         vol_flow += un * face_area_;
     }
+    mass_flow = communication::global_sum(mass_flow);
+    vol_flow = communication::global_sum(vol_flow);
     return {mass_flow, vol_flow};
 }
 

@@ -39,9 +39,19 @@ DistributedTopology DistributedTopology::from_yaml(cfg::View root_view) {
     if (decomp) {
         if (auto dims_arr = decomp->lookup("Dims")) {
             if (auto arr = dims_arr->array_view()) {
-                if (arr->size() >= 1) px = static_cast<int>(core::get_val_or<int64_t>(dims_arr->at(0).value_or(cfg::View{}), 1));
-                if (arr->size() >= 2) py = static_cast<int>(core::get_val_or<int64_t>(dims_arr->at(1).value_or(cfg::View{}), 1));
-                if (arr->size() >= 3) pz = static_cast<int>(core::get_val_or<int64_t>(dims_arr->at(2).value_or(cfg::View{}), 1));
+                // cfg::View has no default constructor, so check for a
+                // present value before calling get_val_or on the child.
+                auto read_dim = [&](std::size_t i, int default_val) -> int {
+                    if (arr->size() <= i) return default_val;
+                    auto child = dims_arr->at(i);
+                    if (!child) return default_val;
+                    return static_cast<int>(
+                        core::get_val_or<int64_t>(child.value(),
+                            static_cast<int64_t>(default_val)));
+                };
+                px = read_dim(0, 1);
+                py = read_dim(1, 1);
+                pz = read_dim(2, 1);
             }
         }
     }
@@ -57,7 +67,7 @@ DistributedTopology DistributedTopology::from_yaml(cfg::View root_view) {
     ASSERT_ENSURE(!cart_result.is_error(), ConfigValidationFailed, "Domain.Decomposition",
                   "Failed to create Cartesian topology");
 
-    auto* handle = new compi::TopologyHandle(std::move(cart_result).value());
+    auto* handle = new compi::topology::TopologyHandle(std::move(cart_result).value());
     topo.cart_topo_handle = static_cast<void*>(handle);
 
     // Query 6 neighbours (±X, ±Y, ±Z).

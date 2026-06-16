@@ -16,7 +16,7 @@ Execution:
   Convergence:
     Enabled: true
     Tolerance: 1e-4
-    Interval: 10000
+    Interval: 1000
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200

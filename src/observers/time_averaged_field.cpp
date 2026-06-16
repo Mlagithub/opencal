@@ -8,7 +8,8 @@ TimeAveragedField::TimeAveragedField(const domain::MacroView& macro,
                   const std::string& filepath,
                   const std::string& prefix)
     : CsvTimeSeriesObserver(filepath, interval,
-                            {"MeanK", "MaxReynoldsStress", "SampleCount"}),
+                            {"MeanK", "MaxReynoldsStress", "SampleCount"},
+                            false),
       macro_(macro),
       start_step_(start_step),
       prefix_(prefix)
@@ -19,7 +20,8 @@ TimeAveragedField::TimeAveragedField(const domain::MacroView& macro,
 
 TimeAveragedField::TimeAveragedField(const core::TimeAveragedFieldConfig& cfg)
     : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
-                            {"MeanK", "MaxReynoldsStress", "SampleCount"}),
+                            {"MeanK", "MaxReynoldsStress", "SampleCount"},
+                            false),
       macro_(*cfg.macro),
       start_step_(cfg.start_step),
       prefix_("")

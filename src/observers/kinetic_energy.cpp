@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/kinetic_energy.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 
 namespace opencal::observers {
 
@@ -14,6 +15,7 @@ std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*par
         ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz);
     }
 
+    ek = communication::global_sum(ek);
     return {ek};
 }
 

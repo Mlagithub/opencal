@@ -4,6 +4,7 @@ add_executable(opencal_tests
     test_neighbor_index.cpp
     test_index_lists.cpp
     test_moment_transform.cpp
+    communication/test_domain_decomposer.cpp
 )
 
 target_link_libraries(opencal_tests

@@ -84,6 +84,21 @@ inline void write_vtk_binary(std::ostream& out, const float* data,
 // =============================================================================
 // VTK XML ImageData (.vti) Writer
 // =============================================================================
+//
+// Writes VTK ImageData format — a regular, axis-aligned, uniformly-spaced grid.
+// This is the correct format for Phase 1 MPI: every block after uniform
+// decomposition is a rectangular cuboid, so Piece Extent + WholeExtent
+// faithfully represent the domain.
+//
+// Limitation: ImageData does NOT support non-rectangular blocks or varying
+// resolution within a single piece.  When AMR or non-uniform (METIS graph)
+// decomposition introduces irregular block shapes or cross-resolution
+// boundaries, the writer must switch to VTK StructuredGrid (retains regular
+// topology but allows non-rectangular per-piece extents) or vtkOverlappingAMR
+// / .vthb for hierarchical data.
+//
+// For now, for uniform-BlockForest decomposition with blocks ≥ 1 per rank,
+// ImageData is correct and efficient.
 
 class VtkXmlWriter {
 public:
@@ -91,8 +106,33 @@ public:
                  const domain::MacroView& macro,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
         : filepath_(filepath), macro_(macro), num_points_(macro.num_nodes()),
-          dx_(dx), dy_(dy), dz_(dz)
+          dx_(dx), dy_(dy), dz_(dz),
+          ox_(0), oy_(0), oz_(0),
+          gnx_min_(0), gny_min_(0), gnz_min_(0),
+          gnx_max_(static_cast<int>(macro.nx()) - 1),
+          gny_max_(static_cast<int>(macro.ny()) - 1),
+          gnz_max_(static_cast<int>(macro.nz()) - 1)
     {}
+
+    /// Set the global-coordinate extent for this parallel piece.
+    /// (ox, oy, oz) is the origin of this block within the global grid
+    /// (in node-index space, 0-based).  (gnx, gny, gnz) is the total
+    /// global grid size.
+    ///
+    /// For uniform decomposition every block is rectangular — the piece
+    /// extent is simply [ox, ox+nx-1] × [oy, oy+ny-1] × [oz, oz+nz-1].
+    void set_global_extent(int ox, int oy, int oz,
+                           int gnx_min, int gnx_max,
+                           int gny_min, int gny_max,
+                           int gnz_min, int gnz_max)
+    {
+        ox_ = ox;
+        oy_ = oy;
+        oz_ = oz;
+        gnx_min_ = gnx_min; gnx_max_ = gnx_max;
+        gny_min_ = gny_min; gny_max_ = gny_max;
+        gnz_min_ = gnz_min; gnz_max_ = gnz_max;
+    }
 
     void add_scalar(const std::string& name,
                     const core::real_t* data,
@@ -147,6 +187,8 @@ private:
     const domain::MacroView& macro_;
     core::Index num_points_;
     double dx_, dy_, dz_;
+    int ox_, oy_, oz_;
+    int gnx_min_, gnx_max_, gny_min_, gny_max_, gnz_min_, gnz_max_;
     std::vector<SEntry> scalars_;
     std::vector<VEntry> vectors_;
     std::map<std::string, std::string> field_data_;
@@ -159,28 +201,41 @@ private:
 class VtkPvtiWriter {
 public:
     VtkPvtiWriter(const std::string& filepath,
-                  core::Index gnx, core::Index gny, core::Index gnz,
+                  int gnx_min, int gnx_max, int gny_min, int gny_max, int gnz_min, int gnz_max,
                   double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath), gnx_(gnx), gny_(gny), gnz_(gnz),
+        : filepath_(filepath),
+          gnx_min_(gnx_min), gnx_max_(gnx_max),
+          gny_min_(gny_min), gny_max_(gny_max),
+          gnz_min_(gnz_min), gnz_max_(gnz_max),
           dx_(dx), dy_(dy), dz_(dz)
     {}
 
     void add_piece(const std::string& vti_filename,
-                   core::Index x0, core::Index x1,
-                   core::Index y0, core::Index y1,
-                   core::Index z0, core::Index z1)
+                   int x0, int x1,
+                   int y0, int y1,
+                   int z0, int z1)
     {
         pieces_.push_back({vti_filename, x0, x1, y0, y1, z0, z1});
+    }
+
+    void add_scalar(const std::string& name) {
+        scalars_.push_back(name);
+    }
+
+    void add_vector(const std::string& name) {
+        vectors_.push_back(name);
     }
 
     bool write();
 
 private:
-    struct Piece { std::string filename; core::Index x0, x1, y0, y1, z0, z1; };
+    struct Piece { std::string filename; int x0, x1, y0, y1, z0, z1; };
     std::string filepath_;
-    core::Index gnx_, gny_, gnz_;
+    int gnx_min_, gnx_max_, gny_min_, gny_max_, gnz_min_, gnz_max_;
     double dx_, dy_, dz_;
     std::vector<Piece> pieces_;
+    std::vector<std::string> scalars_;
+    std::vector<std::string> vectors_;
 };
 
 } // namespace opencal::io

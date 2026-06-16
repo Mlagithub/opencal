@@ -1,5 +1,9 @@
 #include <OpenCAL/pipeline/scheduler.hpp>
 
+#ifdef OPENCAL_ENABLE_MPI
+#include <compi/compi.h>
+#endif
+
 namespace opencal::pipeline {
 
 bool Scheduler::execute_step() {
@@ -91,6 +95,23 @@ bool Scheduler::execute_step() {
         global_err_mask |= ls.sweep->last_error_mask();
     for (auto& ls : outer_collision_sweeps_)
         global_err_mask |= ls.sweep->last_error_mask();
+
+    // MPI: cross-rank reduction at configurable interval.
+    // Every-step Allreduce is a global barrier that defeats B2 compute/comm
+    // overlap.  Raising the interval (e.g. 100) amortises the cost while
+    // still catching diverging ranks within a few dozen timesteps.
+    if (mpi_enabled_ && stability_check_interval_ > 0) {
+        ++steps_since_stability_check_;
+        if (steps_since_stability_check_ >= stability_check_interval_) {
+#ifdef OPENCAL_ENABLE_MPI
+            auto& ctx = compi::Context::for_comm(MPI_COMM_WORLD);
+            MPI_Allreduce(MPI_IN_PLACE, &global_err_mask, 1, MPI_UINT64_T,
+                          MPI_BOR, ctx.comm());
+#endif
+            steps_since_stability_check_ = 0;
+        }
+    }
+
     if (global_err_mask) {
         if (crash_handler_) crash_handler_(global_err_mask);
         if (rollback_handler_) rollback_handler_();

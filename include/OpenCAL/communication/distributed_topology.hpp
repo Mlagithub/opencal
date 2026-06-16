@@ -17,7 +17,7 @@
 
 // Forward: compi (available when OPENCAL_ENABLE_MPI is set)
 #ifdef OPENCAL_ENABLE_MPI
-namespace compi { class TopologyHandle; }
+namespace compi::topology { class TopologyHandle; }
 #endif
 
 namespace opencal::communication {
@@ -33,7 +33,7 @@ struct DistributedTopology {
 
 #ifdef OPENCAL_ENABLE_MPI
     /// compi-managed Cartesian topology handle (nullptr when MPI disabled).
-    void* cart_topo_handle = nullptr;  // opaque; cast to compi::TopologyHandle*
+    void* cart_topo_handle = nullptr;  // opaque; cast to compi::topology::TopologyHandle*
 #endif
 
     /// 6 neighbours: -X, +X, -Y, +Y, -Z, +Z.  -1 = domain boundary.

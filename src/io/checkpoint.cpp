@@ -1,4 +1,5 @@
 #include <OpenCAL/io/checkpoint.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -14,7 +15,11 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
           const domain::FlagField& flag_field,
           const pipeline::TimeStepManager& time_step,
           const domain::ScalarView* temperature,
-          const domain::ForceView* force_field)
+          const domain::ForceView* force_field,
+          core::Index global_off_x, core::Index global_off_y,
+          core::Index global_off_z,
+          core::Index global_Nx, core::Index global_Ny,
+          core::Index global_Nz)
 {
     core::Index N = pdfs.num_nodes();
     core::Index step = time_step.step();
@@ -27,7 +32,7 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
         return false;
     }
 
-    // --- Header ---
+    // --- Header (44 bytes) ---
     write_uint64(out, MAGIC);
     write_uint32(out, VERSION);
     write_uint64(out, N);
@@ -40,9 +45,25 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
     uint8_t has_force = (force_field != nullptr && force_field->fx_data() != nullptr) ? 1 : 0;
     out.write(reinterpret_cast<const char*>(&has_temp), 1);
     out.write(reinterpret_cast<const char*>(&has_force), 1);
-    // padding to 8-byte alignment
-    char pad[6] = {};
-    out.write(pad, 6);
+    // padding to 8-byte alignment (6 bytes unused)
+    char pad0[6] = {};
+    out.write(pad0, 6);
+
+    // --- V2 MPI block metadata (56 bytes) ---
+    // Global offset of this block within the full domain.
+    write_uint64(out, static_cast<uint64_t>(global_off_x));
+    write_uint64(out, static_cast<uint64_t>(global_off_y));
+    write_uint64(out, static_cast<uint64_t>(global_off_z));
+    // Total global grid dimensions (0 = serial / not set).
+    write_uint64(out, static_cast<uint64_t>(global_Nx));
+    write_uint64(out, static_cast<uint64_t>(global_Ny));
+    write_uint64(out, static_cast<uint64_t>(global_Nz));
+    // MPI rank and size from the singleton.
+    {
+        auto& mpi = communication::MpiGuard::instance();
+        write_uint32(out, static_cast<uint32_t>(mpi.rank()));
+        write_uint32(out, static_cast<uint32_t>(mpi.size()));
+    }
 
     // --- PdfView: parity 0 then parity 1 ---
     for (int p = 0; p < 2; ++p) {
@@ -108,7 +129,11 @@ bool CheckpointManager<Lattice>::restore(domain::PdfView<Lattice>& pdfs,
              pipeline::TimeStepManager& time_step,
              core::Index& step,
              domain::ScalarView* temperature,
-             domain::ForceView* force_field)
+             domain::ForceView* force_field,
+             core::Index* out_global_off_x, core::Index* out_global_off_y,
+             core::Index* out_global_off_z,
+             core::Index* out_global_Nx, core::Index* out_global_Ny,
+             core::Index* out_global_Nz)
 {
     auto cps = list();
     if (cps.empty()) {
@@ -118,7 +143,9 @@ bool CheckpointManager<Lattice>::restore(domain::PdfView<Lattice>& pdfs,
 
     // Restore from latest (highest step)
     return restore_from(checkpoint_path(cps.back()), pdfs, macro, flag_field,
-                        time_step, step, temperature, force_field);
+                        time_step, step, temperature, force_field,
+                        out_global_off_x, out_global_off_y, out_global_off_z,
+                        out_global_Nx, out_global_Ny, out_global_Nz);
 }
 
 template <typename Lattice>
@@ -129,7 +156,11 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
                   pipeline::TimeStepManager& time_step,
                   core::Index& step,
                   domain::ScalarView* temperature,
-                  domain::ForceView* force_field)
+                  domain::ForceView* force_field,
+                  core::Index* out_global_off_x, core::Index* out_global_off_y,
+                  core::Index* out_global_off_z,
+                  core::Index* out_global_Nx, core::Index* out_global_Ny,
+                  core::Index* out_global_Nz)
 {
     std::ifstream in(filepath, std::ios::binary);
     if (!in.is_open()) {
@@ -144,7 +175,6 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
         return false;
     }
     uint32_t version = read_uint32(in);
-    (void)version;  // for future compatibility
     core::Index N = read_uint64(in);
     uint32_t ck_q = read_uint32(in);
 
@@ -165,7 +195,44 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
     uint8_t has_temp, has_force;
     in.read(reinterpret_cast<char*>(&has_temp), 1);
     in.read(reinterpret_cast<char*>(&has_force), 1);
-    in.seekg(6, std::ios::cur);  // skip padding
+    in.seekg(6, std::ios::cur);  // skip padding (6 bytes)
+
+    // --- V2 MPI block metadata ---
+    if (version >= 2) {
+        core::Index gox = static_cast<core::Index>(read_uint64(in));
+        core::Index goy = static_cast<core::Index>(read_uint64(in));
+        core::Index goz = static_cast<core::Index>(read_uint64(in));
+        core::Index gnx = static_cast<core::Index>(read_uint64(in));
+        core::Index gny = static_cast<core::Index>(read_uint64(in));
+        core::Index gnz = static_cast<core::Index>(read_uint64(in));
+        uint32_t ck_rank = read_uint32(in);
+        uint32_t ck_size = read_uint32(in);
+
+        if (out_global_off_x) *out_global_off_x = gox;
+        if (out_global_off_y) *out_global_off_y = goy;
+        if (out_global_off_z) *out_global_off_z = goz;
+        if (out_global_Nx)    *out_global_Nx    = gnx;
+        if (out_global_Ny)    *out_global_Ny    = gny;
+        if (out_global_Nz)    *out_global_Nz    = gnz;
+
+        // Validate MPI rank/size consistency
+        auto& mpi = communication::MpiGuard::instance();
+        if (mpi.enabled()) {
+            if (ck_size != static_cast<uint32_t>(mpi.size())) {
+                OPENCAL_WARN("CheckpointManager: MPI size mismatch (ckpt=",
+                             ck_size, " current=", mpi.size(),
+                             ") — restart may use wrong decomposition");
+            }
+        }
+    } else {
+        // V1 file — no MPI metadata, zero out the output pointers
+        if (out_global_off_x) *out_global_off_x = 0;
+        if (out_global_off_y) *out_global_off_y = 0;
+        if (out_global_off_z) *out_global_off_z = 0;
+        if (out_global_Nx)    *out_global_Nx    = 0;
+        if (out_global_Ny)    *out_global_Ny    = 0;
+        if (out_global_Nz)    *out_global_Nz    = 0;
+    }
 
     // --- PdfView ---
     for (int p = 0; p < 2; ++p) {
@@ -221,11 +288,18 @@ bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
 template <typename Lattice>
 std::vector<core::Index> CheckpointManager<Lattice>::list() const {
     std::vector<core::Index> steps;
+    std::string expected_suffix = ".ckpt";
+    auto& mpi = communication::MpiGuard::instance();
+    if (mpi.enabled()) {
+        expected_suffix = "_r" + std::to_string(mpi.rank()) + ".ckpt";
+    }
+
     for (auto& entry : std::filesystem::directory_iterator(dir_)) {
         std::string name = entry.path().filename().string();
-        if (name.size() > 5 && name.substr(name.size() - 5) == ".ckpt") {
+        if (name.size() > expected_suffix.size() &&
+            name.substr(name.size() - expected_suffix.size()) == expected_suffix) {
             try {
-                core::Index s = std::stoull(name.substr(0, name.size() - 5));
+                core::Index s = std::stoull(name.substr(0, name.size() - expected_suffix.size()));
                 steps.push_back(s);
             } catch (const std::exception& ex) {
                 OPENCAL_WARN("CheckpointManager::list: failed to parse filename '",
@@ -242,7 +316,12 @@ std::vector<core::Index> CheckpointManager<Lattice>::list() const {
 template <typename Lattice>
 std::string CheckpointManager<Lattice>::checkpoint_path(core::Index step) const {
     std::ostringstream oss;
-    oss << dir_ << "/" << std::setw(12) << std::setfill('0') << step << ".ckpt";
+    oss << dir_ << "/" << std::setw(12) << std::setfill('0') << step;
+    // MPI: append rank suffix so ranks don't overwrite each other
+    auto& mpi = communication::MpiGuard::instance();
+    if (mpi.enabled())
+        oss << "_r" << mpi.rank();
+    oss << ".ckpt";
     return oss.str();
 }
 

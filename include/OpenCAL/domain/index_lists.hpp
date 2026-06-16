@@ -6,6 +6,7 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <array>
+#include <unordered_set>
 #include <vector>
 
 namespace opencal::domain {
@@ -172,6 +173,26 @@ public:
   // =========================================================================
   // Management
   // =========================================================================
+
+  /// Move specified nodes from the inner list to the outer list.
+  /// Used when MPI ghost layers invalidate the "all neighbours
+  /// in-bounds" assumption for cells adjacent to the decomposition
+  /// boundary — they must run in B3 (outer, after halo_end) rather
+  /// than B2 (inner, before halo_end).
+  void reclassify_inner_to_outer(core::span<const core::Index> nodes) {
+    if (nodes.empty()) return;
+    // Build a fast-lookup set from the span
+    std::unordered_set<core::Index> to_move(nodes.begin(), nodes.end());
+    std::vector<core::Index> new_inner;
+    new_inner.reserve(inner_list_.size());
+    for (auto idx : inner_list_) {
+      if (to_move.count(idx))
+        outer_list_.push_back(idx);
+      else
+        new_inner.push_back(idx);
+    }
+    inner_list_ = std::move(new_inner);
+  }
 
   /// Clear all lists.
   void clear() {

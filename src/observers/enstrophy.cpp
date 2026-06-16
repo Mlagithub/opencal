@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/enstrophy.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 
 namespace opencal::observers {
 
@@ -18,6 +19,7 @@ std::vector<core::real_t> Enstrophy::compute(core::Index /*step*/, int /*parity*
             ens += 0.5 * w * w;
         }
     }
+    ens = communication::global_sum(ens);
     return {ens};
 }
 

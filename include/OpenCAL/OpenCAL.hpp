@@ -104,10 +104,6 @@
 #include "physics/thermal_convection.hpp"
 #include "physics/pseudopotential.hpp"
 
-// Self-registration — each dynamics / boundary / observer header auto-registers
-// via ComponentRegistrar or a non-template inline const bool at namespace scope.
-// No manual instantiation needed; including the header is enough.
-
 // ParamWeave — schema-driven configuration
 #include <paramweave/parameter.h>
 #include <OpenCAL/config/lbm_keys.hpp>
@@ -124,10 +120,10 @@
 #include "backend/gpu_hip.hpp"        // HIP  backend placeholder (future)
 
 // Communication — MPI domain decomposition & halo exchange
-#include "communication/decomposition.hpp"
 #include "communication/distributed_topology.hpp"
 #include "communication/halo_pack.hpp"
 #include "communication/halo_exchange.hpp"
+#include "communication/mpi_environment.hpp"
 
 // Observers — in-situ analysis
 #include "observers/csv_time_series.hpp"

@@ -17,14 +17,15 @@ bool VtkXmlWriter::write() {
         << "<VTKFile type=\"ImageData\" version=\"1.0\""
         << " byte_order=\"BigEndian\""
         << " header_type=\"UInt32\">\n"
-        << "  <ImageData WholeExtent=\"0 " << (macro_.nx() - 1)
-        << " 0 " << (macro_.ny() - 1)
-        << " 0 " << (macro_.nz() - 1) << "\""
+        << "  <ImageData WholeExtent=\"" << gnx_min_ << " " << gnx_max_
+        << " " << gny_min_ << " " << gny_max_
+        << " " << gnz_min_ << " " << gnz_max_ << "\""
         << " Origin=\"0 0 0\""
         << " Spacing=\"" << dx_ << " " << dy_ << " " << dz_ << "\">\n"
-        << "    <Piece Extent=\"0 " << (macro_.nx() - 1)
-        << " 0 " << (macro_.ny() - 1)
-        << " 0 " << (macro_.nz() - 1) << "\">\n"
+        << "    <Piece Extent=\""
+        << ox_ << " " << (ox_ + macro_.nx() - 1) << " "
+        << oy_ << " " << (oy_ + macro_.ny() - 1) << " "
+        << oz_ << " " << (oz_ + macro_.nz() - 1) << "\">\n"
         << "      <PointData";
 
     if (!scalars_.empty()) {
@@ -103,12 +104,31 @@ bool VtkPvtiWriter::write() {
     out << "<?xml version=\"1.0\"?>\n"
         << "<VTKFile type=\"PImageData\" version=\"1.0\""
         << " byte_order=\"BigEndian\">\n"
-        << "  <PImageData WholeExtent=\"0 " << (gnx_ - 1)
-        << " 0 " << (gny_ - 1)
-        << " 0 " << (gnz_ - 1) << "\""
+        << "  <PImageData WholeExtent=\"" << gnx_min_ << " " << gnx_max_
+        << " " << gny_min_ << " " << gny_max_
+        << " " << gnz_min_ << " " << gnz_max_ << "\""
         << " GhostLevel=\"0\""
         << " Origin=\"0 0 0\""
         << " Spacing=\"" << dx_ << " " << dy_ << " " << dz_ << "\">\n";
+
+    // Write PPointData with PDataArrays
+    out << "    <PPointData";
+    if (!scalars_.empty()) {
+        out << " Scalars=\"" << scalars_[0] << "\"";
+    }
+    if (!vectors_.empty()) {
+        out << " Vectors=\"" << vectors_[0] << "\"";
+    }
+    out << ">\n";
+
+    for (const auto& s : scalars_) {
+        out << "      <PDataArray type=\"Float32\" Name=\"" << s << "\" NumberOfComponents=\"1\"/>\n";
+    }
+    for (const auto& v : vectors_) {
+        out << "      <PDataArray type=\"Float32\" Name=\"" << v << "\" NumberOfComponents=\"3\"/>\n";
+    }
+    out << "    </PPointData>\n";
+
     for (auto& p : pieces_) {
         out << "    <Piece Extent=\""
             << p.x0 << " " << p.x1 << " "

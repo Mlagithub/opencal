@@ -25,6 +25,33 @@ Domain:
     required: false
     default: []
     description: Periodic axes. Each element must be "x", "y", or "z".
+  # ── MPI domain decomposition ──
+  Decomposition:
+    type: view
+    required: false
+    description: >
+      MPI block decomposition parameters.  Ignored when running without MPI.
+    Blocks:
+      type: vector_int64
+      required: false
+      default: [1, 1, 1]
+      description: Number of blocks in each dimension [Bx, By, Bz]. Default [1,1,1] = no decomposition.
+    HaloRadius:
+      type: int64
+      required: false
+      default: 1
+      min: 1
+      description: Ghost layer width on each side of a block (in lattice nodes).
+    AssignMode:
+      type: string
+      required: false
+      default: "Greedy"
+      enum: ["Greedy", "Morton", "Metis"]
+      description: >
+        Block-to-rank assignment strategy.
+        Greedy — sort by fluid-node count, assign heaviest to lightest rank (simple, fast).
+        Morton — Morton Z-order sort → contiguous slicing (spatial locality, recommended).
+        Metis  — graph-partitioning via METIS (Phase 4+, requires libmetis).
 
 Materials:
   type: view
@@ -183,6 +210,32 @@ Execution:
     default: 0
     min: 0
     description: Number of steps between checkpoints (0 = disabled)
+  # ── MPI communication ──
+  Communication:
+    type: view
+    required: false
+    description: >
+      MPI halo-exchange and stability-reduction settings.
+      Ignored when running without MPI.
+    PdfMode:
+      type: string
+      required: false
+      default: "FullPdf"
+      enum: ["FullPdf", "Macroscopic"]
+      description: >
+        Halo data serialisation strategy.
+        FullPdf      — send all Q distribution values (conservative, higher comm volume).
+        Macroscopic  — send only rho+u (D+1 scalars); receiver reconstructs f_eq (6.75× less comm for D3Q27).
+    StabilityCheckInterval:
+      type: int64
+      required: false
+      default: 1
+      min: 1
+      description: >
+        Number of steps between cross-rank stability Allreduce.
+        1 = every step (safest, adds global barrier each step).
+        Higher values (e.g. 100) reduce synchronisation overhead at the cost of
+        slightly delayed cross-rank divergence detection.
   Backend:
     type: string
     required: false

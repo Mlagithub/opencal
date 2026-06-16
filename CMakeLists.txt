@@ -53,8 +53,8 @@ option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON
 
 # GPU backend
 option(OPENCAL_ENABLE_CUDA "Enable CUDA GPU backend" OFF)
-# MPI support (multi-node GPU backend)
-option(OPENCAL_ENABLE_MPI  "Enable MPI support via compi" OFF)
+# MPI support (CPU domain decomposition + optional GPU-aware compi)
+option(OPENCAL_ENABLE_MPI  "Enable MPI support (CPU domain decomposition)" OFF)
 
 
 # Core engine library target
@@ -89,7 +89,28 @@ add_library(OpenCAL++ STATIC
     src/observers/point_probe.cpp
     src/observers/line_probe.cpp
     src/observers/strouhal_number.cpp
+    src/domain/domain_decomposer.cpp
+    src/decomposition/greedy_balancer.cpp
+    src/decomposition/morton_balancer.cpp
+    src/decomposition/metis_balancer.cpp
 )
+
+# MPI sources — always compiled (stub implementations when MPI=OFF).
+# distributed_topology.cpp requires compi headers, so it is MPI-only.
+target_sources(OpenCAL++ PRIVATE
+    src/communication/halo_topology_builder.cpp
+    src/communication/mpi_environment.cpp
+    src/communication/mpi_transport.cpp
+    src/communication/halo_pack_cpu.cpp
+    src/communication/mpi_halo_exchange.cpp
+    src/communication/global_reduce.cpp
+)
+if(OPENCAL_ENABLE_MPI)
+    target_sources(OpenCAL++ PRIVATE
+        src/communication/distributed_topology.cpp
+    )
+endif()
+
 add_custom_target(OpenCAL++_Headers SOURCES ${OPENCAL_HEADERS})
 
 target_include_directories(OpenCAL++ PUBLIC 
@@ -122,8 +143,14 @@ add_subdirectory(contrib/assertor)
 # logStream is implicitly brought in by assertor to avoid duplicate target exports
 target_link_libraries(OpenCAL++ PUBLIC assertor::assertor)
 
-# COMPI — Communication + MPI library (multi-node GPU backend)
+# ── MPI (via compi) ─────────────────────────────────────────────────────
+# All MPI operations go through the compi abstraction layer.
+# OpenCAL never includes <mpi.h> directly.
 if(OPENCAL_ENABLE_MPI)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/contrib/compi/CMakeLists.txt")
+        message(FATAL_ERROR "OPENCAL_ENABLE_MPI=ON but compi submodule not found.\n"
+                            "Run: git submodule update --init contrib/compi")
+    endif()
     set(COMPI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     add_subdirectory(contrib/compi EXCLUDE_FROM_ALL)
     target_link_libraries(OpenCAL++ PRIVATE compi)

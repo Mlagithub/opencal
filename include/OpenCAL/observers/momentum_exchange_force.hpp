@@ -1,5 +1,5 @@
 #pragma once
-
+ 
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -7,7 +7,8 @@
 #include <string>
 #include <OpenCAL/core/interfaces/ObserverConfig.hpp>
 #include <OpenCAL/core/component_factory.hpp>
-
+#include <OpenCAL/communication/global_reduce.hpp>
+ 
 namespace opencal::observers {
 
 /**
@@ -73,6 +74,7 @@ protected:
             }
         }
 
+        force = communication::global_sum_vec(force);
         return {force[0], force[1], force[2]};
     }
 

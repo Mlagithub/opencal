@@ -16,6 +16,16 @@
 #include <OpenCAL/dynamics/sgs/wale.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/communication/mpi_block_info.hpp>
+#include <OpenCAL/communication/halo_topology_builder.hpp>
+#include <OpenCAL/communication/mpi_halo_exchange.hpp>
+#include <OpenCAL/communication/halo_pack_cpu.hpp>
+#include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/domain/domain_decomposer.hpp>
+#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/decomposition/load_balancer.hpp>
+#include <OpenCAL/pipeline/local_domain.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_sweep.hpp>
@@ -430,11 +440,257 @@ namespace opencal
             _material_table_ = std::move(mat_table);
         }
 
+        // ═══ MPI: Domain decomposition ═══
+        // After preprocessing we know the global grid and flag field.
+        // If MPI is available and more than one rank, decompose the domain
+        // into blocks and keep only this rank's local block.
+        core::Index global_Nx = Nx, global_Ny = Ny, global_Nz = Nz;
+        bool use_mpi = false;
+        communication::MpiBlockInfo my_block_info;
+        pipeline::LocalDomain local_domain;
+        std::vector<communication::MpiBlockInfo> all_mpi_blocks;
+#ifdef OPENCAL_ENABLE_MPI
+        {
+            auto& mpi = communication::MpiGuard::instance();
+            if (mpi.enabled()) {
+                use_mpi = true;
+
+                // ── Read decomposition spec from YAML ────────────────────
+                domain::BlockDecompositionSpec bspec;
+                bspec.blocks = {mpi.size(), 1, 1};  // default: 1D along X
+                bspec.halo_radius = 1;
+                std::string assign_mode_str = "Greedy";
+                std::string pack_mode_str  = "FullPdf";
+
+                if (root_view_) {
+                    // Read Blocks array
+                    if (auto dv = root_view_->lookup("Domain.Decomposition.Blocks")) {
+                        if (auto arr = dv->array_view()) {
+                            for (std::size_t i = 0; i < arr->size() && i < 3; ++i) {
+                                auto child = dv->at(i);
+                                if (child)
+                                    bspec.blocks[i] = static_cast<int>(
+                                        core::get_val_or<int64_t>(child.value(),
+                                            static_cast<int64_t>(bspec.blocks[i])));
+                            }
+                        }
+                    }
+                    if (auto dv = root_view_->lookup("Domain.Decomposition.HaloRadius"))
+                        bspec.halo_radius = core::get_val_or<int64_t>(dv.value(), int64_t(1));
+                    assign_mode_str = core::get_val_or<std::string>(*root_view_,
+                        "Domain.Decomposition.AssignMode", std::string("Greedy"));
+                    pack_mode_str = core::get_val_or<std::string>(*root_view_,
+                        "Execution.Communication.PdfMode", std::string("FullPdf"));
+                }
+
+                // 1. Generate blocks
+                auto forest = domain::DomainDecomposer::generate_uniform(
+                    Nx, Ny, Nz, bspec);
+
+                // 2. Create load balancer from config via ComponentFactory.
+                //    Defensive: check known names first — create() throws
+                //    (ASSERT_ENSURE) on unknown names.  Fall back to Greedy.
+                auto balancer = core::ComponentFactory<decomposition::ILoadBalancer>::instance().create(assign_mode_str);
+                if (!balancer) {
+                    OPENCAL_WARN("Unsupported AssignMode '", assign_mode_str,
+                                 "'.  Falling back to GreedyBalancer.");
+                    balancer = std::make_unique<decomposition::GreedyBalancer>();
+                }
+
+                auto rank_to_blocks = balancer->assign(forest, mpi.size(),
+                    use_mpi ? &prep.flag_field : nullptr);
+
+                // 3. Build communication metadata.
+                    // Determine the lattice Q from the model so that we only
+                    // iterate actual velocity directions (D3Q19=19, D2Q9=9,
+                    // D3Q27=27).  Default to 27 when the model hasn't declared
+                    // distributions yet (shouldn't happen at this point).
+                    int lattice_q = 27;
+                    {
+                        auto dist_specs = model_->distribution_specs();
+                        if (!dist_specs.empty()) {
+                            lattice_q = ::opencal::lattice_q(dist_specs[0].lattice);
+                        }
+                    }
+                    auto all_infos = communication::HaloTopologyBuilder::build(
+                        forest, rank_to_blocks, lattice_q);
+                all_mpi_blocks = all_infos;
+
+                // 4. Collect my blocks + build LocalDomain
+                for (auto& info : all_infos) {
+                    if (info.owner_rank == mpi.rank())
+                        local_domain.blocks.push_back(info);
+                }
+                local_domain.owner_rank = mpi.rank();
+
+                if (local_domain.blocks.empty()) {
+                    OPENCAL_ERROR("MPI: rank ", mpi.rank(),
+                                  " has no blocks assigned");
+                } else {
+                    // Use the first (and typically only) block for grid sizing
+                    my_block_info = local_domain.blocks[0];
+
+                    // 5. Use local block dimensions for subsequent allocation.
+                    //    Keep global_Nx/y/z for coordinate mapping;
+                    //    Nx/y/z now become the LOCAL grid dimensions.
+                    core::Index local_Nx = my_block_info.local_Nx;
+                    core::Index local_Ny = my_block_info.local_Ny;
+                    core::Index local_Nz = my_block_info.local_Nz;
+                    Nx = local_Nx;
+                    Ny = local_Ny;
+                    Nz = local_Nz;
+                    num_nodes = local_Nx * local_Ny * local_Nz;
+                    s.grid.Nx = local_Nx;
+                    s.grid.Ny = local_Ny;
+                    s.grid.Nz = local_Nz;
+
+                    OPENCAL_INFO("MPI: rank ", mpi.rank(), "/", mpi.size(),
+                                 " — block ", static_cast<long long>(my_block_info.block_id),
+                                 " local grid ", static_cast<long long>(local_Nx),
+                                 "×", static_cast<long long>(local_Ny),
+                                 "×", static_cast<long long>(local_Nz),
+                                 " (global: ",
+                                 static_cast<long long>(global_Nx),
+                                 "×", static_cast<long long>(global_Ny),
+                                 "×", static_cast<long long>(global_Nz), ")");
+                    OPENCAL_INFO("MPI: cross-rank halos: ",
+                                 my_block_info.communication_halos.size(),
+                                 " directions  (assign=", assign_mode_str,
+                                 ", pack=", pack_mode_str, ")");
+                }
+            }
+        }
+#endif // OPENCAL_ENABLE_MPI
+
+        // ═══ MPI: Extract local FlagField from global ═══
+        // Inner cells are mapped to their global indices.  Ghost cells at
+        // MPI decomposition boundaries are FLUID (filled by halo exchange).
+        // Ghost cells at physical domain boundaries are tagged by checking
+        // whether their would-be global index falls within the global domain.
+        domain::FlagField local_flag_field(num_nodes);
+        if (use_mpi) {
+            const int hx = my_block_info.halo_x;
+            const int hy = my_block_info.halo_y;
+            const int hz = my_block_info.halo_z;
+            // Nx/Ny/Nz are now the local block dimensions (set above)
+            const core::Index inner_Nx = Nx - 2 * hx;
+            const core::Index inner_Ny = Ny - 2 * hy;
+            const core::Index inner_Nz = Nz - 2 * hz;
+
+            for (core::Index iz = 0; iz < Nz; ++iz) {
+                int iz_rel = static_cast<int>(iz) - hz;
+                bool z_ghost = (iz_rel < 0) || (iz_rel >= static_cast<int>(inner_Nz));
+
+                for (core::Index iy = 0; iy < Ny; ++iy) {
+                    int iy_rel = static_cast<int>(iy) - hy;
+                    bool y_ghost = (iy_rel < 0) || (iy_rel >= static_cast<int>(inner_Ny));
+
+                    for (core::Index ix = 0; ix < Nx; ++ix) {
+                        core::Index local_idx = iz * Ny * Nx + iy * Nx + ix;
+                        int ix_rel = static_cast<int>(ix) - hx;
+                        bool x_ghost = (ix_rel < 0) || (ix_rel >= static_cast<int>(inner_Nx));
+
+                        if (x_ghost || y_ghost || z_ghost) {
+                            // Ghost cell: check global position to distinguish
+                            // MPI boundary from domain boundary.
+                            int gx = static_cast<int>(my_block_info.global_offset_x) + ix_rel;
+                            int gy = static_cast<int>(my_block_info.global_offset_y) + iy_rel;
+                            int gz = static_cast<int>(my_block_info.global_offset_z) + iz_rel;
+
+                            bool in_global = (gx >= 0 && gx < static_cast<int>(global_Nx))
+                                          && (gy >= 0 && gy < static_cast<int>(global_Ny))
+                                          && (gz >= 0 && gz < static_cast<int>(global_Nz));
+                            if (in_global) {
+                                // MPI boundary ghost — MUST inherit the true global flag to preserve 
+                                // physical boundaries (e.g. bounce-back) that lie on the MPI interface.
+                                core::Index global_idx = gz * global_Ny * global_Nx + gy * global_Nx + gx;
+                                local_flag_field.set_flag(local_idx, prep.flag_field.get_flag(global_idx));
+                            } else {
+                                // Physical domain boundary — mark as wall
+                                local_flag_field.set_flag(local_idx,
+                                    core::NodeFlag::SOLID_BOUNCE_BACK);
+                            }
+                        } else {
+                            // Inner cell — map to global index
+                            core::Index global_idx =
+                                static_cast<core::Index>(ix_rel + static_cast<int>(my_block_info.global_offset_x))
+                              + static_cast<core::Index>(iy_rel + static_cast<int>(my_block_info.global_offset_y)) * global_Nx
+                              + static_cast<core::Index>(iz_rel + static_cast<int>(my_block_info.global_offset_z)) * global_Ny * global_Nx;
+                            local_flag_field.set_flag(local_idx,
+                                prep.flag_field.get_flag(global_idx));
+                        }
+                    }
+                }
+            }
+        } else {
+            local_flag_field = prep.flag_field;
+        }
+
+        // ═══ MPI: Rebuild IndexLists for local grid ═══
+        // Ghost cells at MPI boundaries are passive data containers — they
+        // receive halo data but must NOT participate in collision sweeps
+        // or convergence monitoring.  We skip them when building the FLUID
+        // list and instead only add them as a marker for the inner/outer
+        // reclassification pass below.
+        domain::IndexLists local_idx_lists;
+        std::vector<core::Index> mpi_ghost_cells;  // track for Fix 2
+        if (use_mpi) {
+            const int hx = my_block_info.halo_x;
+            const int hy = my_block_info.halo_y;
+            const int hz = my_block_info.halo_z;
+            const core::Index inner_Nx = Nx - 2 * hx;
+            const core::Index inner_Ny = Ny - 2 * hy;
+            const core::Index inner_Nz = Nz - 2 * hz;
+
+            // Helper: is this local index an MPI ghost (not domain boundary)?
+            auto is_mpi_ghost = [&](core::Index ix, core::Index iy, core::Index iz) -> bool {
+                int ix_rel = static_cast<int>(ix) - hx;
+                int iy_rel = static_cast<int>(iy) - hy;
+                int iz_rel = static_cast<int>(iz) - hz;
+                if ((ix_rel >= 0 && ix_rel < static_cast<int>(inner_Nx)) &&
+                    (iy_rel >= 0 && iy_rel < static_cast<int>(inner_Ny)) &&
+                    (iz_rel >= 0 && iz_rel < static_cast<int>(inner_Nz)))
+                    return false;  // inner cell
+                int gx = static_cast<int>(my_block_info.global_offset_x) + ix_rel;
+                int gy = static_cast<int>(my_block_info.global_offset_y) + iy_rel;
+                int gz = static_cast<int>(my_block_info.global_offset_z) + iz_rel;
+                return (gx >= 0 && gx < static_cast<int>(global_Nx) &&
+                        gy >= 0 && gy < static_cast<int>(global_Ny) &&
+                        gz >= 0 && gz < static_cast<int>(global_Nz));
+            };
+
+            for (core::Index idx = 0; idx < num_nodes; ++idx) {
+                // Compute local coordinates
+                core::Index iz = idx / (Ny * Nx);
+                core::Index iy = (idx / Nx) % Ny;
+                core::Index ix = idx % Nx;
+
+                if (is_mpi_ghost(ix, iy, iz)) {
+                    // MPI ghost — track for reclassification but do NOT
+                    // add to normal IndexLists (not a real fluid cell)
+                    mpi_ghost_cells.push_back(idx);
+                } else {
+                    core::NodeFlag flag = local_flag_field.get_flag(idx);
+                    local_idx_lists.add_node(idx, flag);
+                }
+            }
+        } else {
+            local_idx_lists = prep.index_lists;
+        }
+
         // ── Build assembly ─────────────────────────────────────────────────
         SimulationAssembly sim;
-        sim.flag_field = std::make_shared<domain::FlagField>(prep.flag_field);
-        sim.index_lists = std::make_shared<domain::IndexLists>(prep.index_lists);
+        sim.use_mpi = use_mpi;
+        sim.global_Nx = global_Nx;
+        sim.global_Ny = global_Ny;
+        sim.global_Nz = global_Nz;
+        sim.mpi_blocks = std::move(all_mpi_blocks);
+        sim.flag_field = std::make_shared<domain::FlagField>(local_flag_field);
+        sim.index_lists = std::make_shared<domain::IndexLists>(local_idx_lists);
         sim.scheduler = std::make_unique<pipeline::Scheduler>();
+        sim.scheduler->set_stability_check_interval(
+            static_cast<core::Index>(s.execution.stability_check_interval));
+        sim.scheduler->set_mpi_enabled(use_mpi);
         sim.material_ids = std::move(_material_ids_);
         sim.material_table = std::move(_material_table_);
         OPENCAL_INFO("Assembly base created.");
@@ -501,6 +757,58 @@ namespace opencal
             idx_lists.template build_inner_outer_lattice<L>(
                 s.grid.Nx, s.grid.Ny, s.grid.Nz); });
         }
+
+        // ═══ MPI: Fix inner/outer for MPI boundary ═══
+        // Cells whose Q-neighbourhood includes an MPI ghost layer must run
+        // in B3 (outer collision, AFTER halo_end) — not B2 (inner collision,
+        // BEFORE halo data arrives).  We move them from the inner list to the
+        // outer list.
+#ifdef OPENCAL_ENABLE_MPI
+        if (use_mpi) {
+            // Collect all MPI ghost cell local indices into a fast-lookup set
+            std::unordered_set<core::Index> ghost_set(
+                mpi_ghost_cells.begin(), mpi_ghost_cells.end());
+            mpi_ghost_cells.clear();  // free memory
+
+            // Collect offsets of MPI boundary directions
+            std::vector<domain::CartOffset> mpi_offsets;
+            for (auto& [dir, halo] : my_block_info.communication_halos)
+                mpi_offsets.push_back(domain::lattice_dir_to_cartesian(dir));
+
+            auto inner_span = idx_lists.inner_nodes();
+            std::vector<core::Index> to_outer;
+
+            for (core::Index idx : inner_span) {
+                // Compute local coordinates
+                core::Index iz = idx / (Ny * Nx);
+                core::Index iy = (idx / Nx) % Ny;
+                core::Index ix = idx % Nx;
+                bool is_mpi_adjacent = false;
+
+                for (auto& off : mpi_offsets) {
+                    int nx = static_cast<int>(ix) + off.dx;
+                    int ny = static_cast<int>(iy) + off.dy;
+                    int nz = static_cast<int>(iz) + off.dz;
+                    if (nx < 0 || ny < 0 || nz < 0) continue;
+                    core::Index nidx = static_cast<core::Index>(nz) * Ny * Nx
+                                     + static_cast<core::Index>(ny) * Nx
+                                     + static_cast<core::Index>(nx);
+                    if (ghost_set.count(nidx)) {
+                        is_mpi_adjacent = true;
+                        break;
+                    }
+                }
+                if (is_mpi_adjacent)
+                    to_outer.push_back(idx);
+            }
+
+            idx_lists.reclassify_inner_to_outer(
+                core::span<const core::Index>(to_outer.data(), to_outer.size()));
+
+            OPENCAL_INFO("MPI: reclassified ", static_cast<long long>(to_outer.size()),
+                         " inner → outer (MPI boundary adjacency)");
+        }
+#endif
 
         // ═══ 3. Collision sweeps ═══
 
@@ -1543,6 +1851,27 @@ namespace opencal
             }
         } }, s.execution.convergence);
 
+        // ═══ 7.5 MPI: Halo exchange ═══
+#ifdef OPENCAL_ENABLE_MPI
+        if (use_mpi && !local_domain.blocks.empty()) {
+            auto transport = communication::create_transport(local_domain.blocks);
+            auto pack_mode = core::get_val_or<std::string>(*root_view_,
+                "Execution.Communication.PdfMode", std::string("FullPdf"));
+            auto pack_strat = communication::create_pack_strategy(pack_mode);
+
+            // Create the halo exchange with a reference to sim.
+            // sim must outlive the halo exchange (it does — same scope).
+            auto halo_xchg = std::make_shared<communication::MpiHaloExchange>();
+            halo_xchg->init(std::move(local_domain), sim,
+                            std::move(transport), std::move(pack_strat));
+
+            sim.scheduler->set_halo_exchange(
+                [halo_xchg](int p) { halo_xchg->begin(p); },
+                [halo_xchg]()      { halo_xchg->end(); });
+            OPENCAL_INFO("MPI: halo exchange registered");
+        }
+#endif
+
         // ═══ 8. Diagnostic dashboard ═══
         {
             OPENCAL_INFO("── Diagnostic Dashboard ──");
@@ -1626,7 +1955,7 @@ namespace opencal
                 if (s.step_callback && !sim.distributions.empty() && sim.distributions[0].macro_view)
                     s.step_callback(step, *sim.distributions[0].macro_view, obs_out);
                 if (sim.distributions[0].macro_view)
-                    obs_out.write_vti_snapshot("field", *sim.distributions[0].macro_view, step);
+                    obs_out.write_vti_snapshot("field", sim, step);
             }
         }
 
@@ -1646,6 +1975,8 @@ namespace opencal
         ExecutionSpec e;
         e.max_steps = core::get_val_or<int64_t>(root_view, "Execution.MaxSteps", e.max_steps);
         e.log_interval = core::get_val_or<int64_t>(root_view, "Execution.LogInterval", e.log_interval);
+        e.stability_check_interval = core::get_val_or<int64_t>(root_view,
+            "Execution.Communication.StabilityCheckInterval", e.stability_check_interval);
         {
             auto be = core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
             if (be == "CpuOmp")

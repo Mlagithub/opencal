@@ -6,7 +6,7 @@ CuttingPlane::CuttingPlane(const domain::MacroView& macro,
              core::Index interval,
              const std::string& filepath,
              int plane_axis, core::Index plane_pos)
-    : CsvTimeSeriesObserver(filepath, interval, build_columns()),
+    : CsvTimeSeriesObserver(filepath, interval, build_columns(), false),
       macro_(macro),
       plane_axis_(plane_axis), plane_pos_(plane_pos)
 {
@@ -14,7 +14,7 @@ CuttingPlane::CuttingPlane(const domain::MacroView& macro,
 }
 
 CuttingPlane::CuttingPlane(const core::CuttingPlaneConfig& cfg)
-    : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, build_columns()),
+    : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, build_columns(), false),
       macro_(*cfg.macro),
       plane_axis_(cfg.plane_axis), plane_pos_(cfg.plane_pos)
 {

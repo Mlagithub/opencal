@@ -60,7 +60,8 @@ public:
 
     /// Magic bytes for file identification: "OPENCAL\0"
     static constexpr uint64_t MAGIC = 0x004C41434E45504FULL;  // "OPENCAL\0" LE
-    static constexpr uint32_t VERSION = 1;
+    /// VERSION 1: original format.  VERSION 2: added MPI block metadata.
+    static constexpr uint32_t VERSION = 2;
 
     /**
      * @param checkpoint_dir  Directory for checkpoint files.
@@ -88,12 +89,18 @@ public:
      * @param force_field   Optional force field (nullptr = skip).
      * @return true on success.
      */
+    /// @param global_off_x/y/z  Block origin in the global grid (0 for serial).
+    /// @param global_Nx/y/z     Total global grid dimensions (0 = use local).
     bool save(const domain::PdfView<Lattice>& pdfs,
               const domain::MacroView& macro,
               const domain::FlagField& flag_field,
               const pipeline::TimeStepManager& time_step,
               const domain::ScalarView* temperature = nullptr,
-              const domain::ForceView* force_field = nullptr);
+              const domain::ForceView* force_field = nullptr,
+              core::Index global_off_x = 0, core::Index global_off_y = 0,
+              core::Index global_off_z = 0,
+              core::Index global_Nx = 0, core::Index global_Ny = 0,
+              core::Index global_Nz = 0);
 
     // =========================================================================
     // Restore
@@ -111,13 +118,21 @@ public:
      * @param[out] force_field Optional (nullptr = skip).
      * @return true on success, false if no checkpoint found or checksum mismatch.
      */
+    /// @param[out] out_global_off_x/y/z  Restored block origin (may be nullptr).
+    /// @param[out] out_global_Nx/y/z    Restored global dims (may be nullptr).
     bool restore(domain::PdfView<Lattice>& pdfs,
                  domain::MacroView& macro,
                  domain::FlagField& flag_field,
                  pipeline::TimeStepManager& time_step,
                  core::Index& step,
                  domain::ScalarView* temperature = nullptr,
-                 domain::ForceView* force_field = nullptr);
+                 domain::ForceView* force_field = nullptr,
+                 core::Index* out_global_off_x = nullptr,
+                 core::Index* out_global_off_y = nullptr,
+                 core::Index* out_global_off_z = nullptr,
+                 core::Index* out_global_Nx = nullptr,
+                 core::Index* out_global_Ny = nullptr,
+                 core::Index* out_global_Nz = nullptr);
 
     /**
      * @brief Restore from a specific checkpoint file.
@@ -129,7 +144,13 @@ public:
                       pipeline::TimeStepManager& time_step,
                       core::Index& step,
                       domain::ScalarView* temperature = nullptr,
-                      domain::ForceView* force_field = nullptr);
+                      domain::ForceView* force_field = nullptr,
+                      core::Index* out_global_off_x = nullptr,
+                      core::Index* out_global_off_y = nullptr,
+                      core::Index* out_global_off_z = nullptr,
+                      core::Index* out_global_Nx = nullptr,
+                      core::Index* out_global_Ny = nullptr,
+                      core::Index* out_global_Nz = nullptr);
 
     // =========================================================================
     // Query

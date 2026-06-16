@@ -47,7 +47,7 @@ public:
         for (const auto& [wall_idx, links] : links_) {
             for (const auto& lk : links) {
                 int i = lk.direction;
-                float q = lk.q;
+                auto q = lk.q;
                 core::Index fluid = lk.fluid_idx;
 
                 // Bouzidi IBB
@@ -72,7 +72,7 @@ public:
                     core::real_t f_opp_fluid = pdfs_.f(fluid, Lattice::opp[i], parity);
                     core::real_t f_i_fluid    = pdfs_.f(fluid, i, parity);
 
-                    float inv_2q = 1.0f / (2.0f * q);
+                    auto inv_2q = 1.0f / (2.0f * q);
                     f_bounced = inv_2q * f_opp_fluid
                               + (2.0f * q - 1.0f) * inv_2q * f_i_fluid;
                 }

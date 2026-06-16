@@ -27,6 +27,12 @@ public:
         ++step_;
     }
 
+    /// O(1) restore from checkpoint (avoids O(step) advance loop).
+    void set_step(core::Index step, int parity) {
+        step_ = step;
+        current_parity_ = parity;
+    }
+
 private:
     int current_parity_;
     core::Index step_;

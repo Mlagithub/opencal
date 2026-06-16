@@ -1,5 +1,5 @@
 #pragma once
-
+ 
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -8,7 +8,8 @@
 #include <string>
 #include <OpenCAL/core/interfaces/ObserverConfig.hpp>
 #include <OpenCAL/core/component_factory.hpp>
-
+#include <OpenCAL/communication/global_reduce.hpp>
+ 
 namespace opencal::observers {
 
 /**
@@ -82,6 +83,9 @@ protected:
                     F[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
             }
         }
+
+        // Global reduction of force vector
+        F = communication::global_sum_vec(F);
 
         // Project onto flow-aligned coordinates
         core::real_t fd = F[0] * flow_dir_[0] + F[1] * flow_dir_[1];

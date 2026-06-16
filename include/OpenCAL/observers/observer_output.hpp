@@ -12,6 +12,10 @@
 #include <filesystem>
 #include <iomanip>
 
+namespace opencal {
+struct SimulationAssembly;
+}
+
 namespace opencal::observers {
 
 /**
@@ -89,6 +93,12 @@ public:
                             const domain::MacroView& macro,
                             core::Index step,
                             const domain::ScalarView* temperature = nullptr);
+
+    /// SimulationAssembly overload: handles parallel domain decomposition automatically.
+    bool write_vti_snapshot(const std::string& channel,
+                            const opencal::SimulationAssembly& sim,
+                            core::Index step,
+                            double dx = 1.0, double dy = 1.0, double dz = 1.0);
 
     // =========================================================================
     // Manifest

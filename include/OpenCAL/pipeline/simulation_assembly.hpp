@@ -31,6 +31,8 @@
 #include <any>
 #include <memory>
 #include <optional>
+#include <OpenCAL/communication/mpi_block_info.hpp>
+#include <configweave/config.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -178,6 +180,13 @@ namespace opencal
                        ? stats_conv_monitor_->relative_std()
                        : core::real_t(-1.0);
         }
+
+        // ── MPI Parallel I/O Metadata ──
+        bool use_mpi = false;
+        core::Index global_Nx = 0;
+        core::Index global_Ny = 0;
+        core::Index global_Nz = 0;
+        std::vector<communication::MpiBlockInfo> mpi_blocks;
 
         /// Count of distributions with has_macro_fields == true.
         int fluid_count() const

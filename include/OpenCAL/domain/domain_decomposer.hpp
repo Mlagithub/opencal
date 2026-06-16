@@ -1,0 +1,63 @@
+#pragma once
+// ============================================================================
+//  domain_decomposer.hpp — Generate a BlockForest from global grid specs
+// ============================================================================
+//
+//  DomainDecomposer takes global grid dimensions and a decomposition spec
+//  (Bx × By × Bz block grid, halo radius) and produces a BlockForest with
+//  all blocks created and full velocity-direction adjacency populated.
+//
+//  The decomposition is *block-uniform*: each block has roughly the same
+//  number of inner nodes, with remainder nodes distributed across the first
+//  few blocks in each dimension.
+
+#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block_forest.hpp>
+
+#include <array>
+#include <memory>
+
+namespace opencal::domain {
+
+// ============================================================================
+//  BlockDecompositionSpec
+// ============================================================================
+
+struct BlockDecompositionSpec {
+    /// Number of blocks in each dimension (Bx × By × Bz).
+    std::array<int, 3> blocks = {1, 1, 1};
+
+    /// Width of the ghost / halo layer on each side of a block.
+    core::Index halo_radius = 1;
+};
+
+// ============================================================================
+//  DomainDecomposer
+// ============================================================================
+
+class DomainDecomposer {
+public:
+    /// Generate a uniform block decomposition.
+    ///
+    /// @param global_Nx,global_Ny,global_Nz  Full-domain grid dimensions
+    ///                                       (without halo).
+    /// @param spec  Block count per axis + halo radius.
+    /// @return      Populated BlockForest with blocks and full adjacency.
+    static BlockForest generate_uniform(
+        core::Index global_Nx,
+        core::Index global_Ny,
+        core::Index global_Nz,
+        const BlockDecompositionSpec& spec);
+
+private:
+    /// Compute the inner (non-halo) extent for one axis.
+    /// Distributes remainder nodes to earlier blocks.
+    static void compute_axis_partition(
+        core::Index global_N,
+        int num_blocks,
+        int block_idx,
+        core::Index& out_offset,
+        core::Index& out_inner_count);
+};
+
+} // namespace opencal::domain

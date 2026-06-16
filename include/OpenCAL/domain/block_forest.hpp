@@ -17,9 +17,25 @@ public:
                    int halo_radius = 1) {
         blocks_.push_back(std::make_shared<BlockDomain>(id, nx, ny, nz, halo_radius));
     }
+    void add_block(std::shared_ptr<BlockDomain> block) {
+        blocks_.push_back(std::move(block));
+    }
 
     const std::vector<std::shared_ptr<BlockDomain>>& blocks() const { return blocks_; }
     size_t num_blocks() const { return blocks_.size(); }
+
+    // --- Global offsets (set by DomainDecomposer, consumed by HaloTopologyBuilder) ---
+
+    void set_global_offset(core::Index block_id,
+                           core::Index ox, core::Index oy, core::Index oz) {
+        global_offsets_[block_id] = {ox, oy, oz};
+    }
+
+    struct Offset { core::Index x = 0, y = 0, z = 0; };
+    Offset global_offset(core::Index block_id) const {
+        auto it = global_offsets_.find(block_id);
+        return (it != global_offsets_.end()) ? it->second : Offset{};
+    }
 
     // --- Inter-block adjacency (for communication) ---
     /// Set neighbor block in a given lattice direction.
@@ -61,6 +77,9 @@ private:
     // Octree relationships
     std::unordered_map<core::Index, core::Index> parent_;
     std::unordered_map<core::Index, std::vector<core::Index>> children_;
+
+    // Per-block global origin (inner-grid offset within the full domain)
+    std::unordered_map<core::Index, Offset> global_offsets_;
 };
 
 } // namespace opencal::domain

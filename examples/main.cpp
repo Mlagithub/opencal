@@ -3,6 +3,10 @@
 
 int main(int argc, char* argv[]) {
     using namespace opencal;
+
+    // RAII: initialises MPI (if available), finalises on scope exit
+    communication::MpiEnvironment mpi_env;
+
     io::CliArgs args(argc, argv);
     if (args.help()) { args.print_help(); return 0; }
 

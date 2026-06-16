@@ -165,6 +165,16 @@ public:
 
     core::Index current_step() const { return time_step_.step(); }
     int current_parity() const { return time_step_.parity(); }
+    void set_step(core::Index step, int parity) { time_step_.set_step(step, parity); }
+
+    /// Set the interval (in steps) for cross-rank stability Allreduce.
+    /// 1 = every step, 0 or negative = disabled.
+    void set_stability_check_interval(core::Index interval) {
+        stability_check_interval_ = interval;
+    }
+
+    /// Enable / disable MPI cross-rank stability reduction.
+    void set_mpi_enabled(bool enabled) { mpi_enabled_ = enabled; }
 
     /// Read-only access to the performance registry (for PerformanceObserver).
     const PerformanceRegistry& perf_registry() const { return perf_registry_; }
@@ -206,6 +216,11 @@ private:
     std::function<void(uint64_t)> crash_handler_;
     std::function<void()>         rollback_handler_;
     std::function<void()>         pre_observer_cb_;
+
+    // MPI stability reduction
+    core::Index stability_check_interval_ = 1;   ///< Allreduce every N steps
+    core::Index steps_since_stability_check_ = 0; ///< Counter since last Allreduce
+    bool mpi_enabled_ = false;                    ///< Set by compile() when MPI active
 };
 
 } // namespace opencal::pipeline

@@ -17,9 +17,6 @@
 #include <cuda_runtime.h>
 #endif
 
-#ifdef OPENCAL_ENABLE_MPI
-#include <compi/compi.h>
-#endif
 
 #include <functional>
 #include <memory>

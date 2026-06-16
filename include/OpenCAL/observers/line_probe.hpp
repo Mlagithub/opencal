@@ -21,12 +21,12 @@ public:
               std::vector<core::Index> line_nodes,
               core::Index interval,
               const std::string& filepath)
-        : CsvTimeSeriesObserver(filepath, interval, build_columns(line_nodes.size())),
+        : CsvTimeSeriesObserver(filepath, interval, build_columns(line_nodes.size()), false),
           macro_(macro), line_nodes_(std::move(line_nodes))
     {}
 
     explicit LineProbe(const core::NodeListObserverConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, build_columns(cfg.node_list.size())),
+        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, build_columns(cfg.node_list.size()), false),
           macro_(*cfg.macro), line_nodes_(cfg.node_list)
     {}
 

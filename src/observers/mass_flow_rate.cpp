@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/mass_flow_rate.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 
 namespace opencal::observers {
 
@@ -17,6 +18,7 @@ std::vector<core::real_t> MassFlowRate::compute(core::Index /*step*/, int /*pari
         mfr += rho * u_n;
     }
 
+    mfr = communication::global_sum(mfr);
     return {mfr};
 }
 

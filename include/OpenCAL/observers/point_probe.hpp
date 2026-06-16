@@ -17,13 +17,15 @@ public:
     PointProbe(const domain::MacroView& macro, core::Index probe_idx,
                core::Index interval, const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval,
-                                {"Density", "VelocityX", "VelocityY", "VelocityZ"}),
+                                {"Density", "VelocityX", "VelocityY", "VelocityZ"},
+                                false),
           macro_(macro), probe_idx_(probe_idx)
     {}
 
     explicit PointProbe(const core::PointProbeConfig& cfg)
         : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
-                                {"Density", "VelocityX", "VelocityY", "VelocityZ"}),
+                                {"Density", "VelocityX", "VelocityY", "VelocityZ"},
+                                false),
           macro_(*cfg.macro), probe_idx_(cfg.probe_idx)
     {}
 

@@ -7,8 +7,6 @@
 //    auto sim = Simulation::from_yaml(params.view(), "cavity");
 //    sim.run();
 //
-//  Lattice type is determined by YAML (Physics.Lattice) or inferred from
-//  zone geometry.  No C++ template parameter needed.
 
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
@@ -125,6 +123,11 @@ namespace opencal
         Backend backend = Backend::CpuSerial;
         ConvergenceConfig convergence = StatisticsConvergence{};
         std::vector<ComponentSpec> observers;
+        /// MPI: perform a global Allreduce(BOR) on the stability error mask
+        /// every N steps.  1 = every step (safest), higher values reduce
+        /// the synchronisation overhead at the cost of delayed cross-rank
+        /// divergence detection.
+        int64_t stability_check_interval = 1;
 
         static ExecutionSpec from_view(cfg::View root_view);
     };
