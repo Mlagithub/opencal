@@ -9,7 +9,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/device_feq.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 
 namespace opencal::dynamics::relaxation {
 
@@ -26,7 +26,7 @@ struct BgkRelaxOp {
         core::real_t omega = p->omega;
         #pragma unroll
         for (int i = 0; i < Lattice::Q; ++i) {
-            core::real_t feq = device_feq<Lattice>(i, rho, u);
+            core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
             f_out[i] = f_in[i] - omega * (f_in[i] - feq);
         }
     }

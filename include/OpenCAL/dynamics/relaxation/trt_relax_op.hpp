@@ -5,7 +5,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/device_feq.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 
 namespace opencal::dynamics::relaxation {
 
@@ -27,10 +27,10 @@ struct TrtRelaxOp {
             int o = Lattice::opp_at(i);
             core::real_t f_plus  = core::real_t(0.5) * (f_in[i] + f_in[o]);
             core::real_t f_minus = core::real_t(0.5) * (f_in[i] - f_in[o]);
-            core::real_t feq_plus  = core::real_t(0.5) * (device_feq<Lattice>(i, rho, u)
-                                                       + device_feq<Lattice>(o, rho, u));
-            core::real_t feq_minus = core::real_t(0.5) * (device_feq<Lattice>(i, rho, u)
-                                                       - device_feq<Lattice>(o, rho, u));
+            core::real_t feq_plus  = core::real_t(0.5) * (opencal::dynamics::compute_feq<Lattice>(i, rho, u)
+                                                       + opencal::dynamics::compute_feq<Lattice>(o, rho, u));
+            core::real_t feq_minus = core::real_t(0.5) * (opencal::dynamics::compute_feq<Lattice>(i, rho, u)
+                                                       - opencal::dynamics::compute_feq<Lattice>(o, rho, u));
             f_out[i] = f_in[i]
                      - omega_plus  * (f_plus  - feq_plus)
                      - omega_minus * (f_minus - feq_minus);

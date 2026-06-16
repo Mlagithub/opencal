@@ -3,6 +3,7 @@
 #include <OpenCAL/core/interfaces/IDynamics.hpp>
 #include <OpenCAL/dynamics/moment_transform.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/mrt_relax_op.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
@@ -69,26 +70,18 @@ public:
         }
     }
 
-    /// MRT relax in moment space.
+    /// MRT relaxation — delegates to shared MrtRelaxOp (Phase 1 unified path).
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u,
+        [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        using MT = MomentTransform<Lattice>;
-
-        auto m = MT::to_moments(f_in);
-        decltype(m) m_eq;
-        if constexpr (Lattice::D == 2) {
-            m_eq = MT::equilibrium(rho, rho*u[0], rho*u[1]);
-        } else {
-            m_eq = MT::equilibrium(rho, rho*u[0], rho*u[1], rho*u[2]);
-        }
-
-        for (int k = 0; k < Lattice::Q; ++k)
-            m[k] -= s_[k] * (m[k] - m_eq[k]);
-
-        return MT::to_populations(m);
+        backend::DeviceMrtParams params{};
+        for (int k = 0; k < Lattice::Q; ++k) params.s[k] = s_[k];
+        std::array<core::real_t, Lattice::Q> f_out;
+        MrtRelaxOp<Lattice>{}(f_in.data(), rho, u.data_ptr(), &params, f_out.data());
+        return f_out;
     }
 
     uint64_t last_error_mask() const override { return err_mask_; }

@@ -34,6 +34,7 @@
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
+#include <OpenCAL/backend/gpu_compiler.hpp>
 // NOTE: GPU boundary registration headers (gpu_bounce_back.hpp etc.)
 // contain <<<...>>> kernel launch syntax and are ONLY compiled by nvcc
 // via src/backend/gpu_boundary_register.cu.  Do NOT include them here.
@@ -1267,12 +1268,13 @@ namespace opencal
                 gpu_sweep->set_dynamics(d.dynamics);
                 gpu_collision_sweeps.push_back(gpu_sweep);
 
-                // Param uploader: re-uploads DeviceDynamics when dirty flag is set
+                // Param uploader: re-uploads DeviceDynamics when dirty flag is set (Phase 2)
                 {
                     auto coll_type = spec.collision_type;
                     auto& d_params_shared = gpu_states[0].d_params;  // all GPUs share the same params
-                    gpu_sweep->set_param_uploader([&d, d_params_shared, &s, coll_type]() {
-                        if (coll_type == "BGK") {
+                    auto lattice_tag = d.lattice_tag;
+                    gpu_sweep->set_param_uploader([&d, d_params_shared, &s, coll_type, lattice_tag]() {
+                        if (coll_type == "BGK" || coll_type == "Regularized") {
                             backend::DeviceBgkParams hp;
                             hp.omega = d.omega();
                             hp.tau   = d.tau;
@@ -1281,8 +1283,70 @@ namespace opencal
                                 hp.body_force = *s.physics.body_force;
                             cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceBgkParams),
                                       cudaMemcpyHostToDevice);
+                        } else if (coll_type == "TRT") {
+                            backend::DeviceTrtParams hp;
+                            hp.omega_plus  = d.omega();
+                            core::real_t tau_plus = d.tau;
+                            core::real_t lambda = (d.d() == 2)
+                                ? core::real_t(0.25)
+                                : core::real_t(1.0 / 12.0);
+                            core::real_t tau_minus = core::real_t(0.5)
+                                + lambda / (tau_plus - core::real_t(0.5));
+                            hp.omega_minus = core::real_t(1.0) / tau_minus;
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceTrtParams),
+                                      cudaMemcpyHostToDevice);
+                        } else if (coll_type == "MRT") {
+                            backend::DeviceMrtParams hp{};
+                            int Q = d.q();
+                            core::real_t s_nu = d.omega();
+                            auto s_q = [](core::real_t sn) -> core::real_t {
+                                return core::real_t(8.0) * (core::real_t(2.0) - sn)
+                                     / (core::real_t(8.0) - sn);
+                            };
+                            if (Q >= 9) {
+                                hp.s[0] = 0;       hp.s[1] = core::real_t(1.19);
+                                hp.s[2] = core::real_t(1.4);  hp.s[3] = 0;
+                                hp.s[4] = s_q(s_nu);  hp.s[5] = 0;
+                                hp.s[6] = s_q(s_nu);  hp.s[7] = s_nu;
+                                hp.s[8] = s_nu;
+                            }
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceMrtParams),
+                                      cudaMemcpyHostToDevice);
+                        } else if (coll_type == "Cumulant") {
+                            backend::DeviceCumulantParams hp;
+                            hp.omega_nu   = d.omega();
+                            hp.omega_bulk = core::real_t(1.19);
+                            hp.omega_3    = core::real_t(1.0);
+                            hp.omega_4    = core::real_t(1.0);
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceCumulantParams),
+                                      cudaMemcpyHostToDevice);
+                        } else if (coll_type == "Smagorinsky") {
+                            backend::DeviceSmagorinskyParams hp;
+                            hp.Cs         = core::real_t(0.1);
+                            hp.base_omega = d.omega();
+                            hp.base_tau   = d.tau;
+                            dispatch_by_lattice(lattice_tag, [&](auto lat) {
+                                using L = typename decltype(lat)::type;
+                                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
+                                    hp.Cs = sgs->sgs_model().Cs();
+                                }
+                            });
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceSmagorinskyParams),
+                                      cudaMemcpyHostToDevice);
+                        } else if (coll_type == "Wale") {
+                            backend::DeviceWaleParams hp;
+                            hp.Cw         = core::real_t(0.5);
+                            hp.base_omega = d.omega();
+                            hp.base_tau   = d.tau;
+                            dispatch_by_lattice(lattice_tag, [&](auto lat) {
+                                using L = typename decltype(lat)::type;
+                                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
+                                    hp.Cw = sgs->sgs_model().Cw();
+                                }
+                            });
+                            cudaMemcpy(d_params_shared.get(), &hp, sizeof(backend::DeviceWaleParams),
+                                      cudaMemcpyHostToDevice);
                         }
-                        // TODO: TRT/MRT/Cumulant/Regularized param re-upload
                     });
                 }
 
@@ -1520,6 +1584,33 @@ namespace opencal
                             cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
                                        cudaMemcpyHostToDevice),
                             "boundary/cudaMemcpy ConvectiveOutflow params");
+                    } else if (zd.boundary_kind == "Pressure_AntiBB") {
+                        backend::DeviceAntiBounceBackParams hp;
+                        hp.rho = zd.density > 0 ? static_cast<core::real_t>(zd.density) : core::real_t(1.0);
+                        OPENCAL_CUDA_CHECK(
+                            cudaMalloc(&d_boundary_params, sizeof(hp)),
+                            "boundary/cudaMalloc Pressure_AntiBB params");
+                        OPENCAL_CUDA_CHECK(
+                            cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
+                                       cudaMemcpyHostToDevice),
+                            "boundary/cudaMemcpy Pressure_AntiBB params");
+                    } else if (zd.boundary_kind == "VelocityInlet_NEE") {
+                        backend::DeviceNeeInletParams hp;
+                        hp.u[0] = static_cast<core::real_t>(zd.velocity[0]);
+                        hp.u[1] = static_cast<core::real_t>(zd.velocity[1]);
+                        hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
+                        core::Index stride = 1;
+                        if (zd.wall_axis == 0) stride = 1;
+                        else if (zd.wall_axis == 1) stride = s.grid.Nx;
+                        else stride = s.grid.Nx * s.grid.Ny;
+                        hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
+                        OPENCAL_CUDA_CHECK(
+                            cudaMalloc(&d_boundary_params, sizeof(hp)),
+                            "boundary/cudaMalloc VelocityInlet_NEE params");
+                        OPENCAL_CUDA_CHECK(
+                            cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
+                                       cudaMemcpyHostToDevice),
+                            "boundary/cudaMemcpy VelocityInlet_NEE params");
                     }
 
                     // Register to all GPU-compatible distributions' boundary sweeps

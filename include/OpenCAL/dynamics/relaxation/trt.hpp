@@ -3,6 +3,7 @@
 #include <OpenCAL/core/interfaces/IDynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/trt_relax_op.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
@@ -69,30 +70,16 @@ public:
         }
     }
 
+    /// TRT relaxation — delegates to shared TrtRelaxOp (Phase 1 unified path).
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u,
+        [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        constexpr int Q = Lattice::Q;
-        std::array<core::real_t, Q> f_out;
-
-        for (int i = 0; i < Q; ++i) {
-            int o = Lattice::opp[i];
-
-            core::real_t f_plus  = 0.5 * (f_in[i] + f_in[o]);
-            core::real_t f_minus = 0.5 * (f_in[i] - f_in[o]);
-
-            core::real_t feq_i = compute_feq<Lattice>(i, rho, u);
-            core::real_t feq_o = compute_feq<Lattice>(o, rho, u);
-            core::real_t feq_plus  = 0.5 * (feq_i + feq_o);
-            core::real_t feq_minus = 0.5 * (feq_i - feq_o);
-
-            f_out[i] = f_in[i]
-                     - omega_plus_  * (f_plus  - feq_plus)
-                     - omega_minus_ * (f_minus - feq_minus);
-        }
-
+        backend::DeviceTrtParams params{omega_plus_, omega_minus_};
+        std::array<core::real_t, Lattice::Q> f_out;
+        TrtRelaxOp<Lattice>{}(f_in.data(), rho, u.data_ptr(), &params, f_out.data());
         return f_out;
     }
 

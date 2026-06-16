@@ -5,7 +5,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/device_feq.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 
 namespace opencal::dynamics::relaxation {
 
@@ -67,7 +67,7 @@ struct CumulantRelaxOp {
 
             #pragma unroll
             for (int i = 0; i < Q; ++i) {
-                core::real_t feq = device_feq<Lattice>(i, rho, u);
+                core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
                 core::real_t cx = static_cast<core::real_t>(Lattice::c_at(i, 0));
                 core::real_t cy = static_cast<core::real_t>(Lattice::c_at(i, 1));
                 core::real_t Qxx = cx * cx - cs_sq;
@@ -130,7 +130,7 @@ struct CumulantRelaxOp {
 
             #pragma unroll
             for (int i = 0; i < Q; ++i) {
-                core::real_t feq = device_feq<Lattice>(i, rho, u);
+                core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
                 core::real_t cx = static_cast<core::real_t>(Lattice::c_at(i, 0));
                 core::real_t cy = static_cast<core::real_t>(Lattice::c_at(i, 1));
                 core::real_t cz = static_cast<core::real_t>(Lattice::c_at(i, 2));

@@ -118,6 +118,17 @@ struct DeviceConvectiveOutflowParams {
     core::Index interior_offset;  // signed offset from outlet to interior neighbour
 };
 
+/// Pressure (Anti-Bounce-Back) device parameters (Phase 3).
+struct DeviceAntiBounceBackParams {
+    core::real_t rho;  // target density
+};
+
+/// VelocityInlet (NEE) device parameters (Phase 3).
+struct DeviceNeeInletParams {
+    core::real_t u[3];            // target velocity
+    core::Index  interior_offset; // signed offset from inlet to interior fluid cell
+};
+
 // ============================================================================
 //  upload helpers (cold path — called during compile())
 // ============================================================================

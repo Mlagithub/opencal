@@ -7,7 +7,6 @@
 
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_boundary.cuh>
-#include <OpenCAL/boundaries/wall/moving_wall_op.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>

@@ -28,7 +28,7 @@ Execution:
       interval: 100
       output_path: "kinetic_energy.csv"
     - type: "PerformanceObserver"
-      interval: 100
+      interval: 1000
       output_path: "perf.csv"
   Backend: "CpuOmp"
 

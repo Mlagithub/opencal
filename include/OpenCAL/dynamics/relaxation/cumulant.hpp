@@ -4,6 +4,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/cumulant_relax_op.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
@@ -81,17 +82,17 @@ public:
         }
     }
 
+    /// Cumulant relaxation — delegates to shared CumulantRelaxOp (Phase 1 unified path).
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u,
+        [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        constexpr int D = Lattice::D;
-        if constexpr (D == 2) {
-            return relax_2d(f_in, rho, u);
-        } else {
-            return relax_3d(f_in, rho, u);
-        }
+        backend::DeviceCumulantParams params{omega_nu_, omega_bulk_, omega_3_, omega_4_};
+        std::array<core::real_t, Lattice::Q> f_out;
+        CumulantRelaxOp<Lattice>{}(f_in.data(), rho, u.data_ptr(), &params, f_out.data());
+        return f_out;
     }
 
     uint64_t last_error_mask() const override { return err_mask_; }

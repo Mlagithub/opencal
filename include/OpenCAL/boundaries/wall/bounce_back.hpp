@@ -9,6 +9,7 @@
 #include <optional>
 #include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/boundaries/wall/bounce_back_op.hpp>
 
 namespace opencal::boundaries::wall {
 
@@ -59,9 +60,9 @@ public:
                 if (flag_field_.get_flag(*opt_neighbor) != core::NodeFlag::FLUID)
                     continue;
 
-                // f_i(wall) = f_opp[i](fluid)
-                pdfs_.f(idx, i, parity) =
-                    pdfs_.f(*opt_neighbor, Lattice::opp[i], parity);
+                // f_i(wall) = f_opp[i](fluid)  (via shared BounceBackOp, Phase 1)
+                core::real_t f_opp = pdfs_.f(*opt_neighbor, Lattice::opp[i], parity);
+                pdfs_.f(idx, i, parity) = BounceBackOp<Lattice>{}.apply(i, f_opp);
             }
         }
     }

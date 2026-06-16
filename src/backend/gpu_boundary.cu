@@ -47,12 +47,14 @@ __global__ void launch_bounce_back_kernel(
         if (nei >= N_total) continue;  // unsigned: nei < 0 is always false
         if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
         std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
-        core::real_t f_fluid = d_pdfs[base
-                                      + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
-                                      + static_cast<std::size_t>(nei)];
+        core::real_t f_opp = d_pdfs[base
+                                  + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
+                                  + static_cast<std::size_t>(nei)];
+        // Use shared BounceBackOp for per-direction math (Phase 1)
         d_pdfs[base
                + static_cast<std::size_t>(i) * N_total
-               + static_cast<std::size_t>(idx)] = f_fluid;
+               + static_cast<std::size_t>(idx)] =
+            opencal::boundaries::wall::BounceBackOp<Lattice>{}.apply(i, f_opp);
     }
 }
 
@@ -133,19 +135,18 @@ __global__ void launch_moving_wall_kernel(
         int opp = Lattice::opp_at(i);
         std::size_t nei_sz = static_cast<std::size_t>(nei);
 
-        core::real_t f_bounce = d_pdfs[base
-                                        + static_cast<std::size_t>(opp) * N_total + nei_sz];
+        core::real_t f_opp = d_pdfs[base
+                                  + static_cast<std::size_t>(opp) * N_total + nei_sz];
         core::real_t rho = d_macro[nei_sz];
 
-        core::real_t cu = 0;
-        #pragma unroll
-        for (int d = 0; d < D; ++d)
-            cu += static_cast<core::real_t>(Lattice::c_at(i, d)) * wall_u[d];
-        core::real_t w = Lattice::w_at(i);
-        core::real_t correction = core::real_t(2.0) * w * rho * cu / Lattice::cs_sq;
+        // Use shared MovingWallOp for per-direction math (Phase 1)
+        opencal::boundaries::wall::MovingWallOp<Lattice> op;
+        op.wall_u[0] = wall_u[0];
+        op.wall_u[1] = wall_u[1];
+        op.wall_u[2] = wall_u[2];
 
         d_pdfs[base + static_cast<std::size_t>(i) * N_total + static_cast<std::size_t>(idx)]
-            = f_bounce + correction;
+            = op.apply(i, f_opp, rho);
     }
 }
 

@@ -10,7 +10,7 @@
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/device_feq.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 
 namespace opencal::dynamics::relaxation {
 
@@ -35,7 +35,7 @@ struct SmagorinskyRelaxOp {
         core::real_t feq[Q];
         #pragma unroll
         for (int i = 0; i < Q; ++i)
-            feq[i] = device_feq<Lattice>(i, rho, u);
+            feq[i] = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
 
         // ── Non-equilibrium stress Π_{αβ} ──
         core::real_t Pi[3][3] = {};

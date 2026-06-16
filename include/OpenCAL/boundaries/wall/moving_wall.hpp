@@ -10,6 +10,7 @@
 #include <optional>
 #include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/boundaries/wall/moving_wall_op.hpp>
 
 namespace opencal::boundaries::wall {
 
@@ -68,25 +69,15 @@ public:
 
                 core::Index fluid_idx = *opt_neighbor;
 
-                // Standard half-way bounce-back: fluid population
-                // heading TOWARD the wall (opp[i]) bounces back.
-                core::real_t f_bounce =
-                    pdfs_.f(fluid_idx, Lattice::opp[i], parity);
+                // Use shared MovingWallOp for per-direction math (Phase 1)
+                MovingWallOp<Lattice> op;
+                op.wall_u[0] = wall_u_[0];
+                op.wall_u[1] = (Lattice::D > 1) ? wall_u_[1] : core::real_t(0);
+                op.wall_u[2] = (Lattice::D > 2) ? wall_u_[2] : core::real_t(0);
 
-                // Density from the fluid neighbor
+                core::real_t f_opp = pdfs_.f(fluid_idx, Lattice::opp[i], parity);
                 core::real_t rho = macro_.rho(fluid_idx);
-
-                // c_i · u_w — dot product for the direction being SET at the wall
-                core::real_t cu = 0;
-                for (int d = 0; d < Lattice::D; ++d)
-                    cu += static_cast<core::real_t>(Lattice::c[i][d]) * wall_u_[d];
-
-                // Momentum correction
-                core::real_t correction =
-                    2.0 * Lattice::w[i] * rho * cu / Lattice::cs_sq;
-
-                // Set f_i at the wall (direction the fluid will GATHER)
-                pdfs_.f(idx, i, parity) = f_bounce + correction;
+                pdfs_.f(idx, i, parity) = op.apply(i, f_opp, rho);
             }
         }
     }

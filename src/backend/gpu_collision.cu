@@ -5,6 +5,7 @@
 //  dynamics/relaxation/ and Lattice::c_at/w_at/opp_at (device-compatible).
 
 #include <OpenCAL/backend/gpu_collision.cuh>
+#include <OpenCAL/backend/gpu_collision_registry.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
 
@@ -198,7 +199,7 @@ __global__ void launch_generic_collision_kernel(
 }
 
 // ============================================================================
-//  launch_gpu_collision — host-callable kernel dispatch
+//  launch_gpu_collision — host-callable kernel dispatch (Phase 2: Registry)
 // ============================================================================
 
 void launch_gpu_collision(
@@ -215,184 +216,134 @@ void launch_gpu_collision(
     int                    parity,
     cudaStream_t           stream)
 {
-    int threads = 256;
-    int blocks = (static_cast<int>(N_nodes) + threads - 1) / threads;
+    // Phase 2: lookup in GpuCollisionRegistry (self-registered by per-model headers)
+    auto* entry = GpuCollisionRegistry::instance().find(
+        collision_type.c_str(), lattice_tag);
 
-#define LAUNCH(LAT, RELAX) \
-    launch_generic_collision_kernel<core::lattice::LAT, RELAX<core::lattice::LAT>> \
-        <<<blocks, threads, 0, stream>>>( \
-            d_pdfs, d_macro, d_force, d_params, d_err_mask, \
-            d_indices, N_nodes, N_stride, parity)
-
-    if (collision_type == "BGK") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  BgkRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, BgkRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, BgkRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for BGK"); break;
-        }
-    } else if (collision_type == "TRT") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  TrtRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, TrtRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, TrtRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for TRT"); break;
-        }
-    } else if (collision_type == "MRT") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  MrtRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, MrtRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, MrtRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for MRT"); break;
-        }
-    } else if (collision_type == "Cumulant") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  CumulantRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, CumulantRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, CumulantRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Cumulant"); break;
-        }
-    } else if (collision_type == "Regularized") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  RegularizedRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, RegularizedRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, RegularizedRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Regularized"); break;
-        }
-    } else if (collision_type == "Smagorinsky") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  SmagorinskyRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, SmagorinskyRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, SmagorinskyRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Smagorinsky"); break;
-        }
-    } else if (collision_type == "Wale") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  WaleRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, WaleRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, WaleRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for Wale"); break;
-        }
-    } else {
-        OPENCAL_INFO("launch_gpu_collision: '", collision_type,
-                     "' not directly supported on GPU, falling back to BGK kernel");
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:  LAUNCH(D2Q9,  BgkRelaxOp); break;
-            case LatticeTag::D3Q19: LAUNCH(D3Q19, BgkRelaxOp); break;
-            case LatticeTag::D3Q27: LAUNCH(D3Q27, BgkRelaxOp); break;
-            default: OPENCAL_ERROR("launch_gpu_collision: unsupported lattice for fallback"); break;
-        }
+    // Fallback: unsupported collision types use BGK
+    if (!entry) {
+        entry = GpuCollisionRegistry::instance().find("BGK", lattice_tag);
     }
 
-#undef LAUNCH
-
-    cudaError_t launch_err = cudaGetLastError();
-    if (launch_err != cudaSuccess) {
-        OPENCAL_ERROR("launch_gpu_collision: kernel launch failed: ", cudaGetErrorString(launch_err));
+    if (entry) {
+        GpuCollisionLaunchArgs args{};
+        args.d_pdfs     = d_pdfs;
+        args.d_macro    = d_macro;
+        args.d_force    = d_force;
+        args.d_params   = d_params;
+        args.d_err_mask = d_err_mask;
+        args.d_indices  = d_indices;
+        args.N_nodes    = N_nodes;
+        args.N_stride   = N_stride;
+        args.parity     = parity;
+        entry->launcher(args, stream);
+    } else {
+        OPENCAL_ERROR("launch_gpu_collision: no registered launcher for '",
+                      collision_type, "' lattice=", static_cast<int>(lattice_tag));
     }
 }
 
 // ============================================================================
-//  Explicit template instantiations
+//  Explicit template instantiations (required by registration headers)
 // ============================================================================
 
 // BGK
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, BgkRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  BgkRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, BgkRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, BgkRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // TRT
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, TrtRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  TrtRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, TrtRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, TrtRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // MRT
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, MrtRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  MrtRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, MrtRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, MrtRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // Cumulant
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, CumulantRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  CumulantRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, CumulantRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, CumulantRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // Regularized
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, RegularizedRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  RegularizedRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, RegularizedRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, RegularizedRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
-// Smagorinsky SGS
+// Smagorinsky
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, SmagorinskyRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  SmagorinskyRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, SmagorinskyRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, SmagorinskyRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
-// WALE SGS
+// WALE
 template __global__ void launch_generic_collision_kernel<
-    core::lattice::D2Q9, WaleRelaxOp<core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  WaleRelaxOp<core::lattice::D2Q9>>(
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q19, WaleRelaxOp<core::lattice::D3Q19>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_generic_collision_kernel<
     core::lattice::D3Q27, WaleRelaxOp<core::lattice::D3Q27>>(
-    core::real_t*, core::real_t*, const core::real_t*,
-    const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, core::real_t*, const core::real_t*, const void*,
+    uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 } // namespace opencal::backend
 

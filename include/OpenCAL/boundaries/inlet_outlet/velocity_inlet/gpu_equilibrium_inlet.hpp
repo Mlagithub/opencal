@@ -9,7 +9,7 @@
 
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/device_feq.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -39,7 +39,7 @@ __global__ void launch_equilibrium_inlet_kernel(
     // Set all PDFs to equilibrium at inlet
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
-        core::real_t feq = dynamics::relaxation::device_feq<Lattice>(i, rho, u);
+        core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
         d_pdfs[parity * Q * N_total + i * N_total + idx] = feq;
     }
 

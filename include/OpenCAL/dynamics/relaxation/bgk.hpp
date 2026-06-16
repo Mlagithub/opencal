@@ -12,6 +12,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/bgk_relax_op.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #endif
@@ -89,22 +90,22 @@ public:
   /**
    * @brief BGK relaxation: f_out[i] = f_in[i] − ω·(f_in[i] − f_i^eq).
    *
-   * Force is applied via Guo velocity shift: u_eq = u + τ·F/ρ.
+   * Force is applied via Guo velocity shift: u_eq = u + τ·F/ρ,
+   * then delegates to the shared BgkRelaxOp (Phase 1 unified path).
    */
   std::array<core::real_t, Lattice::Q>
   relax(const std::array<core::real_t, Lattice::Q> &f_in, core::real_t rho,
         const core::Vector<core::real_t, Lattice::D> &u,
         const core::Vector<core::real_t, Lattice::D> &force) const {
+    // Guo force shift
     core::Vector<core::real_t, Lattice::D> u_eq = u;
     core::real_t tau = 1.0 / omega_;
     for (int d = 0; d < Lattice::D; ++d)
       u_eq[d] += tau * force[d] / rho;
 
+    backend::DeviceBgkParams params{omega_};
     std::array<core::real_t, Lattice::Q> f_out;
-    for (int i = 0; i < Lattice::Q; ++i) {
-      core::real_t feq = compute_feq<Lattice>(i, rho, u_eq);
-      f_out[i] = f_in[i] - omega_ * (f_in[i] - feq);
-    }
+    BgkRelaxOp<Lattice>{}(f_in.data(), rho, u_eq.data_ptr(), &params, f_out.data());
     return f_out;
   }
 

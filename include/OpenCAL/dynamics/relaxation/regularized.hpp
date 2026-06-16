@@ -4,6 +4,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/regularized_relax_op.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
@@ -85,61 +86,26 @@ public:
      * 3. Reconstruct f_i^neq via Hermite projection.
      * 4. Relax: f_out = f_eq + (1 - ω) · f_neq.
      */
+    /// Regularized relaxation — delegates to shared RegularizedRelaxOp (Phase 1).
+    ///
+    /// Phase 1 bug fix: Uses the `force` parameter (per-node force from
+    /// gather_then_collapse) instead of `body_force_` for Guo velocity shift,
+    /// matching the GPU kernel and BGK behavior.
     std::array<core::real_t, Lattice::Q> relax(
         const std::array<core::real_t, Lattice::Q>& f_in,
         core::real_t rho,
-        const core::Vector<core::real_t, Lattice::D>& u, [[maybe_unused]] const core::Vector<core::real_t, Lattice::D>& force) const
+        const core::Vector<core::real_t, Lattice::D>& u,
+        const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        constexpr int Q = Lattice::Q;
-        constexpr int D = Lattice::D;
-        constexpr core::real_t cs_sq = Lattice::cs_sq;
-        constexpr core::real_t inv_cs4 = 1.0 / (cs_sq * cs_sq);
-        constexpr core::real_t half_w_inv_cs4 = 0.5 * inv_cs4;
-
-        // Body force velocity shift for equilibrium
+        // Guo force shift on velocity (matching GPU kernel)
         core::real_t tau = 1.0 / omega_;
-        core::Vector<core::real_t, D> u_eq = u + tau * body_force_ / rho;
+        core::Vector<core::real_t, Lattice::D> u_eq = u;
+        for (int d = 0; d < Lattice::D; ++d)
+            u_eq[d] += tau * force[d] / rho;
 
-        // Step 1: Compute f_i^eq and f_i^neq = f_i - f_i^eq
-        std::array<core::real_t, Q> feq;
-        for (int i = 0; i < Q; ++i) {
-            feq[i] = compute_feq<Lattice>(i, rho, u_eq);
-        }
-
-        // Step 2: Compute non-equilibrium stress tensor Π_{αβ}^neq
-        core::Tensor2<D, core::real_t> Pi;
-
-        for (int i = 0; i < Q; ++i) {
-            core::real_t f_neq = f_in[i] - feq[i];
-            for (int a = 0; a < D; ++a) {
-                core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
-                for (int b = 0; b < D; ++b) {
-                    Pi(a, b) += ca * static_cast<core::real_t>(Lattice::c[i][b]) * f_neq;
-                }
-            }
-        }
-        // Step 3: Reconstruct f_i^neq via Hermite projection and relax
-        std::array<core::real_t, Q> f_out;
-        core::real_t one_minus_omega = 1.0 - omega_;
-
-        for (int i = 0; i < Q; ++i) {
-            // D-parameterized Hermite reconstruction:
-            // f_neq = w_i / (2·cs⁴) · Σ_{α,β} (c_{iα}c_{iβ} - cs²·δ_{αβ}) · Π_{αβ}^neq
-            core::real_t sum = 0;
-            for (int a = 0; a < D; ++a) {
-                core::real_t ca = static_cast<core::real_t>(Lattice::c[i][a]);
-                for (int b = 0; b < D; ++b) {
-                    core::real_t cb = static_cast<core::real_t>(Lattice::c[i][b]);
-                    core::real_t Q_ab = ca * cb;
-                    if (a == b) Q_ab -= cs_sq;
-                    sum += Q_ab * Pi(a, b);
-                }
-            }
-            core::real_t f_neq = Lattice::w[i] * half_w_inv_cs4 * sum;
-
-            f_out[i] = feq[i] + one_minus_omega * f_neq;
-        }
-
+        backend::DeviceRegularizedParams params{omega_};
+        std::array<core::real_t, Lattice::Q> f_out;
+        RegularizedRelaxOp<Lattice>{}(f_in.data(), rho, u_eq.data_ptr(), &params, f_out.data());
         return f_out;
     }
 
