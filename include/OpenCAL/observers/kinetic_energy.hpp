@@ -4,10 +4,11 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/constants.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <vector>
 #include <string>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::observers {
 
@@ -18,30 +19,32 @@ namespace opencal::observers {
  */
 class KineticEnergy : public CsvTimeSeriesObserver {
 public:
+    KineticEnergy() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     KineticEnergy(const domain::MacroView& macro,
                   core::Index interval,
                   const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"KineticEnergy"}),
-          macro_(macro)
+          macro_(&macro)
     {}
 
-    explicit KineticEnergy(const core::MacroObserverConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"KineticEnergy"}),
-          macro_(*cfg.macro)
-    {}
-
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit KineticEnergy(const core::ObserverConfig& base)
-        : KineticEnergy(static_cast<const core::MacroObserverConfig&>(base)) {}
+    void configure(const pipeline::ObserverFactoryArgs& args) override
+    {
+        configure_csv(std::string(args.output_path), args.interval, {"KineticEnergy"});
+        if (!args.sim.distributions.empty() && args.sim.distributions[0].macro_view)
+            macro_ = &*args.sim.distributions[0].macro_view;
+    }
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    const domain::MacroView& macro_;
+    const domain::MacroView* macro_ = nullptr;
 };
 
 } // namespace opencal::observers
-// -- Self-registration -------------------------------------------------
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::KineticEnergy,
-                     (const opencal::core::ObserverConfig&), "KineticEnergy", kinetic_energy);
+
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::KineticEnergy,
+                              "KineticEnergy", kinetic_energy);

@@ -1,42 +1,23 @@
 #pragma once
- 
+
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/constants.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 #include <vector>
 #include <string>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
-#include <OpenCAL/communication/global_reduce.hpp>
- 
+
 namespace opencal::observers {
 
-/**
- * @brief Computes aerodynamic force coefficients Cd, Cl, Cs from MEM force.
- *
- * Projects the total force vector (from MomentumExchangeForce) onto the
- * flow-aligned coordinate system:
- *   Cd = F · flow_dir / q      (drag coefficient)
- *   Cl = |F - Cd*flow_dir| / q (lift coefficient, magnitude)
- *   Cs = F_z / q              (side-force coefficient, 3D only)
- *
- * where q = 0.5 * ρ₀ * U_ref² * A_ref is the dynamic pressure.
- *
- * Output CSV: Step, ForceX, ForceY, ForceZ, Cd, Cl, Cs
- */
 template <typename Lattice>
 class ForceCoefficients : public CsvTimeSeriesObserver {
 public:
-    /**
-     * @param pdfs              PdfView (read-only).
-     * @param boundary_indices  Boundary nodes for MEM integration.
-     * @param interval          Sample every N steps.
-     * @param filepath          Output CSV.
-     * @param flow_dir          Unit vector in the flow direction (for Cd projection).
-     * @param ref_area          Reference area (A_ref) for normalization.
-     * @param ref_velocity      Reference velocity (U_ref, lattice units).
-     */
+    ForceCoefficients() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     ForceCoefficients(const domain::PdfView<Lattice>& pdfs,
                       std::vector<core::Index> boundary_indices,
                       core::Index interval,
@@ -46,48 +27,61 @@ public:
                       core::real_t ref_velocity)
         : CsvTimeSeriesObserver(filepath, interval,
                                 {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"}),
-          pdfs_(pdfs), boundary_indices_(std::move(boundary_indices)),
+          pdfs_(&pdfs), boundary_indices_(std::move(boundary_indices)),
           flow_dir_(flow_dir), q_(0.5 * core::RHO_0 * ref_velocity * ref_velocity * ref_area)
     {}
 
-    explicit ForceCoefficients(const core::ForceCoefficientsConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval,
-                                {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"}),
-          pdfs_(*static_cast<const domain::PdfView<Lattice>*>(cfg.pdfs)),
-          boundary_indices_(cfg.boundary_indices),
-          q_(0.5 * core::RHO_0 * cfg.ref_vel * cfg.ref_vel * cfg.ref_area)
+    /// Two-phase init: extracts PdfView, boundary_indices, flow_dir, ref params from args.
+    void configure(const pipeline::ObserverFactoryArgs& args) override
     {
-        for (int i = 0; i < Lattice::D; ++i) {
-            flow_dir_[i] = cfg.flow_dir[i];
+        configure_csv(std::string(args.output_path), args.interval,
+                      {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"});
+
+        if (!args.sim.distributions.empty())
+            pdfs_ = &args.sim.distributions[0].pdf_view<Lattice>();
+
+        core::real_t ref_vel = static_cast<core::real_t>(
+            param_get<double>(args.params, "ref_velocity", 1.0));
+        core::real_t ref_area = static_cast<core::real_t>(
+            param_get<double>(args.params, "ref_area", 1.0));
+        q_ = 0.5 * core::RHO_0 * ref_vel * ref_vel * ref_area;
+
+        core::real_t flow_dir_x = static_cast<core::real_t>(
+            param_get<double>(args.params, "flow_dir_x", 1.0));
+        core::real_t flow_dir_y = static_cast<core::real_t>(
+            param_get<double>(args.params, "flow_dir_y", 0.0));
+        core::real_t flow_dir_z = static_cast<core::real_t>(
+            param_get<double>(args.params, "flow_dir_z", 0.0));
+        if constexpr (Lattice::D >= 1) flow_dir_[0] = flow_dir_x;
+        if constexpr (Lattice::D >= 2) flow_dir_[1] = flow_dir_y;
+        if constexpr (Lattice::D >= 3) flow_dir_[2] = flow_dir_z;
+
+        // Collect boundary indices from BounceBack zones
+        boundary_indices_.clear();
+        for (const auto &zd : args.prep.zones) {
+            if (zd.boundary_kind == "BounceBack") {
+                auto indices = args.idx_lists.get_nodes(zd.flag_type);
+                boundary_indices_.insert(boundary_indices_.end(),
+                                         indices.begin(), indices.end());
+            }
         }
     }
 
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    /// Uses dynamic_cast for safety: throws std::bad_cast if the runtime type
-    /// is not actually ForceCoefficientsConfig, preventing the silent UB that
-    /// occurs when a bare ObserverConfig is accidentally passed.
-    explicit ForceCoefficients(const core::ObserverConfig& base)
-        : ForceCoefficients(dynamic_cast<const core::ForceCoefficientsConfig&>(base))
-    {}
-
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
-        // Compute total force via MEM
         core::Vector<core::real_t, 3> F;
         for (core::Index idx : boundary_indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
-                core::real_t f_in  = pdfs_.f(idx, i, parity);
-                core::real_t f_out = pdfs_.f(idx, Lattice::opp[i], parity);
+                core::real_t f_in  = pdfs_->f(idx, i, parity);
+                core::real_t f_out = pdfs_->f(idx, Lattice::opp[i], parity);
                 core::real_t diff = f_in + f_out;
                 for (int d = 0; d < Lattice::D; ++d)
                     F[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
             }
         }
 
-        // Global reduction of force vector
         F = communication::global_sum_vec(F);
 
-        // Project onto flow-aligned coordinates
         core::real_t fd = F[0] * flow_dir_[0] + F[1] * flow_dir_[1];
         core::real_t cl_mag = std::sqrt(
             (F[0] - fd * flow_dir_[0]) * (F[0] - fd * flow_dir_[0]) +
@@ -101,29 +95,10 @@ protected:
     }
 
 private:
-    const domain::PdfView<Lattice>& pdfs_;
+    const domain::PdfView<Lattice>* pdfs_ = nullptr;
     std::vector<core::Index> boundary_indices_;
-    core::Vector<core::real_t, Lattice::D> flow_dir_;
-    core::real_t q_;
+    core::Vector<core::real_t, Lattice::D> flow_dir_{};
+    core::real_t q_ = 1.0;
 };
-
-// ── Self-registration ────────────────────────────────────────────────
-// NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D2Q5,
-                 (const core::ObserverConfig&),
-                 "ForceCoefficients", fc_d2q5);
-OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D2Q9,
-                 (const core::ObserverConfig&),
-                 "ForceCoefficients", fc_d2q9);
-OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q7,
-                 (const core::ObserverConfig&),
-                 "ForceCoefficients", fc_d3q7);
-OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q19,
-                 (const core::ObserverConfig&),
-                 "ForceCoefficients", fc_d3q19);
-OPENCAL_REGISTER(core::IObserver, ForceCoefficients, core::lattice::D3Q27,
-                 (const core::ObserverConfig&),
-                 "ForceCoefficients", fc_d3q27);
-// NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::observers

@@ -3,11 +3,12 @@
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <vector>
 #include <string>
 #include <cmath>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::observers {
 
@@ -20,29 +21,30 @@ namespace opencal::observers {
  */
 class Enstrophy : public CsvTimeSeriesObserver {
 public:
+    Enstrophy() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     Enstrophy(const domain::MacroView& macro,
               core::Index interval, const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"Enstrophy"}),
-          macro_(macro)
+          macro_(&macro)
     {}
 
-    explicit Enstrophy(const core::EnstrophyConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"Enstrophy"}),
-          macro_(*cfg.macro)
-    {}
-
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit Enstrophy(const core::ObserverConfig& base)
-        : Enstrophy(static_cast<const core::EnstrophyConfig&>(base)) {}
+    void configure(const pipeline::ObserverFactoryArgs& args) override
+    {
+        configure_csv(std::string(args.output_path), args.interval, {"Enstrophy"});
+        if (!args.sim.distributions.empty() && args.sim.distributions[0].macro_view)
+            macro_ = &*args.sim.distributions[0].macro_view;
+    }
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    const domain::MacroView& macro_;
+    const domain::MacroView* macro_ = nullptr;
 };
 
 } // namespace opencal::observers
-// -- Self-registration -------------------------------------------------
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::Enstrophy,
-                     (const opencal::core::ObserverConfig&), "Enstrophy", enstrophy);
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::Enstrophy,
+                              "Enstrophy", enstrophy);

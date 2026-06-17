@@ -100,6 +100,21 @@ struct ComponentRegistrar {
 //        opencal::observers::PointProbe, const core::ObserverConfig&>
 //        _reg_point_probe{ "PointProbe" };
 
-#define OPENCAL_REGISTER_PLAIN(Base, Impl, ArgsTuple, RegName, suffix)         \
+#define OPENCAL_REGISTER_PLAIN(Base, Impl, ArgsTuple, RegName, suffix)          \
     static const opencal::core::ComponentRegistrar<Base, Impl,                  \
         OPENCAL_UNWRAP(ArgsTuple)> _reg_##suffix{ RegName }
+
+// ============================================================================
+//  OPENCAL_REGISTER_OBSERVER — for types with a default constructor
+// ============================================================================
+//  Usage:
+//    OPENCAL_REGISTER_OBSERVER(core::IObserver, opencal::observers::PointProbe,
+//                                  "PointProbe", point_probe)
+//
+//  ComponentFactory<IObserver>::instance().create("PointProbe") invokes the
+//  default constructor (no Args).  The observer is then configured via
+//  IObserver::configure() (two-phase initialization).
+
+#define OPENCAL_REGISTER_OBSERVER(Base, Impl, RegName, suffix)                 \
+    static const opencal::core::ComponentRegistrar<Base, Impl>                  \
+        _reg_##suffix{ RegName }

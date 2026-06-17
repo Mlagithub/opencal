@@ -2,12 +2,12 @@
 
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <vector>
 #include <string>
 #include <cmath>
 #include <algorithm>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::observers {
 
@@ -18,6 +18,9 @@ namespace opencal::observers {
  */
 class StrouhalNumber : public CsvTimeSeriesObserver {
 public:
+    StrouhalNumber() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     StrouhalNumber(core::real_t ref_length, core::real_t ref_velocity,
                    core::Index interval, const std::string& filepath,
                    core::Index window_size = 500)
@@ -26,15 +29,16 @@ public:
           window_size_(window_size)
     {}
 
-    explicit StrouhalNumber(const core::StrouhalNumberConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"StrouhalNumber"}),
-          ref_len_(cfg.ref_length), ref_vel_(cfg.ref_vel),
-          window_size_(cfg.window_size)
-    {}
-
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit StrouhalNumber(const core::ObserverConfig& base)
-        : StrouhalNumber(static_cast<const core::StrouhalNumberConfig&>(base)) {}
+    void configure(const pipeline::ObserverFactoryArgs& args) override
+    {
+        configure_csv(std::string(args.output_path), args.interval, {"StrouhalNumber"});
+        ref_len_ = static_cast<core::real_t>(
+            param_get<double>(args.params, "ref_length", 1.0));
+        ref_vel_ = static_cast<core::real_t>(
+            param_get<double>(args.params, "ref_vel", 1.0));
+        window_size_ = static_cast<core::Index>(
+            param_get<int64_t>(args.params, "window_size", int64_t(500)));
+    }
 
     /// Feed a Cl value.
     void push_cl(core::real_t cl);
@@ -43,12 +47,13 @@ protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    core::real_t ref_len_, ref_vel_;
-    core::Index window_size_;
+    core::real_t ref_len_ = 1.0;
+    core::real_t ref_vel_ = 1.0;
+    core::Index window_size_ = 500;
     mutable std::vector<core::real_t> cl_history_;
 };
 
 } // namespace opencal::observers
-// -- Self-registration -------------------------------------------------
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::StrouhalNumber,
-                     (const opencal::core::ObserverConfig&), "StrouhalNumber", strouhal_number);
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::StrouhalNumber,
+                              "StrouhalNumber", strouhal_number);

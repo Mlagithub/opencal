@@ -10,7 +10,8 @@ bool Scheduler::execute_step() {
     const int parity = time_step_.parity();
     const core::Index step = time_step_.step();
 
-    OPENCAL_PERF_STEP_BEGIN(perf_registry_);
+    {
+        ScopedStepTimer step_timer(perf_registry_);
 
     // ---- Clear all per-component force fields at the start of each step ----
     for (auto& ff : force_fields_) {
@@ -21,71 +22,51 @@ bool Scheduler::execute_step() {
 
     // ---- Phase A: Pre-collision ----
     {
-        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::A);
+        ScopedPhaseTimer timer(perf_registry_, PhaseId::A);
         for (auto& ls : pre_collision_sweeps_) {
-            if (ls.perf_id != PerformanceRegistry::kNoSweep)
-                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
-                                   ls.sweep->execute(parity, step));
-            else
-                ls.sweep->execute(parity, step);
+            ScopedSweepTimer sweep_timer(perf_registry_, ls.perf_id);
+            ls.sweep->execute(parity, step);
         }
-        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::A);
     }
 
     // ---- Phase B1: Boundaries (MUST execute before collision) ----
     {
-        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B1);
+        ScopedPhaseTimer timer(perf_registry_, PhaseId::B1);
         for (auto& ls : boundary_sweeps_) {
-            if (ls.perf_id != PerformanceRegistry::kNoSweep)
-                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
-                                   ls.sweep->execute(parity, step));
-            else
-                ls.sweep->execute(parity, step);
+            ScopedSweepTimer sweep_timer(perf_registry_, ls.perf_id);
+            ls.sweep->execute(parity, step);
         }
-        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B1);
     }
 
     if (halo_begin_) halo_begin_(parity);
 
     // ---- Phase B2: Inner collision ----
     {
-        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B2);
+        ScopedPhaseTimer timer(perf_registry_, PhaseId::B2);
         for (auto& ls : inner_collision_sweeps_) {
-            if (ls.perf_id != PerformanceRegistry::kNoSweep)
-                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
-                                   ls.sweep->execute(parity, step));
-            else
-                ls.sweep->execute(parity, step);
+            ScopedSweepTimer sweep_timer(perf_registry_, ls.perf_id);
+            ls.sweep->execute(parity, step);
         }
-        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B2);
     }
 
     if (halo_end_) halo_end_();
 
     // ---- Phase B3: Outer collision ----
     {
-        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::B3);
+        ScopedPhaseTimer timer(perf_registry_, PhaseId::B3);
         for (auto& ls : outer_collision_sweeps_) {
-            if (ls.perf_id != PerformanceRegistry::kNoSweep)
-                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
-                                   ls.sweep->execute(parity, step));
-            else
-                ls.sweep->execute(parity, step);
+            ScopedSweepTimer sweep_timer(perf_registry_, ls.perf_id);
+            ls.sweep->execute(parity, step);
         }
-        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::B3);
     }
 
     // ---- Phase C: Post-collision ----
     {
-        OPENCAL_PERF_PHASE_BEGIN(perf_registry_, PhaseId::C);
+        ScopedPhaseTimer timer(perf_registry_, PhaseId::C);
         for (auto& ls : post_collision_sweeps_) {
-            if (ls.perf_id != PerformanceRegistry::kNoSweep)
-                OPENCAL_PERF_SWEEP(perf_registry_, ls.perf_id,
-                                   ls.sweep->execute(parity, step));
-            else
-                ls.sweep->execute(parity, step);
+            ScopedSweepTimer sweep_timer(perf_registry_, ls.perf_id);
+            ls.sweep->execute(parity, step);
         }
-        OPENCAL_PERF_PHASE_END(perf_registry_, PhaseId::C);
     }
 
     // ---- Stability reduction ----
@@ -115,11 +96,10 @@ bool Scheduler::execute_step() {
     if (global_err_mask) {
         if (crash_handler_) crash_handler_(global_err_mask);
         if (rollback_handler_) rollback_handler_();
-        OPENCAL_PERF_STEP_END(perf_registry_);  // record even on divergence
         return false;
     }
 
-    OPENCAL_PERF_STEP_END(perf_registry_);
+    } // End of ScopedStepTimer block
 
     // ---- Parity flip + step increment ----
     time_step_.advance();
@@ -133,11 +113,7 @@ bool Scheduler::execute_step() {
     if (pre_observer_cb_) pre_observer_cb_();
 
     for (auto& obs : observers_) {
-        obs->process(new_step, new_parity);
-    }
-
-    for (auto& [obs, interval] : periodic_observers_) {
-        if (new_step % interval == 0) {
+        if (obs->should_execute(new_step)) {
             obs->process(new_step, new_parity);
         }
     }

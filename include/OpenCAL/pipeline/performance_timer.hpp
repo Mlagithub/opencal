@@ -108,53 +108,67 @@ private:
     core::Index elapsed_steps_ = 0;
 };
 
-} // namespace opencal::pipeline
-
 // =============================================================================
-// Compile-time gate — macros expand to Timer calls or zero-overhead stubs
+// RAII Timers
 // =============================================================================
 
 #ifdef OPENCAL_ENABLE_PERFORMANCE
 
-/// Begin timing an entire time step.  Must be paired with STEP_END in the
-/// same scope (both at function level in execute_step()).
-#define OPENCAL_PERF_STEP_BEGIN(reg)                                     \
-    ::opencal::core::Timer _perf_step_t
+class ScopedStepTimer {
+    PerformanceRegistry& reg_;
+    core::Timer timer_;
+public:
+    explicit ScopedStepTimer(PerformanceRegistry& reg) : reg_(reg) {}
+    ~ScopedStepTimer() {
+        reg_.record_step_wall(timer_.elapsed_ns());
+        reg_.increment_steps();
+    }
+};
 
-/// End timing an entire time step and accumulate.
-#define OPENCAL_PERF_STEP_END(reg)                                       \
-    do {                                                                 \
-        (reg).record_step_wall(_perf_step_t.elapsed_ns());               \
-        (reg).increment_steps();                                         \
-    } while (0)
+class ScopedPhaseTimer {
+    PerformanceRegistry& reg_;
+    PhaseId phase_;
+    core::Timer timer_;
+public:
+    ScopedPhaseTimer(PerformanceRegistry& reg, PhaseId phase)
+        : reg_(reg), phase_(phase) {}
+    ~ScopedPhaseTimer() {
+        reg_.phase(phase_).total_ns += timer_.elapsed_ns();
+    }
+};
 
-/// Begin timing a phase.  Must be paired with PHASE_END in the same `{}`
-/// block (scheduler.cpp wraps each phase in its own scope).
-#define OPENCAL_PERF_PHASE_BEGIN(reg, phase_id)                          \
-    ::opencal::core::Timer _perf_phase_t
-
-/// End timing a phase and accumulate.
-#define OPENCAL_PERF_PHASE_END(reg, phase_id)                            \
-    do {                                                                 \
-        (reg).phase(phase_id).total_ns += _perf_phase_t.elapsed_ns();    \
-    } while (0)
-
-/// Time a single sweep execution (wraps the statement in a Timer).
-/// Usage: OPENCAL_PERF_SWEEP(reg, ls.perf_id, ls.sweep->execute(p, s));
-#define OPENCAL_PERF_SWEEP(reg, perf_id, stmt)                           \
-    do {                                                                 \
-        ::opencal::core::Timer _perf_t;                                  \
-        stmt;                                                            \
-        (reg).sweep_at(perf_id).total_ns += _perf_t.elapsed_ns();        \
-        (reg).sweep_at(perf_id).call_count++;                             \
-    } while (0)
+class ScopedSweepTimer {
+    PerformanceRegistry& reg_;
+    size_t sweep_id_;
+    core::Timer timer_;
+public:
+    ScopedSweepTimer(PerformanceRegistry& reg, size_t sweep_id)
+        : reg_(reg), sweep_id_(sweep_id) {}
+    ~ScopedSweepTimer() {
+        if (sweep_id_ != PerformanceRegistry::kNoSweep) {
+            reg_.sweep_at(sweep_id_).total_ns += timer_.elapsed_ns();
+            reg_.sweep_at(sweep_id_).call_count++;
+        }
+    }
+};
 
 #else  // !OPENCAL_ENABLE_PERFORMANCE
 
-#define OPENCAL_PERF_STEP_BEGIN(reg)       ((void)0)
-#define OPENCAL_PERF_STEP_END(reg)         ((void)0)
-#define OPENCAL_PERF_PHASE_BEGIN(reg, id)  ((void)0)
-#define OPENCAL_PERF_PHASE_END(reg, id)    ((void)0)
-#define OPENCAL_PERF_SWEEP(reg, idx, stmt) stmt
+class ScopedStepTimer {
+public:
+    explicit ScopedStepTimer(PerformanceRegistry&) {}
+};
+
+class ScopedPhaseTimer {
+public:
+    ScopedPhaseTimer(PerformanceRegistry&, PhaseId) {}
+};
+
+class ScopedSweepTimer {
+public:
+    ScopedSweepTimer(PerformanceRegistry&, size_t) {}
+};
 
 #endif // OPENCAL_ENABLE_PERFORMANCE
+
+} // namespace opencal::pipeline

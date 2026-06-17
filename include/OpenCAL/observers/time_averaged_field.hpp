@@ -4,12 +4,13 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <vector>
 #include <string>
 #include <fstream>
 #include <cmath>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::observers {
 
@@ -26,29 +27,22 @@ namespace opencal::observers {
  *   - Mean pressure:           p_bar = cs^2 rho_bar
  *
  * The observer runs online (no post-processing needed).
- *
- * Output files (written on destruction or manual finalize()):
- *   - prefix_mean_velocity.csv
- *   - prefix_reynolds_stress.csv
- *   - prefix_mean_density.csv
  */
 class TimeAveragedField : public CsvTimeSeriesObserver {
 public:
+    TimeAveragedField() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     TimeAveragedField(const domain::MacroView& macro,
                       core::Index interval,
                       core::Index start_step,
                       const std::string& filepath,
                       const std::string& prefix = "");
 
-    explicit TimeAveragedField(const core::TimeAveragedFieldConfig& cfg);
+    ~TimeAveragedField() override { finalize(); }
 
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit TimeAveragedField(const core::ObserverConfig& base)
-        : TimeAveragedField(static_cast<const core::TimeAveragedFieldConfig&>(base)) {}
-
-    ~TimeAveragedField() override {
-        finalize();
-    }
+    /// Two-phase init: extracts macro, start_step, interval, output_path from args.
+    void configure(const pipeline::ObserverFactoryArgs& args) override;
 
     void finalize() const;
 
@@ -64,9 +58,9 @@ private:
     void write_reynolds_stress() const;
     void write_mean_density() const;
 
-    const domain::MacroView& macro_;
-    core::Index num_nodes_;
-    core::Index start_step_;
+    const domain::MacroView* macro_ = nullptr;
+    core::Index num_nodes_ = 0;
+    core::Index start_step_ = 0;
     std::string prefix_;
 
     // Running means
@@ -79,6 +73,6 @@ private:
 };
 
 } // namespace opencal::observers
-// -- Self-registration -------------------------------------------------
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::TimeAveragedField,
-                     (const opencal::core::ObserverConfig&), "TimeAveragedField", time_averaged_field);
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::TimeAveragedField,
+                              "TimeAveragedField", time_averaged_field);

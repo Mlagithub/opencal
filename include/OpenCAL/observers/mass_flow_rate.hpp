@@ -4,20 +4,19 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/core/component_factory.hpp>
 #include <vector>
 #include <string>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/core/component_factory.hpp>
 
 namespace opencal::observers {
 
-/**
- * @brief Monitors mass flow rate m_dot = integral(rho * u dot n) dA across a specified plane.
- *
- * Output CSV: Step, MassFlowRate
- */
 class MassFlowRate : public CsvTimeSeriesObserver {
 public:
+    MassFlowRate() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     MassFlowRate(const domain::MacroView& macro,
                  const domain::FlagField& flag_field,
                  std::vector<core::Index> plane_nodes,
@@ -25,31 +24,33 @@ public:
                  core::Index interval,
                  const std::string& filepath)
         : CsvTimeSeriesObserver(filepath, interval, {"MassFlowRate"}),
-          macro_(macro), flag_field_(flag_field),
+          macro_(&macro), flag_field_(&flag_field),
           plane_nodes_(std::move(plane_nodes)), normal_dir_(normal_dir)
     {}
 
-    explicit MassFlowRate(const core::MassFlowRateConfig& cfg)
-        : CsvTimeSeriesObserver(cfg.output_path, cfg.interval, {"MassFlowRate"}),
-          macro_(*cfg.macro), flag_field_(*cfg.flag_field),
-          plane_nodes_(cfg.node_list), normal_dir_(cfg.normal_dir)
-    {}
-
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit MassFlowRate(const core::ObserverConfig& base)
-        : MassFlowRate(static_cast<const core::MassFlowRateConfig&>(base)) {}
+    void configure(const pipeline::ObserverFactoryArgs& args) override
+    {
+        configure_csv(std::string(args.output_path), args.interval, {"MassFlowRate"});
+        if (!args.sim.distributions.empty() && args.sim.distributions[0].macro_view)
+            macro_ = &*args.sim.distributions[0].macro_view;
+        if (args.sim.flag_field)
+            flag_field_ = args.sim.flag_field.get();
+        normal_dir_ = static_cast<int>(
+            param_get<int64_t>(args.params, "normal_dir", int64_t(0)));
+        // plane_nodes_ populated externally from zone data
+    }
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    const domain::MacroView& macro_;
-    const domain::FlagField& flag_field_;
+    const domain::MacroView* macro_ = nullptr;
+    const domain::FlagField* flag_field_ = nullptr;
     std::vector<core::Index> plane_nodes_;
-    int normal_dir_;
+    int normal_dir_ = 0;
 };
 
 } // namespace opencal::observers
-// -- Self-registration -------------------------------------------------
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::MassFlowRate,
-                     (const opencal::core::ObserverConfig&), "MassFlowRate", mass_flow_rate);
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::MassFlowRate,
+                              "MassFlowRate", mass_flow_rate);

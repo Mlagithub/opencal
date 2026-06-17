@@ -2,6 +2,8 @@
 
 #include <OpenCAL/core/interfaces/IObserver.hpp>
 #include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -26,50 +28,46 @@ namespace opencal::observers {
  */
 class PerformanceObserver : public core::IObserver {
 public:
-    /// @param reg         Reference to the Scheduler's PerformanceRegistry.
-    /// @param csv_path    Path to the CSV output file.
-    /// @param num_nodes   Total active lattice nodes (for MLUPS calculation).
-    /// @param interval    Reporting interval in time steps.
+    PerformanceObserver() = default;
+
+    /// Legacy constructor — kept for backward compatibility.
     PerformanceObserver(pipeline::PerformanceRegistry& reg,
                         const std::string& csv_path,
                         core::Index num_nodes,
                         core::Index /*interval*/)
-        : reg_(reg)
+        : reg_(&reg)
         , csv_path_(csv_path)
         , num_nodes_(num_nodes)
     {
         session_start_ = std::chrono::steady_clock::now();
     }
 
-    /// Factory constructor (matches IObserver ComponentFactory signature)
-    explicit PerformanceObserver(const core::ObserverConfig& base)
-        : PerformanceObserver(
-            *static_cast<pipeline::PerformanceRegistry*>(
-                static_cast<const core::PerformanceObserverConfig&>(base).reg),
-            base.output_path,
-            static_cast<const core::PerformanceObserverConfig&>(base).num_nodes,
-            base.interval)
-    {}
+    void configure(const pipeline::ObserverFactoryArgs& args) override
+    {
+        csv_path_ = args.output_path;
+        num_nodes_ = args.spec.grid.num_nodes();
+        reg_ = &args.sim.scheduler->perf_registry();
+        session_start_ = std::chrono::steady_clock::now();
+    }
 
     /// PerformanceObserver reads ONLY the GPU performance counters;
     /// it never touches host-side macro or PDF fields — no D2H needed.
     bool needs_host_macro() const override { return false; }
 
     void process(core::Index step, int /*parity*/) const override {
-        const auto elapsed = reg_.elapsed_steps();
+        const auto elapsed = reg_->elapsed_steps();
         if (elapsed == 0) return;
 
         // ---- Compute metrics ----
-        const double wall_s = static_cast<double>(reg_.step_wall_ns()) * 1e-9;
+        const double wall_s = static_cast<double>(reg_->step_wall_ns()) * 1e-9;
         const double mlups = (wall_s > 0.0)
             ? (static_cast<double>(num_nodes_) * static_cast<double>(elapsed) * 1e-6) / wall_s
             : 0.0;
 
-        const double total_us = wall_s * 1e6;  // for percentage calculations
+        const double total_us = wall_s * 1e6;
 
-        // Phase durations in microseconds
         auto phase_us = [&](pipeline::PhaseId id) -> double {
-            return static_cast<double>(reg_.phase(id).total_ns) * 1e-3;
+            return static_cast<double>(reg_->phase(id).total_ns) * 1e-3;
         };
 
         const double pa  = phase_us(pipeline::PhaseId::A);
@@ -134,7 +132,7 @@ public:
         }
 
         // Per-sweep breakdown
-        const auto& sweeps = reg_.sweeps();
+        const auto& sweeps = reg_->sweeps();
         if (!sweeps.empty()) {
             OPENCAL_INFO("  Sweeps:");
             for (const auto& s : sweeps) {
@@ -152,7 +150,7 @@ public:
         write_csv(step, wall_s, session_s, mlups, pa, pb1, pb2, pb3, pc, sweeps);
 
         // ---- Reset for next interval ----
-        reg_.reset();
+        reg_->reset();
     }
 
 private:
@@ -163,7 +161,6 @@ private:
         std::ofstream out(csv_path_, header_written_ ? std::ios::app : std::ios::trunc);
         if (!out.is_open()) return;
 
-        // Write header on first call
         if (!header_written_) {
             out << "Step,Wall_s,Session_s,MLUPS,PhaseA_us,PhaseB1_us,PhaseB2_us,PhaseB3_us,PhaseC_us";
             for (const auto& s : sweeps) {
@@ -173,7 +170,6 @@ private:
             header_written_ = true;
         }
 
-        // Write data row
         out << std::fixed << std::setprecision(6)
             << step << ","
             << wall_s << ","
@@ -186,9 +182,9 @@ private:
         out << "\n";
     }
 
-    pipeline::PerformanceRegistry& reg_;
+    pipeline::PerformanceRegistry* reg_ = nullptr;
     std::string csv_path_;
-    core::Index num_nodes_;
+    core::Index num_nodes_ = 0;
 
     mutable bool header_written_ = false;
     mutable std::chrono::steady_clock::time_point session_start_;
@@ -196,6 +192,6 @@ private:
 
 } // namespace opencal::observers
 
-// ── Self-registration ────────────────────────────────────────────────
-OPENCAL_REGISTER_PLAIN(opencal::core::IObserver, opencal::observers::PerformanceObserver,
-                     (const opencal::core::ObserverConfig&), "PerformanceObserver", performance_observer);
+// ── Self-registration (default constructor + configure()) ──────────
+OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::PerformanceObserver,
+                              "PerformanceObserver", performance_observer);

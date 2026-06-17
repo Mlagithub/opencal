@@ -82,28 +82,29 @@ namespace opencal
     struct AbsoluteConvergence
     {
         core::real_t tolerance = 1e-6;
-        core::Index interval = 100;
     };
 
     struct TrendConvergence
     {
         core::real_t factor = 0.1;
         core::Index warmup = 200;
-        core::Index interval = 100;
     };
 
     struct StatisticsConvergence
     {
         core::Index window_size = 20;
         core::real_t tolerance = 1e-5;
-        core::Index interval = 100;
     };
 
-    using ConvergenceConfig = std::variant<
-        std::monostate,
-        AbsoluteConvergence,
-        TrendConvergence,
-        StatisticsConvergence>;
+    struct ConvergenceSpec
+    {
+        core::Index interval = 100;
+        std::variant<
+            std::monostate,
+            AbsoluteConvergence,
+            TrendConvergence,
+            StatisticsConvergence> config;
+    };
 
     enum class Backend : int
     {
@@ -121,7 +122,7 @@ namespace opencal
         int64_t max_steps = 10000;
         int64_t log_interval = 100;
         Backend backend = Backend::CpuSerial;
-        ConvergenceConfig convergence = StatisticsConvergence{};
+        ConvergenceSpec convergence;
         std::vector<ComponentSpec> observers;
         /// MPI: perform a global Allreduce(BOR) on the stability error mask
         /// every N steps.  1 = every step (safest), higher values reduce

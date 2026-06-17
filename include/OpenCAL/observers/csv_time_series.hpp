@@ -20,33 +20,25 @@ namespace opencal::observers {
  *   std::vector<core::real_t> compute(Index step, int parity) const;
  *
  * The base class automatically prepends the step number as the first column.
+ *
+ * ## Two-phase initialization
+ *
+ * The default constructor defers file setup.  Subclasses call
+ * configure_csv() from their configure() override to complete
+ * initialisation.
  */
 class CsvTimeSeriesObserver : public core::IObserver {
 public:
-    /**
-     * @param filepath   Output CSV file path.
-     * @param interval   Sampling interval (process every N steps).
-     * @param columns    Column names (excluding "Step" which is auto-added).
-     */
+    /// Default constructor — defers file initialisation to configure_csv().
+    CsvTimeSeriesObserver() = default;
+
+    /// Legacy constructor — opens the file immediately.
     CsvTimeSeriesObserver(const std::string& filepath, core::Index interval,
                           const std::vector<std::string>& columns,
                           bool is_global_reduced = true)
         : interval_(interval), is_global_reduced_(is_global_reduced)
     {
-        std::string final_path = filepath;
-        auto& mpi = communication::MpiGuard::instance();
-        bool should_open = true;
-        if (mpi.enabled()) {
-            if (is_global_reduced_) {
-                should_open = (mpi.rank() == 0);
-            } else {
-                final_path = mpi_safe_path(filepath);
-            }
-        }
-        if (should_open) {
-            out_.open(final_path);
-            write_header(columns);
-        }
+        init_file(filepath, columns);
     }
 
     ~CsvTimeSeriesObserver() override {
@@ -69,7 +61,18 @@ public:
     }
 
 protected:
-    /// Write the CSV header line. Called from the constructor.
+    /// Deferred initialisation — opens the CSV file and writes the header.
+    /// Called from subclass configure() implementations.
+    void configure_csv(const std::string& filepath, core::Index interval,
+                       const std::vector<std::string>& columns,
+                       bool is_global_reduced = true)
+    {
+        interval_ = interval;
+        is_global_reduced_ = is_global_reduced;
+        init_file(filepath, columns);
+    }
+
+    /// Write the CSV header line.
     void write_header(const std::vector<std::string>& columns) {
         if (out_.is_open()) {
             out_ << "Step";
@@ -92,9 +95,29 @@ protected:
         return path.substr(0, dot) + "_r" + std::to_string(mpi.rank()) + path.substr(dot);
     }
 
-    core::Index interval_;
-    bool is_global_reduced_;
+    core::Index interval_ = 100;
+    bool is_global_reduced_ = true;
     mutable std::ofstream out_;
+
+private:
+    void init_file(const std::string& filepath,
+                   const std::vector<std::string>& columns)
+    {
+        std::string final_path = filepath;
+        auto& mpi = communication::MpiGuard::instance();
+        bool should_open = true;
+        if (mpi.enabled()) {
+            if (is_global_reduced_) {
+                should_open = (mpi.rank() == 0);
+            } else {
+                final_path = mpi_safe_path(filepath);
+            }
+        }
+        if (should_open) {
+            out_.open(final_path);
+            write_header(columns);
+        }
+    }
 };
 
 } // namespace opencal::observers

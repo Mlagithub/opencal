@@ -85,15 +85,15 @@ public:
         post_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
     }
 
-    /// Register an observer that runs every step.
-    void add_observer(std::shared_ptr<core::IObserver> observer) {
-        observers_.push_back(std::move(observer));
-    }
-
-    /// Register an observer that runs every N steps.
-    void add_periodic_observer(std::shared_ptr<core::IObserver> observer,
-                               core::Index interval) {
-        periodic_observers_.push_back({std::move(observer), interval});
+    /// Register an observer. If interval > 0, it overrides the observer's default interval.
+    void add_observer(std::shared_ptr<core::IObserver> observer,
+                      core::Index interval = 0) {
+        if (observer) {
+            if (interval > 0) {
+                observer->set_interval(interval);
+            }
+            observers_.push_back(std::move(observer));
+        }
     }
 
     /// Register a per-component ForceView for automatic clearing each step.
@@ -194,12 +194,7 @@ private:
     std::vector<LabeledSweep> inner_dynamics_sweeps_;
 
     // Observers
-    struct PeriodicObserver {
-        std::shared_ptr<core::IObserver> observer;
-        core::Index interval;
-    };
     std::vector<std::shared_ptr<core::IObserver>> observers_;
-    std::vector<PeriodicObserver> periodic_observers_;
 
     // Force fields (one per component, owned by SimulationAssembly)
     std::vector<domain::ForceView> force_fields_;

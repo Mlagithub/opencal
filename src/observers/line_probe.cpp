@@ -17,9 +17,9 @@ std::vector<core::real_t> LineProbe::compute(core::Index /*step*/, int /*parity*
     std::vector<core::real_t> vals;
     vals.reserve(line_nodes_.size() * 3);
     for (auto idx : line_nodes_) {
-        vals.push_back(macro_.rho(idx));
-        vals.push_back(macro_.ux(idx));
-        vals.push_back(macro_.uy(idx));
+        vals.push_back(macro_->rho(idx));
+        vals.push_back(macro_->ux(idx));
+        vals.push_back(macro_->uy(idx));
     }
     return vals;
 }
