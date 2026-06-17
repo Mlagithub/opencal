@@ -36,7 +36,7 @@
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
         "OPENCAL_ENABLE_CUDA": "ON",
-        "OPENCAL_ENABLE_MPI": "OFF",
+        "OPENCAL_ENABLE_MPI": "ON",
         "CMAKE_CUDA_ARCHITECTURES": "75",
         "CMAKE_BUILD_TYPE": "Release"
       }

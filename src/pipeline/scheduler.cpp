@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/scheduler.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 #ifdef OPENCAL_ENABLE_MPI
 #include <compi/compi.h>
@@ -110,7 +111,11 @@ bool Scheduler::execute_step() {
 
     // Pre-observer callback: GPU backend uses this to trigger on-demand
     // D2H transfers (GpuDataFetchPolicy) before observers read host fields.
-    if (pre_observer_cb_) pre_observer_cb_();
+    if (pre_observer_cb_) {
+        OPENCAL_TRACE("Scheduler: invoking pre-observer D2H callback (step=",
+                     static_cast<long long>(new_step), ")");
+        pre_observer_cb_();
+    }
 
     for (auto& obs : observers_) {
         if (obs->should_execute(new_step)) {

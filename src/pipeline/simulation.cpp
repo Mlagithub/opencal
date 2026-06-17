@@ -98,8 +98,9 @@ struct CompileContext {
     std::vector<int16_t>& material_ids;
     MaterialTable& material_table;
 
-    // The assembly being built
-    SimulationAssembly sim;
+    // The assembly being built (reference to compile() local — avoids
+    // dangling pointer when MpiHaloExchange stores &sim)
+    SimulationAssembly& sim;
 
 #ifdef OPENCAL_ENABLE_CUDA
     // GPU state shared between compile_gpu_setup() and compile_boundaries()
@@ -423,12 +424,17 @@ static void compile_diagnostics(const CompileContext& ctx);
 
     SimulationAssembly Simulation::compile()
     {
+        // sim is a local variable — eligible for NRVO.  MpiHaloExchange
+        // stores &sim, and with NRVO the returned object resides at the
+        // same address, so the pointer remains valid across the return.
+        SimulationAssembly sim;
         CompileContext ctx{
             .spec = spec_,
             .model = *model_,
             .root_view = root_view_,
             .material_ids = _material_ids_,
-            .material_table = _material_table_
+            .material_table = _material_table_,
+            .sim = sim
         };
 
         compile_preprocessing(ctx);
@@ -437,8 +443,9 @@ static void compile_diagnostics(const CompileContext& ctx);
         compile_mpi_local_data(ctx);
         compile_assembly_base(ctx);
         compile_storage_and_init(ctx);
+        compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
+                                         // GPU sweeps need d.dynamics != nullptr
         compile_gpu_setup(ctx);
-        compile_collision_sweeps(ctx);
 
         // Body force injection
         if (ctx.spec.physics.body_force && !ctx.sim.distributions.empty()
@@ -473,7 +480,7 @@ static void compile_diagnostics(const CompileContext& ctx);
         ctx.model.assemble(ctx.sim, ctx.spec);
 
         OPENCAL_INFO("Compilation complete: '", ctx.spec.name, "'");
-        return std::move(ctx.sim);
+        return sim;
     }
 
 // ============================================================================
@@ -957,7 +964,7 @@ static void compile_storage_and_init(CompileContext& ctx)
 /// Returns shared_ptr with cudaFree deleter.
 static std::shared_ptr<void> make_collision_params_device(
     const std::string& coll_type,
-    Distribution& d,
+    SimulationAssembly::Distribution& d,
     const SimulationSpec& s)
 {
     if (coll_type == "BGK" || coll_type == "Regularized") {
@@ -1051,7 +1058,7 @@ static std::shared_ptr<void> make_collision_params_device(
 /// Re-upload collision parameters to an existing device pointer.
 static void reupload_collision_params(
     const std::string& coll_type,
-    Distribution& d,
+    SimulationAssembly::Distribution& d,
     const SimulationSpec& s,
     LatticeTag lattice_tag,
     void* d_params)
@@ -1463,12 +1470,23 @@ static void compile_gpu_setup(CompileContext& ctx)
         }
 
         // ── Pre-observer D2H trigger ──
+        OPENCAL_TRACE("GPU: registering pre-observer D2H callback with ",
+                     ctx.gpu_collision_sweeps.size(), " GPU collision sweep(s)");
         sim.scheduler->set_pre_observer_callback(
             [gpu_collision_sweeps = ctx.gpu_collision_sweeps]() {
+                bool any_dirty = false;
+                bool any_fetched = false;
+                int sweep_idx = 0;
                 for (auto& sw : gpu_collision_sweeps) {
-                    if (!sw) continue;
-                    sw->fetch_policy().fetch_macro_if_needed();
+                    if (!sw) { ++sweep_idx; continue; }
+                    auto& fp = sw->fetch_policy();
+                    if (fp.macros_dirty) any_dirty = true;
+                    bool fetched = fp.fetch_macro_if_needed();
+                    if (fetched) any_fetched = true;
+                    ++sweep_idx;
                 }
+                OPENCAL_TRACE("GPU: pre-observer D2H — macros_dirty=", any_dirty,
+                             " fetched=", any_fetched);
             });
     }
 #endif // OPENCAL_ENABLE_CUDA
@@ -1610,6 +1628,10 @@ static void compile_boundaries(CompileContext& ctx)
                 zd.boundary_kind.c_str(), lattice_tag);
 
             if (entry && !ctx.gpu_boundary_sweeps.empty()) {
+                OPENCAL_TRACE("GPU boundary '", zd.boundary_kind, "' zone='", zd.name,
+                            "' N=", static_cast<long long>(vec.size()),
+                            " flag_type=", static_cast<int>(zd.flag_type),
+                            " lattice=", lattice_name(lattice_tag));
                 core::Index N = static_cast<core::Index>(vec.size());
                 core::Index N_indices = (zd.boundary_kind == "Periodic") ? N * 2 : N;
                 core::Index* d_indices = nullptr;
@@ -1729,7 +1751,9 @@ static void compile_boundaries(CompileContext& ctx)
             } else
             {
                 // CPU fallback (Registry miss or no GPU sweeps)
-                OPENCAL_DEBUG("GPU boundary '{}' not in Registry, using CPU fallback", zd.boundary_kind);
+                OPENCAL_TRACE("GPU boundary '", zd.boundary_kind, "' zone='", zd.name,
+                            "' → CPU fallback (entry=", (entry ? "yes" : "no"),
+                            " sweeps=", ctx.gpu_boundary_sweeps.size(), ")");
                 dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
                     using L = typename decltype(lat)::type;
                     auto& pdfs = sim.distributions[0].pdf_view<L>();
@@ -1772,10 +1796,15 @@ static void compile_boundaries(CompileContext& ctx)
 
 #ifdef OPENCAL_ENABLE_CUDA
     // Register GPU boundary sweeps to Scheduler Phase B1
+    int gpu_boundary_total = 0;
     for (auto& gbs : ctx.gpu_boundary_sweeps) {
-        if (gbs && gbs->count() > 0)
+        if (gbs && gbs->count() > 0) {
             sim.scheduler->add_boundary_sweep(gbs, "gpu_boundary");
+            gpu_boundary_total += static_cast<int>(gbs->count());
+        }
     }
+    OPENCAL_TRACE("GPU boundaries registered: sweeps=", ctx.gpu_boundary_sweeps.size(),
+                  " total_boundary_ops=", gpu_boundary_total);
 #endif
 }
 
@@ -1839,7 +1868,7 @@ static void compile_observers(CompileContext& ctx)
                 OPENCAL_INFO("Observer '", obs_spec.type, "': configured via two-phase init");
             }
         }
-        else
+        else if (!obs)
         {
             core::ObserverConfig c;
             c.interval = interval;

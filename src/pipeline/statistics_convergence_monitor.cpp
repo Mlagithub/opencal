@@ -5,14 +5,45 @@ namespace opencal::pipeline {
 
 core::real_t StatisticsConvergenceMonitor::compute_energy() const {
     core::real_t sum = 0.0;
+    core::real_t max_u = 0.0;
+    core::Index max_idx = 0;
+
     for (core::Index idx : fluid_nodes_) {
         core::real_t ux = macro_.ux(idx);
         core::real_t uy = macro_.uy(idx);
         core::real_t uz = macro_.is_3d() ? macro_.uz(idx) : 0.0;
         sum += 0.5 * (ux*ux + uy*uy + uz*uz);
+
+        core::real_t u_mag = std::sqrt(ux*ux + uy*uy + uz*uz);
+        if (u_mag > max_u) {
+            max_u = u_mag;
+            max_idx = idx;
+        }
     }
+
+    // Sample macro values from fluid nodes + max velocity location
+    core::Index N_fluid = static_cast<core::Index>(fluid_nodes_.size());
+    if (!fluid_nodes_.empty()) {
+        core::Index i0 = fluid_nodes_[0];
+        core::Index im = fluid_nodes_[std::min<std::size_t>(fluid_nodes_.size() / 2, fluid_nodes_.size() - 1)];
+        OPENCAL_TRACE("StatsConv: N_fluid=", static_cast<long long>(N_fluid),
+                     " total_nodes=", static_cast<long long>(macro_.num_nodes()));
+        OPENCAL_TRACE("StatsConv: sample[0 idx=", static_cast<long long>(i0),
+                     "] rho=", static_cast<double>(macro_.rho(i0)),
+                     " ux=", static_cast<double>(macro_.ux(i0)),
+                     " uy=", static_cast<double>(macro_.uy(i0)),
+                     " uz=", static_cast<double>(macro_.uz(i0)), ")");
+        OPENCAL_TRACE("StatsConv: sample[mid idx=", static_cast<long long>(im),
+                     "] rho=", static_cast<double>(macro_.rho(im)),
+                     " ux=", static_cast<double>(macro_.ux(im)),
+                     " uy=", static_cast<double>(macro_.uy(im)),
+                     " uz=", static_cast<double>(macro_.uz(im)), ")");
+        OPENCAL_TRACE("StatsConv: max|u| idx=", static_cast<long long>(max_idx),
+                     " |u|=", static_cast<double>(max_u));
+    }
+
     return sum / static_cast<core::real_t>(
-        std::max<core::Index>(1, static_cast<core::Index>(fluid_nodes_.size())));
+        std::max<core::Index>(1, N_fluid));
 }
 
 void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) const {
