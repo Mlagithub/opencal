@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 namespace opencal::pipeline {
@@ -50,8 +51,16 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
         if (dim_ >= 3) prev_u_[static_cast<size_t>(2) * N + i] = uz;
     }
 
-    residual_ = max_diff / max_vel;
-    last_raw_diff_ = max_diff;
+    // ── Global reduction ──────────────────────────────────────────────
+    // Each rank computes max_diff / max_vel over its local subdomain.
+    // Reduce to global maxima so that the residual and convergence
+    // decision are identical on every MPI rank.
+    core::real_t global_max_diff = communication::global_max(max_diff);
+    core::real_t global_max_vel  = communication::global_max(max_vel);
+    bool global_has_nan = communication::global_lor(has_nan);
+
+    residual_ = global_max_diff / global_max_vel;
+    last_raw_diff_ = global_max_diff;
 
     OPENCAL_INFO("Step ", static_cast<long long>(step),
                  "  residual=", static_cast<double>(residual_));
@@ -62,10 +71,10 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
         csv_file_.flush();
     }
 
-    if (has_nan ||
-        std::isnan(max_vel) || std::isinf(max_vel) ||
-        std::isnan(max_diff) || std::isinf(max_diff) ||
-        max_vel > 100.0) {
+    if (global_has_nan ||
+        std::isnan(global_max_vel) || std::isinf(global_max_vel) ||
+        std::isnan(global_max_diff) || std::isinf(global_max_diff) ||
+        global_max_vel > 100.0) {
         diverged_ = true;
         converged_ = false;
         below_streak_ = 0;

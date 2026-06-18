@@ -43,15 +43,19 @@ MpiEnvironment::MpiEnvironment() {
     rank_ = ctx.rank();
     size_ = ctx.size();
     enabled_ = (size_ > 1);
-
-    OPENCAL_INFO("MPI (via compi): rank ", rank_, "/", size_);
 #else
     enabled_ = false;
     rank_ = 0;
     size_ = 1;
 #endif
 
+    // Publish rank/size to MpiGuard BEFORE any log call — init_screen_policy()
+    // and the master checker query MpiGuard::instance().rank().
     MpiGuard::instance().set(rank_, size_, enabled_);
+
+    // Activate root-only screen policy before the first log message.
+    io::init_screen_policy();
+    OPENCAL_INFO_ALL("MPI rank ", rank_, "/", size_);
 }
 
 MpiEnvironment::~MpiEnvironment() = default;

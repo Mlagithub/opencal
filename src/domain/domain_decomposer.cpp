@@ -147,6 +147,19 @@ BlockForest DomainDecomposer::generate_uniform(
                         nbz = (nbz % Bz + Bz) % Bz;
                     }
 
+                    // Periodic wrapping at block level: when an axis is both
+                    // decomposed AND periodic, wrap block indices so that MPI
+                    // halo exchange covers the periodic boundary correctly.
+                    if (spec.per_x && Bx > 1) {
+                        nbx = (nbx % Bx + Bx) % Bx;
+                    }
+                    if (spec.per_y && By > 1) {
+                        nby = (nby % By + By) % By;
+                    }
+                    if (spec.per_z && Bz > 1) {
+                        nbz = (nbz % Bz + Bz) % Bz;
+                    }
+
                     if (nbx < 0 || nbx >= Bx ||
                         nby < 0 || nby >= By ||
                         nbz < 0 || nbz >= Bz) {

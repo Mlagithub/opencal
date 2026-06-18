@@ -60,4 +60,28 @@ core::Vector<core::real_t, 3> global_sum_vec(
     return local;
 }
 
+bool global_land(bool local_val) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled()) {
+        int local_int = local_val ? 1 : 0;
+        int global_int = compi::collectives::allreduce(mpi_ctx(), local_int, MPI_LAND);
+        return global_int != 0;
+    }
+#endif
+    return local_val;
+}
+
+bool global_lor(bool local_val) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled()) {
+        int local_int = local_val ? 1 : 0;
+        int global_int = compi::collectives::allreduce(mpi_ctx(), local_int, MPI_LOR);
+        return global_int != 0;
+    }
+#endif
+    return local_val;
+}
+
 } // namespace opencal::communication

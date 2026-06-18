@@ -30,7 +30,10 @@ struct BlockDecompositionSpec {
     /// Width of the ghost / halo layer on each side of a block.
     core::Index halo_radius = 1;
 
-    /// Periodic boundary flags for block adjacency wrapping.
+    /// Periodic wrapping per axis.  When true and the axis is decomposed
+    /// (blocks[i] > 1), block-level adjacency wraps around: block 0's left
+    /// neighbour is block (B-1), and block (B-1)'s right neighbour is block 0.
+    /// This ensures MPI halo exchanges cover the periodic boundary correctly.
     bool per_x = false;
     bool per_y = false;
     bool per_z = false;

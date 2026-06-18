@@ -133,8 +133,8 @@ DistributedTopology DistributedTopology::from_yaml(cfg::View root_view) {
     // Face maps are built lazily in compile() once local_Nx/Ny/Nz are known.
     // For now, leave faces empty.
 
-    OPENCAL_INFO("DistributedTopology: rank=", topo.mpi_rank, "/", topo.mpi_size,
-                 " gpus=", topo.gpus_per_node);
+    OPENCAL_INFO_ALL("DistributedTopology: rank=", topo.mpi_rank, "/", topo.mpi_size,
+                     " gpus=", topo.gpus_per_node);
     return topo;
 }
 

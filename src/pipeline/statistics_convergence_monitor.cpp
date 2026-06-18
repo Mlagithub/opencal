@@ -50,10 +50,28 @@ core::real_t StatisticsConvergenceMonitor::compute_energy() const {
 void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) const {
     if (step % interval_ != 0) return;
 
-    // 1. Compute current spatially-averaged kinetic energy
-    core::real_t E = compute_energy();
+    // 1. Compute LOCAL sum of kinetic energy and local fluid node count.
+    //    Each MPI rank contributes its own subdomain.
+    core::real_t local_sum = 0.0;
+    core::Index  local_N   = 0;
 
-    // 2. Push into sliding window
+    for (core::Index idx : fluid_nodes_) {
+        core::real_t ux = macro_.ux(idx);
+        core::real_t uy = macro_.uy(idx);
+        core::real_t uz = macro_.is_3d() ? macro_.uz(idx) : 0.0;
+        local_sum += 0.5 * (ux*ux + uy*uy + uz*uz);
+        ++local_N;
+    }
+
+    // 2. Global reduction: aggregate raw kinetic-energy sum and fluid
+    //    count across all MPI ranks.  When MPI is disabled, global_sum
+    //    is a no-op returning the local value unchanged.
+    core::real_t global_sum = communication::global_sum(local_sum);
+    core::real_t global_N   = communication::global_sum(
+        static_cast<core::real_t>(local_N));
+    core::real_t E = global_sum / std::max(global_N, core::real_t(1.0));
+
+    // 3. Push into sliding window
     window_.push_back(E);
     if (window_.size() > static_cast<size_t>(window_size_))
         window_.pop_front();
@@ -66,7 +84,7 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         return;
     }
 
-    // 3. Compute mean and standard deviation
+    // 4. Compute mean and standard deviation
     core::real_t sum = 0.0;
     for (auto v : window_) sum += v;
     core::real_t mean = sum / static_cast<core::real_t>(static_cast<core::Index>(window_.size()));
@@ -95,15 +113,9 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         csv_file_.flush();
     }
 
-    // 4. Check convergence — all ranks must agree (MPI allreduce)
-    //    to prevent a single rank exiting early and deadlocking the
-    //    remaining ranks waiting for its MPI messages.
-    bool local_converged = (rel_std < tolerance_);
-    // Unconverged rank contributes 1.0; converged rank contributes 0.0.
-    // global_max returns > 0.0 iff any rank is still running.
-    bool any_unconverged =
-        (communication::global_max(local_converged ? 0.0 : 1.0) > 0.0);
-    converged_ = !any_unconverged;
+    // 5. Check convergence — now globally consistent (same E, mean, σ/E
+    //    on every rank after the allreduce above).
+    converged_ = (rel_std < tolerance_);
 }
 
 } // namespace opencal::pipeline

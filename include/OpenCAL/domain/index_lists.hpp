@@ -159,9 +159,9 @@ public:
       }
     }
 
-    OPENCAL_INFO("IndexLists inner/outer split: ", inner_list_.size(),
-                 " inner nodes, ", outer_list_.size(),
-                 " outer nodes (Total FLUID: ", fluid.size(), ")");
+    OPENCAL_INFO_ALL("IndexLists inner/outer split: ", inner_list_.size(),
+                     " inner nodes, ", outer_list_.size(),
+                     " outer nodes (Total FLUID: ", fluid.size(), ")");
   }
 
   /// Inner FLUID nodes: all Q neighbors guaranteed in-bounds.
