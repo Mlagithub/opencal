@@ -16,7 +16,7 @@ namespace opencal::io {
 class Exporter {
 public:
     Exporter(const domain::MacroView& macro,
-             float dx = 1.0f, float dy = 1.0f, float dz = 1.0f)
+             core::real_t dx = 1.0f, core::real_t dy = 1.0f, core::real_t dz = 1.0f)
         : macro_(macro), dx_(dx), dy_(dy), dz_(dz) {}
 
     /**
@@ -33,7 +33,7 @@ public:
     /**
      * @brief Register a scalar field for export.
      * @param name      Field name in the VTK output.
-     * @param data_ptr  Pointer to contiguous float / real_t data (num_nodes elements).
+     * @param data_ptr  Pointer to contiguous core::real_t / real_t data (num_nodes elements).
      */
     void add_scalar(const std::string& name, const core::real_t* data_ptr);
 
@@ -77,14 +77,14 @@ private:
     /// Internal implementation shared by write_vtk() and write_step().
     void write_vtk_impl(const std::string& filepath, bool use_binary) const;
 
-    float swap_endian(float val) const;
+    core::real_t swap_endian(core::real_t val) const;
 
     void write_scalar_data(std::ofstream& out, const core::real_t* data, bool binary) const;
 
     void write_vector_data(std::ofstream& out, const core::real_t* ux, const core::real_t* uy, const core::real_t* uz, bool binary) const;
 
     const domain::MacroView& macro_;
-    float dx_, dy_, dz_;
+    core::real_t dx_, dy_, dz_;
 
     // Data descriptor storage
     struct ScalarDesc {

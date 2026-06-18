@@ -4,6 +4,7 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <cstdint>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -15,6 +16,12 @@
 namespace opencal::io {
 
 namespace detail {
+
+/// VTK XML type string for core::real_t: "Float32" or "Float64".
+inline constexpr const char* vtk_real_type() {
+    if constexpr (sizeof(core::real_t) == 4) return "Float32";
+    else return "Float64";
+}
 
 /// Byte-swap to big-endian (VTK XML binary requirement).
 inline uint32_t htobe32(uint32_t x) {
@@ -52,27 +59,35 @@ inline void write_base64_block(std::ostream& out, const unsigned char* data,
     }
 }
 
-/// Write float array in VTK XML binary format.
+/// Write core::real_t array in VTK XML binary format.
 /// The ENTIRE content (header + data) is base64-encoded.
-/// Decoded bytes: [4-byte big-endian header = # of bytes of float data]
-///                [float data, each float in big-endian]
-inline void write_vtk_binary(std::ostream& out, const float* data,
+/// Decoded bytes: [4-byte big-endian header = # of bytes of core::real_t data]
+///                [core::real_t data, each core::real_t in big-endian]
+inline void write_vtk_binary(std::ostream& out, const core::real_t* data,
                              std::size_t count) {
-    std::size_t data_bytes = count * sizeof(float);
+    constexpr std::size_t elem_size = sizeof(core::real_t);
+    std::size_t data_bytes = count * elem_size;
     std::size_t total = sizeof(uint32_t) + data_bytes;
     std::vector<unsigned char> buf(total);
 
-    // Header: uint32 big-endian = number of bytes of float data
+    // Header: uint32 big-endian = number of bytes of core::real_t data
     uint32_t nbytes = static_cast<uint32_t>(data_bytes);
     uint32_t h_be = htobe32(nbytes);
     std::memcpy(buf.data(), &h_be, sizeof(h_be));
 
-    // Float data: each float in big-endian
+    // Data: each core::real_t in big-endian (4 or 8 bytes depending on real_t)
     for (std::size_t i = 0; i < count; ++i) {
-        uint32_t raw;
-        std::memcpy(&raw, &data[i], sizeof(float));
-        uint32_t be = htobe32(raw);
-        std::memcpy(&buf[sizeof(uint32_t) + i * sizeof(float)], &be, sizeof(float));
+        if constexpr (elem_size == 4) {
+            uint32_t raw;
+            std::memcpy(&raw, &data[i], sizeof(raw));
+            uint32_t be = htobe32(raw);
+            std::memcpy(buf.data() + sizeof(uint32_t) + i * elem_size, &be, elem_size);
+        } else if constexpr (elem_size == 8) {
+            uint64_t raw;
+            std::memcpy(&raw, &data[i], sizeof(raw));
+            uint64_t be = htobe64(raw);
+            std::memcpy(buf.data() + sizeof(uint32_t) + i * elem_size, &be, elem_size);
+        }
     }
 
     // Base64 encode the entire buffer (header + data) as one contiguous block

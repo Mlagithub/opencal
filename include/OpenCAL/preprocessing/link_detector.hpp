@@ -48,8 +48,8 @@ public:
     LinkDetector(const domain::FlagField& flag_field,
                  const IGeometryIndicator& indicator,
                  core::Index Nx, core::Index Ny, core::Index Nz,
-                 const core::Vector<float, 3>& domain_min,
-                 const core::Vector<float, 3>& dx)
+                 const core::Vector<core::real_t, 3>& domain_min,
+                 const core::Vector<core::real_t, 3>& dx)
         : ff_(flag_field), indicator_(indicator),
           Nx_(Nx), Ny_(Ny), Nz_(Nz), dmin_(domain_min), dx_(dx)
     {}
@@ -79,14 +79,14 @@ public:
 private:
     void compute_q(CutLink& link);
 
-    float inside(float x, float y, float z) const;
+    core::real_t inside(core::real_t x, core::real_t y, core::real_t z) const;
 
-    void index_to_phys(core::Index idx, core::Vector<float, 3>& p) const;
+    void index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const;
 
     const domain::FlagField& ff_;
     const IGeometryIndicator& indicator_;
     core::Index Nx_, Ny_, Nz_;
-    core::Vector<float, 3> dmin_, dx_;
+    core::Vector<core::real_t, 3> dmin_, dx_;
 };
 
 extern template class LinkDetector<core::lattice::D2Q9>;

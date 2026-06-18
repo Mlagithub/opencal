@@ -10,16 +10,16 @@
 namespace opencal::preprocessing {
 
 struct Triangle {
-    core::Vector<float, 3> normal;
-    core::Vector<float, 3> v1;
-    core::Vector<float, 3> v2;
-    core::Vector<float, 3> v3;
+    core::Vector<core::real_t, 3> normal;
+    core::Vector<core::real_t, 3> v1;
+    core::Vector<core::real_t, 3> v2;
+    core::Vector<core::real_t, 3> v3;
 };
 
 struct STLGeometry {
     std::vector<Triangle> triangles;
-    core::Vector<float, 3> min_bound;
-    core::Vector<float, 3> max_bound;
+    core::Vector<core::real_t, 3> min_bound;
+    core::Vector<core::real_t, 3> max_bound;
 };
 
 class STLParser {

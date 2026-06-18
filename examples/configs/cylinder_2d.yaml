@@ -13,7 +13,7 @@ Physics:
 
 Execution:
   MaxSteps: 10000
-  LogInterval: 100
+  LogInterval: 1000
   Convergence:
     Enabled: true
     Tolerance: 1e-2

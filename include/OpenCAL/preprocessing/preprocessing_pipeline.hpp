@@ -32,15 +32,15 @@ struct ZoneDescriptor {
     std::string name;                        ///< Human-readable zone name
     core::NodeFlag flag_type;               ///< NodeFlag assigned to this zone
     std::string boundary_kind;              ///< "BounceBack" | "VelocityInlet" | "ZeroGradientOutlet" | ...
-    core::Vector<float, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
+    core::Vector<core::real_t, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
     core::real_t density = 1.0;             ///< Target density (for pressure BC)
     core::real_t temperature = 0.0;         ///< Target temperature (for thermal wall)
     int wall_dir = 1;                       ///< Direction from boundary to interior (+1 or -1)
     int wall_axis = 0;                      ///< Axis of boundary (0=x, 1=y, 2=z)
     std::string material_name;              ///< Material name (references Materials section)
     std::shared_ptr<IGeometryIndicator> indicator;  ///< Geometry indicator (for CurvedWall / LinkDetector)
-    core::Vector<float, 3> domain_min{};    ///< Physical domain origin (for LinkDetector)
-    core::Vector<float, 3> dx{};            ///< Grid spacing (for LinkDetector)
+    core::Vector<core::real_t, 3> domain_min{};    ///< Physical domain origin (for LinkDetector)
+    core::Vector<core::real_t, 3> dx{};            ///< Grid spacing (for LinkDetector)
 };
 
 // =============================================================================
@@ -104,8 +104,8 @@ public:
      */
     PreprocessingPipeline& set_domain(core::Index Nx, core::Index Ny,
                                       core::Index Nz,
-                                      const core::Vector<float, 3>& domain_min,
-                                      const core::Vector<float, 3>& dx) {
+                                      const core::Vector<core::real_t, 3>& domain_min,
+                                      const core::Vector<core::real_t, 3>& dx) {
         Nx_ = Nx; Ny_ = Ny; Nz_ = Nz;
         domain_min_ = domain_min;
         dx_ = dx;
@@ -127,7 +127,7 @@ public:
         std::shared_ptr<IGeometryIndicator> indicator,
         core::NodeFlag flag_type,
         const std::string& boundary_kind,
-        core::Vector<float, 3> velocity = {0, 0, 0},
+        core::Vector<core::real_t, 3> velocity = {0, 0, 0},
         core::real_t density = 1.0,
         int wall_dir = 1,
         int wall_axis = 0,
@@ -154,15 +154,15 @@ public:
 
 private:
     core::Index Nx_ = 0, Ny_ = 0, Nz_ = 1;
-    core::Vector<float, 3> domain_min_{0, 0, 0};
-    core::Vector<float, 3> dx_{1, 1, 1};
+    core::Vector<core::real_t, 3> domain_min_{0, 0, 0};
+    core::Vector<core::real_t, 3> dx_{1, 1, 1};
 
     struct ZoneSpec {
         std::string name;
         std::shared_ptr<IGeometryIndicator> indicator;
         core::NodeFlag flag_type;
         std::string boundary_kind;
-        core::Vector<float, 3> velocity;
+        core::Vector<core::real_t, 3> velocity;
         core::real_t density;
         int wall_dir = 1;
         int wall_axis = 0;

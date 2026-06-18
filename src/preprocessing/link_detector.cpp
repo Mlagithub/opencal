@@ -66,26 +66,26 @@ std::vector<CutLink> LinkDetector<Lattice>::detect() {
 template <typename Lattice>
 void LinkDetector<Lattice>::compute_q(CutLink& link) {
     // Physical positions of wall and fluid centers
-    core::Vector<float, 3> p_wall, p_fluid;
+    core::Vector<core::real_t, 3> p_wall, p_fluid;
     index_to_phys(link.wall_idx,  p_wall);
     index_to_phys(link.fluid_idx, p_fluid);
 
     // Direction vector (from wall to fluid)
-    core::Vector<float, 3> dir{
+    core::Vector<core::real_t, 3> dir{
         p_fluid[0] - p_wall[0],
         p_fluid[1] - p_wall[1],
         (Lattice::D >= 3) ? p_fluid[2] - p_wall[2] : 0.f
     };
-    float link_len = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
+    core::real_t link_len = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
     if (link_len < 1e-10f) { link.q = 0.5f; return; }
     dir[0] /= link_len; dir[1] /= link_len;
     if constexpr (Lattice::D >= 3) dir[2] /= link_len;
 
     // Binary search along the link for the wall surface
-    float lo = 0.f, hi = link_len;
+    core::real_t lo = 0.f, hi = link_len;
     for (int iter = 0; iter < 32; ++iter) {
-        float mid = (lo + hi) * 0.5f;
-        core::Vector<float, 3> pt{
+        core::real_t mid = (lo + hi) * 0.5f;
+        core::Vector<core::real_t, 3> pt{
             p_wall[0] + dir[0] * mid,
             p_wall[1] + dir[1] * mid,
             (Lattice::D >= 3) ? p_wall[2] + dir[2] * mid : p_wall[2]
@@ -94,16 +94,16 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
         else                         hi = mid;
     }
 
-    float dist = (lo + hi) * 0.5f;
+    core::real_t dist = (lo + hi) * 0.5f;
     link.q = dist / link_len;
 
     // Normal: gradient of is_inside at surface point
-    core::Vector<float, 3> surf{
+    core::Vector<core::real_t, 3> surf{
         p_wall[0] + dir[0] * dist,
         p_wall[1] + dir[1] * dist,
         (Lattice::D >= 3) ? p_wall[2] + dir[2] * dist : p_wall[2]
     };
-    float eps = link_len * 0.001f;
+    core::real_t eps = link_len * 0.001f;
     link.normal = {
         inside(surf[0]+eps, surf[1], surf[2]) - inside(surf[0]-eps, surf[1], surf[2]),
         inside(surf[0], surf[1]+eps, surf[2]) - inside(surf[0], surf[1]-eps, surf[2]),
@@ -111,7 +111,7 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
             ? inside(surf[0], surf[1], surf[2]+eps) - inside(surf[0], surf[1], surf[2]-eps)
             : 0.f
     };
-    float nlen = std::sqrt(link.normal[0]*link.normal[0] +
+    core::real_t nlen = std::sqrt(link.normal[0]*link.normal[0] +
                            link.normal[1]*link.normal[1] +
                            link.normal[2]*link.normal[2]);
     if (nlen > 1e-10f) {
@@ -120,23 +120,23 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
 }
 
 template <typename Lattice>
-float LinkDetector<Lattice>::inside(float x, float y, float z) const {
+core::real_t LinkDetector<Lattice>::inside(core::real_t x, core::real_t y, core::real_t z) const {
     return indicator_.is_inside({x, y, z}) ? 1.f : -1.f;
 }
 
 template <typename Lattice>
-void LinkDetector<Lattice>::index_to_phys(core::Index idx, core::Vector<float, 3>& p) const {
+void LinkDetector<Lattice>::index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const {
     if constexpr (Lattice::D == 2) {
         core::Index x, y;
         domain::index_to_coord(idx, Nx_, x, y);
-        p = {dmin_[0] + static_cast<float>(x) * dx_[0],
-             dmin_[1] + static_cast<float>(y) * dx_[1], 0.f};
+        p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
+             dmin_[1] + static_cast<core::real_t>(y) * dx_[1], 0.f};
     } else {
         core::Index x, y, z;
         domain::index_to_coord(idx, Nx_, Ny_, x, y, z);
-        p = {dmin_[0] + static_cast<float>(x) * dx_[0],
-             dmin_[1] + static_cast<float>(y) * dx_[1],
-             dmin_[2] + static_cast<float>(z) * dx_[2]};
+        p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
+             dmin_[1] + static_cast<core::real_t>(y) * dx_[1],
+             dmin_[2] + static_cast<core::real_t>(z) * dx_[2]};
     }
 }
 

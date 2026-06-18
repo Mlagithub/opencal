@@ -18,10 +18,10 @@ PreprocessingResult PreprocessingPipeline::execute() {
         for (core::Index z = 0; z < Nz_; ++z) {
             for (core::Index y = 0; y < Ny_; ++y) {
                 for (core::Index x = 0; x < Nx_; ++x) {
-                    core::Vector<float, 3> p{
-                        domain_min_[0] + static_cast<float>(x) * dx_[0],
-                        domain_min_[1] + static_cast<float>(y) * dx_[1],
-                        domain_min_[2] + static_cast<float>(z) * dx_[2]
+                    core::Vector<core::real_t, 3> p{
+                        domain_min_[0] + static_cast<core::real_t>(x) * dx_[0],
+                        domain_min_[1] + static_cast<core::real_t>(y) * dx_[1],
+                        domain_min_[2] + static_cast<core::real_t>(z) * dx_[2]
                     };
 
                     if (zs.indicator->is_inside(p)) {

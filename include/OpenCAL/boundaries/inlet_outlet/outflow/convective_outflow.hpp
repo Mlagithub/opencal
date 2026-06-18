@@ -46,7 +46,7 @@ public:
                       const domain::FlagField& flag_field,
                       core::span<const core::Index> indices,
                       int wall_dir, int wall_axis,
-                      core::Vector<float, 3> ref_vel)
+                      core::Vector<core::real_t, 3> ref_vel)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
           wall_dir_(wall_dir), wall_axis_(wall_axis),
@@ -132,7 +132,7 @@ private:
     std::vector<core::Index> indices_;
     int wall_dir_;
     int wall_axis_;
-    core::Vector<float, 3> ref_vel_;
+    core::Vector<core::real_t, 3> ref_vel_;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

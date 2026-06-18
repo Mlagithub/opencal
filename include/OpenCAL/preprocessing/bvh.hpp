@@ -26,7 +26,7 @@ namespace opencal::preprocessing {
 class BVH {
 public:
     struct Node {
-        core::Vector<float, 3> bmin, bmax;  // axis-aligned bounding box
+        core::Vector<core::real_t, 3> bmin, bmax;  // axis-aligned bounding box
         int left  = -1;                      // left child index (-1 = leaf)
         int right = -1;                      // right child index
         int tri_start = 0;                   // first triangle index in leaf
@@ -50,10 +50,10 @@ public:
      * @param[out] tri   The intersected triangle (if any).
      * @return true if an intersection was found within [0, t_max].
      */
-    bool intersect(const core::Vector<float, 3>& origin,
-                   const core::Vector<float, 3>& dir,
-                   float t_max,
-                   float& out_t,
+    bool intersect(const core::Vector<core::real_t, 3>& origin,
+                   const core::Vector<core::real_t, 3>& dir,
+                   core::real_t t_max,
+                   core::real_t& out_t,
                    Triangle& out_tri) const;
 
     /// Total number of BVH nodes.
@@ -66,17 +66,17 @@ private:
     void build(int node_idx, int start, int end, int max_leaf);
 
     void intersect_node(int node_idx,
-                        const core::Vector<float, 3>& origin,
-                        const core::Vector<float, 3>& dir,
-                        float& t, bool& hit, Triangle& out_tri) const;
+                        const core::Vector<core::real_t, 3>& origin,
+                        const core::Vector<core::real_t, 3>& dir,
+                        core::real_t& t, bool& hit, Triangle& out_tri) const;
 
     static bool aabb_hit(const Node& node,
-                         const core::Vector<float, 3>& origin,
-                         const core::Vector<float, 3>& dir, float t_max);
+                         const core::Vector<core::real_t, 3>& origin,
+                         const core::Vector<core::real_t, 3>& dir, core::real_t t_max);
 
-    static bool ray_triangle(const core::Vector<float, 3>& origin,
-                             const core::Vector<float, 3>& dir,
-                             const Triangle& tri, float& out_t);
+    static bool ray_triangle(const core::Vector<core::real_t, 3>& origin,
+                             const core::Vector<core::real_t, 3>& dir,
+                             const Triangle& tri, core::real_t& out_t);
 
     std::vector<Node> nodes_;
     std::vector<Triangle> tris_;

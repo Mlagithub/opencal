@@ -20,7 +20,7 @@ LatticeTag detect_lattice(cfg::View root_view) {
     if (zones_obj) {
         auto zones_arr = zones_obj->array_view();
         if (zones_arr && zones_arr->size() > 0) {
-            float vmin_z = 1e30f, vmax_z = -1e30f;
+            core::real_t vmin_z = 1e30f, vmax_z = -1e30f;
             bool has_geometry = false;
             for (size_t i = 0; i < zones_arr->size(); ++i) {
                 auto zv = zones_obj->at(i);
@@ -32,18 +32,18 @@ LatticeTag detect_lattice(cfg::View root_view) {
 
                 has_geometry = true;
                 if (*gt == "Box") {
-                    auto lo = core::get_vec_or<float, 3>(geom.value(), "min");
-                    auto hi = core::get_vec_or<float, 3>(geom.value(), "max");
+                    auto lo = core::get_vec_or<core::real_t, 3>(geom.value(), "min");
+                    auto hi = core::get_vec_or<core::real_t, 3>(geom.value(), "max");
                     vmin_z = std::min(vmin_z, lo[2]);
                     vmax_z = std::max(vmax_z, hi[2]);
                 } else if (*gt == "Sphere") {
-                    auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                    float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                    auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                    core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                     vmin_z = std::min(vmin_z, c[2] - r);
                     vmax_z = std::max(vmax_z, c[2] + r);
                 } else if (*gt == "Cylinder") {
-                    auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                    float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
+                    auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                    core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
                     vmin_z = std::min(vmin_z, c[2] - h * 0.5f);
                     vmax_z = std::max(vmax_z, c[2] + h * 0.5f);
                 }

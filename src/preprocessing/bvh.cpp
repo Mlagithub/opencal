@@ -14,12 +14,12 @@ BVH::BVH(const std::vector<Triangle>& triangles, int max_leaf) {
     build(0, 0, static_cast<int>(tris_.size()), max_leaf);
 }
 
-bool BVH::intersect(const core::Vector<float, 3>& origin,
-               const core::Vector<float, 3>& dir,
-               float t_max,
-               float& out_t,
+bool BVH::intersect(const core::Vector<core::real_t, 3>& origin,
+               const core::Vector<core::real_t, 3>& dir,
+               core::real_t t_max,
+               core::real_t& out_t,
                Triangle& out_tri) const {
-    float t = t_max;
+    core::real_t t = t_max;
     bool hit = false;
     intersect_node(0, origin, dir, t, hit, out_tri);
     if (hit) out_t = t;
@@ -30,18 +30,18 @@ void BVH::build(int node_idx, int start, int end, int max_leaf) {
     Node& node = nodes_[node_idx];
 
     // Compute AABB for this range
-    node.bmin = {std::numeric_limits<float>::max(),
-                 std::numeric_limits<float>::max(),
-                 std::numeric_limits<float>::max()};
-    node.bmax = {-std::numeric_limits<float>::max(),
-                 -std::numeric_limits<float>::max(),
-                 -std::numeric_limits<float>::max()};
+    node.bmin = {std::numeric_limits<core::real_t>::max(),
+                 std::numeric_limits<core::real_t>::max(),
+                 std::numeric_limits<core::real_t>::max()};
+    node.bmax = {-std::numeric_limits<core::real_t>::max(),
+                 -std::numeric_limits<core::real_t>::max(),
+                 -std::numeric_limits<core::real_t>::max()};
 
     for (int i = start; i < end; ++i) {
         const auto& tri = tris_[tri_indices_[i]];
         for (int d = 0; d < 3; ++d) {
-            float min_v = std::min({tri.v1[d], tri.v2[d], tri.v3[d]});
-            float max_v = std::max({tri.v1[d], tri.v2[d], tri.v3[d]});
+            core::real_t min_v = std::min({tri.v1[d], tri.v2[d], tri.v3[d]});
+            core::real_t max_v = std::max({tri.v1[d], tri.v2[d], tri.v3[d]});
             node.bmin[d] = std::min(node.bmin[d], min_v);
             node.bmax[d] = std::max(node.bmax[d], max_v);
         }
@@ -56,19 +56,19 @@ void BVH::build(int node_idx, int start, int end, int max_leaf) {
 
     // Split along longest axis
     int axis = 0;
-    float ext_x = node.bmax[0] - node.bmin[0];
-    float ext_y = node.bmax[1] - node.bmin[1];
-    float ext_z = node.bmax[2] - node.bmin[2];
+    core::real_t ext_x = node.bmax[0] - node.bmin[0];
+    core::real_t ext_y = node.bmax[1] - node.bmin[1];
+    core::real_t ext_z = node.bmax[2] - node.bmin[2];
     if (ext_y > ext_x) axis = 1;
     if (ext_z > std::max(ext_x, ext_y)) axis = 2;
 
-    float mid = (node.bmin[axis] + node.bmax[axis]) * 0.5f;
+    core::real_t mid = (node.bmin[axis] + node.bmax[axis]) * 0.5f;
 
     auto mid_it = std::partition(tri_indices_.begin() + start,
                                  tri_indices_.begin() + end,
                                  [&](int ti) {
         const auto& t = tris_[ti];
-        float centroid = (t.v1[axis] + t.v2[axis] + t.v3[axis]) / 3.0f;
+        core::real_t centroid = (t.v1[axis] + t.v2[axis] + t.v3[axis]) / 3.0f;
         return centroid < mid;
     });
 
@@ -90,9 +90,9 @@ void BVH::build(int node_idx, int start, int end, int max_leaf) {
 }
 
 void BVH::intersect_node(int node_idx,
-                    const core::Vector<float, 3>& origin,
-                    const core::Vector<float, 3>& dir,
-                    float& t, bool& hit, Triangle& out_tri) const {
+                    const core::Vector<core::real_t, 3>& origin,
+                    const core::Vector<core::real_t, 3>& dir,
+                    core::real_t& t, bool& hit, Triangle& out_tri) const {
     const Node& node = nodes_[node_idx];
 
     // Ray-AABB intersection test
@@ -102,7 +102,7 @@ void BVH::intersect_node(int node_idx,
         // Leaf — test triangles
         for (int i = 0; i < node.tri_count; ++i) {
             const auto& tri = tris_[tri_indices_[node.tri_start + i]];
-            float tri_t;
+            core::real_t tri_t;
             if (ray_triangle(origin, dir, tri, tri_t) && tri_t < t) {
                 t = tri_t;
                 hit = true;
@@ -116,13 +116,13 @@ void BVH::intersect_node(int node_idx,
 }
 
 bool BVH::aabb_hit(const Node& node,
-                     const core::Vector<float, 3>& origin,
-                     const core::Vector<float, 3>& dir, float t_max) {
-    float tmin = 0.0f, tmax = t_max;
+                     const core::Vector<core::real_t, 3>& origin,
+                     const core::Vector<core::real_t, 3>& dir, core::real_t t_max) {
+    core::real_t tmin = 0.0f, tmax = t_max;
     for (int d = 0; d < 3; ++d) {
-        float inv_d = 1.0f / dir[d];
-        float t0 = (node.bmin[d] - origin[d]) * inv_d;
-        float t1 = (node.bmax[d] - origin[d]) * inv_d;
+        core::real_t inv_d = 1.0f / dir[d];
+        core::real_t t0 = (node.bmin[d] - origin[d]) * inv_d;
+        core::real_t t1 = (node.bmax[d] - origin[d]) * inv_d;
         if (inv_d < 0.0f) std::swap(t0, t1);
         tmin = std::max(tmin, t0);
         tmax = std::min(tmax, t1);
@@ -131,23 +131,23 @@ bool BVH::aabb_hit(const Node& node,
     return true;
 }
 
-bool BVH::ray_triangle(const core::Vector<float, 3>& origin,
-                         const core::Vector<float, 3>& dir,
-                         const Triangle& tri, float& out_t) {
-    constexpr float EPS = 1e-7f;
-    core::Vector<float, 3> e1 = tri.v2 - tri.v1;
-    core::Vector<float, 3> e2 = tri.v3 - tri.v1;
-    core::Vector<float, 3> h = dir.cross(e2);
-    float a = e1.dot(h);
+bool BVH::ray_triangle(const core::Vector<core::real_t, 3>& origin,
+                         const core::Vector<core::real_t, 3>& dir,
+                         const Triangle& tri, core::real_t& out_t) {
+    constexpr core::real_t EPS = 1e-7f;
+    core::Vector<core::real_t, 3> e1 = tri.v2 - tri.v1;
+    core::Vector<core::real_t, 3> e2 = tri.v3 - tri.v1;
+    core::Vector<core::real_t, 3> h = dir.cross(e2);
+    core::real_t a = e1.dot(h);
     if (a > -EPS && a < EPS) return false;
 
-    float f = 1.0f / a;
-    core::Vector<float, 3> s = {origin[0]-tri.v1[0], origin[1]-tri.v1[1], origin[2]-tri.v1[2]};
-    float u = f * s.dot(h);
+    core::real_t f = 1.0f / a;
+    core::Vector<core::real_t, 3> s = {origin[0]-tri.v1[0], origin[1]-tri.v1[1], origin[2]-tri.v1[2]};
+    core::real_t u = f * s.dot(h);
     if (u < 0.0f || u > 1.0f) return false;
 
-    core::Vector<float, 3> q = s.cross(e1);
-    float v = f * dir.dot(q);
+    core::Vector<core::real_t, 3> q = s.cross(e1);
+    core::real_t v = f * dir.dot(q);
     if (v < 0.0f || u + v > 1.0f) return false;
 
     out_t = f * e2.dot(q);

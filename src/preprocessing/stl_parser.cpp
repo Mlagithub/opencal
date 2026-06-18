@@ -24,10 +24,10 @@ STLGeometry STLParser::parse_binary(const std::string& filename) {
 
     for (uint32_t i = 0; i < num_triangles; ++i) {
         Triangle t;
-        file.read(reinterpret_cast<char*>(&t.normal[0]), 3 * sizeof(float));
-        file.read(reinterpret_cast<char*>(&t.v1[0]), 3 * sizeof(float));
-        file.read(reinterpret_cast<char*>(&t.v2[0]), 3 * sizeof(float));
-        file.read(reinterpret_cast<char*>(&t.v3[0]), 3 * sizeof(float));
+        file.read(reinterpret_cast<char*>(&t.normal[0]), 3 * sizeof(core::real_t));
+        file.read(reinterpret_cast<char*>(&t.v1[0]), 3 * sizeof(core::real_t));
+        file.read(reinterpret_cast<char*>(&t.v2[0]), 3 * sizeof(core::real_t));
+        file.read(reinterpret_cast<char*>(&t.v3[0]), 3 * sizeof(core::real_t));
         
         uint16_t attr_count = 0;
         file.read(reinterpret_cast<char*>(&attr_count), sizeof(uint16_t));

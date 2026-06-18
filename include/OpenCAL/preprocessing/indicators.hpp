@@ -20,7 +20,7 @@ namespace opencal::preprocessing {
 class IGeometryIndicator {
 public:
     virtual ~IGeometryIndicator() = default;
-    virtual bool is_inside(const core::Vector<float, 3>& point) const = 0;
+    virtual bool is_inside(const core::Vector<core::real_t, 3>& point) const = 0;
 };
 
 // =============================================================================
@@ -33,13 +33,13 @@ public:
  * A point is "inside" if it lies within [min_bound, max_bound] on all axes.
  */
 class BoxIndicator : public IGeometryIndicator {
-    core::Vector<float, 3> min_bound;
-    core::Vector<float, 3> max_bound;
+    core::Vector<core::real_t, 3> min_bound;
+    core::Vector<core::real_t, 3> max_bound;
 public:
-    BoxIndicator(const core::Vector<float, 3>& min_b, const core::Vector<float, 3>& max_b)
+    BoxIndicator(const core::Vector<core::real_t, 3>& min_b, const core::Vector<core::real_t, 3>& max_b)
         : min_bound(min_b), max_bound(max_b) {}
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
         return p[0] >= min_bound[0] && p[0] <= max_bound[0] &&
                p[1] >= min_bound[1] && p[1] <= max_bound[1] &&
                p[2] >= min_bound[2] && p[2] <= max_bound[2];
@@ -57,11 +57,11 @@ public:
  *             AND within [axis_min, axis_max] along the axial direction.
  */
 class CylinderIndicator : public IGeometryIndicator {
-    core::Vector<float, 3> center_;
-    float radius_;
+    core::Vector<core::real_t, 3> center_;
+    core::real_t radius_;
     int axis_;      // 0=x, 1=y, 2=z
-    float axis_min_; // lower bound along axis (inclusive)
-    float axis_max_; // upper bound along axis (inclusive)
+    core::real_t axis_min_; // lower bound along axis (inclusive)
+    core::real_t axis_max_; // upper bound along axis (inclusive)
     bool finite_;   // false = infinite cylinder
 public:
     /**
@@ -71,28 +71,28 @@ public:
      * @param height  If > 0, the cylinder is finite with this height,
      *                centered on center[axis].  If <= 0, infinite.
      */
-    CylinderIndicator(const core::Vector<float, 3>& center, float radius,
-                      int axis = 2, float height = 0.0f)
+    CylinderIndicator(const core::Vector<core::real_t, 3>& center, core::real_t radius,
+                      int axis = 2, core::real_t height = 0.0f)
         : center_(center), radius_(radius), axis_(axis), finite_(height > 0.0f)
     {
         ASSERT_ARG_VALID(axis_ >= 0 && axis_ <= 2, "axis", "Cylinder axis must be 0 (x), 1 (y), or 2 (z)");
-        float half_h = height * 0.5f;
+        core::real_t half_h = height * 0.5f;
         axis_min_ = center_[axis_] - half_h;
         axis_max_ = center_[axis_] + half_h;
     }
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
         // Check axial bounds first (cheap)
         if (finite_) {
-            float ax = p[axis_];
+            core::real_t ax = p[axis_];
             if (ax < axis_min_ || ax > axis_max_) return false;
         }
 
         // Radial distance squared from the axis
         int r1 = (axis_ + 1) % 3;
         int r2 = (axis_ + 2) % 3;
-        float dr1 = p[r1] - center_[r1];
-        float dr2 = p[r2] - center_[r2];
+        core::real_t dr1 = p[r1] - center_[r1];
+        core::real_t dr2 = p[r2] - center_[r2];
         return (dr1 * dr1 + dr2 * dr2) <= (radius_ * radius_);
     }
 };
@@ -103,16 +103,16 @@ public:
  * "Inside" means distance from center <= radius.
  */
 class SphereIndicator : public IGeometryIndicator {
-    core::Vector<float, 3> center_;
-    float radius_;
+    core::Vector<core::real_t, 3> center_;
+    core::real_t radius_;
 public:
-    SphereIndicator(const core::Vector<float, 3>& center, float radius)
+    SphereIndicator(const core::Vector<core::real_t, 3>& center, core::real_t radius)
         : center_(center), radius_(radius) {}
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
-        float dx = p[0] - center_[0];
-        float dy = p[1] - center_[1];
-        float dz = p[2] - center_[2];
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
+        core::real_t dx = p[0] - center_[0];
+        core::real_t dy = p[1] - center_[1];
+        core::real_t dz = p[2] - center_[2];
         return (dx * dx + dy * dy + dz * dz) <= (radius_ * radius_);
     }
 };
@@ -128,21 +128,21 @@ public:
  * with x >= 0 is "inside" the inlet zone.
  */
 class PlaneIndicator : public IGeometryIndicator {
-    core::Vector<float, 3> origin_;
-    core::Vector<float, 3> normal_; // unit-length, pointing into the domain
+    core::Vector<core::real_t, 3> origin_;
+    core::Vector<core::real_t, 3> normal_; // unit-length, pointing into the domain
 public:
-    PlaneIndicator(const core::Vector<float, 3>& origin,
-                   const core::Vector<float, 3>& normal)
+    PlaneIndicator(const core::Vector<core::real_t, 3>& origin,
+                   const core::Vector<core::real_t, 3>& normal)
         : origin_(origin)
     {
         // Normalize the normal vector
-        float len = std::sqrt(normal[0]*normal[0] + normal[1]*normal[1] + normal[2]*normal[2]);
+        core::real_t len = std::sqrt(normal[0]*normal[0] + normal[1]*normal[1] + normal[2]*normal[2]);
         ASSERT_ARG_VALID(len >= 1e-10f, "normal", "PlaneIndicator: normal vector must be non-zero");
         normal_ = {normal[0]/len, normal[1]/len, normal[2]/len};
     }
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
-        float d = (p[0] - origin_[0]) * normal_[0]
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
+        core::real_t d = (p[0] - origin_[0]) * normal_[0]
                 + (p[1] - origin_[1]) * normal_[1]
                 + (p[2] - origin_[2]) * normal_[2];
         return d >= 0.0f;
@@ -161,7 +161,7 @@ class MeshIndicator : public IGeometryIndicator {
 public:
     MeshIndicator(const std::vector<Triangle>& tris) : triangles(tris) {}
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
         return Voxelizer::is_inside(p, triangles);
     }
 };
@@ -181,7 +181,7 @@ public:
                    std::shared_ptr<IGeometryIndicator> b)
         : a(std::move(a)), b(std::move(b)) {}
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
         return a->is_inside(p) || b->is_inside(p);
     }
 };
@@ -197,7 +197,7 @@ public:
                         std::shared_ptr<IGeometryIndicator> b)
         : a(std::move(a)), b(std::move(b)) {}
 
-    bool is_inside(const core::Vector<float, 3>& p) const override {
+    bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
         return a->is_inside(p) && !b->is_inside(p);
     }
 };

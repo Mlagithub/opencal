@@ -424,32 +424,32 @@ InitialCondition:
 #
 #     Box:
 #       type: "Box"
-#       min:  [x0, y0, z0]   — lower corner (float array, length 2 or 3)
-#       max:  [x1, y1, z1]   — upper corner (float array, length 2 or 3)
+#       min:  [x0, y0, z0]   — lower corner (core::real_t array, length 2 or 3)
+#       max:  [x1, y1, z1]   — upper corner (core::real_t array, length 2 or 3)
 #
 #     Cylinder:
 #       type: "Cylinder"
-#       center: [cx, cy, cz] — center point (float array)
-#       radius: r             — radius (float)
+#       center: [cx, cy, cz] — center point (core::real_t array)
+#       radius: r             — radius (core::real_t)
 #       axis:   "x"|"y"|"z"  — cylinder axis (string, default "z")
-#       height: h             — total height along axis (float, 0 = infinite)
+#       height: h             — total height along axis (core::real_t, 0 = infinite)
 #
 #     Sphere:
 #       type: "Sphere"
-#       center: [cx, cy, cz] — center point (float array)
-#       radius: r             — radius (float)
+#       center: [cx, cy, cz] — center point (core::real_t array)
+#       radius: r             — radius (core::real_t)
 #
 #     Plane:
 #       type: "Plane"
-#       origin: [ox, oy, oz] — a point on the plane (float array)
-#       normal: [nx, ny, nz] — outward-pointing normal (float array)
+#       origin: [ox, oy, oz] — a point on the plane (core::real_t array)
+#       normal: [nx, ny, nz] — outward-pointing normal (core::real_t array)
 #       (Plane indicators have infinite extent and are skipped by compute_grid)
 #
-#   velocity  : [vx, vy, vz]  (float array, optional)
+#   velocity  : [vx, vy, vz]  (core::real_t array, optional)
 #     Target velocity for MovingWall, VelocityInlet.
 #     Required when boundary is MovingWall or VelocityInlet.
 #
-#   density   : float (optional, default 1.0)
+#   density   : core::real_t (optional, default 1.0)
 #     Target density for PressureInlet boundary.
 #
 #   wall_dir  : int (optional, default 1)

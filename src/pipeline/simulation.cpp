@@ -155,7 +155,7 @@ static void compile_diagnostics(const CompileContext& ctx);
                 ASSERT_ENSURE(false, ConfigValidationFailed, "Zones.Boundary", "Unknown boundary kind: " + bk);
             }
 
-            core::Vector<float, 3> vel = core::get_vec_or<float, 3>(zv.value(), "velocity");
+            core::Vector<core::real_t, 3> vel = core::get_vec_or<core::real_t, 3>(zv.value(), "velocity");
             core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
             double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
             int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
@@ -174,34 +174,34 @@ static void compile_diagnostics(const CompileContext& ctx);
                 if (!geom->lookup("min") || !geom->lookup("max"))
                     continue;
                 ind = std::make_shared<preprocessing::BoxIndicator>(
-                    core::get_vec_or<float, 3>(geom.value(), "min"),
-                    core::get_vec_or<float, 3>(geom.value(), "max"));
+                    core::get_vec_or<core::real_t, 3>(geom.value(), "min"),
+                    core::get_vec_or<core::real_t, 3>(geom.value(), "max"));
             }
             else if (*gt == "Plane")
             {
                 if (!geom->lookup("origin") || !geom->lookup("normal"))
                     continue;
                 ind = std::make_shared<preprocessing::PlaneIndicator>(
-                    core::get_vec_or<float, 3>(geom.value(), "origin"),
-                    core::get_vec_or<float, 3>(geom.value(), "normal"));
+                    core::get_vec_or<core::real_t, 3>(geom.value(), "origin"),
+                    core::get_vec_or<core::real_t, 3>(geom.value(), "normal"));
             }
             else if (*gt == "Cylinder")
             {
-                auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                 int ax = 2;
                 std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
                 if (s_ax == "x")
                     ax = 0;
                 else if (s_ax == "y")
                     ax = 1;
-                float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
+                core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
                 ind = std::make_shared<preprocessing::CylinderIndicator>(c, r, ax, h);
             }
             else if (*gt == "Sphere")
             {
-                auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                 ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
             }
             if (ind)
@@ -273,8 +273,8 @@ static void compile_diagnostics(const CompileContext& ctx);
             {
                 if (!has_L0)
                 {
-                    core::Vector<float, 3> vmin{1e30f, 1e30f, 1e30f};
-                    core::Vector<float, 3> vmax{-1e30f, -1e30f, -1e30f};
+                    core::Vector<core::real_t, 3> vmin{1e30f, 1e30f, 1e30f};
+                    core::Vector<core::real_t, 3> vmax{-1e30f, -1e30f, -1e30f};
                     for (size_t i = 0; i < zones_arr->size(); ++i)
                     {
                         auto zv = zones_obj->at(i);
@@ -290,8 +290,8 @@ static void compile_diagnostics(const CompileContext& ctx);
                         {
                             if (!geom->lookup("min") || !geom->lookup("max"))
                                 continue;
-                            auto lo = core::get_vec_or<float, 3>(geom.value(), "min");
-                            auto hi = core::get_vec_or<float, 3>(geom.value(), "max");
+                            auto lo = core::get_vec_or<core::real_t, 3>(geom.value(), "min");
+                            auto hi = core::get_vec_or<core::real_t, 3>(geom.value(), "max");
                             for (int j = 0; j < 3; ++j)
                             {
                                 vmin[j] = std::min(vmin[j], lo[j]);
@@ -300,12 +300,12 @@ static void compile_diagnostics(const CompileContext& ctx);
                         }
                         else if (*gt == "Cylinder")
                         {
-                            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
-                            float h = core::get_val_or<float>(geom.value(), "height", 0.0f);
+                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                            core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
                             std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
-                            float hh = h * 0.5f;
-                            core::Vector<float, 3> ext{r, r, r};
+                            core::real_t hh = h * 0.5f;
+                            core::Vector<core::real_t, 3> ext{r, r, r};
                             if (s_ax == "x")
                                 ext[0] = hh;
                             else if (s_ax == "y")
@@ -320,8 +320,8 @@ static void compile_diagnostics(const CompileContext& ctx);
                         }
                         else if (*gt == "Sphere")
                         {
-                            auto c = core::get_vec_or<float, 3>(geom.value(), "center");
-                            float r = core::get_val_or<float>(geom.value(), "radius", 0.0f);
+                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
+                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                             for (int j = 0; j < 3; ++j)
                             {
                                 vmin[j] = std::min(vmin[j], c[j] - r);

@@ -25,22 +25,22 @@ public:
     // Möller-Trumbore ray-triangle intersection (public, reusable)
     // =========================================================================
     static bool ray_intersects_triangle(
-        const core::Vector<float, 3>& ray_origin,
-        const core::Vector<float, 3>& ray_dir,
+        const core::Vector<core::real_t, 3>& ray_origin,
+        const core::Vector<core::real_t, 3>& ray_dir,
         const Triangle& tri,
-        float& out_t);
+        core::real_t& out_t);
 
     // =========================================================================
     // Static convenience: test against raw triangle list (O(M), no BVH).
     // Used by MeshIndicator for backward compatibility.
     // =========================================================================
-    static bool is_inside(const core::Vector<float, 3>& point,
+    static bool is_inside(const core::Vector<core::real_t, 3>& point,
                           const std::vector<Triangle>& triangles);
 
     // =========================================================================
     // BVH-accelerated inside test — O(log M) per query
     // =========================================================================
-    bool is_inside(const core::Vector<float, 3>& point) const;
+    bool is_inside(const core::Vector<core::real_t, 3>& point) const;
 
     // =========================================================================
     // Voxelization — writes directly to FlagField with OpenMP parallelization
@@ -53,8 +53,8 @@ public:
     void voxelize(
         domain::FlagField& flag_field,
         core::Index Nx, core::Index Ny, core::Index Nz,
-        const core::Vector<float, 3>& domain_min,
-        const core::Vector<float, 3>& dx,
+        const core::Vector<core::real_t, 3>& domain_min,
+        const core::Vector<core::real_t, 3>& dx,
         core::NodeFlag solid_flag = core::NodeFlag::SOLID_BOUNCE_BACK);
 
     // =========================================================================
@@ -64,8 +64,8 @@ public:
     static std::vector<bool> voxelize(
         const std::vector<Triangle>& triangles,
         core::Index Nx, core::Index Ny, core::Index Nz,
-        const core::Vector<float, 3>& domain_min,
-        const core::Vector<float, 3>& dx);
+        const core::Vector<core::real_t, 3>& domain_min,
+        const core::Vector<core::real_t, 3>& dx);
 
 private:
     const BVH* bvh_;
