@@ -25,7 +25,10 @@ GridClassifier::Result GridClassifier::classify_points(
     const communication::MpiBlockInfo*    mpi_info,
     core::Index                           global_Nx,
     core::Index                           global_Ny,
-    core::Index                           global_Nz)
+    core::Index                           global_Nz,
+    bool                                  global_per_x,
+    bool                                  global_per_y,
+    bool                                  global_per_z)
 {
     Result result;
 
@@ -84,20 +87,17 @@ GridClassifier::Result GridClassifier::classify_points(
             gx = px; gy = py; gz = pz;
         }
 
-        // ── Step 3: global domain check (NO periodic wrap for MPI) ──────
-        // NOTE: We intentionally do NOT wrap global coordinates with per_x
-        // here.  The current MPI topology (HaloTopologyBuilder) treats
-        // global periodic boundaries as physical boundaries — it does not
-        // create cross-domain MPI connections.  Wrapping gx/gy/gz would
-        // incorrectly classify unconnected halo nodes as MpiHaloCell.
-        // Periodic wrapping for local ghost sync is handled in Step 5.
+        // ── Step 3: global domain check ──
+        // We use global periodic wrapping settings (global_per_x, etc.)
+        // to correctly determine if global coordinates fall inside the global domain,
+        // even when local cell-level wrapping (grid.per_x) is disabled for MPI.
 
         int wrapped_gx = gx;
-        if (grid.per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
+        if (global_per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
         int wrapped_gy = gy;
-        if (grid.per_y) wrapped_gy = (gy % gNy + gNy) % gNy;
+        if (global_per_y) wrapped_gy = (gy % gNy + gNy) % gNy;
         int wrapped_gz = gz;
-        if (grid.per_z) wrapped_gz = (gz % gNz + gNz) % gNz;
+        if (global_per_z) wrapped_gz = (gz % gNz + gNz) % gNz;
 
         bool in_global = (wrapped_gx >= 0 && wrapped_gx < gNx)
                       && (wrapped_gy >= 0 && wrapped_gy < gNy)
@@ -142,9 +142,9 @@ GridClassifier::Result GridClassifier::classify_points(
                 int w_gx = off_x + (wrapped_px - hx);
                 int w_gy = off_y + (wrapped_py - hy);
                 int w_gz = off_z + (wrapped_pz - hz);
-                if (grid.per_x) w_gx = (w_gx % gNx + gNx) % gNx;
-                if (grid.per_y) w_gy = (w_gy % gNy + gNy) % gNy;
-                if (grid.per_z) w_gz = (w_gz % gNz + gNz) % gNz;
+                if (global_per_x) w_gx = (w_gx % gNx + gNx) % gNx;
+                if (global_per_y) w_gy = (w_gy % gNy + gNy) % gNy;
+                if (global_per_z) w_gz = (w_gz % gNz + gNz) % gNz;
 
                 owned_by_me = (w_gx >= off_x && w_gx < off_x + inner_Nx)
                            && (w_gy >= off_y && w_gy < off_y + inner_Ny)
@@ -263,7 +263,10 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
         for (int i = 0; i < Lattice::Q; ++i) {
             int nmx = static_cast<int>(mx) + Lattice::c[i][0];
             int nmy = static_cast<int>(my) + Lattice::c[i][1];
-            int nmz = static_cast<int>(mz) + Lattice::c[i][2];
+            int nmz = static_cast<int>(mz);
+            if constexpr (Lattice::D > 2) {
+                nmz += Lattice::c[i][2];
+            }
 
             // Bounds check in memory-coordinate space
             if (nmx < 0 || nmx >= static_cast<int>(alloc_Nx) ||
@@ -278,9 +281,10 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
                              + static_cast<core::Index>(nmx);
 
             // Decision 4: O(1) array lookup (not unordered_set)
-            if (result.point_classes[nidx] == PointClass::MpiHaloCell) {
+            auto pc = result.point_classes[nidx];
+            if (pc == PointClass::MpiHaloCell || pc == PointClass::OutOfDomain) {
                 all_local = false;
-                // Don't break — there may also be OutOfDomain neighbours
+                // Don't break — there may also be other non-local neighbours
             }
         }
 

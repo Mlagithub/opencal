@@ -43,13 +43,9 @@
 
 #include <configweave/config.h>
 
-#include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
-#include <optional>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace opencal

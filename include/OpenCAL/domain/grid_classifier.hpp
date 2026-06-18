@@ -19,11 +19,15 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/core/interfaces/ISweep.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/domain/neighbor_index.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 
+#include <memory>
 #include <vector>
 #include <cstdint>
 
@@ -101,7 +105,10 @@ public:
         const communication::MpiBlockInfo*    mpi_info,
         core::Index                           global_Nx,
         core::Index                           global_Ny,
-        core::Index                           global_Nz);
+        core::Index                           global_Nz,
+        bool                                  global_per_x = false,
+        bool                                  global_per_y = false,
+        bool                                  global_per_z = false);
 
     // =========================================================================
     //  Stage 2 — split FLUID nodes into inner / outer (templated on Lattice)
@@ -112,6 +119,47 @@ public:
 
     template <typename Lattice>
     static void build_inner_outer(Result& result, const GridSpec& grid);
+};
+
+// ============================================================================
+//  OutOfDomainFillSweep — fills OutOfDomain cells from adjacent fluid neighbors
+// ============================================================================
+//
+//  In MPI-decomposed simulations, padding cells that fall outside the global
+//  physical domain (PointClass::OutOfDomain) must be filled after collision
+//  so that outer nodes have valid neighbor data.  This sweep copies the PDF
+//  from each adjacent FLUID neighbor using the bounce-back pattern.
+//
+//  Registered as a post-collision sweep by Simulation::compile().
+
+template <typename Lattice>
+class OutOfDomainFillSweep : public core::ISweep {
+public:
+    OutOfDomainFillSweep(PdfView<Lattice> pdfs,
+                         core::span<const core::Index> ghost_cells,
+                         std::shared_ptr<const FlagField> flag_field)
+        : pdfs_(std::move(pdfs)),
+          ghost_cells_(ghost_cells.begin(), ghost_cells.end()),
+          flag_field_(std::move(flag_field)) {}
+
+    void execute(int current_parity, core::Index) override {
+        int next_parity = 1 - current_parity;
+        for (core::Index idx : ghost_cells_) {
+            for (int q = 0; q < Lattice::Q; ++q) {
+                auto opt_neighbor = neighbor_index<Lattice>(
+                    idx, q, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {
+                    pdfs_.f(idx, q, next_parity) = pdfs_.f(*opt_neighbor, Lattice::opp[q], next_parity);
+                }
+            }
+        }
+    }
+
+private:
+    PdfView<Lattice> pdfs_;
+    std::vector<core::Index> ghost_cells_;
+    std::shared_ptr<const FlagField> flag_field_;
 };
 
 // ============================================================================

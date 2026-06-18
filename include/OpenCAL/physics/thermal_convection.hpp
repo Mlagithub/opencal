@@ -188,7 +188,7 @@ namespace opencal
                 // Create wall sweep directly
                 auto tw_sweep = std::make_shared<MaterialTemperatureWallSweep<TL>>(
                     pdfs_t, core::span<const core::Index>(wall_nodes.data(), wall_nodes.size()),
-                    sim.material_ids, sim.material_table);
+                    sim.material_ids, sim.material_table, *sim.flag_field);
                 sim.scheduler->add_post_collision_sweep(std::move(tw_sweep));
             }
         }
@@ -202,11 +202,13 @@ namespace opencal
                 domain::PdfView<ThermalLattice> &g_pdfs,
                 core::span<const core::Index> wall_nodes,
                 const std::vector<int16_t> &material_ids,
-                const MaterialTable &material_table)
+                const MaterialTable &material_table,
+                const domain::FlagField &flag_field)
                 : g_pdfs_(g_pdfs),
                   wall_nodes_(wall_nodes.begin(), wall_nodes.end()),
                   material_ids_(&material_ids),
-                  material_table_(&material_table) {}
+                  material_table_(&material_table),
+                  flag_field_(&flag_field) {}
 
             void execute(int current_parity, core::Index) override
             {
@@ -215,16 +217,31 @@ namespace opencal
                 for (core::Index idx : wall_nodes_)
                 {
                     int16_t mid = (*material_ids_)[idx];
-                    if (mid < 0 || static_cast<size_t>(mid) >= material_table_->size())
-                        continue;
-                    const auto &mat = (*material_table_)[mid];
-                    if (!mat.temperature)
-                        continue;
-                    core::real_t T_wall = *mat.temperature;
-                    for (int q = 0; q < ThermalLattice::Q; ++q)
-                    {
-                        core::real_t geq = dynamics::thermal::compute_geq<ThermalLattice>(q, T_wall, u_zero);
-                        g_pdfs_.f(idx, q, next_parity) = geq;
+                    bool has_t = false;
+                    core::real_t T_wall = 0;
+                    if (mid >= 0 && static_cast<size_t>(mid) < material_table_->size()) {
+                        const auto &mat = (*material_table_)[mid];
+                        if (mat.temperature) {
+                            has_t = true;
+                            T_wall = static_cast<core::real_t>(*mat.temperature);
+                        }
+                    }
+
+                    if (has_t) {
+                        for (int q = 0; q < ThermalLattice::Q; ++q)
+                        {
+                            core::real_t geq = dynamics::thermal::compute_geq<ThermalLattice>(q, T_wall, u_zero);
+                            g_pdfs_.f(idx, q, next_parity) = geq;
+                        }
+                    } else {
+                        for (int q = 0; q < ThermalLattice::Q; ++q) {
+                            auto opt_neighbor = domain::neighbor_index<ThermalLattice>(
+                                idx, q, g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
+                                g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
+                            if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {
+                                g_pdfs_.f(idx, q, next_parity) = g_pdfs_.f(*opt_neighbor, ThermalLattice::opp[q], next_parity);
+                            }
+                        }
                     }
                 }
             }
@@ -234,6 +251,7 @@ namespace opencal
             std::vector<core::Index> wall_nodes_;
             const std::vector<int16_t> *material_ids_;
             const MaterialTable *material_table_;
+            const domain::FlagField *flag_field_;
         };
 
     private:
