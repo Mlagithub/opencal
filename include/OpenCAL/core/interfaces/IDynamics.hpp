@@ -22,10 +22,12 @@ namespace opencal::core {
  * correction (e.g. IBM body force).  Default implementations are empty
  * so BGK and other simple collision operators pay zero overhead.
  *
- * @section level3 Level 3 — SGS decorator (compile-time)
- * Turbulence models that modify τ → τ_eff are applied via compile-time
- * template decorators (SgsDecorator<CollisionOp, SgsModel>), not virtual
- * inheritance.  See dynamics/sgs/sgs_decorator.hpp.
+ * @section level3 Level 3 — Compile-time combinator decorators
+ * Turbulence models (SGS), force schemes, and moment-space transforms are
+ * applied via compile-time template combinators (AddSGS<C, SgsModel>,
+ * AddForce<C, ForceScheme>, LiftToMomentSpace<C, Transform>), not virtual
+ * inheritance.  See dynamics/collision/, dynamics/force/, dynamics/sgs/
+ * for the combinator library.
  */
 class IDynamics {
 public:
@@ -90,7 +92,7 @@ public:
     virtual void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) {}
 
     /// Set the per-node force field pointer (for Boussinesq buoyancy, etc.).
-    /// Default no-op; BgkDynamics and SgsDecorator override to enable force reading.
+    /// Default no-op; ComposedDynamics and interaction wrappers override to enable force reading.
     virtual void set_force_field(const domain::ForceView* /*ff*/) {}
 };
 

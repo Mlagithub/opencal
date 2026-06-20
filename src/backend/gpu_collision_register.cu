@@ -12,12 +12,9 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/dynamics/relaxation/gpu_bgk_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_trt_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_mrt_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_cumulant_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_regularized_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_smagorinsky_collision.hpp>
-#include <OpenCAL/dynamics/relaxation/gpu_wale_collision.hpp>
+// GPU 碰撞注册 — combinator 架构 (Phase 2)
+// 所有碰撞模型 (BGK, MRT, TRT, Cumulant, Regularized, Smagorinsky, Wale, CentralMoment)
+// 已统一迁移至 combinator 组合子架构。
+#include <OpenCAL/dynamics/gpu_combinator_collision.hpp>
 
 #endif // OPENCAL_ENABLE_CUDA

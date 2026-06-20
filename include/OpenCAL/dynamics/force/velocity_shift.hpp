@@ -1,43 +1,39 @@
 #pragma once
+// ============================================================================
+//  velocity_shift.hpp — VelocityShift 力方案 (CPU + GPU)
+// ============================================================================
+//
+//  最简单的力方案: u_eff = u + tau * F / rho
+//  无碰撞后源项 — 仅通过修改有效速度来施加力。
+//
+//  适用场景: 简单体积力 (重力, 浮力); 多相流中力已通过其他方式处理时。
+// ============================================================================
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/dynamics/equilibrium.hpp>
-#include <array>
+#include <OpenCAL/dynamics/collision_concepts.hpp>
 
-namespace opencal::dynamics::force {
+namespace opencal::dynamics {
 
-/**
- * @brief Simple velocity-shift force scheme.
- *
- * The simplest body-force coupling: shifts the equilibrium velocity
- * by tau * F / rho before computing f_eq.  This is the scheme
- * historically embedded in BGK's relax() and is now extracted as a
- * standalone structure for use with ForceDecorator.
- *
- * f_out[i] = f_in[i] - omega * (f_in[i] - f_eq_i(rho, u + tau*F/rho))
- *
- * Suitable for steady body forces (e.g. gravity).  For transient
- * or multiphase forces, prefer GuoForceScheme or EdmForceScheme.
- */
 template <typename Lattice>
 struct VelocityShiftForce {
-    static constexpr int Q = Lattice::Q;
-    static constexpr int D = Lattice::D;
+    static constexpr ForceMode mode = ForceMode::VelocityShift;
+    static constexpr ForceVariant variant = ForceVariant::VelocityShift;
+    static constexpr bool has_post_collision_source_term = false;
 
-    /// Apply velocity-shift force to post-collision populations.
-    /// Note: the velocity shift is applied to u BEFORE computing f_eq,
-    /// so this is a pre-relaxation correction, not a post-collision term.
-    static core::Vector<core::real_t, D> shift_velocity(
-        const core::Vector<core::real_t, D>& u,
+    /// 速度偏移: u_eff = u + tau * F / rho
+    OPENCAL_HOST_DEV static void compute_effective_velocity(
+        const core::real_t u[],
+        const core::real_t force[],
+        core::real_t rho,
         core::real_t tau,
-        const core::Vector<core::real_t, D>& F,
-        core::real_t rho)
+        core::real_t u_eff[])
     {
-        core::real_t inv_rho = 1.0 / rho;
-        core::Vector<core::real_t, D> u_eq = u + tau * F * inv_rho;
-        return u_eq;
+        for (int d = 0; d < Lattice::D; ++d)
+            u_eff[d] = u[d] + tau * force[d] / rho;
     }
+
+    // SourceTerm 模式不需要 compute_source_term (由 VelocityShift 路径处理)
 };
 
-} // namespace opencal::dynamics::force
+} // namespace opencal::dynamics

@@ -7,6 +7,7 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/backend/gpu_collision.cuh>
+#include <OpenCAL/backend/gpu_collision_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
@@ -15,9 +16,6 @@
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
-#include <OpenCAL/dynamics/relaxation/smagorinsky_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/wale_relax_op.hpp>
-#include <OpenCAL/dynamics/sgs/sgs_decorator.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -135,86 +133,69 @@ GpuCompiler::compile_distribution(Distribution& d,
                      : nullptr;
         st.d_flags = d_flags_guard_.get();
 
-        // Collision parameter upload
-        auto& coll_type = spec.collision_type;
-        if (coll_type == "BGK" || coll_type == "Regularized") {
-            DeviceBgkParams hp;
-            hp.omega = d.omega();
-            hp.tau   = d.tau;
-            hp.body_force = core::Vector<core::real_t, 3>{};
-            if (spec_.physics.body_force)
-                hp.body_force = *spec_.physics.body_force;
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else if (coll_type == "TRT") {
-            DeviceTrtParams hp;
-            hp.omega_plus  = d.omega();
-            core::real_t tau_plus = d.tau;
-            core::real_t lambda = (d.d() == 2)
-                ? core::real_t(0.25)
-                : core::real_t(1.0 / 12.0);
-            core::real_t tau_minus = core::real_t(0.5)
-                + lambda / (tau_plus - core::real_t(0.5));
-            hp.omega_minus = core::real_t(1.0) / tau_minus;
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else if (coll_type == "MRT") {
-            DeviceMrtParams hp{};
-            int Q = d.q();
-            core::real_t s_nu = d.omega();
-            auto s_q = [](core::real_t sn) -> core::real_t {
-                return core::real_t(8.0) * (core::real_t(2.0) - sn)
-                     / (core::real_t(8.0) - sn);
+        // Collision parameter upload — uses registry-backed param type enum
+        // (eliminates fragile string-based if/else chain).  Each combinator
+        // registration declares its GpuCollisionParamType at static-init time.
+        {
+            auto& coll_type = spec.collision_type;
+            auto param_ty = GpuCollisionRegistry::instance()
+                .param_type(coll_type.c_str(), d.lattice_tag);
+
+            auto make_bgk = [&](bool with_body_force = true) {
+                DeviceBgkParams hp;
+                hp.omega = d.omega();
+                hp.tau   = d.tau;
+                if (with_body_force && spec_.physics.body_force)
+                    hp.body_force = *spec_.physics.body_force;
+                return upload_device_params(hp);
             };
-            if (Q >= 9) {
-                hp.s[0] = 0;       hp.s[1] = core::real_t(1.19);
-                hp.s[2] = core::real_t(1.4);  hp.s[3] = 0;
-                hp.s[4] = s_q(s_nu);  hp.s[5] = 0;
-                hp.s[6] = s_q(s_nu);  hp.s[7] = s_nu;
-                hp.s[8] = s_nu;
+
+            void* raw = nullptr;
+            switch (param_ty) {
+            case GpuCollisionParamType::Bgk:
+                raw = make_bgk();
+                break;
+            case GpuCollisionParamType::Trt: {
+                DeviceTrtParams hp;
+                hp.omega_plus  = d.omega();
+                core::real_t tau_plus = d.tau;
+                core::real_t lambda = (d.d() == 2)
+                    ? core::real_t(0.25)
+                    : core::real_t(1.0 / 12.0);
+                core::real_t tau_minus = core::real_t(0.5)
+                    + lambda / (tau_plus - core::real_t(0.5));
+                hp.omega_minus = core::real_t(1.0) / tau_minus;
+                raw = upload_device_params(hp);
+                break;
             }
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else if (coll_type == "Cumulant") {
-            DeviceCumulantParams hp;
-            hp.omega_nu   = d.omega();
-            hp.omega_bulk = core::real_t(1.19);
-            hp.omega_3    = core::real_t(1.0);
-            hp.omega_4    = core::real_t(1.0);
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else if (coll_type == "Smagorinsky") {
-            DeviceSmagorinskyParams hp;
-            hp.Cs         = core::real_t(0.1);
-            hp.base_omega = d.omega();
-            hp.base_tau   = d.tau;
-            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                using L = typename decltype(lat)::type;
-                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
-                    hp.Cs = sgs->sgs_model().Cs();
+            case GpuCollisionParamType::Mrt: {
+                DeviceMrtParams hp{};
+                int Q = d.q();
+                core::real_t s_nu = d.omega();
+                auto s_q = [](core::real_t sn) -> core::real_t {
+                    return core::real_t(8.0) * (core::real_t(2.0) - sn)
+                         / (core::real_t(8.0) - sn);
+                };
+                if (Q >= 9) {
+                    hp.s[0] = 0;       hp.s[1] = core::real_t(1.19);
+                    hp.s[2] = core::real_t(1.4);  hp.s[3] = 0;
+                    hp.s[4] = s_q(s_nu);  hp.s[5] = 0;
+                    hp.s[6] = s_q(s_nu);  hp.s[7] = s_nu;
+                    hp.s[8] = s_nu;
                 }
-            });
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else if (coll_type == "Wale") {
-            DeviceWaleParams hp;
-            hp.Cw         = core::real_t(0.5);
-            hp.base_omega = d.omega();
-            hp.base_tau   = d.tau;
-            dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                using L = typename decltype(lat)::type;
-                if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
-                    hp.Cw = sgs->sgs_model().Cw();
-                }
-            });
-            auto* raw = upload_device_params(hp);
-            st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-        } else {
-            // Fallback: BGK params
-            DeviceBgkParams hp;
-            hp.omega = d.omega();
-            hp.tau   = d.tau;
-            auto* raw = upload_device_params(hp);
+                raw = upload_device_params(hp);
+                break;
+            }
+            case GpuCollisionParamType::Cumulant: {
+                DeviceCumulantParams hp;
+                hp.omega_nu   = d.omega();
+                hp.omega_bulk = core::real_t(1.19);
+                hp.omega_3    = core::real_t(1.0);
+                hp.omega_4    = core::real_t(1.0);
+                raw = upload_device_params(hp);
+                break;
+            }
+            }
             st.d_params = std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
         }
 
@@ -345,7 +326,10 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
         auto& d_params_shared = res.states[0].d_params;
         auto lt = lattice_tag;
         gpu_sweep->set_param_uploader([&d, d_params_shared, &s, coll_type, lt]() {
-            if (coll_type == "BGK" || coll_type == "Regularized") {
+            // BGK / Regularized / SGS / CentralMoment
+            if (coll_type == "BGK" || coll_type == "Regularized"
+                || coll_type == "Smagorinsky" || coll_type == "Wale"
+                || coll_type == "CentralMoment") {
                 DeviceBgkParams hp;
                 hp.omega = d.omega(); hp.tau = d.tau;
                 hp.body_force = s.physics.body_force ? *s.physics.body_force : core::Vector<core::real_t, 3>{};
@@ -366,14 +350,6 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
             } else if (coll_type == "Cumulant") {
                 DeviceCumulantParams hp;
                 hp.omega_nu = d.omega(); hp.omega_bulk = core::real_t(1.19); hp.omega_3 = core::real_t(1.0); hp.omega_4 = core::real_t(1.0);
-                cudaMemcpy(d_params_shared.get(), &hp, sizeof(hp), cudaMemcpyHostToDevice);
-            } else if (coll_type == "Smagorinsky") {
-                DeviceSmagorinskyParams hp{core::real_t(0.1), d.omega(), d.tau};
-                dispatch_by_lattice(lt, [&](auto lat) { using L = typename decltype(lat)::type; if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) hp.Cs = sgs->sgs_model().Cs(); });
-                cudaMemcpy(d_params_shared.get(), &hp, sizeof(hp), cudaMemcpyHostToDevice);
-            } else if (coll_type == "Wale") {
-                DeviceWaleParams hp{core::real_t(0.5), d.omega(), d.tau};
-                dispatch_by_lattice(lt, [&](auto lat) { using L = typename decltype(lat)::type; if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L, dynamics::sgs::WaleSgs>*>(d.dynamics.get())) hp.Cw = sgs->sgs_model().Cw(); });
                 cudaMemcpy(d_params_shared.get(), &hp, sizeof(hp), cudaMemcpyHostToDevice);
             }
         });
@@ -422,10 +398,17 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
 
             // Check error mask
             cudaError_t sync_err = cudaStreamSynchronize(stream);
+            if (sync_err != cudaSuccess) {
+                OPENCAL_ERROR("GPU collision kernel failed: ",
+                              cudaGetErrorName(sync_err), " — ",
+                              cudaGetErrorString(sync_err));
+            }
             uint64_t host_err = 0;
             cudaMemcpy(&host_err, d_err_mask.get(), sizeof(uint64_t),
                        cudaMemcpyDeviceToHost);
-            (void)sync_err; (void)host_err;  // errors handled by scheduler
+            if (host_err != 0) {
+                OPENCAL_ERROR("GPU stability error mask: 0x", host_err);
+            }
         };
 
         gpu_sweep->add_gpu(std::move(launcher),

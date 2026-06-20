@@ -28,7 +28,7 @@ Execution:
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"
-  Backend: "CpuOmp"
+  Backend: "Cuda"
 
 Zones:
   - name: "west_face"

@@ -28,7 +28,7 @@
       }
     },
     {
-      "name": "cuda",
+      "name": "CUDA Release",
       "displayName": "CUDA (Ninja + MSVC 2022) Release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
@@ -39,6 +39,20 @@
         "OPENCAL_ENABLE_MPI": "ON",
         "CMAKE_CUDA_ARCHITECTURES": "75",
         "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "CUDA Debug",
+      "displayName": "CUDA (Ninja + MSVC 2022) Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "OPENCAL_ENABLE_CUDA": "ON",
+        "OPENCAL_ENABLE_MPI": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "75",
+        "CMAKE_BUILD_TYPE": "Debug"
       }
     }
   ]

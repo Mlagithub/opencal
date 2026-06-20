@@ -1,0 +1,32 @@
+# 2D Lid-Driven Cavity — CI 快速测试
+# 低分辨率 (32), 用于重构回归测试
+
+Domain:
+  Resolution: 32
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  LatticeVelocity: 0.05
+
+Execution:
+  MaxSteps: 500
+  LogInterval: 100
+  Convergence:
+    Enabled: false
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "left_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.1, 0.0] }
+    boundary: "BounceBack"
+  - name: "right_wall"
+    geometry: { type: "Box", min: [0.1, 0.0, 0.0], max: [0.1, 0.1, 0.0] }
+    boundary: "BounceBack"
+  - name: "bottom_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.1, 0.0, 0.0] }
+    boundary: "BounceBack"
+  - name: "moving_lid"
+    geometry: { type: "Box", min: [0.0, 0.1, 0.0], max: [0.1, 0.1, 0.0] }
+    boundary: "MovingWall"
+    velocity: [0.05, 0.0, 0.0]

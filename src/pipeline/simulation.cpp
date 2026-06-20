@@ -1,4 +1,3 @@
-#include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/core/component_factory.hpp>
@@ -7,13 +6,6 @@
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
-#include <OpenCAL/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
-#include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/preprocessing/grid_from_zones.hpp>
-#include <OpenCAL/dynamics/sgs/sgs_decorator.hpp>
-#include <OpenCAL/dynamics/sgs/smagorinsky.hpp>
-#include <OpenCAL/dynamics/sgs/wale.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
@@ -25,9 +17,14 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/block_domain_extras.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
-
+#include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
+#include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/preprocessing/grid_from_zones.hpp>
+
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_sweep.hpp>
@@ -38,9 +35,6 @@
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_compiler.hpp>
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
-// NOTE: GPU boundary registration headers (gpu_bounce_back.hpp etc.)
-// contain <<<...>>> kernel launch syntax and are ONLY compiled by nvcc
-// via src/backend/gpu_boundary_register.cu.  Do NOT include them here.
 #include <OpenCAL/communication/distributed_topology.hpp>
 #include <OpenCAL/communication/halo_exchange.hpp>
 #endif
@@ -967,7 +961,10 @@ static std::shared_ptr<void> make_collision_params_device(
     SimulationAssembly::Distribution& d,
     const SimulationSpec& s)
 {
-    if (coll_type == "BGK" || coll_type == "Regularized") {
+    // ── BGK / Regularized / Smagorinsky / Wale / CentralMoment ──────
+    if (coll_type == "BGK" || coll_type == "Regularized"
+        || coll_type == "Smagorinsky" || coll_type == "Wale"
+        || coll_type == "CentralMoment") {
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
@@ -1017,36 +1014,9 @@ static std::shared_ptr<void> make_collision_params_device(
         auto* raw = backend::upload_device_params(hp);
         return std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
     }
-    if (coll_type == "Smagorinsky") {
-        backend::DeviceSmagorinskyParams hp;
-        hp.Cs         = core::real_t(0.1);
-        hp.base_omega = d.omega();
-        hp.base_tau   = d.tau;
-        dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
-                hp.Cs = sgs->sgs_model().Cs();
-            }
-        });
-        auto* raw = backend::upload_device_params(hp);
-        return std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-    }
-    if (coll_type == "Wale") {
-        backend::DeviceWaleParams hp;
-        hp.Cw         = core::real_t(0.5);
-        hp.base_omega = d.omega();
-        hp.base_tau   = d.tau;
-        dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
-                hp.Cw = sgs->sgs_model().Cw();
-            }
-        });
-        auto* raw = backend::upload_device_params(hp);
-        return std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
-    }
+    // "Smagorinsky" / "Wale" 已迁移至 combinator (DeviceBgkParams),
+    // 由 BGK 分支处理 — Cs/Cw 由组合子类型内嵌。
+
     // Fallback
     backend::DeviceBgkParams hp;
     hp.omega = d.omega();
@@ -1063,7 +1033,9 @@ static void reupload_collision_params(
     LatticeTag lattice_tag,
     void* d_params)
 {
-    if (coll_type == "BGK" || coll_type == "Regularized") {
+    if (coll_type == "BGK" || coll_type == "Regularized"
+        || coll_type == "Smagorinsky" || coll_type == "Wale"
+        || coll_type == "CentralMoment") {
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
@@ -1109,36 +1081,9 @@ static void reupload_collision_params(
         hp.omega_4    = core::real_t(1.0);
         cudaMemcpy(d_params, &hp, sizeof(backend::DeviceCumulantParams),
                   cudaMemcpyHostToDevice);
-    } else if (coll_type == "Smagorinsky") {
-        backend::DeviceSmagorinskyParams hp;
-        hp.Cs         = core::real_t(0.1);
-        hp.base_omega = d.omega();
-        hp.base_tau   = d.tau;
-        dispatch_by_lattice(lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
-                hp.Cs = sgs->sgs_model().Cs();
-            }
-        });
-        cudaMemcpy(d_params, &hp, sizeof(backend::DeviceSmagorinskyParams),
-                  cudaMemcpyHostToDevice);
-    } else if (coll_type == "Wale") {
-        backend::DeviceWaleParams hp;
-        hp.Cw         = core::real_t(0.5);
-        hp.base_omega = d.omega();
-        hp.base_tau   = d.tau;
-        dispatch_by_lattice(lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
-                hp.Cw = sgs->sgs_model().Cw();
-            }
-        });
-        cudaMemcpy(d_params, &hp, sizeof(backend::DeviceWaleParams),
-                  cudaMemcpyHostToDevice);
-    }
+    }  // "Smagorinsky" / "Wale" 已迁移至 combinator — 由 BGK 分支处理 DeviceBgkParams
 }
+
 
 #endif // OPENCAL_ENABLE_CUDA
 
@@ -1251,13 +1196,15 @@ static void compile_gpu_setup(CompileContext& ctx)
             if (!d.dynamics) continue;
             auto& spec = dist_specs[i];
 
-            bool is_sgs_gpu = (spec.collision_type == "Smagorinsky" || spec.collision_type == "Wale");
+            // 所有碰撞类型现在均通过 combinator 路径支持 GPU
             if (spec.collision_type != "BGK" &&
                 spec.collision_type != "TRT" &&
                 spec.collision_type != "MRT" &&
                 spec.collision_type != "Cumulant" &&
                 spec.collision_type != "Regularized" &&
-                !is_sgs_gpu)
+                spec.collision_type != "Smagorinsky" &&
+                spec.collision_type != "Wale" &&
+                spec.collision_type != "CentralMoment")
             {
                 OPENCAL_INFO("GPU: collision type '", spec.collision_type,
                              "' not GPU-accelerated; using CPU for '", d.name, "'");
@@ -1528,23 +1475,10 @@ static void compile_collision_sweeps(CompileContext& ctx)
                     d.pdf_view_any, *d.macro_view, d.omega());
                 if (d.has_force_field && d.force_view)
                     d.dynamics->set_force_field(&d.force_view.value());
+                // TODO: combinator SGS 参数注入 (Cs, Cw) — 当前使用组合子内嵌默认值
+                // 旧 SgsDecorator 路径已迁移; ComposedDynamics 不使用 SgsDecorator
                 if (!dist_specs[i].sgs_params.empty()) {
-                    dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                        using L = typename decltype(lat)::type;
-                        if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                            dynamics::sgs::SmagorinskySgs>*>(d.dynamics.get())) {
-                            if (auto it = dist_specs[i].sgs_params.find("Cs");
-                                it != dist_specs[i].sgs_params.end())
-                                sgs->sgs_model().set_Cs(static_cast<core::real_t>(
-                                    std::get<double>(it->second)));
-                        } else if (auto* sgs = dynamic_cast<dynamics::sgs::SgsDecorator<L,
-                            dynamics::sgs::WaleSgs>*>(d.dynamics.get())) {
-                            if (auto it = dist_specs[i].sgs_params.find("Cw");
-                                it != dist_specs[i].sgs_params.end())
-                                sgs->sgs_model().set_Cw(static_cast<core::real_t>(
-                                    std::get<double>(it->second)));
-                        }
-                    });
+                    OPENCAL_WARN("SGS params in YAML not yet supported for combinator models; using defaults");
                 }
             }
             else if (!d.scalar_views.empty())
@@ -1584,6 +1518,18 @@ static void compile_collision_sweeps(CompileContext& ctx)
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
                                     { sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all)); });
+            }
+        }
+        else
+        {
+            // GPU handles inner nodes; CPU handles outer nodes (which need
+            // bounds-checked / periodic-wrapped neighbor lookup that precomputed
+            // gather offsets don't support)
+            auto outer = idx_lists.outer_nodes();
+            if (!outer.empty())
+            {
+                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
+                                    { sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
             }
         }
 
@@ -1645,19 +1591,19 @@ static void compile_boundaries(CompileContext& ctx)
                     "boundary/cudaMemcpy d_indices");
 
                 void* d_boundary_params = nullptr;
+                bool boundary_params_on_host = false;  // true → use delete; false → cudaFree
                 if (zd.boundary_kind == "MovingWall") {
-                    auto vel = core::Vector<core::real_t, 3>{
+                    // MovingWall kernel receives wall_u BY VALUE (host→device copy by
+                    // CUDA runtime).  Velocity must stay in HOST memory so the launcher
+                    // can dereference it safely.  Using device memory here would cause
+                    // a segfault when the launcher does *vel on the host side.
+                    auto* vel = new core::Vector<core::real_t, 3>{
                         static_cast<core::real_t>(zd.velocity[0]),
                         static_cast<core::real_t>(zd.velocity[1]),
                         static_cast<core::real_t>(zd.velocity[2])
                     };
-                    OPENCAL_CUDA_CHECK(
-                        cudaMalloc(&d_boundary_params, sizeof(vel)),
-                        "boundary/cudaMalloc d_boundary_params");
-                    OPENCAL_CUDA_CHECK(
-                        cudaMemcpy(d_boundary_params, &vel, sizeof(vel),
-                                   cudaMemcpyHostToDevice),
-                        "boundary/cudaMemcpy d_boundary_params");
+                    d_boundary_params = static_cast<void*>(vel);
+                    boundary_params_on_host = true;
                 } else if (zd.boundary_kind == "VelocityInlet") {
                     backend::DeviceEquilibriumInletParams hp;
                     hp.rho = zd.density > 0 ? static_cast<core::real_t>(zd.density) : core::real_t(1.0);
@@ -1720,8 +1666,12 @@ static void compile_boundaries(CompileContext& ctx)
 
                     auto d_idx_ptr = std::shared_ptr<core::Index>(
                         d_indices, [](core::Index* p) { cudaFree(p); });
-                    auto d_param_ptr = std::shared_ptr<void>(
-                        d_boundary_params, [](void* p) { if (p) cudaFree(p); });
+                    auto d_param_ptr = boundary_params_on_host
+                        ? std::shared_ptr<void>(
+                              d_boundary_params,
+                              [](void* p) { delete static_cast<core::Vector<core::real_t, 3>*>(p); })
+                        : std::shared_ptr<void>(
+                              d_boundary_params, [](void* p) { if (p) cudaFree(p); });
 
                     bs->add_boundary(
                         [launcher = entry->launcher,
@@ -1832,7 +1782,8 @@ static void compile_observers(CompileContext& ctx)
             if (uniq) {
                 pipeline::ObserverFactoryArgs fargs{
                     obs_spec.params, interval, out_path,
-                    sim, s, *ctx.prep, idx_lists
+                    sim, s, *ctx.prep, idx_lists,
+                    *sim.scheduler  // direct scheduler ref — avoids ODR-layout issues
                 };
                 uniq->configure(fargs);
                 obs = std::shared_ptr<core::IObserver>(std::move(uniq));
@@ -1851,7 +1802,8 @@ static void compile_observers(CompileContext& ctx)
 
             pipeline::ObserverFactoryArgs fargs{
                 obs_spec.params, interval, out_path,
-                sim, s, *ctx.prep, idx_lists
+                sim, s, *ctx.prep, idx_lists,
+                *sim.scheduler  // direct scheduler ref
             };
 
             dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)

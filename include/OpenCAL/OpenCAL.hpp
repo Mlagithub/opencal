@@ -38,19 +38,30 @@
 #include "dynamics/macroscopic.hpp"
 #include "dynamics/moment_transform.hpp"
 #include "dynamics/relaxation/relaxation_kernel.hpp"
-#include "dynamics/relaxation/bgk.hpp"
-#include "dynamics/relaxation/trt.hpp"
-#include "dynamics/relaxation/mrt.hpp"
-#include "dynamics/relaxation/regularized.hpp"
-#include "dynamics/relaxation/central_moment.hpp"
-#include "dynamics/relaxation/cumulant.hpp"
 
-// Dynamics — SGS turbulence models
-#include "dynamics/sgs/smagorinsky.hpp"
-#include "dynamics/sgs/smagorinsky_dynamics.hpp"
-#include "dynamics/sgs/wale.hpp"
-#include "dynamics/sgs/wale_dynamics.hpp"
-#include "dynamics/sgs/sgs_decorator.hpp"
+// Dynamics — collision operators + SGS + multiphase (combinator architecture)
+#include "dynamics/collision_concepts.hpp"
+#include "dynamics/collision/bgk_collision.hpp"
+#include "dynamics/collision/regularized_collision.hpp"
+#include "dynamics/force/guo_force.hpp"
+#include "dynamics/force/edm_force.hpp"
+#include "dynamics/force/velocity_shift.hpp"
+#include "dynamics/force/add_force.hpp"
+#include "dynamics/sgs/smagorinsky_sgs.hpp"
+#include "dynamics/sgs/wale_sgs.hpp"
+#include "dynamics/sgs/add_sgs.hpp"
+#include "dynamics/collision/mrt_transform.hpp"
+#include "dynamics/collision/trt_transform.hpp"
+#include "dynamics/collision/cumulant_transform.hpp"
+#include "dynamics/collision/central_moment_transform.hpp"
+#include "dynamics/collision/lift_to_moment_space.hpp"
+#include "dynamics/multiphase/multiphase_concept.hpp"
+#include "dynamics/multiphase/no_multiphase.hpp"
+// 按需启用: #include "dynamics/multiphase/shan_chen_interaction.hpp"
+// 按需启用: #include "dynamics/multiphase/free_energy_interaction.hpp"
+#include "dynamics/composed_dynamics.hpp"
+#include "dynamics/combinator_registered_models.hpp"
+#include "dynamics/combinator_model_aliases.hpp"
 
 // Dynamics — thermal ADE-LBM
 #include "dynamics/multi_distribution/thermal/thermal_equilibrium.hpp"
@@ -62,10 +73,7 @@
 #include "dynamics/multiphase/shan_chen/eos.hpp"
 #include "dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp"
 
-// Dynamics — force schemes
-#include "dynamics/force/guo.hpp"
-#include "dynamics/force/edm.hpp"
-#include "dynamics/force/velocity_shift.hpp"
+// Dynamics — force schemes (legacy: boussinesq.hpp still used by interaction_registry)
 #include "dynamics/force/boussinesq.hpp"
 
 // Boundaries — boundary conditions

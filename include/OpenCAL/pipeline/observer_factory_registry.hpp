@@ -49,6 +49,7 @@ struct ObserverFactoryArgs {
     const SimulationSpec& spec;
     const preprocessing::PreprocessingResult& prep;
     const domain::IndexLists& idx_lists;
+    pipeline::Scheduler& scheduler;
 };
 
 // ============================================================================

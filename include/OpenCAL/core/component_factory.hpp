@@ -48,7 +48,7 @@ private:
 //  ComponentRegistrar — static variable, constructor → auto-register
 // ============================================================================
 //  Usage (in header, at namespace scope):
-//    static const ComponentRegistrar<IDynamics, BgkDynamics<D2Q9>,
+//    static const ComponentRegistrar<IDynamics, ComposedDynamics<D2Q9, BgkCollision<D2Q9>>,
 //        PdfView<D2Q9>&, MacroView&, real_t> _bgk_d2q9{ "BGK" };
 //
 //  Same pattern as ConfigRegistrar: one declaration, construct → registered.
@@ -71,7 +71,7 @@ struct ComponentRegistrar {
 //
 //  OPENCAL_REGISTER(Base, Impl, Lat, ArgsTuple, RegName, suffix)
 //    Base      = core::IDynamics | core::IBoundaryProcessor | core::IObserver
-//    Impl      = BgkDynamics  (bare template name, no <Lattice>)
+//    Impl      = ComposedDynamics  (bare template name, no <Lattice>)
 //    Lat       = core::lattice::D2Q9
 //    ArgsTuple = (PdfView<core::lattice::D2Q9>&, MacroView&, real_t)  ← parenthesized,
 //                concrete types only — ArgsTuple is NOT a template, the Lat

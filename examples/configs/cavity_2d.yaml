@@ -20,6 +20,10 @@ Execution:
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
+  Observers:
+    - type: "PerformanceObserver"
+      interval: 1000
+      output_path: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:

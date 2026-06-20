@@ -4,6 +4,7 @@
 #include <OpenCAL/core/interfaces/ObserverConfig.hpp>
 #include <OpenCAL/pipeline/observer_factory_registry.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>         // for SimulationSpec full definition
 #include <OpenCAL/core/component_factory.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -31,12 +32,12 @@ public:
     PerformanceObserver() = default;
 
     /// Legacy constructor — kept for backward compatibility.
-    PerformanceObserver(pipeline::PerformanceRegistry& reg,
+    /// Note: scheduler_ is empty; use configure() for proper initialization.
+    PerformanceObserver(pipeline::PerformanceRegistry& /*reg*/,
                         const std::string& csv_path,
                         core::Index num_nodes,
                         core::Index /*interval*/)
-        : reg_(&reg)
-        , csv_path_(csv_path)
+        : csv_path_(csv_path)
         , num_nodes_(num_nodes)
     {
         session_start_ = std::chrono::steady_clock::now();
@@ -46,7 +47,8 @@ public:
     {
         csv_path_ = args.output_path;
         num_nodes_ = args.spec.grid.num_nodes();
-        reg_ = &args.sim.scheduler->perf_registry();
+        // Access scheduler via direct reference (not through sim.scheduler which has ODR-layout issues)
+        reg_ = &args.scheduler.perf_registry();
         session_start_ = std::chrono::steady_clock::now();
     }
 
@@ -55,6 +57,10 @@ public:
     bool needs_host_macro() const override { return false; }
 
     void process(core::Index step, int /*parity*/) const override {
+        if (!reg_) {
+            OPENCAL_WARN("PerformanceObserver: Registry not set — skipping.");
+            return;
+        }
         const auto elapsed = reg_->elapsed_steps();
         if (elapsed == 0) return;
 

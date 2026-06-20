@@ -14,13 +14,6 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/relaxation/bgk_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/trt_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/mrt_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/cumulant_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/regularized_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/smagorinsky_relax_op.hpp>
-#include <OpenCAL/dynamics/relaxation/wale_relax_op.hpp>
 
 namespace opencal::backend {
 
@@ -33,18 +26,20 @@ static constexpr uint64_t GPU_ERR_NAN_DENSITY       = 1ULL << 1;
 static constexpr uint64_t GPU_ERR_MACH_EXCEEDED     = 1ULL << 2;
 
 // ============================================================================
-//  Generic collision kernel (uses shared RelaxOp)
+//  Composed collision kernel (unified 6-param combinator path)
 // ============================================================================
 //
-//  RelaxOp must be default-constructible and provide:
-//    __device__ void operator()(f_in, rho, u, d_params, f_out) const
+//  ComposedCollision must be default-constructible and provide:
+//    __device__ void operator()(f_in, rho, u, force, d_params, f_out) const
+//    static real_t get_tau(const void* d_params)
+//    static real_t get_body_force(const void* d_params)
 
-template <typename Lattice, typename RelaxOp>
+template <typename Lattice, typename ComposedCollision>
 __global__ void
 #ifdef __CUDACC__
 __launch_bounds__(256, 2)
 #endif
-launch_generic_collision_kernel(
+launch_composed_collision_kernel(
     core::real_t*       d_pdfs,
     core::real_t*       d_macro,
     const core::real_t* d_force,

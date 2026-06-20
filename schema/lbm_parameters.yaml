@@ -155,7 +155,7 @@ Physics:
     type: string
     required: false
     default: "BGK"
-    enum: ["BGK", "MRT", "TRT", "Regularized", "Cumulant", "CentralMoment"]
+    enum: ["BGK", "MRT", "TRT", "Regularized", "Cumulant", "CentralMoment", "Smagorinsky", "Wale"]
     description: Collision operator type
   Sgs:
     type: string

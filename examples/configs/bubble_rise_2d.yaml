@@ -26,20 +26,20 @@ Physics:
 
 Execution:
   MaxSteps: 20000
-  LogInterval: 100
+  LogInterval: 1000
   Convergence:
     Enabled: true
     Tolerance: 1e-6
-    Interval: 500
+    Interval: 1000
     Mode: "Absolute"
     Factor: 0.3
     Warmup: 200
   Observers:
     - type: "KineticEnergy"
-      interval: 100
+      interval: 1000
       output_path: "kinetic_energy.csv"
     - type: "PerformanceObserver"
-      interval: 100
+      interval: 1000
       output_path: "perf.csv"
   Backend: "CpuOmp"
 

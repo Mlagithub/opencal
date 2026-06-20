@@ -52,7 +52,6 @@ bin/
 
 # Build files
 */bin/*
-*bin*
 */build/*
 *build*/
 
@@ -103,3 +102,5 @@ CMakeLists.txt.user*
 
 *.csv
 *.log
+
+!combinator

@@ -13,7 +13,9 @@
 
 namespace opencal::boundaries::wall {
 
-/// Launcher that extracts wall velocity from d_params and launches the kernel.
+/// Launcher that extracts wall velocity from d_params (host pointer) and launches the kernel.
+/// The velocity is stored in HOST memory because the kernel receives wall_u BY VALUE;
+/// the CUDA runtime copies kernel parameters from host to device automatically.
 template <typename Lattice>
 void launch_gpu_moving_wall(const backend::GpuBoundaryLaunchArgs& args, cudaStream_t stream) {
     const auto* vel = static_cast<const core::Vector<core::real_t, 3>*>(args.d_params);
