@@ -38,15 +38,15 @@ bool VtkXmlWriter::write() {
 
     // Scalars
     for (auto& s : scalars_) {
-        out << "        <DataArray type=\"Float32\""
+        out << "        <DataArray type=\"Float64\""
             << " Name=\"" << s.name << "\""
             << " NumberOfComponents=\"1\""
             << " format=\"binary\">";
 
-        // Convert real_t → float
-        std::vector<float> fbuf(num_points_);
+        // Convert real_t → double
+        std::vector<double> fbuf(num_points_);
         for (core::Index i = 0; i < num_points_; ++i)
-            fbuf[i] = static_cast<float>(s.data[i]);
+            fbuf[i] = static_cast<double>(s.data[i]);
 
         detail::write_vtk_binary(out, fbuf.data(), num_points_);
         out << "\n        </DataArray>\n";
@@ -54,16 +54,16 @@ bool VtkXmlWriter::write() {
 
     // Vectors
     for (auto& v : vectors_) {
-        out << "        <DataArray type=\"Float32\""
+        out << "        <DataArray type=\"Float64\""
             << " Name=\"" << v.name << "\""
             << " NumberOfComponents=\"3\""
             << " format=\"binary\">";
 
-        std::vector<float> fbuf(num_points_ * 3);
+        std::vector<double> fbuf(num_points_ * 3);
         for (core::Index i = 0; i < num_points_; ++i) {
-            fbuf[i * 3 + 0] = static_cast<float>(v.ux[i]);
-            fbuf[i * 3 + 1] = static_cast<float>(v.uy[i]);
-            fbuf[i * 3 + 2] = v.uz ? static_cast<float>(v.uz[i]) : 0.0f;
+            fbuf[i * 3 + 0] = static_cast<double>(v.ux[i]);
+            fbuf[i * 3 + 1] = static_cast<double>(v.uy[i]);
+            fbuf[i * 3 + 2] = v.uz ? static_cast<double>(v.uz[i]) : 0.0;
         }
         detail::write_vtk_binary(out, fbuf.data(), num_points_ * 3);
         out << "\n        </DataArray>\n";
@@ -122,10 +122,10 @@ bool VtkPvtiWriter::write() {
     out << ">\n";
 
     for (const auto& s : scalars_) {
-        out << "      <PDataArray type=\"Float32\" Name=\"" << s << "\" NumberOfComponents=\"1\"/>\n";
+        out << "      <PDataArray type=\"Float64\" Name=\"" << s << "\" NumberOfComponents=\"1\"/>\n";
     }
     for (const auto& v : vectors_) {
-        out << "      <PDataArray type=\"Float32\" Name=\"" << v << "\" NumberOfComponents=\"3\"/>\n";
+        out << "      <PDataArray type=\"Float64\" Name=\"" << v << "\" NumberOfComponents=\"3\"/>\n";
     }
     out << "    </PPointData>\n";
 

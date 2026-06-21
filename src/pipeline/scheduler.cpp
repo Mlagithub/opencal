@@ -30,6 +30,9 @@ bool Scheduler::execute_step() {
         }
     }
 
+    if (halo_begin_) halo_begin_(parity);
+    if (halo_end_) halo_end_();
+
     // ---- Phase B1: Boundaries (MUST execute before collision) ----
     {
         ScopedPhaseTimer timer(perf_registry_, PhaseId::B1);
@@ -39,8 +42,6 @@ bool Scheduler::execute_step() {
         }
     }
 
-    if (halo_begin_) halo_begin_(parity);
-
     // ---- Phase B2: Inner collision ----
     {
         ScopedPhaseTimer timer(perf_registry_, PhaseId::B2);
@@ -49,8 +50,6 @@ bool Scheduler::execute_step() {
             ls.sweep->execute(parity, step);
         }
     }
-
-    if (halo_end_) halo_end_();
 
     // ---- Phase B3: Outer collision ----
     {

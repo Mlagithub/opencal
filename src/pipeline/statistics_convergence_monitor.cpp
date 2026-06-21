@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 namespace opencal::pipeline {
@@ -94,8 +95,15 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         csv_file_.flush();
     }
 
-    // 4. Check convergence
-    converged_ = (rel_std < tolerance_);
+    // 4. Check convergence — all ranks must agree (MPI allreduce)
+    //    to prevent a single rank exiting early and deadlocking the
+    //    remaining ranks waiting for its MPI messages.
+    bool local_converged = (rel_std < tolerance_);
+    // Unconverged rank contributes 1.0; converged rank contributes 0.0.
+    // global_max returns > 0.0 iff any rank is still running.
+    bool any_unconverged =
+        (communication::global_max(local_converged ? 0.0 : 1.0) > 0.0);
+    converged_ = !any_unconverged;
 }
 
 } // namespace opencal::pipeline

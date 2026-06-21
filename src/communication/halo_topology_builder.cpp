@@ -54,12 +54,18 @@ void HaloTopologyBuilder::identify_face_nodes(
     core::Index sz_beg = iz0, sz_end = iz1;
     core::Index rz_beg = iz0, rz_end = iz1;
 
-    if      (off.dx > 0) { sx_beg = ix1 - 1; sx_end = ix1;     rx_beg = ix1;     rx_end = ix1 + 1; }
-    else if (off.dx < 0) { sx_beg = ix0;     sx_end = ix0 + 1; rx_beg = ix0 - 1; rx_end = ix0;     }
-    if      (off.dy > 0) { sy_beg = iy1 - 1; sy_end = iy1;     ry_beg = iy1;     ry_end = iy1 + 1; }
-    else if (off.dy < 0) { sy_beg = iy0;     sy_end = iy0 + 1; ry_beg = iy0 - 1; ry_end = iy0;     }
-    if      (off.dz > 0) { sz_beg = iz1 - 1; sz_end = iz1;     rz_beg = iz1;     rz_end = iz1 + 1; }
-    else if (off.dz < 0) { sz_beg = iz0;     sz_end = iz0 + 1; rz_beg = iz0 - 1; rz_end = iz0;     }
+    if (block.halo_x() > 0) {
+        if      (off.dx > 0) { sx_beg = ix1 - 1; sx_end = ix1;     rx_beg = ix1;     rx_end = ix1 + 1; }
+        else if (off.dx < 0) { sx_beg = ix0;     sx_end = ix0 + 1; rx_beg = ix0 - 1; rx_end = ix0;     }
+    }
+    if (block.halo_y() > 0) {
+        if      (off.dy > 0) { sy_beg = iy1 - 1; sy_end = iy1;     ry_beg = iy1;     ry_end = iy1 + 1; }
+        else if (off.dy < 0) { sy_beg = iy0;     sy_end = iy0 + 1; ry_beg = iy0 - 1; ry_end = iy0;     }
+    }
+    if (block.halo_z() > 0) {
+        if      (off.dz > 0) { sz_beg = iz1 - 1; sz_end = iz1;     rz_beg = iz1;     rz_end = iz1 + 1; }
+        else if (off.dz < 0) { sz_beg = iz0;     sz_end = iz0 + 1; rz_beg = iz0 - 1; rz_end = iz0;     }
+    }
 
     // Reserve approximate capacity
     core::Index face_nodes =

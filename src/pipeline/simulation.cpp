@@ -16,6 +16,7 @@
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
@@ -86,7 +87,14 @@ struct CompileContext {
     communication::MpiBlockInfo my_block_info;
     pipeline::LocalDomain local_domain;
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;
-    std::vector<core::Index> mpi_ghost_cells;
+
+    // Physical FlagField (built from global FlagField + MPI decomposition).
+    // Consumed by compile_classify_and_build().
+    domain::FlagField physical_flag_field{0};
+
+    // GridClassifier outputs (consumed by later compilation phases)
+    std::vector<core::Index> ghost_sync_map;
+    std::vector<domain::PointClass> point_classes;
 
     // Material data (consumed from Simulation members)
     std::vector<int16_t>& material_ids;
@@ -109,6 +117,7 @@ static void compile_preprocessing(CompileContext& ctx);
 static void compile_materials(CompileContext& ctx);
 static void compile_mpi_decomposition(CompileContext& ctx);
 static void compile_mpi_local_data(CompileContext& ctx);
+static void compile_classify_and_build(CompileContext& ctx);
 static void compile_assembly_base(CompileContext& ctx);
 static void compile_storage_and_init(CompileContext& ctx);
 static void compile_gpu_setup(CompileContext& ctx);
@@ -435,6 +444,7 @@ static void compile_diagnostics(const CompileContext& ctx);
         compile_materials(ctx);
         compile_mpi_decomposition(ctx);
         compile_mpi_local_data(ctx);
+        compile_classify_and_build(ctx);
         compile_assembly_base(ctx);
         compile_storage_and_init(ctx);
         compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
@@ -617,6 +627,9 @@ static void compile_mpi_decomposition(CompileContext& ctx)
             domain::BlockDecompositionSpec bspec;
             bspec.blocks = {mpi.size(), 1, 1};  // default: 1D along X
             bspec.halo_radius = 1;
+            bspec.per_x = s.grid.per_x;
+            bspec.per_y = s.grid.per_y;
+            bspec.per_z = s.grid.per_z;
             std::string assign_mode_str = "Greedy";
             std::string pack_mode_str  = "FullPdf";
 
@@ -741,12 +754,20 @@ static void compile_mpi_local_data(CompileContext& ctx)
                         int gy = static_cast<int>(ctx.my_block_info.global_offset_y) + iy_rel;
                         int gz = static_cast<int>(ctx.my_block_info.global_offset_z) + iz_rel;
 
-                        bool in_global = (gx >= 0 && gx < static_cast<int>(ctx.global_Nx))
-                                      && (gy >= 0 && gy < static_cast<int>(ctx.global_Ny))
-                                      && (gz >= 0 && gz < static_cast<int>(ctx.global_Nz));
+                        int wrapped_gx = gx;
+                        if (ctx.spec.grid.per_x) wrapped_gx = (gx % static_cast<int>(ctx.global_Nx) + static_cast<int>(ctx.global_Nx)) % static_cast<int>(ctx.global_Nx);
+                        int wrapped_gy = gy;
+                        if (ctx.spec.grid.per_y) wrapped_gy = (gy % static_cast<int>(ctx.global_Ny) + static_cast<int>(ctx.global_Ny)) % static_cast<int>(ctx.global_Ny);
+                        int wrapped_gz = gz;
+                        if (ctx.spec.grid.per_z) wrapped_gz = (gz % static_cast<int>(ctx.global_Nz) + static_cast<int>(ctx.global_Nz)) % static_cast<int>(ctx.global_Nz);
+
+                        bool in_global = (wrapped_gx >= 0 && wrapped_gx < static_cast<int>(ctx.global_Nx))
+                                      && (wrapped_gy >= 0 && wrapped_gy < static_cast<int>(ctx.global_Ny))
+                                      && (wrapped_gz >= 0 && wrapped_gz < static_cast<int>(ctx.global_Nz));
                         if (in_global) {
-                            core::Index global_idx = gz * ctx.global_Ny * ctx.global_Nx
-                                                   + gy * ctx.global_Nx + gx;
+                            core::Index global_idx = static_cast<core::Index>(wrapped_gz) * ctx.global_Ny * ctx.global_Nx
+                                                   + static_cast<core::Index>(wrapped_gy) * ctx.global_Nx
+                                                   + static_cast<core::Index>(wrapped_gx);
                             local_flag_field.set_flag(local_idx,
                                 ctx.prep->flag_field.get_flag(global_idx));
                         } else {
@@ -768,58 +789,50 @@ static void compile_mpi_local_data(CompileContext& ctx)
         local_flag_field = ctx.prep->flag_field;
     }
 
-    // ═══ MPI: Rebuild IndexLists for local grid ═══
-    domain::IndexLists local_idx_lists;
-    ctx.mpi_ghost_cells.clear();
+    // ── Store physical FlagField for GridClassifier ──
+    ctx.physical_flag_field = std::move(local_flag_field);
 
-    if (ctx.use_mpi) {
-        const int hx = ctx.my_block_info.halo_x;
-        const int hy = ctx.my_block_info.halo_y;
-        const int hz = ctx.my_block_info.halo_z;
-        const core::Index inner_Nx = ctx.Nx - 2 * hx;
-        const core::Index inner_Ny = ctx.Ny - 2 * hy;
-        const core::Index inner_Nz = ctx.Nz - 2 * hz;
-
-        auto is_mpi_ghost = [&](core::Index ix, core::Index iy, core::Index iz) -> bool {
-            int ix_rel = static_cast<int>(ix) - hx;
-            int iy_rel = static_cast<int>(iy) - hy;
-            int iz_rel = static_cast<int>(iz) - hz;
-            if ((ix_rel >= 0 && ix_rel < static_cast<int>(inner_Nx)) &&
-                (iy_rel >= 0 && iy_rel < static_cast<int>(inner_Ny)) &&
-                (iz_rel >= 0 && iz_rel < static_cast<int>(inner_Nz)))
-                return false;
-            int gx = static_cast<int>(ctx.my_block_info.global_offset_x) + ix_rel;
-            int gy = static_cast<int>(ctx.my_block_info.global_offset_y) + iy_rel;
-            int gz = static_cast<int>(ctx.my_block_info.global_offset_z) + iz_rel;
-            return (gx >= 0 && gx < static_cast<int>(ctx.global_Nx) &&
-                    gy >= 0 && gy < static_cast<int>(ctx.global_Ny) &&
-                    gz >= 0 && gz < static_cast<int>(ctx.global_Nz));
-        };
-
-        for (core::Index idx = 0; idx < ctx.num_nodes; ++idx) {
-            core::Index iz = idx / (ctx.Ny * ctx.Nx);
-            core::Index iy = (idx / ctx.Nx) % ctx.Ny;
-            core::Index ix = idx % ctx.Nx;
-
-            if (is_mpi_ghost(ix, iy, iz)) {
-                ctx.mpi_ghost_cells.push_back(idx);
-            } else {
-                core::NodeFlag flag = local_flag_field.get_flag(idx);
-                local_idx_lists.add_node(idx, flag);
-            }
-        }
-    } else {
-        local_idx_lists = ctx.prep->index_lists;
-    }
-
-    // ── Build assembly base ──
+    // ── Transfer remaining MPI metadata to sim ──
     ctx.sim.use_mpi = ctx.use_mpi;
     ctx.sim.global_Nx = ctx.global_Nx;
     ctx.sim.global_Ny = ctx.global_Ny;
     ctx.sim.global_Nz = ctx.global_Nz;
     ctx.sim.mpi_blocks = std::move(ctx.all_mpi_blocks);
-    ctx.sim.flag_field = std::make_shared<domain::FlagField>(std::move(local_flag_field));
-    ctx.sim.index_lists = std::make_shared<domain::IndexLists>(std::move(local_idx_lists));
+}
+
+// ═══ 4b. GridClassifier — unified point classification + inner/outer ═══
+
+static void compile_classify_and_build(CompileContext& ctx)
+{
+    auto& s = ctx.spec;
+    auto& sim = ctx.sim;
+
+    OPENCAL_INFO("GridClassifier: classifying ", s.grid.alloc_num_nodes(), " nodes...");
+
+    // ── Stage 1: classify every allocated node ──
+    auto classify_result = domain::GridClassifier::classify_points(
+        s.grid,
+        ctx.physical_flag_field,
+        ctx.use_mpi ? &ctx.my_block_info : nullptr,
+        ctx.global_Nx, ctx.global_Ny, ctx.global_Nz);
+
+    // ── Stage 2: split FLUID nodes into inner / outer ──
+    if (!sim.distributions.empty()) {
+        dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+            using L = typename decltype(lat)::type;
+            domain::GridClassifier::build_inner_outer<L>(classify_result, s.grid);
+        });
+    }
+
+    // ── Transfer results to sim ──
+    sim.flag_field = std::make_shared<domain::FlagField>(
+        std::move(classify_result.flag_field));
+    sim.index_lists = std::make_shared<domain::IndexLists>(
+        std::move(classify_result.index_lists));
+
+    // ── Store ghost_sync_map and point_classes for later phases ──
+    ctx.ghost_sync_map = std::move(classify_result.ghost_sync_map);
+    ctx.point_classes  = std::move(classify_result.point_classes);
 }
 
 // ═══ 5. Assembly base ═══
@@ -841,7 +854,6 @@ static void compile_storage_and_init(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& idx_lists = *sim.index_lists;
 
     // ── Allocate storage from model declarations ──
     auto dist_specs = ctx.model.distribution_specs();
@@ -893,61 +905,8 @@ static void compile_storage_and_init(CompileContext& ctx)
     ctx.model.init_fields(sim, s, ctx.prep->zones, /*sdf*/ nullptr);
     OPENCAL_INFO("PDF fields initialized.");
 
-    // ── Build inner/outer node lists ──
-    OPENCAL_INFO("Building inner/outer node lists...");
-    if (!sim.distributions.empty())
-    {
-        dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
-                            {
-        using L = typename decltype(lat)::type;
-        idx_lists.template build_inner_outer_lattice<L>(
-            s.grid.Nx, s.grid.Ny, s.grid.Nz); });
-    }
-
-    // ── MPI: Fix inner/outer for MPI boundary ──
-#ifdef OPENCAL_ENABLE_MPI
-    if (ctx.use_mpi) {
-        std::unordered_set<core::Index> ghost_set(
-            ctx.mpi_ghost_cells.begin(), ctx.mpi_ghost_cells.end());
-        ctx.mpi_ghost_cells.clear();
-
-        std::vector<domain::CartOffset> mpi_offsets;
-        for (auto& [dir, halo] : ctx.my_block_info.communication_halos)
-            mpi_offsets.push_back(domain::lattice_dir_to_cartesian(dir));
-
-        auto inner_span = idx_lists.inner_nodes();
-        std::vector<core::Index> to_outer;
-
-        for (core::Index idx : inner_span) {
-            core::Index iz = idx / (ctx.Ny * ctx.Nx);
-            core::Index iy = (idx / ctx.Nx) % ctx.Ny;
-            core::Index ix = idx % ctx.Nx;
-            bool is_mpi_adjacent = false;
-
-            for (auto& off : mpi_offsets) {
-                int nx = static_cast<int>(ix) + off.dx;
-                int ny = static_cast<int>(iy) + off.dy;
-                int nz = static_cast<int>(iz) + off.dz;
-                if (nx < 0 || ny < 0 || nz < 0) continue;
-                core::Index nidx = static_cast<core::Index>(nz) * ctx.Ny * ctx.Nx
-                                 + static_cast<core::Index>(ny) * ctx.Nx
-                                 + static_cast<core::Index>(nx);
-                if (ghost_set.count(nidx)) {
-                    is_mpi_adjacent = true;
-                    break;
-                }
-            }
-            if (is_mpi_adjacent)
-                to_outer.push_back(idx);
-        }
-
-        idx_lists.reclassify_inner_to_outer(
-            core::span<const core::Index>(to_outer.data(), to_outer.size()));
-
-        OPENCAL_INFO("MPI: reclassified ", static_cast<long long>(to_outer.size()),
-                     " inner → outer (MPI boundary adjacency)");
-    }
-#endif
+    // inner/outer split is already done by GridClassifier::build_inner_outer<L>()
+    // during compile_classify_and_build() — no further work needed here.
 }
 
 // ═══ 7. GPU setup (gather offsets + collision sweeps) ═══

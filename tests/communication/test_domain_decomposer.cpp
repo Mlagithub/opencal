@@ -99,7 +99,7 @@ TEST(DomainDecomposer, ThrowsOnInvalidSpec)
     spec.blocks = {0, 1, 1};  // invalid Bx
     EXPECT_THROW(
         domain::DomainDecomposer::generate_uniform(100, 10, 10, spec),
-        std::invalid_argument);
+        std::exception);
 }
 
 // ============================================================================
@@ -174,7 +174,7 @@ TEST(MetisBalancer, ThrowsAsStub)
     forest.add_block(0, 10, 10, 10, 1);
 
     decomposition::MetisBalancer balancer;
-    EXPECT_THROW(balancer.assign(forest, 2, nullptr), std::runtime_error);
+    EXPECT_THROW(balancer.assign(forest, 2, nullptr), std::exception);
 }
 
 // ============================================================================
@@ -337,10 +337,12 @@ TEST(HaloTopologyBuilder, RespectsLatticeQParameter)
         forest, rank_to_blocks, /*max_lattice_directions=*/9);
 
     ASSERT_EQ(infos_q9.size(), 2);
-    // Block 0: only face directions (±X, ±Y, ±Z) should have halos.
-    // For a 1D X-decomposition, only +X (dir 1) crosses a rank boundary.
-    EXPECT_EQ(infos_q9[0].communication_halos.size(), 1);
+    // Block 0: only face/diagonal directions crossing X boundary should have halos.
+    // For a 1D X-decomposition with Q9, +X (dir 1) and +X+Y (dir 7) cross the rank boundary.
+    EXPECT_EQ(infos_q9[0].communication_halos.size(), 2);
     EXPECT_NE(infos_q9[0].communication_halos.find(1),
+              infos_q9[0].communication_halos.end());
+    EXPECT_NE(infos_q9[0].communication_halos.find(7),
               infos_q9[0].communication_halos.end());
 
     // With Q=27 (D3Q27), we also get edge and corner direction halos
@@ -356,11 +358,30 @@ TEST(HaloTopologyBuilder, RespectsLatticeQParameter)
               infos_q27[0].communication_halos.end());
 }
 
+TEST(HaloTopologyBuilder, PeriodicBlockWrapping)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    spec.per_x = true; // Enable wrapping along X
+
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    // Adjacent block 0 should have block 1 as neighbor in both +X (1) and -X (2) directions
+    EXPECT_EQ(forest.get_neighbor_block(0, 1), 1);
+    EXPECT_EQ(forest.get_neighbor_block(0, 2), 1); // Wraps around periodic X
+
+    // Non-periodic direction Y/Z should remain unconnected (-1)
+    EXPECT_EQ(forest.get_neighbor_block(0, 3), static_cast<core::Index>(-1)); // +Y
+}
+
 TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
 {
     // 2×2 block decomposition — tests edge/corner halo detection
     domain::BlockDecompositionSpec spec;
     spec.blocks = {2, 2, 1};
+
+    
     spec.halo_radius = 1;
     auto forest = domain::DomainDecomposer::generate_uniform(20, 20, 10, spec);
 

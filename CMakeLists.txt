@@ -91,6 +91,7 @@ add_library(OpenCAL++ STATIC
     src/observers/line_probe.cpp
     src/observers/strouhal_number.cpp
     src/domain/domain_decomposer.cpp
+    src/domain/grid_classifier.cpp
     src/decomposition/greedy_balancer.cpp
     src/decomposition/morton_balancer.cpp
     src/decomposition/metis_balancer.cpp

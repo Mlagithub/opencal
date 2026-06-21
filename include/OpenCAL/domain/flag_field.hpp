@@ -15,6 +15,8 @@ namespace opencal::domain {
  */
 class FlagField {
 public:
+    FlagField() : flags_(), size_(0) {}
+
     explicit FlagField(core::Index s)
         : flags_(s, static_cast<uint8_t>(core::NodeFlag::FLUID)), size_(s) {}
 

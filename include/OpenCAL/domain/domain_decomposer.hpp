@@ -29,6 +29,11 @@ struct BlockDecompositionSpec {
 
     /// Width of the ghost / halo layer on each side of a block.
     core::Index halo_radius = 1;
+
+    /// Periodic boundary flags for block adjacency wrapping.
+    bool per_x = false;
+    bool per_y = false;
+    bool per_z = false;
 };
 
 // ============================================================================

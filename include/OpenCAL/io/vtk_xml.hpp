@@ -79,6 +79,30 @@ inline void write_vtk_binary(std::ostream& out, const float* data,
     write_base64_block(out, buf.data(), total);
 }
 
+/// Write double array in VTK XML binary format.
+inline void write_vtk_binary(std::ostream& out, const double* data,
+                             std::size_t count) {
+    std::size_t data_bytes = count * sizeof(double);
+    std::size_t total = sizeof(uint32_t) + data_bytes;
+    std::vector<unsigned char> buf(total);
+
+    // Header: uint32 big-endian = number of bytes of double data
+    uint32_t nbytes = static_cast<uint32_t>(data_bytes);
+    uint32_t h_be = htobe32(nbytes);
+    std::memcpy(buf.data(), &h_be, sizeof(h_be));
+
+    // Double data: each double in big-endian
+    for (std::size_t i = 0; i < count; ++i) {
+        uint64_t raw;
+        std::memcpy(&raw, &data[i], sizeof(double));
+        uint64_t be = htobe64(raw);
+        std::memcpy(&buf[sizeof(uint32_t) + i * sizeof(double)], &be, sizeof(double));
+    }
+
+    // Base64 encode the entire buffer (header + data) as one contiguous block
+    write_base64_block(out, buf.data(), total);
+}
+
 } // namespace detail
 
 // =============================================================================

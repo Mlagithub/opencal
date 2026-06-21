@@ -174,6 +174,13 @@ public:
   // Management
   // =========================================================================
 
+  /// Directly set the inner / outer lists (used by GridClassifier::build_inner_outer).
+  void set_inner_outer(std::vector<core::Index> inner,
+                       std::vector<core::Index> outer) {
+      inner_list_ = std::move(inner);
+      outer_list_ = std::move(outer);
+  }
+
   /// Move specified nodes from the inner list to the outer list.
   /// Used when MPI ghost layers invalidate the "all neighbours
   /// in-bounds" assumption for cells adjacent to the decomposition

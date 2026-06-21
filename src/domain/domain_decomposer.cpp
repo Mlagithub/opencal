@@ -124,9 +124,28 @@ BlockForest DomainDecomposer::generate_uniform(
                     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
                         continue;  // rest particle — no neighbour
 
-                    int nbx = bx + off.dx;
-                    int nby = by + off.dy;
-                    int nbz = bz + off.dz;
+                    // Check if this direction crosses at least one decomposed block boundary.
+                    // If not, it represents a step within/along a non-decomposed dimension,
+                    // which is not a block-level boundary.
+                    bool crosses = (Bx > 1 && off.dx != 0) ||
+                                   (By > 1 && off.dy != 0) ||
+                                   (Bz > 1 && off.dz != 0);
+                    if (!crosses)
+                        continue;
+
+                    int nbx = bx + (Bx > 1 ? off.dx : 0);
+                    int nby = by + (By > 1 ? off.dy : 0);
+                    int nbz = bz + (Bz > 1 ? off.dz : 0);
+
+                    if (spec.per_x && Bx > 1) {
+                        nbx = (nbx % Bx + Bx) % Bx;
+                    }
+                    if (spec.per_y && By > 1) {
+                        nby = (nby % By + By) % By;
+                    }
+                    if (spec.per_z && Bz > 1) {
+                        nbz = (nbz % Bz + Bz) % Bz;
+                    }
 
                     if (nbx < 0 || nbx >= Bx ||
                         nby < 0 || nby >= By ||
