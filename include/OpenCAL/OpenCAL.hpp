@@ -36,7 +36,7 @@
 // Dynamics — collision operators, equilibrium, macroscopic
 #include "dynamics/equilibrium.hpp"
 #include "dynamics/macroscopic.hpp"
-#include "dynamics/moment_transform.hpp"
+#include "dynamics/transform/moment_transform.hpp"
 #include "dynamics/relaxation/relaxation_kernel.hpp"
 
 // Dynamics — collision operators + SGS + multiphase (combinator architecture)
@@ -50,18 +50,17 @@
 #include "dynamics/sgs/smagorinsky_sgs.hpp"
 #include "dynamics/sgs/wale_sgs.hpp"
 #include "dynamics/sgs/add_sgs.hpp"
-#include "dynamics/collision/mrt_transform.hpp"
-#include "dynamics/collision/trt_transform.hpp"
-#include "dynamics/collision/cumulant_transform.hpp"
-#include "dynamics/collision/central_moment_transform.hpp"
+#include "dynamics/transform/mrt_transform.hpp"
+#include "dynamics/transform/trt_transform.hpp"
+#include "dynamics/transform/cumulant_transform.hpp"
+#include "dynamics/transform/central_moment_transform.hpp"
 #include "dynamics/collision/lift_to_moment_space.hpp"
 #include "dynamics/multiphase/multiphase_concept.hpp"
 #include "dynamics/multiphase/no_multiphase.hpp"
 // 按需启用: #include "dynamics/multiphase/shan_chen_interaction.hpp"
 // 按需启用: #include "dynamics/multiphase/free_energy_interaction.hpp"
 #include "dynamics/composed_dynamics.hpp"
-#include "dynamics/combinator_registered_models.hpp"
-#include "dynamics/combinator_model_aliases.hpp"
+#include "dynamics/registered_models.hpp"
 
 // Dynamics — thermal ADE-LBM
 #include "dynamics/multi_distribution/thermal/thermal_equilibrium.hpp"

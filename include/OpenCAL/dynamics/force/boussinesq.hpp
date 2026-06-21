@@ -2,8 +2,8 @@
 
 #include <OpenCAL/core/interfaces/ISweep.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <vector>
 
@@ -16,9 +16,6 @@ namespace opencal::dynamics::force {
  *
  *   F_buoy = ρ₀ · g · β · (T - T_ref) · ê_gravity
  *
- * NOTE: This file corresponds to the spec's `buoyancy.hpp`.
- * The implementation uses the formal "Boussinesq" name for accuracy.
- *
  * Implements ISweep directly — runs in Phase A (pre-collision),
  * AFTER scheduler's ForceView::clear(), so the force survives.
  */
@@ -29,27 +26,9 @@ public:
                     core::span<const core::Index> fluid_nodes,
                     core::real_t g_beta,
                     core::real_t T_ref,
-                    int gravity_dir = 1)
-        : temperature_(temperature),
-          force_field_(force_field),
-          fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end()),
-          g_beta_(g_beta),
-          T_ref_(T_ref),
-          gravity_dir_(gravity_dir)
-    {}
+                    int gravity_dir = 1);
 
-    void execute(int /*current_parity*/, core::Index /*step*/) override
-    {
-        for (core::Index idx : fluid_nodes_) {
-            core::real_t T = temperature_(idx);
-            core::real_t buoy = core::RHO_0 * g_beta_ * (T - T_ref_);
-            auto F = force_field_.force(idx);
-            if (gravity_dir_ == 0)      F[0] += buoy;
-            else if (gravity_dir_ == 1) F[1] += buoy;
-            else                        F[2] += buoy;
-            force_field_.set_force(idx, F);
-        }
-    }
+    void execute(int current_parity, core::Index step) override;
 
     void set_g_beta(core::real_t g_beta) { g_beta_ = g_beta; }
     core::real_t g_beta() const { return g_beta_; }

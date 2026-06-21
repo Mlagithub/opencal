@@ -2,7 +2,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/dynamics/moment_transform.hpp>
+#include <OpenCAL/dynamics/transform/moment_transform.hpp>
 #include <array>
 
 namespace opencal::dynamics {
