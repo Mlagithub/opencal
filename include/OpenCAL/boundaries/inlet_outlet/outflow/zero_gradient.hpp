@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <vector>
 #include <algorithm>
 #include <OpenCAL/core/component_factory.hpp>
@@ -33,14 +33,14 @@ public:
 
     void apply(int parity) override {
         for (core::Index idx : indices_) {
-            // Convert flat index to coordinates using domain::indexing
             core::Index x, y, z = 0;
-            domain::index_to_coord(idx, pdfs_.nx(), pdfs_.ny(), x, y, z);
+            domain::BlockDomain::index_to_coord_static(
+                idx, pdfs_.nx(), pdfs_.ny(), x, y, z);
 
             int nx = std::clamp(static_cast<int>(x) - dir_x_, 0, static_cast<int>(pdfs_.nx()) - 1);
             int ny = std::clamp(static_cast<int>(y) - dir_y_, 0, static_cast<int>(pdfs_.ny()) - 1);
             int nz = std::clamp(static_cast<int>(z) - dir_z_, 0, static_cast<int>(pdfs_.nz()) - 1);
-            core::Index inner_idx = domain::coord_to_index(
+            core::Index inner_idx = domain::BlockDomain::coord_to_index_static(
                 static_cast<core::Index>(nx),
                 static_cast<core::Index>(ny),
                 static_cast<core::Index>(nz), pdfs_.nx(), pdfs_.ny());

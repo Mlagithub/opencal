@@ -16,7 +16,7 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/dynamics/multiphase/no_multiphase.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_dynamics.hpp>

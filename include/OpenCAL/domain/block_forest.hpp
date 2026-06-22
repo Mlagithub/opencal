@@ -6,16 +6,40 @@
 #include <unordered_map>
 #include <map>
 #include <utility>
+#include <optional>
 
-namespace opencal::domain {
+namespace opencal {
 
+// Forward declaration — full definition in pipeline/grid_spec.hpp
+struct GridSpec;
+
+namespace domain {
+
+/**
+ * @brief Collection of Blocks + global domain metadata.
+ *
+ * BlockForest is the container for all Block instances that make up a
+ * decomposed domain.  It owns the global GridSpec (immutable physical
+ * domain description), provides spatial queries across blocks, and
+ * stores inter-block adjacency and AMR octree relationships.
+ */
 class BlockForest {
 public:
-    BlockForest() = default;
+    BlockForest();
+    ~BlockForest();
+
+    // Movable but not copyable (owns GridSpec via unique_ptr).
+    BlockForest(BlockForest&&) noexcept;
+    BlockForest& operator=(BlockForest&&) noexcept;
+
+    // =========================================================================
+    //  Block management
+    // =========================================================================
 
     void add_block(core::Index id, core::Index nx, core::Index ny, core::Index nz = 1,
                    int halo_radius = 1) {
-        blocks_.push_back(std::make_shared<BlockDomain>(id, nx, ny, nz, halo_radius));
+        auto b = std::make_shared<BlockDomain>(id, nx, ny, nz, halo_radius);
+        blocks_.push_back(std::move(b));
     }
     void add_block(std::shared_ptr<BlockDomain> block) {
         blocks_.push_back(std::move(block));
@@ -24,52 +48,121 @@ public:
     const std::vector<std::shared_ptr<BlockDomain>>& blocks() const { return blocks_; }
     size_t num_blocks() const { return blocks_.size(); }
 
-    // --- Global offsets (set by DomainDecomposer, consumed by HaloTopologyBuilder) ---
+    BlockDomain* get_block(core::Index id) {
+        for (auto& b : blocks_)
+            if (b->block_id() == id) return b.get();
+        return nullptr;
+    }
+    const BlockDomain* get_block(core::Index id) const {
+        for (auto& b : blocks_)
+            if (b->block_id() == id) return b.get();
+        return nullptr;
+    }
+
+    // =========================================================================
+    //  Global domain description (immutable after initialisation)
+    // =========================================================================
+
+    /// Set the global GridSpec.  Must be called once before any query.
+    void set_global_grid(const GridSpec& gs);
+    /// Get a const reference to the global GridSpec.
+    const GridSpec& global_grid() const;
+
+    core::Index global_Nx() const;
+    core::Index global_Ny() const;
+    core::Index global_Nz() const;
+
+    bool global_per_x() const;
+    bool global_per_y() const;
+    bool global_per_z() const;
+
+    // =========================================================================
+    //  Spatial queries
+    // =========================================================================
+
+    /**
+     * @brief Find the block containing the given global coordinate.
+     *
+     * Returns nullptr if no block in this forest contains (gi, gj, gk).
+     * For AMR, the optional `level` parameter restricts the search.
+     */
+    BlockDomain* find_containing(int gi, int gj, int gk, int level = 0);
+    const BlockDomain* find_containing(int gi, int gj, int gk, int level = 0) const;
+
+    // =========================================================================
+    //  Per-block global offset
+    // =========================================================================
 
     void set_global_offset(core::Index block_id,
-                           core::Index ox, core::Index oy, core::Index oz) {
-        global_offsets_[block_id] = {ox, oy, oz};
-    }
+                           core::Index ox, core::Index oy, core::Index oz);
 
     struct Offset { core::Index x = 0, y = 0, z = 0; };
-    Offset global_offset(core::Index block_id) const {
-        auto it = global_offsets_.find(block_id);
-        return (it != global_offsets_.end()) ? it->second : Offset{};
-    }
+    Offset global_offset(core::Index block_id) const;
 
-    // --- Inter-block adjacency (for communication) ---
-    /// Set neighbor block in a given lattice direction.
-    /// direction: lattice velocity index (0..Q-1)
+    // =========================================================================
+    //  Inter-block adjacency (for communication)
+    // =========================================================================
+
     void set_neighbor(core::Index block_id, int direction, core::Index neighbor_id) {
         adjacency_[{block_id, direction}] = neighbor_id;
     }
-
-    /// Get neighbor block in a given direction, or -1 if none (domain boundary).
     core::Index get_neighbor_block(core::Index block_id, int direction) const {
         auto it = adjacency_.find({block_id, direction});
         return (it != adjacency_.end()) ? it->second : static_cast<core::Index>(-1);
     }
 
-    // --- Octree hierarchy (reserved for AMR) ---
+    // =========================================================================
+    //  MPI rank mapping
+    // =========================================================================
+
+    void set_block_rank(core::Index block_id, int rank) {
+        block_to_rank_[block_id] = rank;
+    }
+    int block_rank(core::Index block_id) const {
+        auto it = block_to_rank_.find(block_id);
+        return (it != block_to_rank_.end()) ? it->second : -1;
+    }
+
+    // =========================================================================
+    //  Octree hierarchy (AMR)
+    // =========================================================================
+
     void set_parent(core::Index child_id, core::Index parent_id) {
         parent_[child_id] = parent_id;
     }
-    core::Index parent(core::Index child_id) const {
+    core::Index parent_id_of(core::Index child_id) const {
         auto it = parent_.find(child_id);
         return (it != parent_.end()) ? it->second : static_cast<core::Index>(-1);
+    }
+    BlockDomain* parent_of(core::Index child_id) {
+        return get_block(parent_id_of(child_id));
     }
 
     void add_child(core::Index parent_id, core::Index child_id) {
         children_[parent_id].push_back(child_id);
     }
-    const std::vector<core::Index>& children(core::Index parent_id) const {
+    const std::vector<core::Index>& child_ids_of(core::Index parent_id) const {
         static const std::vector<core::Index> empty;
         auto it = children_.find(parent_id);
         return (it != children_.end()) ? it->second : empty;
     }
+    std::vector<BlockDomain*> children_of(core::Index parent_id) {
+        std::vector<BlockDomain*> result;
+        auto it = children_.find(parent_id);
+        if (it != children_.end()) {
+            for (auto cid : it->second)
+                if (auto* b = get_block(cid)) result.push_back(b);
+        }
+        return result;
+    }
 
 private:
     std::vector<std::shared_ptr<BlockDomain>> blocks_;
+
+    /// Global physical domain description (PIMPL — avoids pulling grid_spec.hpp
+    /// into every consumer, which would conflict with gtest internals on MSVC).
+    struct GlobalGrid;
+    std::unique_ptr<GlobalGrid> global_;
 
     // direction -> neighbor block id
     std::map<std::pair<core::Index, int>, core::Index> adjacency_;
@@ -78,8 +171,12 @@ private:
     std::unordered_map<core::Index, core::Index> parent_;
     std::unordered_map<core::Index, std::vector<core::Index>> children_;
 
-    // Per-block global origin (inner-grid offset within the full domain)
+    // Per-block global origin
     std::unordered_map<core::Index, Offset> global_offsets_;
+
+    // Block → MPI rank mapping
+    std::unordered_map<core::Index, int> block_to_rank_;
 };
 
-} // namespace opencal::domain
+} // namespace domain
+} // namespace opencal

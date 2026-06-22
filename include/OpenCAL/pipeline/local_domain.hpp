@@ -43,10 +43,7 @@ struct LocalDomain {
     core::Index total_inner_nodes() const {
         core::Index n = 0;
         for (auto& b : blocks) {
-            core::Index inner = (b.local_Nx - b.halo_x - b.halo_x)
-                              * (b.local_Ny - b.halo_y - b.halo_y)
-                              * (b.local_Nz - b.halo_z - b.halo_z);
-            n += inner;
+            n += b.block.num_inner_nodes();
         }
         return n;
     }
@@ -55,7 +52,7 @@ struct LocalDomain {
     core::Index total_grid_nodes() const {
         core::Index n = 0;
         for (auto& b : blocks)
-            n += b.local_Nx * b.local_Ny * b.local_Nz;
+            n += b.block.total_nodes();
         return n;
     }
 };

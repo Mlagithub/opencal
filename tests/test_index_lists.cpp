@@ -42,33 +42,35 @@ TEST(IndexListsTest, ConvenienceAccessors) {
 }
 
 TEST(IndexListsTest, InnerOuterSplit2D) {
-    // 5x5 grid: interior is 3x3 = 9 inner nodes
-    // Edges are 16 outer nodes (FLUID nodes at boundaries)
+    // 5x5 grid: interior is 3x3 = 9 inner nodes, edges are 16 outer
+    // Use BlockDomain::is_inner<L>() (replaces removed build_inner_outer_lattice)
+    domain::BlockDomain block(0, 5, 5, 1, 0);
+
     domain::IndexLists lists;
-    for (core::Index y = 0; y < 5; ++y) {
-        for (core::Index x = 0; x < 5; ++x) {
-            core::Index idx = y * 5 + x;
-            lists.add_node(idx, core::NodeFlag::FLUID);
-        }
+    for (core::Index idx = 0; idx < 25; ++idx) {
+        lists.add_node(idx, core::NodeFlag::FLUID);
     }
 
-    lists.build_inner_outer_lattice<core::lattice::D2Q9>(5, 5);
-
-    auto inner = lists.inner_nodes();
-    auto outer = lists.outer_nodes();
+    std::vector<core::Index> inner, outer;
+    for (core::Index idx = 0; idx < 25; ++idx) {
+        if (block.is_inner<core::lattice::D2Q9>(idx))
+            inner.push_back(idx);
+        else
+            outer.push_back(idx);
+    }
+    lists.set_inner_outer(std::move(inner), std::move(outer));
 
     // Inner nodes: 3x3 = 9 (x=1,2,3; y=1,2,3)
-    EXPECT_EQ(inner.size(), 9);
-
+    EXPECT_EQ(lists.inner_nodes().size(), 9);
     // Outer nodes: 25 - 9 = 16
-    EXPECT_EQ(outer.size(), 16);
+    EXPECT_EQ(lists.outer_nodes().size(), 16);
 }
 
 TEST(IndexListsTest, Clear) {
     domain::IndexLists lists;
     lists.add_node(0, core::NodeFlag::FLUID);
     lists.add_node(1, core::NodeFlag::SOLID_BOUNCE_BACK);
-    lists.build_inner_outer_lattice<core::lattice::D2Q9>(2, 2);
+    lists.set_inner_outer({0}, {1});  // replaces removed build_inner_outer_lattice
 
     lists.clear();
     EXPECT_TRUE(lists.fluid().empty());

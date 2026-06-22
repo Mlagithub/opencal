@@ -37,8 +37,8 @@ static core::Index count_fluid_nodes_in_block(
     for (core::Index iz = iz0; iz < iz1; ++iz)
         for (core::Index iy = iy0; iy < iy1; ++iy)
             for (core::Index ix = ix0; ix < ix1; ++ix) {
-                core::Index idx = iz * block.ny() * block.nx()
-                                + iy * block.nx() + ix;
+                core::Index idx = domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, block.nx(), block.ny());
                 if (flag_field->get_flag(idx) == core::NodeFlag::FLUID)
                     ++count;
             }

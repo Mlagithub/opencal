@@ -1,43 +1,114 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <array>
 #include <cassert>
+#include <optional>
 
 namespace opencal::domain {
 
+/**
+ * @brief A single uniform grid block — the fundamental topological unit of
+ *        the LBM domain.
+ *
+ * BlockDomain (aliased as Block) owns the local grid dimensions, global
+ * position offset, AMR level, periodicity flags, and all coordinate-mapping
+ * methods.  It is the single source of truth for the six basic domain
+ * questions (§1 of domain_module_redesign.md).
+ *
+ * This is a Host-side object.  GPU kernels receive POD parameters derived
+ * from the Block, not the Block itself (the contained FlagField and
+ * IndexLists members — to be added in a future phase — use heap storage and
+ * are not device-copyable).
+ */
 class BlockDomain {
 public:
+    // =========================================================================
+    //  Constructors
+    // =========================================================================
+
+    /// Default constructor — identity block (1×1×1, no halo).
+    BlockDomain()
+        : block_id_(0), nx_(1), ny_(1), nz_(1)
+        , halo_x_(0), halo_y_(0), halo_z_(0) {}
+
     /// Uniform-halo constructor (backward compatible).
     BlockDomain(core::Index block_id, core::Index nx, core::Index ny, core::Index nz = 1,
                 int halo_radius = 1)
         : block_id_(block_id), nx_(nx), ny_(ny), nz_(nz)
         , halo_x_(halo_radius), halo_y_(halo_radius), halo_z_(halo_radius) {}
 
-    /// Per-dimension halo constructor — only add ghost layers in axes that
-    /// are actually decomposed.  Non-decomposed axes get halo=0 so that
-    /// inner_begin/end span the full local range.
+    /// Per-dimension halo constructor — axes that are NOT decomposed get
+    /// halo=0 so that inner_begin/end span the full local range.
     BlockDomain(core::Index block_id,
                 core::Index nx, core::Index ny, core::Index nz,
                 int hx, int hy, int hz)
         : block_id_(block_id), nx_(nx), ny_(ny), nz_(nz)
         , halo_x_(hx), halo_y_(hy), halo_z_(hz) {}
 
-    // --- Grid dimensions ---
+    /// Full constructor — all topological parameters.
+    BlockDomain(core::Index block_id,
+                core::Index nx, core::Index ny, core::Index nz,
+                int hx, int hy, int hz,
+                core::Index off_x, core::Index off_y, core::Index off_z,
+                int level = 0,
+                bool per_x = false, bool per_y = false, bool per_z = false)
+        : block_id_(block_id), nx_(nx), ny_(ny), nz_(nz)
+        , halo_x_(hx), halo_y_(hy), halo_z_(hz)
+        , off_x_(off_x), off_y_(off_y), off_z_(off_z)
+        , level_(level)
+        , per_x_(per_x), per_y_(per_y), per_z_(per_z) {}
+
+    // =========================================================================
+    //  Identity
+    // =========================================================================
+
     core::Index block_id()   const { return block_id_; }
+    int         level()      const { return level_; }
+
+    // =========================================================================
+    //  Grid dimensions (local, including halo layers)
+    // =========================================================================
+
     core::Index nx()         const { return nx_; }
     core::Index ny()         const { return ny_; }
     core::Index nz()         const { return nz_; }
     core::Index total_nodes() const { return nx_ * ny_ * nz_; }
 
-    // --- Ghost layer (per-axis) ---
+    // =========================================================================
+    //  Ghost layer (per-axis)
+    // =========================================================================
+
     int halo_x() const { return halo_x_; }
     int halo_y() const { return halo_y_; }
     int halo_z() const { return halo_z_; }
     /// Uniform access: max across axes (backward compat).
-    int halo_radius() const { return (halo_x_ > halo_y_ && halo_x_ > halo_z_) ? halo_x_ : (halo_y_ > halo_z_ ? halo_y_ : halo_z_); }
+    int halo_radius() const {
+        return (halo_x_ > halo_y_ && halo_x_ > halo_z_) ? halo_x_
+             : (halo_y_ > halo_z_ ? halo_y_ : halo_z_);
+    }
 
-    /// Interior node ranges — halo on each side of the local grid.
+    // =========================================================================
+    //  Global position
+    // =========================================================================
+
+    core::Index off_x() const { return off_x_; }
+    core::Index off_y() const { return off_y_; }
+    core::Index off_z() const { return off_z_; }
+
+    // =========================================================================
+    //  Periodicity
+    // =========================================================================
+
+    bool per_x() const { return per_x_; }
+    bool per_y() const { return per_y_; }
+    bool per_z() const { return per_z_; }
+
+    // =========================================================================
+    //  Interior node ranges (physical nodes, excluding halo)
+    // =========================================================================
+
     core::Index inner_x_begin() const { return halo_x_; }
     core::Index inner_x_end()   const { return nx_ - halo_x_; }
     core::Index inner_y_begin() const { return halo_y_; }
@@ -51,10 +122,320 @@ public:
              * (inner_z_end() - inner_z_begin());
     }
 
+    /// Physical grid dimensions (excluding halo).
+    core::Index Nx_phys() const { return nx_ - 2 * halo_x_; }
+    core::Index Ny_phys() const { return ny_ - 2 * halo_y_; }
+    core::Index Nz_phys() const { return nz_ - 2 * halo_z_; }
+
+    // =========================================================================
+    //  Setters (for deferred initialisation by DomainDecomposer)
+    // =========================================================================
+
+    void set_global_offset(core::Index ox, core::Index oy, core::Index oz) {
+        off_x_ = ox; off_y_ = oy; off_z_ = oz;
+    }
+    void set_level(int lvl) { level_ = lvl; }
+    void set_periodicity(bool px, bool py, bool pz) {
+        per_x_ = px; per_y_ = py; per_z_ = pz;
+    }
+
+    // =========================================================================
+    //  Coordinate mapping — member (use this->Nx/Ny/Nz)
+    // =========================================================================
+
+    /// Convert a 1D flat memory index to 3D local coordinates.
+    OPENCAL_HOST_DEVICE
+    void index_to_coord(core::Index idx, int& i, int& j, int& k) const {
+        core::Index plane = nx_ * ny_;
+        k = static_cast<int>(idx / plane);
+        core::Index rem = idx % plane;
+        j = static_cast<int>(rem / nx_);
+        i = static_cast<int>(rem % nx_);
+    }
+
+    /// Convert 3D local coordinates to a 1D flat memory index.
+    OPENCAL_HOST_DEVICE
+    core::Index coord_to_index(int i, int j, int k) const {
+        return static_cast<core::Index>(k) * (nx_ * ny_)
+             + static_cast<core::Index>(j) * nx_
+             + static_cast<core::Index>(i);
+    }
+
+    // =========================================================================
+    //  Coordinate mapping — static (for preprocessing, no Block needed)
+    // =========================================================================
+
+    /// Static 3D: flat index → coordinates.  Zero-allocation, for tight loops.
+    OPENCAL_HOST_DEVICE
+    static void index_to_coord_static(core::Index idx,
+                                       core::Index Nx, core::Index Ny,
+                                       core::Index& x, core::Index& y, core::Index& z) {
+        core::Index plane = Nx * Ny;
+        z = idx / plane;
+        core::Index rem = idx % plane;
+        y = rem / Nx;
+        x = rem % Nx;
+    }
+
+    /// Static 2D: flat index → coordinates.
+    OPENCAL_HOST_DEVICE
+    static void index_to_coord_static(core::Index idx,
+                                       core::Index Nx,
+                                       core::Index& x, core::Index& y) {
+        x = idx % Nx;
+        y = idx / Nx;
+    }
+
+    /// Static 3D: coordinates → flat index.
+    OPENCAL_HOST_DEVICE
+    static core::Index coord_to_index_static(core::Index x, core::Index y, core::Index z,
+                                              core::Index Nx, core::Index Ny) {
+        return z * (Nx * Ny) + y * Nx + x;
+    }
+
+    /// Static 2D: coordinates → flat index.
+    OPENCAL_HOST_DEVICE
+    static core::Index coord_to_index_static(core::Index x, core::Index y,
+                                              core::Index Nx) {
+        return y * Nx + x;
+    }
+
+    // =========================================================================
+    //  Global ↔ local coordinate mapping
+    // =========================================================================
+
+    /**
+     * @brief Map local physical coordinates → global coordinates.
+     *
+     * li/lj/lk are relative to the inner (physical) grid origin.
+     * The method adds the global offset to produce global coordinates.
+     */
+    void local_to_global(int li, int lj, int lk,
+                         int& gi, int& gj, int& gk) const {
+        gi = static_cast<int>(off_x_) + li;
+        gj = static_cast<int>(off_y_) + lj;
+        gk = static_cast<int>(off_z_) + lk;
+    }
+
+    /**
+     * @brief Map global coordinates → local memory index.
+     *
+     * Returns std::nullopt if (gi, gj, gk) falls outside this block's
+     * physical domain (including halo layers for MPI overlap checking).
+     */
+    std::optional<core::Index> global_to_local(int gi, int gj, int gk) const {
+        int li = gi - static_cast<int>(off_x_);
+        int lj = gj - static_cast<int>(off_y_);
+        int lk = gk - static_cast<int>(off_z_);
+
+        // Include halo layers: memory coords span [0, Nx)
+        if (li < 0 || li >= static_cast<int>(nx_)) return std::nullopt;
+        if (lj < 0 || lj >= static_cast<int>(ny_)) return std::nullopt;
+        if (lk < 0 || lk >= static_cast<int>(nz_)) return std::nullopt;
+
+        return coord_to_index(li, lj, lk);
+    }
+
+    /**
+     * @brief Compute the 1D global index for a given global coordinate.
+     *
+     * Uses the global domain dimensions — caller must provide them, as the
+     * Block does not own the global GridSpec (that lives in BlockForest).
+     */
+    OPENCAL_HOST_DEVICE
+    static core::Index global_index(int gi, int gj, int gk,
+                                     core::Index global_Nx, core::Index global_Ny) {
+        return static_cast<core::Index>(gk) * (global_Nx * global_Ny)
+             + static_cast<core::Index>(gj) * global_Nx
+             + static_cast<core::Index>(gi);
+    }
+
+    // =========================================================================
+    //  AMR coordinate mapping
+    // =========================================================================
+
+    /**
+     * @brief Map local coordinates → parent-block coordinates (coarsening).
+     *
+     * Uses the standard AMR refinement ratio (default 2).
+     */
+    void coord_to_parent(int li, int lj, int lk,
+                         int& pli, int& plj, int& plk,
+                         core::Index refinement_ratio = 2) const {
+        pli = li / static_cast<int>(refinement_ratio);
+        plj = lj / static_cast<int>(refinement_ratio);
+        plk = lk / static_cast<int>(refinement_ratio);
+    }
+
+    /**
+     * @brief Map parent coordinate → child coordinate range along one axis.
+     *
+     * Returns [child_begin, child_end) for the given parent cell.
+     */
+    std::pair<core::Index, core::Index> coord_to_child_range(
+        int pcoord, int /*dim*/,
+        core::Index refinement_ratio = 2) const {
+        core::Index base = static_cast<core::Index>(pcoord) * refinement_ratio;
+        return {base, base + refinement_ratio};
+    }
+
+    // =========================================================================
+    //  Template methods — neighbour lookup & offsets
+    //  (defined below after the required helper includes)
+    // =========================================================================
+
+    /**
+     * @brief Static neighbour lookup — canonical implementation.
+     *
+     * Safe path (bounds-checked + periodic wrapping).  Does not require a
+     * BlockDomain instance.  Member neighbor() delegates here.
+     *
+     * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, …).
+     */
+    template <typename Lattice>
+    OPENCAL_HOST_DEVICE
+    static std::optional<core::Index> neighbor_static(
+        core::Index idx, int direction,
+        core::Index Nx, core::Index Ny, core::Index Nz,
+        bool per_x = false, bool per_y = false, bool per_z = false);
+
+    /**
+     * @brief Get the neighbour of `idx` along Lattice direction `dir`.
+     *
+     * Convenience wrapper around neighbor_static using this block's topology.
+     *
+     * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, …).
+     */
+    template <typename Lattice>
+    std::optional<core::Index> neighbor(core::Index idx, int dir) const;
+
+    /**
+     * @brief Precompute gather offsets for inner-node fast path.
+     *
+     * Cold-path initialisation — call once, reuse across time steps.
+     */
+    template <typename Lattice>
+    NeighborOffsets<Lattice> precompute_offsets() const;
+
+    /**
+     * @brief Check whether all Q Lattice neighbours of `idx` are in-bounds.
+     *
+     * An inner node can safely use the precomputed-offset fast path.
+     */
+    template <typename Lattice>
+    bool is_inner(core::Index idx) const;
+
 private:
     core::Index block_id_;
     core::Index nx_, ny_, nz_;
-    int halo_x_, halo_y_, halo_z_;
+    int         halo_x_, halo_y_, halo_z_;
+
+    // ── New fields (Phase 1) ──
+    core::Index off_x_ = 0, off_y_ = 0, off_z_ = 0;
+    int         level_ = 0;
+    bool        per_x_ = false, per_y_ = false, per_z_ = false;
 };
+
+// =============================================================================
+//  Transition alias
+// =============================================================================
+
+using Block = BlockDomain;
+
+} // namespace opencal::domain
+
+// =============================================================================
+//  Template method implementations
+// =============================================================================
+
+namespace opencal::domain {
+
+// ── Static neighbour lookup (canonical implementation) ──
+
+template <typename Lattice>
+OPENCAL_HOST_DEVICE
+std::optional<core::Index> BlockDomain::neighbor_static(
+    core::Index idx, int direction,
+    core::Index Nx, core::Index Ny, core::Index Nz,
+    bool per_x, bool per_y, bool per_z)
+{
+    if constexpr (Lattice::D == 2) {
+        core::Index x, y;
+        index_to_coord_static(idx, Nx, x, y);
+
+        int nx = static_cast<int>(x) + Lattice::c[direction][0];
+        int ny = static_cast<int>(y) + Lattice::c[direction][1];
+
+        if (per_x) {
+            nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);
+        } else if (nx < 0 || nx >= static_cast<int>(Nx)) {
+            return std::nullopt;
+        }
+        if (per_y) {
+            ny = (ny % static_cast<int>(Ny) + static_cast<int>(Ny)) % static_cast<int>(Ny);
+        } else if (ny < 0 || ny >= static_cast<int>(Ny)) {
+            return std::nullopt;
+        }
+        return coord_to_index_static(
+            static_cast<core::Index>(nx),
+            static_cast<core::Index>(ny), Nx);
+    } else {
+        core::Index x, y, z;
+        index_to_coord_static(idx, Nx, Ny, x, y, z);
+
+        int nx = static_cast<int>(x) + Lattice::c[direction][0];
+        int ny = static_cast<int>(y) + Lattice::c[direction][1];
+        int nz = static_cast<int>(z) + Lattice::c[direction][2];
+
+        if (per_x) {
+            nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);
+        } else if (nx < 0 || nx >= static_cast<int>(Nx)) {
+            return std::nullopt;
+        }
+        if (per_y) {
+            ny = (ny % static_cast<int>(Ny) + static_cast<int>(Ny)) % static_cast<int>(Ny);
+        } else if (ny < 0 || ny >= static_cast<int>(Ny)) {
+            return std::nullopt;
+        }
+        if (per_z) {
+            nz = (nz % static_cast<int>(Nz) + static_cast<int>(Nz)) % static_cast<int>(Nz);
+        } else if (nz < 0 || nz >= static_cast<int>(Nz)) {
+            return std::nullopt;
+        }
+        return coord_to_index_static(
+            static_cast<core::Index>(nx),
+            static_cast<core::Index>(ny),
+            static_cast<core::Index>(nz), Nx, Ny);
+    }
+}
+
+// ── Member neighbour (delegates to static) ──
+
+template <typename Lattice>
+std::optional<core::Index> BlockDomain::neighbor(core::Index idx, int dir) const {
+    return neighbor_static<Lattice>(idx, dir,
+                                    nx_, ny_, nz_,
+                                    per_x_, per_y_, per_z_);
+}
+
+// ── Precompute offsets ──
+
+template <typename Lattice>
+NeighborOffsets<Lattice> BlockDomain::precompute_offsets() const {
+    return NeighborOffsets<Lattice>::compute(nx_, ny_, nz_);
+}
+
+// ── Inner check (uses neighbor_static for bounds checking) ──
+
+template <typename Lattice>
+bool BlockDomain::is_inner(core::Index idx) const {
+    for (int dir = 0; dir < Lattice::Q; ++dir) {
+        if (!neighbor_static<Lattice>(idx, dir,
+                                       nx_, ny_, nz_,
+                                       per_x_, per_y_, per_z_).has_value())
+            return false;
+    }
+    return true;
+}
 
 } // namespace opencal::domain

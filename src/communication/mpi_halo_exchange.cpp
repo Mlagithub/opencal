@@ -4,7 +4,7 @@
 
 #include <OpenCAL/communication/mpi_halo_exchange.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
-#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/io/logger.hpp>
 
@@ -52,12 +52,12 @@ void MpiHaloExchange::init(
 
             // Symmetric tag: both sides agree on (lo, hi) block pair and
             // the Cartesian axis category of this velocity direction.
-            auto lo = std::min(blk.block_id, halo.neighbor_block);
-            auto hi = std::max(blk.block_id, halo.neighbor_block);
+            auto lo = std::min(blk.block_id(), halo.neighbor_block);
+            auto hi = std::max(blk.block_id(), halo.neighbor_block);
             // Map the Cartesian offset to an axis category (0–6 for
             // face / edge / corner groups).  Both sides have the same
             // |dx|,|dy|,|dz| so the category is identical.
-            auto off = domain::lattice_dir_to_cartesian(dir);
+            auto off = lattice_dir_to_cartesian(dir);
             int ax = (off.dx != 0) ? 1 : 0;
             int ay = (off.dy != 0) ? 2 : 0;
             int az = (off.dz != 0) ? 4 : 0;

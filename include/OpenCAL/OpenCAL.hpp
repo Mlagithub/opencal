@@ -27,8 +27,6 @@
 #include "domain/force_field.hpp"
 #include "domain/block.hpp"
 #include "domain/block_forest.hpp"
-#include "domain/indexing.hpp"
-#include "domain/neighbor_index.hpp"
 #include "domain/neighbor_offsets.hpp"
 #include "domain/index_lists.hpp"
 #include "domain/cache_blocking.hpp"

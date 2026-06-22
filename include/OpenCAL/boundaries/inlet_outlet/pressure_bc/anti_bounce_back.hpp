@@ -3,7 +3,7 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 

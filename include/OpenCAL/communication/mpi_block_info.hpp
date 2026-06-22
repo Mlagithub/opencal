@@ -3,16 +3,16 @@
 //  mpi_block_info.hpp — Per-block MPI communication metadata
 // ============================================================================
 //
-//  MpiBlockInfo carries everything MpiHaloExchange needs to know about one
-//  block: its global position, owning rank, and per-direction halo maps
-//  (send/recv node lists).  It is a pure-data struct produced by
-//  HaloTopologyBuilder and consumed by MpiHaloExchange.
+//  MpiBlockInfo pairs a domain::BlockDomain (spatial topology — dimensions,
+//  halo, global offset, periodicity) with MPI communication metadata (owner
+//  rank, per-direction halo send/recv node lists).
 //
 //  The DirectionalHalo stores communication metadata for a single lattice
 //  velocity direction.  For regular rectangular faces (fluid >= 99 %) an
 //  optional RegularFace descriptor enables stride-based pack/unpack.
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block.hpp>
 
 #include <cstdint>
 #include <unordered_map>
@@ -25,26 +25,21 @@ namespace opencal::communication {
 // ============================================================================
 
 struct MpiBlockInfo {
-    core::Index block_id = 0;
+    /// Spatial topology — single source of truth for dimensions, halo,
+    /// global offset, and periodicity.
+    domain::BlockDomain block;
+
+    /// MPI rank that owns this block.
     int owner_rank = 0;
 
-    // ── Global position within the full domain ──
-    core::Index global_offset_x = 0;
-    core::Index global_offset_y = 0;
-    core::Index global_offset_z = 0;
+    // ── Convenience accessors ──
 
-    // ── Local grid dimensions (including halo layers) ──
-    core::Index local_Nx = 0;
-    core::Index local_Ny = 0;
-    core::Index local_Nz = 0;
-
-    // Per-dimension halo (non-zero only in decomposed axes)
-    int halo_x = 0;
-    int halo_y = 0;
-    int halo_z = 0;
+    core::Index block_id() const { return block.block_id(); }
 
     /// True when at least one axis has a halo layer (i.e. decomposed).
-    bool has_halo() const { return halo_x > 0 || halo_y > 0 || halo_z > 0; }
+    bool has_halo() const {
+        return block.halo_x() > 0 || block.halo_y() > 0 || block.halo_z() > 0;
+    }
 
     // ── Per-direction halo metadata ──────────────────────────────────────
 

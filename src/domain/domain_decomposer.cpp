@@ -3,7 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/domain/domain_decomposer.hpp>
-#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <algorithm>

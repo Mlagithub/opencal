@@ -3,7 +3,8 @@
 // ============================================================================
 
 #include <OpenCAL/communication/halo_topology_builder.hpp>
-#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <algorithm>
@@ -12,7 +13,7 @@
 namespace opencal::communication {
 
 // Direction -> Cartesian offset mapping is provided by
-// domain::lattice_dir_to_cartesian() in block_domain_extras.hpp.
+// lattice_dir_to_cartesian() in core/lattice_defs.hpp.
 
 // ============================================================================
 //  identify_face_nodes
@@ -24,7 +25,7 @@ void HaloTopologyBuilder::identify_face_nodes(
     std::vector<core::Index>& out_send,
     std::vector<core::Index>& out_recv)
 {
-    auto off = domain::lattice_dir_to_cartesian(direction);
+    auto off = lattice_dir_to_cartesian(direction);
     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
         return;  // rest particle — no face
 
@@ -77,14 +78,14 @@ void HaloTopologyBuilder::identify_face_nodes(
     for (core::Index iz = sz_beg; iz < sz_end; ++iz)
         for (core::Index iy = sy_beg; iy < sy_end; ++iy)
             for (core::Index ix = sx_beg; ix < sx_end; ++ix) {
-                core::Index sidx = iz * Ny * Nx + iy * Nx + ix;
+                core::Index sidx = domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny);
                 out_send.push_back(sidx);
             }
 
     for (core::Index iz = rz_beg; iz < rz_end; ++iz)
         for (core::Index iy = ry_beg; iy < ry_end; ++iy)
             for (core::Index ix = rx_beg; ix < rx_end; ++ix) {
-                core::Index ridx = iz * Ny * Nx + iy * Nx + ix;
+                core::Index ridx = domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny);
                 out_recv.push_back(ridx);
             }
 }
@@ -137,28 +138,14 @@ std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
     result.reserve(blocks.size());
 
     for (auto& b : blocks) {
-        MpiBlockInfo info;
-        info.block_id   = b->block_id();
-        info.owner_rank = block_to_rank.at(b->block_id());
-        info.local_Nx   = b->nx();
-        info.local_Ny   = b->ny();
-        info.local_Nz   = b->nz();
-        info.halo_x     = b->halo_x();
-        info.halo_y     = b->halo_y();
-        info.halo_z     = b->halo_z();
-
-        // Read global offsets from BlockForest (set by DomainDecomposer)
-        auto off = forest.global_offset(info.block_id);
-        info.global_offset_x = off.x;
-        info.global_offset_y = off.y;
-        info.global_offset_z = off.z;
+        MpiBlockInfo info{*b, block_to_rank.at(b->block_id()), {}};
 
         // Iterate over lattice directions up to the caller-supplied Q.
         // For D3Q27 Q=27, D3Q19 Q=19, D2Q9 Q=9.  Directions beyond the
         // lattice's actual velocity set will not be present in the
         // adjacency table and are naturally skipped.
         for (int dir = 0; dir < max_lattice_directions; ++dir) {
-            core::Index neighbor = forest.get_neighbor_block(info.block_id, dir);
+            core::Index neighbor = forest.get_neighbor_block(b->block_id(), dir);
             if (neighbor == static_cast<core::Index>(-1))
                 continue;  // domain boundary — handled by physical BCs
 
@@ -182,14 +169,14 @@ std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
             // Check for AMR resolution ratio via octree.
             // resolution_ratio = neighbor_resolution / my_resolution,
             // stored as a rational pair (numerator, denominator).
-            core::Index parent_id = forest.parent(info.block_id);
+            core::Index parent_id = forest.parent_id_of(b->block_id());
             if (parent_id == neighbor) {
                 // I am a child of the neighbour -> neighbour is COARSER.
                 // neighbor_res / my_res = coarse / fine = 1/2.
                 halo.resolution_ratio = 1;
                 halo.resolution_denom = 2;
             } else {
-                const auto& children = forest.children(info.block_id);
+                const auto& children = forest.child_ids_of(b->block_id());
                 if (std::find(children.begin(), children.end(), neighbor)
                     != children.end()) {
                     // I am the parent -> neighbour is FINER.

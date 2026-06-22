@@ -3,7 +3,7 @@
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/observer_factory_registry.hpp>

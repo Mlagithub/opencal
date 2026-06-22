@@ -6,7 +6,7 @@
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <memory>
 #include <OpenCAL/dynamics/macroscopic.hpp>
@@ -108,8 +108,9 @@ public:
                     if (Lattice::c[i][d] != 0) { is_rest = false; break; }
                 if (is_rest) continue;
 
-                auto opt_nb = domain::neighbor_index<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                auto opt_nb = domain::BlockDomain::neighbor_static<Lattice>(
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
 
                 core::real_t psi_nb = 0.0;
                 if (opt_nb) {

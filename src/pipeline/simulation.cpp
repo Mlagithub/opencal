@@ -15,7 +15,7 @@
 #include <OpenCAL/communication/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
-#include <OpenCAL/domain/block_domain_extras.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
@@ -701,9 +701,10 @@ static void compile_mpi_decomposition(CompileContext& ctx)
             } else {
                 ctx.my_block_info = ctx.local_domain.blocks[0];
 
-                core::Index local_Nx = ctx.my_block_info.local_Nx;
-                core::Index local_Ny = ctx.my_block_info.local_Ny;
-                core::Index local_Nz = ctx.my_block_info.local_Nz;
+                auto bd = ctx.my_block_info.block;
+                core::Index local_Nx = bd.nx();
+                core::Index local_Ny = bd.ny();
+                core::Index local_Nz = bd.nz();
                 ctx.Nx = local_Nx;
                 ctx.Ny = local_Ny;
                 ctx.Nz = local_Nz;
@@ -712,18 +713,13 @@ static void compile_mpi_decomposition(CompileContext& ctx)
                 s.grid.Ny = local_Ny;
                 s.grid.Nz = local_Nz;
 
-                // For decomposed axes, MPI halo exchange handles cross-rank
-                // communication (including periodic wrapping).  Disable
-                // cell-level periodic wrapping in PdfView/MacroView so that
-                // neighbor_index() doesn't incorrectly wrap within the local
-                // block — inner nodes at MPI boundaries will read the
-                // correctly-filled halo layer instead.
-                if (bspec.blocks[0] > 1) s.grid.per_x = false;
-                if (bspec.blocks[1] > 1) s.grid.per_y = false;
-                if (bspec.blocks[2] > 1) s.grid.per_z = false;
+                // Cell-level periodic wrapping is disabled for MPI-decomposed
+                // axes via eff_per_x/y/z in compile_storage_and_init (see §5.4
+                // of domain_module_redesign.md).  GridSpec.per_* no longer
+                // mutated — it remains the immutable physical description.
 
                 OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), "/", mpi.size(),
-                                 " — block ", static_cast<long long>(ctx.my_block_info.block_id),
+                                 " — block ", static_cast<long long>(ctx.my_block_info.block_id()),
                                  " local grid ", static_cast<long long>(local_Nx),
                                  "×", static_cast<long long>(local_Ny),
                                  "×", static_cast<long long>(local_Nz),
@@ -749,24 +745,20 @@ static void compile_mpi_local_data(CompileContext& ctx)
     std::vector<int16_t> local_material_ids(ctx.num_nodes, 0);
 
     if (ctx.use_mpi) {
-        const int hx = ctx.my_block_info.halo_x;
-        const int hy = ctx.my_block_info.halo_y;
-        const int hz = ctx.my_block_info.halo_z;
-        const int off_x = static_cast<int>(ctx.my_block_info.global_offset_x);
-        const int off_y = static_cast<int>(ctx.my_block_info.global_offset_y);
-        const int off_z = static_cast<int>(ctx.my_block_info.global_offset_z);
+        // Construct BlockDomain from MpiBlockInfo — single source of truth
+        // for all spatial topology (replaces the 6 manually extracted fields).
+        domain::BlockDomain block = ctx.my_block_info.block;
         const int gNx = static_cast<int>(ctx.global_Nx);
         const int gNy = static_cast<int>(ctx.global_Ny);
         const int gNz = static_cast<int>(ctx.global_Nz);
 
         for (core::Index local_idx = 0; local_idx < ctx.num_nodes; ++local_idx) {
-            int ix = static_cast<int>(local_idx % ctx.Nx);
-            int iy = static_cast<int>((local_idx / ctx.Nx) % ctx.Ny);
-            int iz = static_cast<int>(local_idx / (ctx.Ny * ctx.Nx));
+            int ix, iy, iz;
+            block.index_to_coord(local_idx, ix, iy, iz);
 
-            int gx = off_x + (ix - hx);
-            int gy = off_y + (iy - hy);
-            int gz = off_z + (iz - hz);
+            int hx = block.halo_x(), hy = block.halo_y(), hz = block.halo_z();
+            int gx, gy, gz;
+            block.local_to_global(ix - hx, iy - hy, iz - hz, gx, gy, gz);
 
             if (ctx.global_per_x && gNx > 0) gx = (gx % gNx + gNx) % gNx;
             if (ctx.global_per_y && gNy > 0) gy = (gy % gNy + gNy) % gNy;
@@ -777,9 +769,8 @@ static void compile_mpi_local_data(CompileContext& ctx)
                              (gz >= 0 && gz < gNz);
 
             if (in_global) {
-                core::Index global_idx = static_cast<core::Index>(gz) * ctx.global_Ny * ctx.global_Nx
-                                       + static_cast<core::Index>(gy) * ctx.global_Nx
-                                       + static_cast<core::Index>(gx);
+                core::Index global_idx = domain::BlockDomain::global_index(
+                    gx, gy, gz, ctx.global_Nx, ctx.global_Ny);
                 local_flag_field.set_flag(local_idx, ctx.prep->flag_field.get_flag(global_idx));
                 local_material_ids[local_idx] = ctx.material_ids[global_idx];
             } else {
@@ -815,12 +806,18 @@ static void compile_classify_and_build(CompileContext& ctx)
     OPENCAL_INFO("GridClassifier: classifying ", s.grid.alloc_num_nodes(), " nodes...");
 
     // ── Stage 1: classify every allocated node ──
+    // Construct a BlockDomain from MPI topology (or global grid for serial).
+    // This is the single point where MpiBlockInfo topology is converted to a
+    // Block — all downstream code reads spatial data from Block methods.
+    domain::BlockDomain block = ctx.use_mpi
+        ? ctx.my_block_info.block
+        : domain::BlockDomain(0, s.grid.Nx, s.grid.Ny, s.grid.Nz, /*halo=*/0);
+
     auto classify_result = domain::GridClassifier::classify_points(
         s.grid,
         ctx.physical_flag_field,
-        ctx.use_mpi ? &ctx.my_block_info : nullptr,
-        ctx.global_Nx, ctx.global_Ny, ctx.global_Nz,
-        ctx.global_per_x, ctx.global_per_y, ctx.global_per_z);
+        block,
+        ctx.use_mpi ? &ctx.my_block_info : nullptr);
 
     // ── Stage 2: split FLUID nodes into inner / outer ──
     if (!sim.distributions.empty()) {
@@ -893,6 +890,22 @@ static void compile_storage_and_init(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
+    // ── Effective periodicity for Views ──
+    // For MPI-decomposed axes, halo exchange handles cross-rank
+    // communication (including periodic wrapping).  Cell-level periodic
+    // wrapping must be disabled so that neighbor_index() reads the
+    // correctly-filled halo layer instead of wrapping within the local block.
+    // These flags replace the former GridSpec mutation (s.grid.per_x=false).
+    bool eff_per_x = s.grid.per_x;
+    bool eff_per_y = s.grid.per_y;
+    bool eff_per_z = s.grid.per_z;
+    if (ctx.use_mpi) {
+        auto bd = ctx.my_block_info.block;
+        if (bd.halo_x() > 0) eff_per_x = false;
+        if (bd.halo_y() > 0) eff_per_y = false;
+        if (bd.halo_z() > 0) eff_per_z = false;
+    }
+
     // ── Allocate storage from model declarations ──
     auto dist_specs = ctx.model.distribution_specs();
     for (auto &ds : dist_specs)
@@ -909,21 +922,21 @@ static void compile_storage_and_init(CompileContext& ctx)
         d.pdf_view_any = core::LatticeFactory::create_pdf_view(
             ds.lattice, *d.pdf_storage,
             s.grid.Nx, s.grid.Ny, s.grid.Nz,
-            s.grid.per_x, s.grid.per_y, s.grid.per_z);
+            eff_per_x, eff_per_y, eff_per_z);
 
         if (ds.has_macro_fields)
         {
             d.macro_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
             d.macro_view.emplace(*d.macro_storage,
                                  s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                                 s.grid.per_x, s.grid.per_y, s.grid.per_z);
+                                 eff_per_x, eff_per_y, eff_per_z);
         }
         if (ds.has_force_field)
         {
             d.force_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 3);
             d.force_view.emplace(*d.force_storage,
                                  s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                                 s.grid.per_x, s.grid.per_y, s.grid.per_z);
+                                 eff_per_x, eff_per_y, eff_per_z);
             sim.scheduler->add_force_field(*d.force_view);
         }
         for (auto &sf : ds.scalar_fields)
@@ -931,7 +944,7 @@ static void compile_storage_and_init(CompileContext& ctx)
             auto st = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 1);
             d.scalar_views.emplace(sf, domain::ScalarView(
                                            *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
-                                           s.grid.per_x, s.grid.per_y, s.grid.per_z));
+                                           eff_per_x, eff_per_y, eff_per_z));
             d.scalar_storages.push_back(std::move(st));
         }
     }

@@ -1,6 +1,7 @@
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/domain/block.hpp>
 
 namespace opencal::observers {
 
@@ -154,18 +155,21 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
             }
         }
         if (my_block) {
-            int hx = my_block->halo_x;
-            int hy = my_block->halo_y;
-            int hz = my_block->halo_z;
-            
-            int hx_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_x;
-            int hy_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_y;
-            int hz_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_z;
+            auto bd = my_block->block;  // use BlockDomain API
+            int hx = bd.halo_x();
+            int hy = bd.halo_y();
+            int hz = bd.halo_z();
+
+            // Domain-level halo uses the first block's halo as representative
+            auto bd0 = sim.mpi_blocks[0].block;
+            int hx_domain = bd0.halo_x();
+            int hy_domain = bd0.halo_y();
+            int hz_domain = bd0.halo_z();
 
             vti.set_global_extent(
-                static_cast<int>(my_block->global_offset_x) - hx,
-                static_cast<int>(my_block->global_offset_y) - hy,
-                static_cast<int>(my_block->global_offset_z) - hz,
+                static_cast<int>(bd.off_x()) - hx,
+                static_cast<int>(bd.off_y()) - hy,
+                static_cast<int>(bd.off_z()) - hz,
                 -hx_domain, static_cast<int>(sim.global_Nx) + hx_domain - 1,
                 -hy_domain, static_cast<int>(sim.global_Ny) + hy_domain - 1,
                 -hz_domain, static_cast<int>(sim.global_Nz) + hz_domain - 1
@@ -182,11 +186,12 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         pvti_name << output_dir_ << "/" << channel << "_step_"
                   << std::setw(8) << std::setfill('0') << step << ".pvti";
 
-        int hx_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_x;
-        int hy_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_y;
-        int hz_domain = sim.mpi_blocks.empty() ? 0 : sim.mpi_blocks[0].halo_z;
+        auto bd0 = sim.mpi_blocks[0].block;
+        int hx_domain = bd0.halo_x();
+        int hy_domain = bd0.halo_y();
+        int hz_domain = bd0.halo_z();
 
-        io::VtkPvtiWriter pvti(pvti_name.str(), 
+        io::VtkPvtiWriter pvti(pvti_name.str(),
                                -hx_domain, static_cast<int>(sim.global_Nx) + hx_domain - 1,
                                -hy_domain, static_cast<int>(sim.global_Ny) + hy_domain - 1,
                                -hz_domain, static_cast<int>(sim.global_Nz) + hz_domain - 1,
@@ -219,16 +224,17 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                        << std::setw(8) << std::setfill('0') << step
                        << "_" << block.owner_rank << ".vti";
 
-            int hx = block.halo_x;
-            int hy = block.halo_y;
-            int hz = block.halo_z;
+            auto bd = block.block;
+            int hx = bd.halo_x();
+            int hy = bd.halo_y();
+            int hz = bd.halo_z();
 
-            int x0 = static_cast<int>(block.global_offset_x) - hx;
-            int x1 = x0 + static_cast<int>(block.local_Nx) - 1;
-            int y0 = static_cast<int>(block.global_offset_y) - hy;
-            int y1 = y0 + static_cast<int>(block.local_Ny) - 1;
-            int z0 = static_cast<int>(block.global_offset_z) - hz;
-            int z1 = z0 + static_cast<int>(block.local_Nz) - 1;
+            int x0 = static_cast<int>(bd.off_x()) - hx;
+            int x1 = x0 + static_cast<int>(bd.nx()) - 1;
+            int y0 = static_cast<int>(bd.off_y()) - hy;
+            int y1 = y0 + static_cast<int>(bd.ny()) - 1;
+            int z0 = static_cast<int>(bd.off_z()) - hz;
+            int z1 = z0 + static_cast<int>(bd.nz()) - 1;
 
             pvti.add_piece(piece_name.str(), x0, x1, y0, y1, z0, z1);
         }

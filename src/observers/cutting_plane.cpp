@@ -48,17 +48,20 @@ void CuttingPlane::build_indices() {
         core::Index ix = std::min(plane_pos_, macro_->nx() - 1);
         for (core::Index iz = 0; iz < macro_->nz(); ++iz)
             for (core::Index iy = 0; iy < macro_->ny(); ++iy)
-                plane_indices_.push_back(iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix);
+                plane_indices_.push_back(domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny()));
     } else if (plane_axis_ == 1) {
         core::Index iy = std::min(plane_pos_, macro_->ny() - 1);
         for (core::Index iz = 0; iz < macro_->nz(); ++iz)
             for (core::Index ix = 0; ix < macro_->nx(); ++ix)
-                plane_indices_.push_back(iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix);
+                plane_indices_.push_back(domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny()));
     } else {
         core::Index iz = std::min(plane_pos_, macro_->nz() - 1);
         for (core::Index iy = 0; iy < macro_->ny(); ++iy)
             for (core::Index ix = 0; ix < macro_->nx(); ++ix)
-                plane_indices_.push_back(iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix);
+                plane_indices_.push_back(domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny()));
     }
 }
 
@@ -72,9 +75,9 @@ void CuttingPlane::write_snapshot(const std::string& filepath,
     for (core::Index idx : plane_indices_) {
         core::Index ix, iy, iz;
         if (macro_->nz() > 1) {
-            domain::index_to_coord(idx, macro_->nx(), macro_->ny(), ix, iy, iz);
+            domain::BlockDomain::index_to_coord_static(idx, macro_->nx(), macro_->ny(), ix, iy, iz);
         } else {
-            domain::index_to_coord(idx, macro_->nx(), ix, iy);
+            domain::BlockDomain::index_to_coord_static(idx, macro_->nx(), ix, iy);
             iz = 0;
         }
         out << ix << "," << iy << "," << iz << ","

@@ -3,7 +3,7 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 #include <algorithm>
@@ -89,7 +89,7 @@ public:
         }
 
         for (core::Index idx : indices_) {
-            auto opt_adj = domain::neighbor_index<Lattice>(
+            auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
                 idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
             if (!opt_adj || flag_field_.get_flag(*opt_adj) != core::NodeFlag::FLUID) {
                 continue;

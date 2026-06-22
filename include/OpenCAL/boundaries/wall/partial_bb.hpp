@@ -3,7 +3,7 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 #include <optional>
@@ -60,7 +60,7 @@ public:
     void apply(int parity) override {
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
-                auto opt_neighbor = domain::neighbor_index<Lattice>(
+                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
                     idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
 
                 if (!opt_neighbor) continue;

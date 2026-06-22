@@ -3,7 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/domain/grid_classifier.hpp>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q7.hpp>
@@ -18,6 +18,26 @@ namespace opencal::domain {
 // ============================================================================
 //  Stage 1 — classify_points
 // ============================================================================
+
+// ── Simplified overload: read MPI topology from BlockDomain ──
+
+GridClassifier::Result GridClassifier::classify_points(
+    const GridSpec&                       grid,
+    const FlagField&                      physical_flags,
+    const BlockDomain&                    block,
+    const communication::MpiBlockInfo*    mpi_info)
+{
+    // Extract global domain dimensions from the (now immutable) GridSpec.
+    // GridSpec.Nx/y/z are the GLOBAL dimensions (no longer mutated for MPI).
+    return classify_points(
+        grid,
+        physical_flags,
+        mpi_info,
+        grid.Nx, grid.Ny, grid.Nz,
+        grid.per_x, grid.per_y, grid.per_z);
+}
+
+// ── Full signature (backward compatible) ──
 
 GridClassifier::Result GridClassifier::classify_points(
     const GridSpec&                       grid,
@@ -47,13 +67,13 @@ GridClassifier::Result GridClassifier::classify_points(
     const int gNy = static_cast<int>(global_Ny);
     const int gNz = static_cast<int>(global_Nz);
 
-    // ── MPI parameters ─────────────────────────────────────────────────
-    const int hx = mpi_info ? mpi_info->halo_x : 0;
-    const int hy = mpi_info ? mpi_info->halo_y : 0;
-    const int hz = mpi_info ? mpi_info->halo_z : 0;
-    const int off_x = mpi_info ? static_cast<int>(mpi_info->global_offset_x) : 0;
-    const int off_y = mpi_info ? static_cast<int>(mpi_info->global_offset_y) : 0;
-    const int off_z = mpi_info ? static_cast<int>(mpi_info->global_offset_z) : 0;
+    // ── MPI parameters (read from BlockDomain via MpiBlockInfo) ─────────
+    const int hx = mpi_info ? mpi_info->block.halo_x() : 0;
+    const int hy = mpi_info ? mpi_info->block.halo_y() : 0;
+    const int hz = mpi_info ? mpi_info->block.halo_z() : 0;
+    const int off_x = mpi_info ? static_cast<int>(mpi_info->block.off_x()) : 0;
+    const int off_y = mpi_info ? static_cast<int>(mpi_info->block.off_y()) : 0;
+    const int off_z = mpi_info ? static_cast<int>(mpi_info->block.off_z()) : 0;
     const int inner_Nx = Nx - 2 * hx;
     const int inner_Ny = Ny - 2 * hy;
     const int inner_Nz = Nz - 2 * hz;
@@ -70,9 +90,14 @@ GridClassifier::Result GridClassifier::classify_points(
     // ── Single pass over every allocated node ──────────────────────────
     for (core::Index mem_idx = 0; mem_idx < alloc_N; ++mem_idx) {
         // ── Step 1: memory → local-physical coordinates ────────────────
-        int mx = static_cast<int>(mem_idx % alloc_Nx);
-        int my = static_cast<int>((mem_idx / alloc_Nx) % alloc_Ny);
-        int mz = static_cast<int>(mem_idx / (alloc_Ny * alloc_Nx));
+        // Use BlockDomain::index_to_coord_static — single source of truth
+        // for the row-major decomposition (replaces duplicated inline logic).
+        core::Index mx_raw, my_raw, mz_raw;
+        BlockDomain::index_to_coord_static(mem_idx, alloc_Nx, alloc_Ny,
+                                            mx_raw, my_raw, mz_raw);
+        int mx = static_cast<int>(mx_raw);
+        int my = static_cast<int>(my_raw);
+        int mz = static_cast<int>(mz_raw);
         int px = mx - goff_x;
         int py = my - goff_y;
         int pz = mz - goff_z;
@@ -165,10 +190,11 @@ GridClassifier::Result GridClassifier::classify_points(
                 result.num_periodic_ghosts++;
                 result.flag_field.set_flag(mem_idx, core::NodeFlag::FLUID);
 
-                core::Index src_mem = phys_to_mem(
-                    wrapped_px, wrapped_py, wrapped_pz,
-                    alloc_Nx, alloc_Ny,
-                    goff_x, goff_y, goff_z);
+                core::Index src_mem = BlockDomain::coord_to_index_static(
+                    static_cast<core::Index>(wrapped_px + goff_x),
+                    static_cast<core::Index>(wrapped_py + goff_y),
+                    static_cast<core::Index>(wrapped_pz + goff_z),
+                    alloc_Nx, alloc_Ny);
                 result.ghost_sync_map.push_back(src_mem);
                 result.ghost_sync_map.push_back(mem_idx);
             } else {
@@ -204,9 +230,11 @@ GridClassifier::Result GridClassifier::classify_points(
             result.point_classes[mem_idx] = PointClass::MpiHaloCell;
             result.num_mpi_halos++;
             // Local physical index for flag lookup
-            core::Index phys_idx = static_cast<core::Index>(pz) * Ny * Nx
-                                 + static_cast<core::Index>(py) * Nx
-                                 + static_cast<core::Index>(px);
+            core::Index phys_idx = BlockDomain::coord_to_index_static(
+                static_cast<core::Index>(px),
+                static_cast<core::Index>(py),
+                static_cast<core::Index>(pz),
+                static_cast<core::Index>(Nx), static_cast<core::Index>(Ny));
             core::NodeFlag flag = physical_flags.get_flag(phys_idx);
             result.flag_field.set_flag(mem_idx, flag);
             // MPI halo boundary nodes must run boundary sweeps locally to avoid boundary lag
@@ -215,9 +243,11 @@ GridClassifier::Result GridClassifier::classify_points(
             }
         } else {
             result.point_classes[mem_idx] = PointClass::InteriorPhysical;
-            core::Index phys_idx = static_cast<core::Index>(pz) * Ny * Nx
-                                 + static_cast<core::Index>(py) * Nx
-                                 + static_cast<core::Index>(px);
+            core::Index phys_idx = BlockDomain::coord_to_index_static(
+                static_cast<core::Index>(px),
+                static_cast<core::Index>(py),
+                static_cast<core::Index>(pz),
+                static_cast<core::Index>(Nx), static_cast<core::Index>(Ny));
             core::NodeFlag flag = physical_flags.get_flag(phys_idx);
             result.flag_field.set_flag(mem_idx, flag);
             result.index_lists.add_node(mem_idx, flag);
@@ -253,10 +283,8 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
     outer.reserve(fluid.size() / 10);
 
     for (core::Index mem_idx : fluid) {
-        // Decompose memory index
-        core::Index mz = mem_idx / (alloc_Ny * alloc_Nx);
-        core::Index my = (mem_idx / alloc_Nx) % alloc_Ny;
-        core::Index mx = mem_idx % alloc_Nx;
+        core::Index mx, my, mz;
+        BlockDomain::index_to_coord_static(mem_idx, alloc_Nx, alloc_Ny, mx, my, mz);
 
         bool all_local = true;
 
@@ -276,9 +304,11 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
                 break;
             }
 
-            core::Index nidx = static_cast<core::Index>(nmz) * alloc_Ny * alloc_Nx
-                             + static_cast<core::Index>(nmy) * alloc_Nx
-                             + static_cast<core::Index>(nmx);
+            core::Index nidx = BlockDomain::coord_to_index_static(
+                static_cast<core::Index>(nmx),
+                static_cast<core::Index>(nmy),
+                static_cast<core::Index>(nmz),
+                alloc_Nx, alloc_Ny);
 
             // Decision 4: O(1) array lookup (not unordered_set)
             auto pc = result.point_classes[nidx];

@@ -8,7 +8,7 @@
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/preprocessing/indicators.hpp>
 #include <vector>
 #include <unordered_map>

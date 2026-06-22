@@ -235,7 +235,7 @@ namespace opencal
                         }
                     } else {
                         for (int q = 0; q < ThermalLattice::Q; ++q) {
-                            auto opt_neighbor = domain::neighbor_index<ThermalLattice>(
+                            auto opt_neighbor = domain::BlockDomain::neighbor_static<ThermalLattice>(
                                 idx, q, g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
                                 g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
                             if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {

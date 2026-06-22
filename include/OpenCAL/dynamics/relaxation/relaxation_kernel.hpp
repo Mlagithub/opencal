@@ -4,7 +4,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <array>
@@ -87,7 +87,7 @@ inline void gather_then_collapse(
 
     for (int i = 0; i < Q; ++i) {
         int gather_dir = Lattice::opp[i];
-        auto opt_neighbor = domain::neighbor_index<Lattice>(
+        auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
             idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
 
         if (opt_neighbor) {

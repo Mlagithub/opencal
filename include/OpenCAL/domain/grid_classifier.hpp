@@ -23,7 +23,7 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 
@@ -93,9 +93,9 @@ public:
     //  Stage 1 — classify every allocated node (non-templated)
     // =========================================================================
     //
-    //  Parameters:
+    //  Full signature (backward compatible):
     //    grid          — GridSpec with alloc_N*() / ghost_offset_*() methods.
-    //    physical_flags — FlagField on *physical* dimensions (preprocessing output).
+    //    physical_flags — FlagField on *physical* dimensions.
     //    mpi_info      — nullptr for single-rank runs.
     //    global_N*      — global domain dimensions (used for MPI halo validation).
 
@@ -109,6 +109,20 @@ public:
         bool                                  global_per_x = false,
         bool                                  global_per_y = false,
         bool                                  global_per_z = false);
+
+    /**
+     * @brief Simplified overload — reads MPI topology from a BlockDomain.
+     *
+     * @param grid           GridSpec (global, immutable — no mutation).
+     * @param physical_flags FlagField on physical dimensions.
+     * @param block          BlockDomain carrying local N*, halo, offset, per_*.
+     * @param mpi_info       nullptr for single-rank runs (communication_halos).
+     */
+    static Result classify_points(
+        const GridSpec&                       grid,
+        const FlagField&                      physical_flags,
+        const BlockDomain&                    block,
+        const communication::MpiBlockInfo*    mpi_info);
 
     // =========================================================================
     //  Stage 2 — split FLUID nodes into inner / outer (templated on Lattice)
@@ -146,7 +160,7 @@ public:
         int next_parity = 1 - current_parity;
         for (core::Index idx : ghost_cells_) {
             for (int q = 0; q < Lattice::Q; ++q) {
-                auto opt_neighbor = neighbor_index<Lattice>(
+                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
                     idx, q, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
                     pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
                 if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {
@@ -161,20 +175,5 @@ private:
     std::vector<core::Index> ghost_cells_;
     std::shared_ptr<const FlagField> flag_field_;
 };
-
-// ============================================================================
-//  Inline helpers
-// ============================================================================
-
-/// Map a local physical coordinate to a memory index.
-/// px/py/pz are in local-physical space (already include MPI halo offset).
-inline core::Index phys_to_mem(int px, int py, int pz,
-                               core::Index alloc_Nx, core::Index alloc_Ny,
-                               int goff_x, int goff_y, int goff_z)
-{
-    return static_cast<core::Index>(pz + goff_z) * alloc_Ny * alloc_Nx
-         + static_cast<core::Index>(py + goff_y) * alloc_Nx
-         + static_cast<core::Index>(px + goff_x);
-}
 
 } // namespace opencal::domain

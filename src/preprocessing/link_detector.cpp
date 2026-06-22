@@ -19,26 +19,26 @@ std::vector<CutLink> LinkDetector<Lattice>::detect() {
             bool in_bounds = false;
             if constexpr (Lattice::D == 2) {
                 core::Index x, y;
-                domain::index_to_coord(idx, Nx_, x, y);
+                domain::BlockDomain::index_to_coord_static(idx, Nx_, x, y);
                 int nx = static_cast<int>(x) + Lattice::c[i][0];
                 int ny = static_cast<int>(y) + Lattice::c[i][1];
                 if (nx >= 0 && nx < static_cast<int>(Nx_) &&
                     ny >= 0 && ny < static_cast<int>(Ny_)) {
-                    neighbor = domain::coord_to_index(
+                    neighbor = domain::BlockDomain::coord_to_index_static(
                         static_cast<core::Index>(nx),
                         static_cast<core::Index>(ny), Nx_);
                     in_bounds = true;
                 }
             } else {
                 core::Index x, y, z;
-                domain::index_to_coord(idx, Nx_, Ny_, x, y, z);
+                domain::BlockDomain::index_to_coord_static(idx, Nx_, Ny_, x, y, z);
                 int nx = static_cast<int>(x) + Lattice::c[i][0];
                 int ny = static_cast<int>(y) + Lattice::c[i][1];
                 int nz = static_cast<int>(z) + Lattice::c[i][2];
                 if (nx >= 0 && nx < static_cast<int>(Nx_) &&
                     ny >= 0 && ny < static_cast<int>(Ny_) &&
                     nz >= 0 && nz < static_cast<int>(Nz_)) {
-                    neighbor = domain::coord_to_index(
+                    neighbor = domain::BlockDomain::coord_to_index_static(
                         static_cast<core::Index>(nx),
                         static_cast<core::Index>(ny),
                         static_cast<core::Index>(nz), Nx_, Ny_);
@@ -128,12 +128,12 @@ template <typename Lattice>
 void LinkDetector<Lattice>::index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const {
     if constexpr (Lattice::D == 2) {
         core::Index x, y;
-        domain::index_to_coord(idx, Nx_, x, y);
+        domain::BlockDomain::index_to_coord_static(idx, Nx_, x, y);
         p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
              dmin_[1] + static_cast<core::real_t>(y) * dx_[1], 0.f};
     } else {
         core::Index x, y, z;
-        domain::index_to_coord(idx, Nx_, Ny_, x, y, z);
+        domain::BlockDomain::index_to_coord_static(idx, Nx_, Ny_, x, y, z);
         p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
              dmin_[1] + static_cast<core::real_t>(y) * dx_[1],
              dmin_[2] + static_cast<core::real_t>(z) * dx_[2]};

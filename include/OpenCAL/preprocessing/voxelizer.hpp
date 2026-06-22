@@ -5,7 +5,7 @@
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <OpenCAL/preprocessing/bvh.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/indexing.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <vector>
 #include <cmath>
 #include <limits>

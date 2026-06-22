@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
+#include <OpenCAL/domain/block.hpp>
 
 namespace opencal::observers {
 
@@ -129,7 +130,8 @@ void TimeAveragedField::write_mean_velocity() const {
     for (core::Index iz = 0; iz < macro_->nz(); ++iz) {
         for (core::Index iy = 0; iy < macro_->ny(); ++iy) {
             for (core::Index ix = 0; ix < macro_->nx(); ++ix) {
-                core::Index idx = iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix;
+                core::Index idx = domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny());
                 out << ix << "," << iy << "," << iz << ","
                     << mean_ux_[idx] << "," << mean_uy_[idx] << ","
                     << mean_uz_[idx] << "\n";
@@ -151,7 +153,8 @@ void TimeAveragedField::write_reynolds_stress() const {
     for (core::Index iz = 0; iz < macro_->nz(); ++iz) {
         for (core::Index iy = 0; iy < macro_->ny(); ++iy) {
             for (core::Index ix = 0; ix < macro_->nx(); ++ix) {
-                core::Index idx = iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix;
+                core::Index idx = domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny());
                 core::real_t Rxx = Ruu_[idx] * inv_n;
                 core::real_t Ryy = Rvv_[idx] * inv_n;
                 core::real_t Rzz = Rww_[idx] * inv_n;
@@ -180,7 +183,8 @@ void TimeAveragedField::write_mean_density() const {
     for (core::Index iz = 0; iz < macro_->nz(); ++iz) {
         for (core::Index iy = 0; iy < macro_->ny(); ++iy) {
             for (core::Index ix = 0; ix < macro_->nx(); ++ix) {
-                core::Index idx = iz * macro_->nx() * macro_->ny() + iy * macro_->nx() + ix;
+                core::Index idx = domain::BlockDomain::coord_to_index_static(
+                    ix, iy, iz, macro_->nx(), macro_->ny());
                 out << ix << "," << iy << "," << iz << ","
                     << mean_rho_[idx] << ","
                     << cs_sq * mean_rho_[idx] << "\n";

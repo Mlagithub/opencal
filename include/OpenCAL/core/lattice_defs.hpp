@@ -194,6 +194,56 @@ public:
 };
 
 } // namespace core
+
+// ============================================================================
+//  8. CartOffset + lattice_dir_to_cartesian — LBM direction → Cartesian offset
+// ============================================================================
+//
+//  Maps D3Q27 direction indices (0..26) to their Cartesian offsets.
+//  Used by MPI topology builders (domain decomposer, halo topology) during
+//  cold-path initialisation, before a specific Lattice type is bound.
+//  Long-term goal: replace with direct Lattice::c[i][d] access via
+//  dispatch_by_lattice.
+
+struct CartOffset { int dx = 0, dy = 0, dz = 0; };
+
+inline CartOffset lattice_dir_to_cartesian(int dir)
+{
+    switch (dir) {
+    case  0: return { 0,  0,  0};   // rest
+    // faces
+    case  1: return {+1,  0,  0};
+    case  2: return {-1,  0,  0};
+    case  3: return { 0, +1,  0};
+    case  4: return { 0, -1,  0};
+    case  5: return { 0,  0, +1};
+    case  6: return { 0,  0, -1};
+    // edges
+    case  7: return {+1, +1,  0};
+    case  8: return {-1, -1,  0};
+    case  9: return {+1, -1,  0};
+    case 10: return {-1, +1,  0};
+    case 11: return {+1,  0, +1};
+    case 12: return {-1,  0, -1};
+    case 13: return {+1,  0, -1};
+    case 14: return {-1,  0, +1};
+    case 15: return { 0, +1, +1};
+    case 16: return { 0, -1, -1};
+    case 17: return { 0, +1, -1};
+    case 18: return { 0, -1, +1};
+    // corners
+    case 19: return {+1, +1, +1};
+    case 20: return {-1, -1, -1};
+    case 21: return {+1, -1, +1};
+    case 22: return {-1, +1, -1};
+    case 23: return {+1, +1, -1};
+    case 24: return {-1, -1, +1};
+    case 25: return {+1, -1, -1};
+    case 26: return {-1, +1, +1};
+    default: return { 0,  0,  0};
+    }
+}
+
 } // namespace opencal
 
 // cleanup internal macros

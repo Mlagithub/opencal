@@ -17,7 +17,7 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/io/logger.hpp>

@@ -3,7 +3,7 @@
 #include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <vector>
 #include <unordered_map>
 
@@ -59,7 +59,7 @@ public:
                     // Second fluid neighbor: one step FURTHER into the fluid
                     // (direction i goes from wall → fluid,
                     //  so fluid + c_i is deeper into the fluid domain)
-                    auto opt_ff = domain::neighbor_index<Lattice>(
+                    auto opt_ff = domain::BlockDomain::neighbor_static<Lattice>(
                         fluid, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
                     core::real_t f_opp_ff = opt_ff
                         ? pdfs_.f(*opt_ff, Lattice::opp[i], parity)

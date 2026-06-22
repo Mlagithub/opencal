@@ -6,7 +6,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field_view.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp>
 #include <array>
@@ -68,7 +68,7 @@ public:
 
             for (int i = 0; i < Q; ++i) {
                 int gather_dir = ThermalLattice::opp[i];
-                auto opt_neighbor = domain::neighbor_index<ThermalLattice>(
+                auto opt_neighbor = domain::BlockDomain::neighbor_static<ThermalLattice>(
                     idx, gather_dir,
                     g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
                     g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());

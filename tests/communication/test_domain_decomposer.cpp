@@ -6,7 +6,6 @@
 
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
-#include <OpenCAL/domain/block_domain_extras.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
@@ -199,7 +198,7 @@ TEST(HaloTopologyBuilder, Build1DTwoBlocks)
 
     // Block 0 should have a +X halo to rank 1
     auto& info0 = infos[0];
-    EXPECT_EQ(info0.block_id, 0);
+    EXPECT_EQ(info0.block_id(), 0);
     EXPECT_EQ(info0.owner_rank, 0);
     EXPECT_FALSE(info0.communication_halos.empty());
 
@@ -285,7 +284,7 @@ TEST(BlockForest, GlobalOffsets)
 TEST(MpiBlockInfo, DefaultConstruction)
 {
     communication::MpiBlockInfo info;
-    EXPECT_EQ(info.block_id, 0);
+    EXPECT_EQ(info.block_id(), 0);
     EXPECT_EQ(info.owner_rank, 0);
     EXPECT_TRUE(info.communication_halos.empty());
     EXPECT_FALSE(info.has_halo());
@@ -293,16 +292,22 @@ TEST(MpiBlockInfo, DefaultConstruction)
 
 TEST(MpiBlockInfo, HasHaloDetectsDecomposedAxes)
 {
-    communication::MpiBlockInfo info;
     // No halos
-    info.halo_x = 0; info.halo_y = 0; info.halo_z = 0;
-    EXPECT_FALSE(info.has_halo());
+    {
+        communication::MpiBlockInfo info{domain::BlockDomain(0, 10, 10, 1, /*halo=*/0), 0, {}};
+        EXPECT_FALSE(info.has_halo());
+    }
     // X-decomposed only
-    info.halo_x = 1;
-    EXPECT_TRUE(info.has_halo());
-    // Y-decomposed
-    info.halo_x = 0; info.halo_y = 1;
-    EXPECT_TRUE(info.has_halo());
+    {
+        communication::MpiBlockInfo info{domain::BlockDomain(0, 10, 10, 1, /*halo=*/1), 0, {}};
+        EXPECT_TRUE(info.has_halo());
+    }
+    // Y-decomposed only
+    {
+        communication::MpiBlockInfo info{
+            domain::BlockDomain(0, 10, 10, 1, /*hx=*/0, /*hy=*/1, /*hz=*/0), 0, {}};
+        EXPECT_TRUE(info.has_halo());
+    }
 }
 
 TEST(DirectionalHalo, DefaultResolutionRatio)
@@ -410,10 +415,10 @@ TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
     for (auto& info : infos) {
         for (auto& [dir, halo] : info.communication_halos) {
             EXPECT_EQ(halo.send_nodes.size(), halo.recv_nodes.size())
-                << "Mismatch for block " << info.block_id
+                << "Mismatch for block " << info.block_id()
                 << " dir " << dir;
             EXPECT_GT(halo.send_nodes.size(), 0)
-                << "Empty send_nodes for block " << info.block_id
+                << "Empty send_nodes for block " << info.block_id()
                 << " dir " << dir;
         }
     }

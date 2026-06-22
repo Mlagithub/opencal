@@ -5,7 +5,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/neighbor_index.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
@@ -54,7 +54,7 @@ public:
         for (core::Index idx : indices_) {
             temperature_(idx) = T_wall_;
             for (int i = 0; i < ThermalLattice::Q; ++i) {
-                auto opt_fluid = domain::neighbor_index<ThermalLattice>(
+                auto opt_fluid = domain::BlockDomain::neighbor_static<ThermalLattice>(
                     idx, i,
                     g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
                     g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
