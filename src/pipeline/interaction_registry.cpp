@@ -1,7 +1,7 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
-#include <OpenCAL/dynamics/force/boussinesq.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 
 namespace opencal
 {
@@ -115,7 +115,7 @@ namespace opencal
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())
         {
-            auto bf = std::make_shared<dynamics::force::BoussinesqForce>(
+            auto bf = std::make_shared<dynamics::thermal::BoussinesqForce>(
                 it_T->second, *tgt_dist.force_view,
                 core::span<const core::Index>(fluid.data(), fluid.size()),
                 static_cast<core::real_t>(g_beta),

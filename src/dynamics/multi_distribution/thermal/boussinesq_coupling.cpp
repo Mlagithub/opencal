@@ -1,7 +1,7 @@
-#include <OpenCAL/dynamics/force/boussinesq.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 #include <OpenCAL/core/constants.hpp>
 
-namespace opencal::dynamics::force {
+namespace opencal::dynamics::thermal {
 
 BoussinesqForce::BoussinesqForce(const domain::ScalarView& temperature,
                                   domain::ForceView& force_field,
@@ -30,4 +30,4 @@ void BoussinesqForce::execute(int /*current_parity*/, core::Index /*step*/)
     }
 }
 
-} // namespace opencal::dynamics::force
+} // namespace opencal::dynamics::thermal

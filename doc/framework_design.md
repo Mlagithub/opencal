@@ -315,7 +315,7 @@ f_i(t) ──→ [① 宏观量计算] ──→ [② 求 f_eq] ──→ [③ �
 | **Guo 格式** | `force/guo.hpp` | ✅ 已实现 |
 | **EDM** | `force/edm.hpp` | ✅ 已实现 |
 | **简单速度偏移** | `force/velocity_shift.hpp` | ✅ 已实现 |
-| **Boussinesq 浮力** | `force/boussinesq.hpp` | ✅ 已实现 |
+| **Boussinesq 浮力** | `multi_distribution/thermal/boussinesq_coupling.hpp` | ✅ 已实现 |
 
 ---
 
@@ -945,7 +945,6 @@ opencal/
 │       │   │   ├── guo.hpp          #     ✅
 │       │   │   ├── edm.hpp          #     ✅
 │       │   │   ├── velocity_shift.hpp #   ✅
-│       │   │   └── boussinesq.hpp   #     ✅
 │       │   ├── sgs/
 │       │   │   ├── sgs_decorator.hpp #    ✅
 │       │   │   ├── smagorinsky.hpp  #     纯模型 ✅
@@ -961,7 +960,8 @@ opencal/
 │       │           ├── thermal_equilibrium.hpp # ✅
 │       │           ├── thermal_macroscopic.hpp # ✅
 │       │           ├── thermal_bgk.hpp   # ✅
-│       │           └── thermal_boundary.hpp # ✅
+│       │           ├── thermal_boundary.hpp # ✅
+│       │           └── boussinesq_coupling.hpp # ✅
 │       │
 │       ├── boundaries/              # 边界处理器
 │       │   ├── boundary_registry.hpp #   聚合头文件 ✅

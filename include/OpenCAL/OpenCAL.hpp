@@ -72,8 +72,8 @@
 #include "dynamics/multiphase/shan_chen/eos.hpp"
 #include "dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp"
 
-// Dynamics — force schemes (legacy: boussinesq.hpp still used by interaction_registry)
-#include "dynamics/force/boussinesq.hpp"
+// Dynamics — multi-distribution thermal
+#include "dynamics/multi_distribution/thermal/boussinesq_coupling.hpp"
 
 // Boundaries — boundary conditions
 #include "boundaries/wall/bounce_back.hpp"

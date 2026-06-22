@@ -7,17 +7,22 @@
 #include <OpenCAL/domain/force_field.hpp>
 #include <vector>
 
-namespace opencal::dynamics::force {
+namespace opencal::dynamics::thermal {
 
 /**
- * @brief Boussinesq buoyancy force for thermal convection.
+ * @brief Boussinesq buoyancy coupling — thermal → fluid force.
  *
  * Implements the buoyancy body force via the Boussinesq approximation:
  *
- *   F_buoy = ρ₀ · g · β · (T - T_ref) · ê_gravity
+ *   F_buoy = ρ₀ · g·β · (T - T_ref) · ê_gravity
  *
- * Implements ISweep directly — runs in Phase A (pre-collision),
- * AFTER scheduler's ForceView::clear(), so the force survives.
+ * Part of the thermal multi-distribution subsystem. Reads temperature
+ * from the thermal distribution and writes buoyancy force to the fluid
+ * distribution's ForceView.
+ *
+ * Registered as a pre-collision sweep (Phase A), so it runs AFTER
+ * the scheduler's ForceView::clear(), and the force survives to be
+ * consumed by Phase B collision.
  */
 class BoussinesqForce : public core::ISweep {
 public:
@@ -44,4 +49,4 @@ private:
     int gravity_dir_;
 };
 
-} // namespace opencal::dynamics::force
+} // namespace opencal::dynamics::thermal

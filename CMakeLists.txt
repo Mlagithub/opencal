@@ -77,7 +77,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/scheduler.cpp
     src/pipeline/simulation.cpp
     src/pipeline/interaction_registry.cpp
-    src/dynamics/force/boussinesq.cpp
+    src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
     src/pipeline/convergence_monitor.cpp
     src/pipeline/statistics_convergence_monitor.cpp
     src/observers/observer_output.cpp

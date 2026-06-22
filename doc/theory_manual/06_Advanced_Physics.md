@@ -28,7 +28,7 @@ $$ \mathbf{F}_b = \rho \mathbf{g} \beta (T - T_{ref}) $$
 > **核心文件**：
 > - [pseudopotential_dynamics.hpp](../../include/OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp)
 > - [interaction_registry.cpp](../../src/pipeline/interaction_registry.cpp)
-> - [boussinesq.hpp](../../include/OpenCAL/dynamics/force/boussinesq.hpp)
+> - [boussinesq_coupling.hpp](../../include/OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp)
 
 ### Shan-Chen 的代码实现（Hook机制）
 由于计算 $\mathbf{F}(\mathbf{x}, t)$ 需要访问周围邻居的 $\psi$，它不能只在一个节点的碰撞过程中完成（否则会出现读写竞争与依赖问题）。

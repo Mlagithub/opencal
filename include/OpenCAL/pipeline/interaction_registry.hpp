@@ -6,7 +6,7 @@
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
-#include <OpenCAL/dynamics/force/boussinesq.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
