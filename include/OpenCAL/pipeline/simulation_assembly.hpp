@@ -20,6 +20,10 @@
 #include <OpenCAL/domain/index_lists.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_assembly.hpp>
+#else
+namespace opencal::backend {
+    struct DeviceAssembly;
+}
 #endif
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
@@ -112,13 +116,11 @@ namespace opencal
         // Populated during compile() when Backend::Cuda is selected.
         // Each DeviceAssembly holds DeviceDistributions that mirror the host
         // Distribution vector above.
-#ifdef OPENCAL_ENABLE_CUDA
         std::vector<backend::DeviceAssembly> device_assemblies;
 
         /// Device-side flag field (owned shared_ptr — keeps memory alive across
         /// the simulation lifetime).  Used by GPU boundary kernels.
         std::shared_ptr<uint8_t> d_flags_guard;
-#endif
 
         Distribution *find(std::string_view name)
         {

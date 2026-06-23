@@ -69,7 +69,7 @@ struct AddSource : BaseCollision {
             else
                 omega = this->omega;
 
-            source_scheme_.apply_source_term(f_in, rho, u, force[0], omega, f_out);
+            source_scheme_.apply_source_term(f_in, rho, u, force, omega, f_out);
         } else {
             // ============================================================
             // 矢量力模式 — 与 AddForce 行为完全相同 (静态调用)

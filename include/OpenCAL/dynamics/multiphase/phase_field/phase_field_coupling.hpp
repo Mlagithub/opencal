@@ -48,7 +48,9 @@ public:
                        core::real_t rho_A, core::real_t rho_B,
                        core::real_t phi_A, core::real_t phi_B,
                        core::real_t gravity = 0,
-                       int gravity_dir = 1);
+                       int gravity_dir = 1,
+                       core::real_t mobility = 0.1,
+                       bool consistent_flux = false);
 
     void execute(int current_parity, core::Index step) override;
 
@@ -66,6 +68,9 @@ private:
     core::real_t phi_A_, phi_B_;
     core::real_t gravity_;
     int gravity_dir_;
+    core::real_t mobility_;
+    bool consistent_flux_;
+    std::vector<core::Vector<core::real_t, 3>> m_phi_c_;
 
     // Grid dimensions (from ScalarView)
     core::Index nx_, ny_, nz_;

@@ -182,6 +182,8 @@ namespace opencal
         double rho_B   = param_get<double>(spec.params, "rho_B", 1.0);
         double gravity = param_get<double>(spec.params, "gravity", 0.0);
         int gravity_dir = static_cast<int>(param_get<int64_t>(spec.params, "gravity_dir", int64_t(1)));
+        double mobility = param_get<double>(spec.params, "M", 0.1);
+        bool consistent_flux = param_get<bool>(spec.params, "consistent_flux", false);
 
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())
@@ -210,7 +212,9 @@ namespace opencal
                     static_cast<core::real_t>(phi_A),
                     static_cast<core::real_t>(phi_B),
                     static_cast<core::real_t>(gravity),
-                    gravity_dir);
+                    gravity_dir,
+                    static_cast<core::real_t>(mobility),
+                    consistent_flux);
 
                 sim.scheduler->add_pre_collision_sweep(std::move(pf_coupling));
             });

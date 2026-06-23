@@ -19,18 +19,19 @@ Domain:
 
 Physics:
   Model: "PhaseField"
-  Re: 10.0
+  Nu: 0.1
   PhaseField:
     Formulation: "ZhanChaiShi2022"
     Equation: "AllenCahn"
-    beta: 0.05
-    kappa: 0.005
+    beta: 0.0001875
+    kappa: 0.0015
     phi_A: -1.0
     phi_B: 1.0
     M: 0.1
     rho_A: 1.0
     rho_B: 0.5
     theta_eq: 90.0
+    consistent_flux: true
 
 Execution:
   MaxSteps: 5000

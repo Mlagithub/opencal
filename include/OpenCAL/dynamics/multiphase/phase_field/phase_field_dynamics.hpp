@@ -22,11 +22,13 @@ public:
     PhaseFieldDynamics(domain::PdfView<SL>& g_pdfs,
                        domain::ScalarView& order_parameter,
                        domain::ForceView& force_field,
+                       const domain::MacroView& fluid_macro,
                        core::real_t omega_phi,
                        core::real_t M)
         : g_pdfs_(g_pdfs)
         , order_parameter_(order_parameter)
         , force_field_(&force_field)
+        , fluid_macro_(fluid_macro)
         , collision_(omega_phi, ChemicalPotentialSource<SL>{M})
     {}
 
@@ -60,19 +62,22 @@ public:
             for (int i = 0; i < Q; ++i) phi += g_in[i];
             order_parameter_(idx) = phi;
 
-            // Zero velocity for Allen-Cahn LBE equilibrium
-            core::real_t u_zero[D] = {};
+            // Get fluid velocity for Allen-Cahn LBE advection
+            core::real_t u[D] = {};
+            u[0] = fluid_macro_.ux(idx);
+            if constexpr (D >= 2) u[1] = fluid_macro_.uy(idx);
+            if constexpr (D >= 3) u[2] = fluid_macro_.uz(idx);
 
-            // ── Force: read μ from ForceView ──
+            // ── Force: read λ n from ForceView (set by PhaseFieldCoupling) ──
             core::real_t force[D] = {};
             if (force_field_) {
                 auto F = force_field_->force(idx);
-                force[0] = F[0];  // μ stored in force[0]
+                for (int d = 0; d < D; ++d) force[d] = F[d];  // λ n_d stored in force[d]
             }
 
             // ── Collision ──
             core::real_t g_out[Q];
-            collision_(g_in, phi, u_zero, force, nullptr, g_out);
+            collision_(g_in, phi, u, force, nullptr, g_out);
 
             // ── SCATTER ──
             for (int i = 0; i < Q; ++i)
@@ -84,6 +89,7 @@ private:
     domain::PdfView<SL>& g_pdfs_;
     domain::ScalarView& order_parameter_;
     domain::ForceView* force_field_;
+    const domain::MacroView& fluid_macro_;
     CollisionType collision_;
 };
 

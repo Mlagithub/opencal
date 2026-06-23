@@ -43,7 +43,7 @@ struct ChemicalPotential {
         for (int i = 0; i < Lattice::Q; ++i) {
             lap += Lattice::w_at(i) * (phi_neighbor(i) - phi_local);
         }
-        return real_t(2) * Lattice::cs_sq * lap;
+        return real_t(2) / Lattice::cs_sq * lap;
     }
 
     template <typename PhiAccessor, int D = Lattice::D>

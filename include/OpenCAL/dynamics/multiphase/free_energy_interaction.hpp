@@ -65,7 +65,7 @@ struct FreeEnergyInteraction {
             core::real_t rho_n   = pdfs.compute_rho(neighbor);
             laplacian += Lattice::w_at(i) * (rho_n - rho);
         }
-        laplacian *= core::real_t(2) * cs_sq;
+        laplacian *= core::real_t(2) / cs_sq;
 
         // μ' = μ₀ − κ·∇²ρ
         core::real_t mu = mu_0 - kappa * laplacian;

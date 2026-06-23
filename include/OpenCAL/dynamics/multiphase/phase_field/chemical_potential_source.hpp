@@ -1,20 +1,26 @@
 #pragma once
 // ============================================================================
-//  chemical_potential_source.hpp — ChemicalPotentialSource 标量源项
+//  chemical_potential_source.hpp — Allen-Cahn sharpening flux source
 // ============================================================================
 //
-//  用于 Allen-Cahn 序参数方程 LBE 的标量源项:
+//  For the conserved Allen-Cahn equation:
+//    ∂_t φ + ∇·(φu) = M [∇²φ − ∇·(λ n)]
 //
-//    g_out[i] = g_in[i] - ω_φ·(g_in[i] - g_eq[i]) + S_i(μ)
+//  The BGK collision (with τ_φ = M/cs² + 0.5) provides the M ∇²φ diffusion.
+//  This source term provides the remaining Allen-Cahn sharpening flux −M ∇·(λ n).
 //
-//    S_i(μ) = w_i · M · μ / cs²
+//  The force[] array carries the pre-computed vector λ n = λ ∇φ/|∇φ|, where
+//    λ = √(2β/κ) (φ − φ_A)(φ_B − φ)       (for φ ∈ [φ_A, φ_B])
+//    n = ∇φ / |∇φ|
 //
-//  与 GuoForce / EdmForce 对标: 两者都是 AddSource 的 SourceScheme 参数,
-//  但 ChemicalPotentialSource 操作标量 μ (化学势), 而非矢量力 F。
+//  Source distribution:
+//    S_i = − (M · ω_φ / cs²) · w_i · (c_i · (λ n))
 //
-//  实例成员 M (Allen-Cahn mobility) 通过 AddSource 的 source_scheme_ 成员访问。
+//  Macroscopic effect (via Chapman-Enskog):
+//    τ ∇·(Σ c_i S_i) = −M τ ω ∇·(λ n) = −M ∇·(λ n)   ✓
+//    Σ S_i = 0  (conservative — preserves total φ)     ✓
 //
-//  用法 (通过 AddSource 组合子):
+//  Usage (via AddSource combinator):
 //    using PFCol = AddSource<BgkCollision<D2Q5>,
 //                           ChemicalPotentialSource<D2Q5>, D2Q5>;
 //    PFCol collision{omega, ChemicalPotentialSource<D2Q5>{M}};
@@ -35,22 +41,34 @@ struct ChemicalPotentialSource {
     OPENCAL_HOST_DEV ChemicalPotentialSource() : M(core::real_t(0.1)) {}
     explicit OPENCAL_HOST_DEV ChemicalPotentialSource(core::real_t M_) : M(M_) {}
 
-    /// 应用标量化学势源项: f_out[i] += w_i * M * mu / cs²
+    /// Apply Allen-Cahn sharpening flux source.
+    ///
+    /// @param force[]  Pre-computed λ n vector (λ times interface normal).
+    ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|
+    /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
     OPENCAL_HOST_DEV void apply_source_term(
         const core::real_t /*f_in*/[],
         core::real_t /*phi*/,
         const core::real_t /*u*/[],
-        core::real_t mu,
-        core::real_t /*omega*/,
+        const core::real_t force[],
+        core::real_t omega,
         core::real_t f_out[]) const
     {
         constexpr int Q = Lattice::Q;
+        constexpr int D = Lattice::D;
         core::real_t cs2 = Lattice::cs_sq;
-        core::real_t M_over_cs2 = M / cs2;
+
+        // Prefactor: −M · ω / cs²
+        core::real_t prefactor = -M * omega / cs2;
 
         #pragma unroll
         for (int i = 0; i < Q; ++i) {
-            f_out[i] += Lattice::w_at(i) * M_over_cs2 * mu;
+            core::real_t c_dot_ln = 0;
+            #pragma unroll
+            for (int d = 0; d < D; ++d) {
+                c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * force[d];
+            }
+            f_out[i] += Lattice::w_at(i) * prefactor * c_dot_ln;
         }
     }
 };

@@ -193,12 +193,12 @@ OPENCAL_REGISTER(core::IDynamics, BgkWaleComposed, core::lattice::D3Q19,
 OPENCAL_REGISTER(core::IDynamics,
     phase_field::PhaseFieldDynamics, core::lattice::D2Q5,
     (domain::PdfView<core::lattice::D2Q5>&, domain::ScalarView&,
-     domain::ForceView&, core::real_t, core::real_t),
+     domain::ForceView&, const domain::MacroView&, core::real_t, core::real_t),
     "PhaseFieldScalar", pfdyn_d2q5);
 OPENCAL_REGISTER(core::IDynamics,
     phase_field::PhaseFieldDynamics, core::lattice::D3Q7,
     (domain::PdfView<core::lattice::D3Q7>&, domain::ScalarView&,
-     domain::ForceView&, core::real_t, core::real_t),
+     domain::ForceView&, const domain::MacroView&, core::real_t, core::real_t),
     "PhaseFieldScalar", pfdyn_d3q7);
 
 // ═══════════════════════════════════════════════════════════════════════

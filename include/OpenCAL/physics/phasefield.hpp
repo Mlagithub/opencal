@@ -166,7 +166,8 @@ public:
             {"phi_A", phi_A_}, {"phi_B", phi_B_},
             {"rho_A", rho_A_}, {"rho_B", rho_B_},
             {"M", M_}, {"theta_eq", theta_eq_deg_},
-            {"gravity", gravity_}, {"gravity_dir", int64_t(gravity_dir_)}
+            {"gravity", gravity_}, {"gravity_dir", int64_t(gravity_dir_)},
+            {"consistent_flux", consistent_flux_}
         }}};
     }
 
@@ -182,6 +183,10 @@ public:
         const auto& pdfs0 = sim.distributions[0].pdf_view<FL>();
         const core::Index num_nodes = static_cast<core::Index>(pdfs0.nx())
                                     * pdfs0.ny() * pdfs0.nz();
+
+        OPENCAL_INFO("init_fields: num_nodes=", num_nodes,
+                     " material_ids size=", sim.material_ids.size(),
+                     " material_table size=", sim.material_table.size());
 
         // ── 1) 流体 PDF → equilibrium at rest ──
         {
@@ -242,9 +247,13 @@ public:
             // ── Create PhaseFieldDynamics manually ──
             // (bypasses ComponentFactory—constructor signature doesn't match
             //  the standard create_scalar_dynamics interface)
+            auto &fd = sim.distributions[0];
+            ASSERT_ENSURE(fd.macro_view.has_value(), InvalidArgument, "macro_view",
+                          "PhaseField: fluid distribution has no macro view");
             td.dynamics = std::make_shared<
                 dynamics::phase_field::PhaseFieldDynamics<SL>>(
                 pdfs_t, phi_view, *td.force_view,
+                *fd.macro_view,
                 static_cast<core::real_t>(omega_phi_),
                 static_cast<core::real_t>(M_));
         }
