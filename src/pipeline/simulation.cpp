@@ -746,9 +746,9 @@ static void compile_mpi_local_data(CompileContext& ctx)
             int gx, gy, gz;
             block.local_to_global(ix - hx, iy - hy, iz - hz, gx, gy, gz);
 
-            if (ctx.global_domain.per_x && gNx > 0) gx = (gx % gNx + gNx) % gNx;
-            if (ctx.global_domain.per_y && gNy > 0) gy = (gy % gNy + gNy) % gNy;
-            if (ctx.global_domain.per_z && gNz > 0) gz = (gz % gNz + gNz) % gNz;
+            if (ctx.global_domain.per_x && gNx > 0) gx = domain::BlockDomain::wrap_coord(gx, gNx);
+            if (ctx.global_domain.per_y && gNy > 0) gy = domain::BlockDomain::wrap_coord(gy, gNy);
+            if (ctx.global_domain.per_z && gNz > 0) gz = domain::BlockDomain::wrap_coord(gz, gNz);
 
             bool in_global = (gx >= 0 && gx < gNx) &&
                              (gy >= 0 && gy < gNy) &&

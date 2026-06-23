@@ -39,31 +39,7 @@ static std::uint64_t morton3(std::uint64_t x, std::uint64_t y, std::uint64_t z)
 //  Fluid-node counting helper
 // ============================================================================
 
-static core::Index count_fluid_nodes_in_block(
-    const domain::BlockDomain& block,
-    const domain::FlagField* flag_field)
-{
-    if (!flag_field)
-        return block.num_inner_nodes();
-
-    core::Index count = 0;
-    core::Index ix0 = block.inner_x_begin();
-    core::Index ix1 = block.inner_x_end();
-    core::Index iy0 = block.inner_y_begin();
-    core::Index iy1 = block.inner_y_end();
-    core::Index iz0 = block.inner_z_begin();
-    core::Index iz1 = block.inner_z_end();
-
-    for (core::Index iz = iz0; iz < iz1; ++iz)
-        for (core::Index iy = iy0; iy < iy1; ++iy)
-            for (core::Index ix = ix0; ix < ix1; ++ix) {
-                core::Index idx = domain::BlockDomain::coord_to_index_static(
-                    ix, iy, iz, block.nx(), block.ny());
-                if (flag_field->get_flag(idx) == core::NodeFlag::FLUID)
-                    ++count;
-            }
-    return count;
-}
+// count_fluid_nodes_in_block → BlockDomain::count_fluid_nodes (shared utility)
 
 // ============================================================================
 //  MortonBalancer::assign
@@ -110,7 +86,7 @@ std::vector<std::vector<core::Index>> MortonBalancer::assign(
     for (auto& b : blocks) {
         Entry e;
         e.id     = b->block_id();
-        e.weight = count_fluid_nodes_in_block(*b, flag_field);
+        e.weight = domain::BlockDomain::count_fluid_nodes(*b, flag_field);
 
         auto off = forest.global_offset(b->block_id());
         // Use the inner-centroid coordinates for Morton encoding.

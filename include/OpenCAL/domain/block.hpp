@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <array>
 #include <cassert>
@@ -200,6 +201,18 @@ public:
         return y * Nx + x;
     }
 
+    /// Wrap a coordinate into [0, N) using the canonical LBM periodic formula.
+    /// Returns coord unchanged when N == 0 (no wrapping).
+    static int wrap_coord(int coord, int N) {
+        if (N <= 0) return coord;
+        return (coord % N + N) % N;
+    }
+
+    /// Count FLUID nodes in the interior of a BlockDomain.
+    /// Returns block.num_inner_nodes() when flag_field is nullptr (every node counts).
+    static core::Index count_fluid_nodes(const BlockDomain& block,
+                                         const FlagField* flag_field);
+
     // =========================================================================
     //  Global ↔ local coordinate mapping
     // =========================================================================
@@ -367,12 +380,12 @@ std::optional<core::Index> BlockDomain::neighbor_static(
         int ny = static_cast<int>(y) + Lattice::c[direction][1];
 
         if (per_x) {
-            nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);
+            nx = wrap_coord(nx, static_cast<int>(Nx));
         } else if (nx < 0 || nx >= static_cast<int>(Nx)) {
             return std::nullopt;
         }
         if (per_y) {
-            ny = (ny % static_cast<int>(Ny) + static_cast<int>(Ny)) % static_cast<int>(Ny);
+            ny = wrap_coord(ny, static_cast<int>(Ny));
         } else if (ny < 0 || ny >= static_cast<int>(Ny)) {
             return std::nullopt;
         }
@@ -388,17 +401,17 @@ std::optional<core::Index> BlockDomain::neighbor_static(
         int nz = static_cast<int>(z) + Lattice::c[direction][2];
 
         if (per_x) {
-            nx = (nx % static_cast<int>(Nx) + static_cast<int>(Nx)) % static_cast<int>(Nx);
+            nx = wrap_coord(nx, static_cast<int>(Nx));
         } else if (nx < 0 || nx >= static_cast<int>(Nx)) {
             return std::nullopt;
         }
         if (per_y) {
-            ny = (ny % static_cast<int>(Ny) + static_cast<int>(Ny)) % static_cast<int>(Ny);
+            ny = wrap_coord(ny, static_cast<int>(Ny));
         } else if (ny < 0 || ny >= static_cast<int>(Ny)) {
             return std::nullopt;
         }
         if (per_z) {
-            nz = (nz % static_cast<int>(Nz) + static_cast<int>(Nz)) % static_cast<int>(Nz);
+            nz = wrap_coord(nz, static_cast<int>(Nz));
         } else if (nz < 0 || nz >= static_cast<int>(Nz)) {
             return std::nullopt;
         }
@@ -436,6 +449,33 @@ bool BlockDomain::is_inner(core::Index idx) const {
             return false;
     }
     return true;
+}
+
+// ── count_fluid_nodes — shared by GreedyBalancer and MortonBalancer ──
+
+inline core::Index BlockDomain::count_fluid_nodes(
+    const BlockDomain& block, const FlagField* flag_field)
+{
+    if (!flag_field) {
+        return block.num_inner_nodes();
+    }
+
+    core::Index count = 0;
+    core::Index ix0 = block.inner_x_begin();
+    core::Index ix1 = block.inner_x_end();
+    core::Index iy0 = block.inner_y_begin();
+    core::Index iy1 = block.inner_y_end();
+    core::Index iz0 = block.inner_z_begin();
+    core::Index iz1 = block.inner_z_end();
+
+    for (core::Index iz = iz0; iz < iz1; ++iz)
+        for (core::Index iy = iy0; iy < iy1; ++iy)
+            for (core::Index ix = ix0; ix < ix1; ++ix) {
+                core::Index idx = coord_to_index_static(ix, iy, iz, block.nx(), block.ny());
+                if (flag_field->get_flag(idx) == core::NodeFlag::FLUID)
+                    ++count;
+            }
+    return count;
 }
 
 } // namespace opencal::domain

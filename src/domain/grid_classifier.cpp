@@ -31,9 +31,6 @@ GridClassifier::Result GridClassifier::classify_points(
     const core::Index alloc_Nx = block.nx();
     const core::Index alloc_Ny = block.ny();
     const core::Index alloc_Nz = block.nz();
-    const int goff_x = 0;  // ghost offset — reserved for future ghost-layer expansion
-    const int goff_y = 0;
-    const int goff_z = 0;
     const int Nx = static_cast<int>(block.nx());
     const int Ny = static_cast<int>(block.ny());
     const int Nz = static_cast<int>(block.nz());
@@ -46,12 +43,6 @@ GridClassifier::Result GridClassifier::classify_points(
     const int hy = block.halo_y();
     const int hz = block.halo_z();
     const bool has_mpi = (hx > 0) || (hy > 0) || (hz > 0);
-    const int off_x = static_cast<int>(block.off_x());
-    const int off_y = static_cast<int>(block.off_y());
-    const int off_z = static_cast<int>(block.off_z());
-    const int inner_Nx = Nx - 2 * hx;
-    const int inner_Ny = Ny - 2 * hy;
-    const int inner_Nz = Nz - 2 * hz;
 
     // ── Allocate output structures ─────────────────────────────────────
     result.flag_field   = FlagField(alloc_N);
@@ -71,27 +62,21 @@ GridClassifier::Result GridClassifier::classify_points(
         int mx = static_cast<int>(mx_raw);
         int my = static_cast<int>(my_raw);
         int mz = static_cast<int>(mz_raw);
-        int px = mx - goff_x;
-        int py = my - goff_y;
-        int pz = mz - goff_z;
+        int px = mx;
+        int py = my;
+        int pz = mz;
 
         // ── Step 2: local-physical → global coordinates ────────────────
         int gx, gy, gz;
-        if (has_mpi) {
-            gx = off_x + (px - hx);
-            gy = off_y + (py - hy);
-            gz = off_z + (pz - hz);
-        } else {
-            gx = px; gy = py; gz = pz;
-        }
+        block.local_to_global(px - hx, py - hy, pz - hz, gx, gy, gz);
 
         // ── Step 3: global domain check ──
         int wrapped_gx = gx;
-        if (global_grid.per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
+        if (global_grid.per_x) wrapped_gx = BlockDomain::wrap_coord(gx, gNx);
         int wrapped_gy = gy;
-        if (global_grid.per_y) wrapped_gy = (gy % gNy + gNy) % gNy;
+        if (global_grid.per_y) wrapped_gy = BlockDomain::wrap_coord(gy, gNy);
         int wrapped_gz = gz;
-        if (global_grid.per_z) wrapped_gz = (gz % gNz + gNz) % gNz;
+        if (global_grid.per_z) wrapped_gz = BlockDomain::wrap_coord(gz, gNz);
 
         bool in_global = (wrapped_gx >= 0 && wrapped_gx < gNx)
                       && (wrapped_gy >= 0 && wrapped_gy < gNy)
@@ -126,16 +111,14 @@ GridClassifier::Result GridClassifier::classify_points(
             // 5b — does the wrapped node belong to this rank?
             bool owned_by_me = true;
             if (has_mpi) {
-                int w_gx = off_x + (wrapped_px - hx);
-                int w_gy = off_y + (wrapped_py - hy);
-                int w_gz = off_z + (wrapped_pz - hz);
-                if (global_grid.per_x) w_gx = (w_gx % gNx + gNx) % gNx;
-                if (global_grid.per_y) w_gy = (w_gy % gNy + gNy) % gNy;
-                if (global_grid.per_z) w_gz = (w_gz % gNz + gNz) % gNz;
+                int w_gx, w_gy, w_gz;
+                block.local_to_global(wrapped_px - hx, wrapped_py - hy, wrapped_pz - hz,
+                                     w_gx, w_gy, w_gz);
+                if (global_grid.per_x) w_gx = BlockDomain::wrap_coord(w_gx, gNx);
+                if (global_grid.per_y) w_gy = BlockDomain::wrap_coord(w_gy, gNy);
+                if (global_grid.per_z) w_gz = BlockDomain::wrap_coord(w_gz, gNz);
 
-                owned_by_me = (w_gx >= off_x && w_gx < off_x + inner_Nx)
-                           && (w_gy >= off_y && w_gy < off_y + inner_Ny)
-                           && (w_gz >= off_z && w_gz < off_z + inner_Nz);
+                owned_by_me = block.global_to_local(w_gx, w_gy, w_gz).has_value();
             }
 
             // 5c — validate all wrapped coords are in range
@@ -153,9 +136,9 @@ GridClassifier::Result GridClassifier::classify_points(
                 result.flag_field.set_flag(mem_idx, core::NodeFlag::FLUID);
 
                 core::Index src_mem = BlockDomain::coord_to_index_static(
-                    static_cast<core::Index>(wrapped_px + goff_x),
-                    static_cast<core::Index>(wrapped_py + goff_y),
-                    static_cast<core::Index>(wrapped_pz + goff_z),
+                    static_cast<core::Index>(wrapped_px),
+                    static_cast<core::Index>(wrapped_py),
+                    static_cast<core::Index>(wrapped_pz),
                     alloc_Nx, alloc_Ny);
                 result.ghost_sync_map.push_back(src_mem);
                 result.ghost_sync_map.push_back(mem_idx);
@@ -171,9 +154,9 @@ GridClassifier::Result GridClassifier::classify_points(
         bool in_mpi_halo = false;
         if (has_mpi && in_global) {
             in_mpi_halo =
-                (hx > 0 && (px < hx || px >= Nx - hx)) ||
-                (hy > 0 && (py < hy || py >= Ny - hy)) ||
-                (hz > 0 && (pz < hz || pz >= Nz - hz));
+                (hx > 0 && (px < static_cast<int>(block.inner_x_begin()) || px >= static_cast<int>(block.inner_x_end()))) ||
+                (hy > 0 && (py < static_cast<int>(block.inner_y_begin()) || py >= static_cast<int>(block.inner_y_end()))) ||
+                (hz > 0 && (pz < static_cast<int>(block.inner_z_begin()) || pz >= static_cast<int>(block.inner_z_end())));
         }
 
         if (!in_global) {

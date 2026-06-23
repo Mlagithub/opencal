@@ -16,34 +16,7 @@ namespace opencal::decomposition {
 //  Helper: count fluid nodes in a block
 // ============================================================================
 
-static core::Index count_fluid_nodes_in_block(
-    const domain::BlockDomain& block,
-    const domain::FlagField* flag_field)
-{
-    if (!flag_field) {
-        // Every node counts — use inner volume
-        return block.num_inner_nodes();
-    }
-
-    // Count only FLUID-tagged nodes within the block's interior
-    core::Index count = 0;
-    core::Index ix0 = block.inner_x_begin();
-    core::Index ix1 = block.inner_x_end();
-    core::Index iy0 = block.inner_y_begin();
-    core::Index iy1 = block.inner_y_end();
-    core::Index iz0 = block.inner_z_begin();
-    core::Index iz1 = block.inner_z_end();
-
-    for (core::Index iz = iz0; iz < iz1; ++iz)
-        for (core::Index iy = iy0; iy < iy1; ++iy)
-            for (core::Index ix = ix0; ix < ix1; ++ix) {
-                core::Index idx = domain::BlockDomain::coord_to_index_static(
-                    ix, iy, iz, block.nx(), block.ny());
-                if (flag_field->get_flag(idx) == core::NodeFlag::FLUID)
-                    ++count;
-            }
-    return count;
-}
+// count_fluid_nodes_in_block → BlockDomain::count_fluid_nodes (shared utility)
 
 // ============================================================================
 //  GreedyBalancer::assign
@@ -61,7 +34,7 @@ std::vector<std::vector<core::Index>> GreedyBalancer::assign(
     std::vector<WeightedBlock> weighted;
     weighted.reserve(blocks.size());
     for (auto& b : blocks) {
-        core::Index w = count_fluid_nodes_in_block(*b, flag_field);
+        core::Index w = domain::BlockDomain::count_fluid_nodes(*b, flag_field);
         weighted.emplace_back(b->block_id(), w);
     }
 
