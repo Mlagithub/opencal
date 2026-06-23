@@ -734,25 +734,9 @@ static void compile_mpi_local_data(CompileContext& ctx)
         // Construct BlockDomain from MpiBlockInfo — single source of truth
         // for all spatial topology (replaces the 6 manually extracted fields).
         domain::BlockDomain block = ctx.my_block_info.block;
-        const int gNx = static_cast<int>(ctx.global_domain.Nx);
-        const int gNy = static_cast<int>(ctx.global_domain.Ny);
-        const int gNz = static_cast<int>(ctx.global_domain.Nz);
-
         for (core::Index local_idx = 0; local_idx < ctx.num_nodes; ++local_idx) {
-            int ix, iy, iz;
-            block.index_to_coord(local_idx, ix, iy, iz);
-
-            int hx = block.halo_x(), hy = block.halo_y(), hz = block.halo_z();
             int gx, gy, gz;
-            block.local_to_global(ix - hx, iy - hy, iz - hz, gx, gy, gz);
-
-            if (ctx.global_domain.per_x && gNx > 0) gx = domain::BlockDomain::wrap_coord(gx, gNx);
-            if (ctx.global_domain.per_y && gNy > 0) gy = domain::BlockDomain::wrap_coord(gy, gNy);
-            if (ctx.global_domain.per_z && gNz > 0) gz = domain::BlockDomain::wrap_coord(gz, gNz);
-
-            bool in_global = (gx >= 0 && gx < gNx) &&
-                             (gy >= 0 && gy < gNy) &&
-                             (gz >= 0 && gz < gNz);
+            bool in_global = block.local_to_global_wrapped(local_idx, ctx.global_domain, gx, gy, gz);
 
             if (in_global) {
                 core::Index global_idx = domain::BlockDomain::global_index(

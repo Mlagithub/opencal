@@ -3,6 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
+#include <OpenCAL/pipeline/grid_spec.hpp>
 #include <array>
 #include <cassert>
 #include <optional>
@@ -127,6 +128,63 @@ public:
     core::Index Nx_phys() const { return nx_ - 2 * halo_x_; }
     core::Index Ny_phys() const { return ny_ - 2 * halo_y_; }
     core::Index Nz_phys() const { return nz_ - 2 * halo_z_; }
+
+    /// Axis-aligned bounding box in global coordinates, inclusive on both ends.
+    struct Bounds { int x0, x1, y0, y1, z0, z1; };
+    Bounds global_bounds() const {
+        return {static_cast<int>(off_x_) - halo_x_,
+                static_cast<int>(off_x_ + nx_ - halo_x_) - 1,
+                static_cast<int>(off_y_) - halo_y_,
+                static_cast<int>(off_y_ + ny_ - halo_y_) - 1,
+                static_cast<int>(off_z_) - halo_z_,
+                static_cast<int>(off_z_ + nz_ - halo_z_) - 1};
+    }
+
+    /// Face layer extent in local memory coordinates for a given Cartesian
+    /// direction (dx, dy, dz).  Returns send and recv index ranges for one
+    /// plane of the interior boundary in that direction.
+    /// Used by HaloTopologyBuilder to identify nodes to pack/unpack.
+    struct FaceExtent {
+        core::Index sx_beg, sx_end, sy_beg, sy_end, sz_beg, sz_end;
+        core::Index rx_beg, rx_end, ry_beg, ry_end, rz_beg, rz_end;
+    };
+    FaceExtent face_extent(int dx, int dy, int dz) const {
+        core::Index ix0 = inner_x_begin(), ix1 = inner_x_end();
+        core::Index iy0 = inner_y_begin(), iy1 = inner_y_end();
+        core::Index iz0 = inner_z_begin(), iz1 = inner_z_end();
+        FaceExtent fe{ix0, ix1, iy0, iy1, iz0, iz1, ix0, ix1, iy0, iy1, iz0, iz1};
+        if (halo_x_ > 0) {
+            if      (dx > 0) { fe.sx_beg = ix1 - 1; fe.sx_end = ix1;     fe.rx_beg = ix1;     fe.rx_end = ix1 + 1; }
+            else if (dx < 0) { fe.sx_beg = ix0;     fe.sx_end = ix0 + 1; fe.rx_beg = ix0 - 1; fe.rx_end = ix0;     }
+        }
+        if (halo_y_ > 0) {
+            if      (dy > 0) { fe.sy_beg = iy1 - 1; fe.sy_end = iy1;     fe.ry_beg = iy1;     fe.ry_end = iy1 + 1; }
+            else if (dy < 0) { fe.sy_beg = iy0;     fe.sy_end = iy0 + 1; fe.ry_beg = iy0 - 1; fe.ry_end = iy0;     }
+        }
+        if (halo_z_ > 0) {
+            if      (dz > 0) { fe.sz_beg = iz1 - 1; fe.sz_end = iz1;     fe.rz_beg = iz1;     fe.rz_end = iz1 + 1; }
+            else if (dz < 0) { fe.sz_beg = iz0;     fe.sz_end = iz0 + 1; fe.rz_beg = iz0 - 1; fe.rz_end = iz0;     }
+        }
+        return fe;
+    }
+
+    /// Full pipeline: flat memory index → wrapped global coordinates.
+    /// Combines index_to_coord, halo-stripping, local_to_global, and
+    /// periodic wrapping.  Returns false when the node lies outside the
+    /// global domain even after wrapping (MPI padding / corner ghost).
+    bool local_to_global_wrapped(core::Index mem_idx,
+                                 const GridSpec& global_grid,
+                                 int& gx, int& gy, int& gz) const {
+        int ix, iy, iz;
+        index_to_coord(mem_idx, ix, iy, iz);
+        local_to_global(ix - halo_x_, iy - halo_y_, iz - halo_z_, gx, gy, gz);
+        if (global_grid.per_x) gx = wrap_coord(gx, static_cast<int>(global_grid.Nx));
+        if (global_grid.per_y) gy = wrap_coord(gy, static_cast<int>(global_grid.Ny));
+        if (global_grid.per_z) gz = wrap_coord(gz, static_cast<int>(global_grid.Nz));
+        return gx >= 0 && gx < static_cast<int>(global_grid.Nx)
+            && gy >= 0 && gy < static_cast<int>(global_grid.Ny)
+            && gz >= 0 && gz < static_cast<int>(global_grid.Nz);
+    }
 
     // =========================================================================
     //  Setters (for deferred initialisation by DomainDecomposer)

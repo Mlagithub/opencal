@@ -155,24 +155,14 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
             }
         }
         if (my_block) {
-            auto bd = my_block->block;  // use BlockDomain API
-            int hx = bd.halo_x();
-            int hy = bd.halo_y();
-            int hz = bd.halo_z();
-
-            // Domain-level halo uses the first block's halo as representative
+            auto b = my_block->block.global_bounds();
             auto bd0 = sim.mpi_blocks[0].block;
-            int hx_domain = bd0.halo_x();
-            int hy_domain = bd0.halo_y();
-            int hz_domain = bd0.halo_z();
-
+            int hx_d = bd0.halo_x(), hy_d = bd0.halo_y(), hz_d = bd0.halo_z();
             vti.set_global_extent(
-                static_cast<int>(bd.off_x()) - hx,
-                static_cast<int>(bd.off_y()) - hy,
-                static_cast<int>(bd.off_z()) - hz,
-                -hx_domain, static_cast<int>(sim.global_domain.Nx) + hx_domain - 1,
-                -hy_domain, static_cast<int>(sim.global_domain.Ny) + hy_domain - 1,
-                -hz_domain, static_cast<int>(sim.global_domain.Nz) + hz_domain - 1
+                b.x0, b.y0, b.z0,
+                -hx_d, static_cast<int>(sim.global_domain.Nx) + hx_d - 1,
+                -hy_d, static_cast<int>(sim.global_domain.Ny) + hy_d - 1,
+                -hz_d, static_cast<int>(sim.global_domain.Nz) + hz_d - 1
             );
         }
     }
@@ -224,19 +214,8 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                        << std::setw(8) << std::setfill('0') << step
                        << "_" << block.owner_rank << ".vti";
 
-            auto bd = block.block;
-            int hx = bd.halo_x();
-            int hy = bd.halo_y();
-            int hz = bd.halo_z();
-
-            int x0 = static_cast<int>(bd.off_x()) - hx;
-            int x1 = x0 + static_cast<int>(bd.nx()) - 1;
-            int y0 = static_cast<int>(bd.off_y()) - hy;
-            int y1 = y0 + static_cast<int>(bd.ny()) - 1;
-            int z0 = static_cast<int>(bd.off_z()) - hz;
-            int z1 = z0 + static_cast<int>(bd.nz()) - 1;
-
-            pvti.add_piece(piece_name.str(), x0, x1, y0, y1, z0, z1);
+            auto b = block.block.global_bounds();
+            pvti.add_piece(piece_name.str(), b.x0, b.x1, b.y0, b.y1, b.z0, b.z1);
         }
 
         pvti.write();

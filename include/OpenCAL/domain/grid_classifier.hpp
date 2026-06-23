@@ -54,6 +54,11 @@ enum class PointClass : uint8_t {
     OutOfDomain      = 3,
 };
 
+/// True for node classes whose neighbours are not locally computable.
+inline bool is_non_local(PointClass pc) {
+    return pc == PointClass::MpiHaloCell || pc == PointClass::OutOfDomain;
+}
+
 // ============================================================================
 //  GridClassifier
 // ============================================================================

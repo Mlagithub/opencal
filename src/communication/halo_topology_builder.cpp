@@ -31,65 +31,27 @@ void HaloTopologyBuilder::identify_face_nodes(
     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
         return;  // rest particle — no face
 
-    const core::Index Nx   = block.nx();
-    const core::Index Ny   = block.ny();
-    const core::Index Nz   = block.nz();
+    const core::Index Nx = block.nx();
+    const core::Index Ny = block.ny();
 
-    // inner_x_begin/end already account for per-dimension halo via BlockDomain
-    const core::Index ix0 = block.inner_x_begin();
-    const core::Index ix1 = block.inner_x_end();
-    const core::Index iy0 = block.inner_y_begin();
-    const core::Index iy1 = block.inner_y_end();
-    const core::Index iz0 = block.inner_z_begin();
-    const core::Index iz1 = block.inner_z_end();
+    // Delegate face-layer range computation to BlockDomain
+    auto fe = block.face_extent(off.dx, off.dy, off.dz);
 
-    // Determine send-layer and recv-layer indices for each axis.
-    //
-    // send layer: the outermost interior layer in the direction of `off`.
-    //   dx=+1 -> send ix = ix1-1,  recv ix = ix1
-    //   dx=-1 -> send ix = ix0,    recv ix = ix0-1
-    //   dx= 0 -> iterate over full inner range (no send/recv in this axis)
-    //
-    core::Index sx_beg = ix0, sx_end = ix1;
-    core::Index rx_beg = ix0, rx_end = ix1;
-    core::Index sy_beg = iy0, sy_end = iy1;
-    core::Index ry_beg = iy0, ry_end = iy1;
-    core::Index sz_beg = iz0, sz_end = iz1;
-    core::Index rz_beg = iz0, rz_end = iz1;
-
-    if (block.halo_x() > 0) {
-        if      (off.dx > 0) { sx_beg = ix1 - 1; sx_end = ix1;     rx_beg = ix1;     rx_end = ix1 + 1; }
-        else if (off.dx < 0) { sx_beg = ix0;     sx_end = ix0 + 1; rx_beg = ix0 - 1; rx_end = ix0;     }
-    }
-    if (block.halo_y() > 0) {
-        if      (off.dy > 0) { sy_beg = iy1 - 1; sy_end = iy1;     ry_beg = iy1;     ry_end = iy1 + 1; }
-        else if (off.dy < 0) { sy_beg = iy0;     sy_end = iy0 + 1; ry_beg = iy0 - 1; ry_end = iy0;     }
-    }
-    if (block.halo_z() > 0) {
-        if      (off.dz > 0) { sz_beg = iz1 - 1; sz_end = iz1;     rz_beg = iz1;     rz_end = iz1 + 1; }
-        else if (off.dz < 0) { sz_beg = iz0;     sz_end = iz0 + 1; rz_beg = iz0 - 1; rz_end = iz0;     }
-    }
-
-    // Reserve approximate capacity
     core::Index face_nodes =
-        (sx_end - sx_beg) * (sy_end - sy_beg) * (sz_end - sz_beg);
+        (fe.sx_end - fe.sx_beg) * (fe.sy_end - fe.sy_beg) * (fe.sz_end - fe.sz_beg);
     out_send.reserve(out_send.size() + face_nodes);
     out_recv.reserve(out_recv.size() + face_nodes);
 
     // Row-major traversal: z -> y -> x
-    for (core::Index iz = sz_beg; iz < sz_end; ++iz)
-        for (core::Index iy = sy_beg; iy < sy_end; ++iy)
-            for (core::Index ix = sx_beg; ix < sx_end; ++ix) {
-                core::Index sidx = domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny);
-                out_send.push_back(sidx);
-            }
+    for (core::Index iz = fe.sz_beg; iz < fe.sz_end; ++iz)
+        for (core::Index iy = fe.sy_beg; iy < fe.sy_end; ++iy)
+            for (core::Index ix = fe.sx_beg; ix < fe.sx_end; ++ix)
+                out_send.push_back(domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny));
 
-    for (core::Index iz = rz_beg; iz < rz_end; ++iz)
-        for (core::Index iy = ry_beg; iy < ry_end; ++iy)
-            for (core::Index ix = rx_beg; ix < rx_end; ++ix) {
-                core::Index ridx = domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny);
-                out_recv.push_back(ridx);
-            }
+    for (core::Index iz = fe.rz_beg; iz < fe.rz_end; ++iz)
+        for (core::Index iy = fe.ry_beg; iy < fe.ry_end; ++iy)
+            for (core::Index ix = fe.rx_beg; ix < fe.rx_end; ++ix)
+                out_recv.push_back(domain::BlockDomain::coord_to_index_static(ix, iy, iz, Nx, Ny));
 }
 
 // ============================================================================

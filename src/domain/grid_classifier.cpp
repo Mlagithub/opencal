@@ -249,7 +249,7 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
 
             // Decision 4: O(1) array lookup (not unordered_set)
             auto pc = result.point_classes[nidx];
-            if (pc == PointClass::MpiHaloCell || pc == PointClass::OutOfDomain) {
+            if (is_non_local(pc)) {
                 all_local = false;
                 // Don't break — there may also be other non-local neighbours
             }
