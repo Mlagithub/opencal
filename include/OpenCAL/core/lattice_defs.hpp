@@ -196,7 +196,7 @@ public:
 } // namespace core
 
 // ============================================================================
-//  8. CartOffset + lattice_dir_to_cartesian — LBM direction → Cartesian offset
+//  8. CartOffset + d3q27_dir_to_cartesian — LBM direction → Cartesian offset
 // ============================================================================
 //
 //  Maps D3Q27 direction indices (0..26) to their Cartesian offsets.
@@ -207,7 +207,7 @@ public:
 
 struct CartOffset { int dx = 0, dy = 0, dz = 0; };
 
-inline CartOffset lattice_dir_to_cartesian(int dir)
+inline CartOffset d3q27_dir_to_cartesian(int dir)
 {
     switch (dir) {
     case  0: return { 0,  0,  0};   // rest
@@ -242,6 +242,34 @@ inline CartOffset lattice_dir_to_cartesian(int dir)
     case 26: return {-1, +1, +1};
     default: return { 0,  0,  0};
     }
+}
+
+inline CartOffset get_lattice_offset(LatticeTag tag, int dir)
+{
+    CartOffset off{0, 0, 0};
+    dispatch_by_lattice(tag, [&](auto lat) {
+        using L = typename decltype(lat)::type;
+        if (dir >= 0 && dir < L::Q) {
+            off.dx = L::c[dir][0];
+            off.dy = L::c[dir][1];
+            if constexpr (L::D > 2) {
+                off.dz = L::c[dir][2];
+            } else {
+                off.dz = 0;
+            }
+        }
+    });
+    return off;
+}
+
+inline int cartesian_to_d3q27_dir(int dx, int dy, int dz)
+{
+    for (int d = 0; d < 27; ++d) {
+        auto off = d3q27_dir_to_cartesian(d);
+        if (off.dx == dx && off.dy == dy && off.dz == dz)
+            return d;
+    }
+    return -1;
 }
 
 } // namespace opencal

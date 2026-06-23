@@ -79,8 +79,9 @@ struct CompileContext {
 
     // MPI state
     bool use_mpi = false;
-    core::Index global_Nx = 0, global_Ny = 0, global_Nz = 0;
-    bool global_per_x = false, global_per_y = false, global_per_z = false;
+    /// Immutable global domain description — constructed once during compile_mpi_decomposition,
+    /// consumed by compile_classify_and_build (classify_points) and BlockForest::set_global_grid.
+    GridSpec global_domain{};
     communication::MpiBlockInfo my_block_info;
     pipeline::LocalDomain local_domain;
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;
@@ -611,12 +612,8 @@ static void compile_materials(CompileContext& ctx)
 static void compile_mpi_decomposition(CompileContext& ctx)
 {
     auto& s = ctx.spec;
-    ctx.global_Nx = ctx.Nx;
-    ctx.global_Ny = ctx.Ny;
-    ctx.global_Nz = ctx.Nz;
-    ctx.global_per_x = s.grid.per_x;
-    ctx.global_per_y = s.grid.per_y;
-    ctx.global_per_z = s.grid.per_z;
+    ctx.global_domain.Nx = ctx.Nx; ctx.global_domain.Ny = ctx.Ny; ctx.global_domain.Nz = ctx.Nz;
+    ctx.global_domain.per_x = s.grid.per_x; ctx.global_domain.per_y = s.grid.per_y; ctx.global_domain.per_z = s.grid.per_z;
     ctx.use_mpi = false;
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -664,7 +661,10 @@ static void compile_mpi_decomposition(CompileContext& ctx)
 
             // 1. Generate blocks
             auto forest = domain::DomainDecomposer::generate_uniform(
-                ctx.global_Nx, ctx.global_Ny, ctx.global_Nz, bspec);
+                ctx.global_domain.Nx, ctx.global_domain.Ny, ctx.global_domain.Nz, bspec);
+
+            // 1a. Propagate the immutable global domain into BlockForest.
+            forest.set_global_grid(ctx.global_domain);
 
             // 2. Create load balancer
             auto balancer = core::ComponentFactory<decomposition::ILoadBalancer>::instance().create(assign_mode_str);
@@ -678,15 +678,12 @@ static void compile_mpi_decomposition(CompileContext& ctx)
                 ctx.use_mpi ? &ctx.prep->flag_field : nullptr);
 
             // 3. Build communication metadata
-            int lattice_q = 27;
-            {
-                auto dist_specs = ctx.model.distribution_specs();
-                if (!dist_specs.empty()) {
-                    lattice_q = ::opencal::lattice_q(dist_specs[0].lattice);
-                }
-            }
+            auto dist_specs = ctx.model.distribution_specs();
+            ASSERT_ENSURE(!dist_specs.empty(), InvalidArgument,
+                          "MPI compile", "MPI simulation requires at least one distribution");
+            LatticeTag lattice_tag = dist_specs[0].lattice;
             ctx.all_mpi_blocks = communication::HaloTopologyBuilder::build(
-                forest, rank_to_blocks, lattice_q);
+                forest, rank_to_blocks, lattice_tag);
 
             // 4. Collect my blocks + build LocalDomain
             for (auto& info : ctx.all_mpi_blocks) {
@@ -724,9 +721,9 @@ static void compile_mpi_decomposition(CompileContext& ctx)
                                  "×", static_cast<long long>(local_Ny),
                                  "×", static_cast<long long>(local_Nz),
                                  " (global: ",
-                                 static_cast<long long>(ctx.global_Nx),
-                                 "×", static_cast<long long>(ctx.global_Ny),
-                                 "×", static_cast<long long>(ctx.global_Nz), ")");
+                                 static_cast<long long>(ctx.global_domain.Nx),
+                                 "×", static_cast<long long>(ctx.global_domain.Ny),
+                                 "×", static_cast<long long>(ctx.global_domain.Nz), ")");
                 OPENCAL_INFO_ALL("MPI: cross-rank halos: ",
                                  ctx.my_block_info.communication_halos.size(),
                                  " directions  (assign=", assign_mode_str,
@@ -748,9 +745,9 @@ static void compile_mpi_local_data(CompileContext& ctx)
         // Construct BlockDomain from MpiBlockInfo — single source of truth
         // for all spatial topology (replaces the 6 manually extracted fields).
         domain::BlockDomain block = ctx.my_block_info.block;
-        const int gNx = static_cast<int>(ctx.global_Nx);
-        const int gNy = static_cast<int>(ctx.global_Ny);
-        const int gNz = static_cast<int>(ctx.global_Nz);
+        const int gNx = static_cast<int>(ctx.global_domain.Nx);
+        const int gNy = static_cast<int>(ctx.global_domain.Ny);
+        const int gNz = static_cast<int>(ctx.global_domain.Nz);
 
         for (core::Index local_idx = 0; local_idx < ctx.num_nodes; ++local_idx) {
             int ix, iy, iz;
@@ -760,9 +757,9 @@ static void compile_mpi_local_data(CompileContext& ctx)
             int gx, gy, gz;
             block.local_to_global(ix - hx, iy - hy, iz - hz, gx, gy, gz);
 
-            if (ctx.global_per_x && gNx > 0) gx = (gx % gNx + gNx) % gNx;
-            if (ctx.global_per_y && gNy > 0) gy = (gy % gNy + gNy) % gNy;
-            if (ctx.global_per_z && gNz > 0) gz = (gz % gNz + gNz) % gNz;
+            if (ctx.global_domain.per_x && gNx > 0) gx = (gx % gNx + gNx) % gNx;
+            if (ctx.global_domain.per_y && gNy > 0) gy = (gy % gNy + gNy) % gNy;
+            if (ctx.global_domain.per_z && gNz > 0) gz = (gz % gNz + gNz) % gNz;
 
             bool in_global = (gx >= 0 && gx < gNx) &&
                              (gy >= 0 && gy < gNy) &&
@@ -770,7 +767,7 @@ static void compile_mpi_local_data(CompileContext& ctx)
 
             if (in_global) {
                 core::Index global_idx = domain::BlockDomain::global_index(
-                    gx, gy, gz, ctx.global_Nx, ctx.global_Ny);
+                    gx, gy, gz, ctx.global_domain.Nx, ctx.global_domain.Ny);
                 local_flag_field.set_flag(local_idx, ctx.prep->flag_field.get_flag(global_idx));
                 local_material_ids[local_idx] = ctx.material_ids[global_idx];
             } else {
@@ -790,9 +787,7 @@ static void compile_mpi_local_data(CompileContext& ctx)
 
     // ── Build assembly base ──
     ctx.sim.use_mpi = ctx.use_mpi;
-    ctx.sim.global_Nx = ctx.global_Nx;
-    ctx.sim.global_Ny = ctx.global_Ny;
-    ctx.sim.global_Nz = ctx.global_Nz;
+    ctx.sim.global_domain = ctx.global_domain;
     ctx.sim.mpi_blocks = std::move(ctx.all_mpi_blocks);
 }
 
@@ -806,18 +801,11 @@ static void compile_classify_and_build(CompileContext& ctx)
     OPENCAL_INFO("GridClassifier: classifying ", s.grid.alloc_num_nodes(), " nodes...");
 
     // ── Stage 1: classify every allocated node ──
-    // Construct a BlockDomain from MPI topology (or global grid for serial).
-    // This is the single point where MpiBlockInfo topology is converted to a
-    // Block — all downstream code reads spatial data from Block methods.
-    domain::BlockDomain block = ctx.use_mpi
-        ? ctx.my_block_info.block
-        : domain::BlockDomain(0, s.grid.Nx, s.grid.Ny, s.grid.Nz, /*halo=*/0);
-
     auto classify_result = domain::GridClassifier::classify_points(
         s.grid,
         ctx.physical_flag_field,
-        block,
-        ctx.use_mpi ? &ctx.my_block_info : nullptr);
+        ctx.use_mpi ? &ctx.my_block_info : nullptr,
+        ctx.global_domain);
 
     // ── Stage 2: split FLUID nodes into inner / outer ──
     if (!sim.distributions.empty()) {

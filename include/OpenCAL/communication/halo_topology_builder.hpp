@@ -13,6 +13,7 @@
 //  nodes are the ones whose data must be packed; the recv nodes are the
 //  ghost-layer slots that will be filled from the neighbour's data.
 
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 
@@ -30,16 +31,13 @@ public:
     ///
     /// @param forest          BlockForest with full adjacency.
     /// @param rank_to_blocks  rank -> list of block_ids owned by that rank.
-    /// @param max_lattice_directions  Q of the simulation lattice (27=D3Q27,
-    ///                                19=D3Q19, 9=D2Q9).  Directions beyond Q
-    ///                                are never iterated, preventing spurious
-    ///                                halo entries for non-existent velocities.
+    /// @param lattice_tag     Specific lattice tag of the simulation (e.g. LatticeTag::D2Q9).
     /// @return                One MpiBlockInfo per block, with communication_halos
     ///                        populated for cross-rank neighbours only.
     static std::vector<MpiBlockInfo> build(
         const domain::BlockForest& forest,
         const std::vector<std::vector<core::Index>>& rank_to_blocks,
-        int max_lattice_directions = 27);
+        LatticeTag lattice_tag);
 
 private:
     /// Identify send/recv node indices for a given block and lattice direction.
@@ -47,6 +45,7 @@ private:
     /// the recv layer is the ghost layer the neighbour writes into.
     static void identify_face_nodes(
         const domain::BlockDomain& block,
+        LatticeTag lattice_tag,
         int direction,
         std::vector<core::Index>& out_send,
         std::vector<core::Index>& out_recv);

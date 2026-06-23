@@ -2,13 +2,22 @@
 //  test_domain_decomposer.cpp — Unit tests for Phase 1 MPI components
 // ============================================================================
 
-#include <gtest/gtest.h>
-
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
+
+// Undefine conflicting assertor macros so gtest can define them cleanly
+#undef ASSERT_EQ
+#undef ASSERT_NE
+#undef ASSERT_LT
+#undef ASSERT_LE
+#undef ASSERT_GT
+#undef ASSERT_GE
+#undef ASSERT_NEAR
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <set>
@@ -192,7 +201,7 @@ TEST(HaloTopologyBuilder, Build1DTwoBlocks)
         {0}, {1}
     };
 
-    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks, LatticeTag::D3Q27);
 
     ASSERT_EQ(infos.size(), 2);
 
@@ -229,7 +238,7 @@ TEST(HaloTopologyBuilder, SameRankNoCommunication)
         {0, 1}
     };
 
-    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks, LatticeTag::D3Q27);
 
     ASSERT_EQ(infos.size(), 2);
     // Same rank → communication_halos should be empty
@@ -245,7 +254,7 @@ TEST(HaloTopologyBuilder, FaceNodeCount)
     auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
 
     std::vector<std::vector<core::Index>> rank_to_blocks = {{0}, {1}};
-    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks, LatticeTag::D3Q27);
 
     auto it = infos[0].communication_halos.find(1);  // +X
     ASSERT_NE(it, infos[0].communication_halos.end());
@@ -339,20 +348,22 @@ TEST(HaloTopologyBuilder, RespectsLatticeQParameter)
 
     // With Q=9 (D2Q9), we only get face-neighbour halos
     auto infos_q9 = communication::HaloTopologyBuilder::build(
-        forest, rank_to_blocks, /*max_lattice_directions=*/9);
+        forest, rank_to_blocks, LatticeTag::D2Q9);
 
     ASSERT_EQ(infos_q9.size(), 2);
     // Block 0: only face/diagonal directions crossing X boundary should have halos.
-    // For a 1D X-decomposition with Q9, +X (dir 1) and +X+Y (dir 7) cross the rank boundary.
-    EXPECT_EQ(infos_q9[0].communication_halos.size(), 2);
+    // For a 1D X-decomposition with D2Q9, +X (dir 1), Northeast (dir 5) and Southeast (dir 8) cross the rank boundary.
+    EXPECT_EQ(infos_q9[0].communication_halos.size(), 3);
     EXPECT_NE(infos_q9[0].communication_halos.find(1),
               infos_q9[0].communication_halos.end());
-    EXPECT_NE(infos_q9[0].communication_halos.find(7),
+    EXPECT_NE(infos_q9[0].communication_halos.find(5),
+              infos_q9[0].communication_halos.end());
+    EXPECT_NE(infos_q9[0].communication_halos.find(8),
               infos_q9[0].communication_halos.end());
 
     // With Q=27 (D3Q27), we also get edge and corner direction halos
     auto infos_q27 = communication::HaloTopologyBuilder::build(
-        forest, rank_to_blocks, /*max_lattice_directions=*/27);
+        forest, rank_to_blocks, LatticeTag::D3Q27);
 
     ASSERT_EQ(infos_q27.size(), 2);
     // D3Q27 has 9 directions with non-zero X component crossing the boundary
@@ -396,7 +407,7 @@ TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
         {0}, {1}, {2}, {3}
     };
 
-    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks);
+    auto infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks, LatticeTag::D3Q27);
 
     ASSERT_EQ(infos.size(), 4);
 

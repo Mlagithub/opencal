@@ -93,36 +93,18 @@ public:
     //  Stage 1 — classify every allocated node (non-templated)
     // =========================================================================
     //
-    //  Full signature (backward compatible):
-    //    grid          — GridSpec with alloc_N*() / ghost_offset_*() methods.
+    //    grid         — GridSpec with alloc_N*() / ghost_offset_*() methods.
     //    physical_flags — FlagField on *physical* dimensions.
     //    mpi_info      — nullptr for single-rank runs.
-    //    global_N*      — global domain dimensions (used for MPI halo validation).
+    //    global_grid   — immutable global domain GridSpec (Nx,Ny,Nz,per_* before
+    //                    MPI decomposition).  Sourced from BlockForest::global_grid().
 
     static Result classify_points(
         const GridSpec&                       grid,
         const FlagField&                      physical_flags,
         const communication::MpiBlockInfo*    mpi_info,
-        core::Index                           global_Nx,
-        core::Index                           global_Ny,
-        core::Index                           global_Nz,
-        bool                                  global_per_x = false,
-        bool                                  global_per_y = false,
-        bool                                  global_per_z = false);
+        const GridSpec&                       global_grid);
 
-    /**
-     * @brief Simplified overload — reads MPI topology from a BlockDomain.
-     *
-     * @param grid           GridSpec (global, immutable — no mutation).
-     * @param physical_flags FlagField on physical dimensions.
-     * @param block          BlockDomain carrying local N*, halo, offset, per_*.
-     * @param mpi_info       nullptr for single-rank runs (communication_halos).
-     */
-    static Result classify_points(
-        const GridSpec&                       grid,
-        const FlagField&                      physical_flags,
-        const BlockDomain&                    block,
-        const communication::MpiBlockInfo*    mpi_info);
 
     // =========================================================================
     //  Stage 2 — split FLUID nodes into inner / outer (templated on Lattice)

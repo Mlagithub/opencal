@@ -19,36 +19,11 @@ namespace opencal::domain {
 //  Stage 1 — classify_points
 // ============================================================================
 
-// ── Simplified overload: read MPI topology from BlockDomain ──
-
-GridClassifier::Result GridClassifier::classify_points(
-    const GridSpec&                       grid,
-    const FlagField&                      physical_flags,
-    const BlockDomain&                    block,
-    const communication::MpiBlockInfo*    mpi_info)
-{
-    // Extract global domain dimensions from the (now immutable) GridSpec.
-    // GridSpec.Nx/y/z are the GLOBAL dimensions (no longer mutated for MPI).
-    return classify_points(
-        grid,
-        physical_flags,
-        mpi_info,
-        grid.Nx, grid.Ny, grid.Nz,
-        grid.per_x, grid.per_y, grid.per_z);
-}
-
-// ── Full signature (backward compatible) ──
-
 GridClassifier::Result GridClassifier::classify_points(
     const GridSpec&                       grid,
     const FlagField&                      physical_flags,
     const communication::MpiBlockInfo*    mpi_info,
-    core::Index                           global_Nx,
-    core::Index                           global_Ny,
-    core::Index                           global_Nz,
-    bool                                  global_per_x,
-    bool                                  global_per_y,
-    bool                                  global_per_z)
+    const GridSpec&                       global_grid)
 {
     Result result;
 
@@ -63,9 +38,9 @@ GridClassifier::Result GridClassifier::classify_points(
     const int Nx = static_cast<int>(grid.Nx);
     const int Ny = static_cast<int>(grid.Ny);
     const int Nz = static_cast<int>(grid.Nz);
-    const int gNx = static_cast<int>(global_Nx);
-    const int gNy = static_cast<int>(global_Ny);
-    const int gNz = static_cast<int>(global_Nz);
+    const int gNx = static_cast<int>(global_grid.Nx);
+    const int gNy = static_cast<int>(global_grid.Ny);
+    const int gNz = static_cast<int>(global_grid.Nz);
 
     // ── MPI parameters (read from BlockDomain via MpiBlockInfo) ─────────
     const int hx = mpi_info ? mpi_info->block.halo_x() : 0;
@@ -113,16 +88,16 @@ GridClassifier::Result GridClassifier::classify_points(
         }
 
         // ── Step 3: global domain check ──
-        // We use global periodic wrapping settings (global_per_x, etc.)
+        // We use global periodic wrapping settings (global_grid.per_x, etc.)
         // to correctly determine if global coordinates fall inside the global domain,
         // even when local cell-level wrapping (grid.per_x) is disabled for MPI.
 
         int wrapped_gx = gx;
-        if (global_per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
+        if (global_grid.per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
         int wrapped_gy = gy;
-        if (global_per_y) wrapped_gy = (gy % gNy + gNy) % gNy;
+        if (global_grid.per_y) wrapped_gy = (gy % gNy + gNy) % gNy;
         int wrapped_gz = gz;
-        if (global_per_z) wrapped_gz = (gz % gNz + gNz) % gNz;
+        if (global_grid.per_z) wrapped_gz = (gz % gNz + gNz) % gNz;
 
         bool in_global = (wrapped_gx >= 0 && wrapped_gx < gNx)
                       && (wrapped_gy >= 0 && wrapped_gy < gNy)
@@ -167,9 +142,9 @@ GridClassifier::Result GridClassifier::classify_points(
                 int w_gx = off_x + (wrapped_px - hx);
                 int w_gy = off_y + (wrapped_py - hy);
                 int w_gz = off_z + (wrapped_pz - hz);
-                if (global_per_x) w_gx = (w_gx % gNx + gNx) % gNx;
-                if (global_per_y) w_gy = (w_gy % gNy + gNy) % gNy;
-                if (global_per_z) w_gz = (w_gz % gNz + gNz) % gNz;
+                if (global_grid.per_x) w_gx = (w_gx % gNx + gNx) % gNx;
+                if (global_grid.per_y) w_gy = (w_gy % gNy + gNy) % gNy;
+                if (global_grid.per_z) w_gz = (w_gz % gNz + gNz) % gNz;
 
                 owned_by_me = (w_gx >= off_x && w_gx < off_x + inner_Nx)
                            && (w_gy >= off_y && w_gy < off_y + inner_Ny)

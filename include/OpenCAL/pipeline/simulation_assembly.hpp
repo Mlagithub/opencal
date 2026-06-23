@@ -21,6 +21,7 @@
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_assembly.hpp>
 #endif
+#include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
@@ -183,9 +184,10 @@ namespace opencal
 
         // ── MPI Parallel I/O Metadata ──
         bool use_mpi = false;
-        core::Index global_Nx = 0;
-        core::Index global_Ny = 0;
-        core::Index global_Nz = 0;
+        /// Immutable global domain — single source of truth for VTI/PVTI extent
+        /// computation and other MPI-aware consumers.  Populated from
+        /// CompileContext::global_domain during compile_mpi_local_data.
+        GridSpec global_domain{};
         std::vector<communication::MpiBlockInfo> mpi_blocks;
 
         /// Count of distributions with has_macro_fields == true.

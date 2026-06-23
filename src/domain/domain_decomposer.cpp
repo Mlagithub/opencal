@@ -120,7 +120,7 @@ BlockForest DomainDecomposer::generate_uniform(
                 // Non-existent directions for smaller lattices (D2Q9,
                 // D3Q19) are simply not queried by callers.
                 for (int dir = 0; dir < 27; ++dir) {
-                    auto off = lattice_dir_to_cartesian(dir);
+                    auto off = d3q27_dir_to_cartesian(dir);
                     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
                         continue;  // rest particle — no neighbour
 

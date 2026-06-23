@@ -13,7 +13,8 @@
 namespace opencal::communication {
 
 // Direction -> Cartesian offset mapping is provided by
-// lattice_dir_to_cartesian() in core/lattice_defs.hpp.
+// get_lattice_offset() in core/lattice_defs.hpp, which dispatches
+// on the concrete lattice type to return the correct offsets.
 
 // ============================================================================
 //  identify_face_nodes
@@ -21,11 +22,12 @@ namespace opencal::communication {
 
 void HaloTopologyBuilder::identify_face_nodes(
     const domain::BlockDomain& block,
+    LatticeTag lattice_tag,
     int direction,
     std::vector<core::Index>& out_send,
     std::vector<core::Index>& out_recv)
 {
-    auto off = lattice_dir_to_cartesian(direction);
+    auto off = get_lattice_offset(lattice_tag, direction);
     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
         return;  // rest particle — no face
 
@@ -125,8 +127,10 @@ void HaloTopologyBuilder::try_detect_regular_face(
 std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
     const domain::BlockForest& forest,
     const std::vector<std::vector<core::Index>>& rank_to_blocks,
-    int max_lattice_directions)
+    LatticeTag lattice_tag)
 {
+    int max_lattice_directions = lattice_q(lattice_tag);
+
     // Build block_id -> owner_rank lookup
     std::unordered_map<core::Index, int> block_to_rank;
     for (int r = 0; r < static_cast<int>(rank_to_blocks.size()); ++r)
@@ -139,13 +143,19 @@ std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
 
     for (auto& b : blocks) {
         MpiBlockInfo info{*b, block_to_rank.at(b->block_id()), {}};
+        info.lattice_tag = lattice_tag;  // single source of truth for halo direction interpretation
 
-        // Iterate over lattice directions up to the caller-supplied Q.
-        // For D3Q27 Q=27, D3Q19 Q=19, D2Q9 Q=9.  Directions beyond the
-        // lattice's actual velocity set will not be present in the
-        // adjacency table and are naturally skipped.
+        // Iterate over lattice directions up to the Q.
         for (int dir = 0; dir < max_lattice_directions; ++dir) {
-            core::Index neighbor = forest.get_neighbor_block(b->block_id(), dir);
+            // Map the lattice direction to D3Q27 index to query neighbor in forest
+            auto off = get_lattice_offset(lattice_tag, dir);
+            int d3q27_dir = cartesian_to_d3q27_dir(off.dx, off.dy, off.dz);
+
+            core::Index neighbor = static_cast<core::Index>(-1);
+            if (d3q27_dir >= 0) {
+                neighbor = forest.get_neighbor_block(b->block_id(), d3q27_dir);
+            }
+
             if (neighbor == static_cast<core::Index>(-1))
                 continue;  // domain boundary — handled by physical BCs
 
@@ -161,7 +171,7 @@ std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
             halo.neighbor_rank  = nbr_rank;
 
             // Identify send/recv nodes for this direction
-            identify_face_nodes(*b, dir, halo.send_nodes, halo.recv_nodes);
+            identify_face_nodes(*b, lattice_tag, dir, halo.send_nodes, halo.recv_nodes);
 
             // Try regular-face optimisation (deferred to Phase 3)
             try_detect_regular_face(halo, *b, dir);

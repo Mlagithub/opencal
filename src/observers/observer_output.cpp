@@ -170,9 +170,9 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                 static_cast<int>(bd.off_x()) - hx,
                 static_cast<int>(bd.off_y()) - hy,
                 static_cast<int>(bd.off_z()) - hz,
-                -hx_domain, static_cast<int>(sim.global_Nx) + hx_domain - 1,
-                -hy_domain, static_cast<int>(sim.global_Ny) + hy_domain - 1,
-                -hz_domain, static_cast<int>(sim.global_Nz) + hz_domain - 1
+                -hx_domain, static_cast<int>(sim.global_domain.Nx) + hx_domain - 1,
+                -hy_domain, static_cast<int>(sim.global_domain.Ny) + hy_domain - 1,
+                -hz_domain, static_cast<int>(sim.global_domain.Nz) + hz_domain - 1
             );
         }
     }
@@ -192,9 +192,9 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         int hz_domain = bd0.halo_z();
 
         io::VtkPvtiWriter pvti(pvti_name.str(),
-                               -hx_domain, static_cast<int>(sim.global_Nx) + hx_domain - 1,
-                               -hy_domain, static_cast<int>(sim.global_Ny) + hy_domain - 1,
-                               -hz_domain, static_cast<int>(sim.global_Nz) + hz_domain - 1,
+                               -hx_domain, static_cast<int>(sim.global_domain.Nx) + hx_domain - 1,
+                               -hy_domain, static_cast<int>(sim.global_domain.Ny) + hy_domain - 1,
+                               -hz_domain, static_cast<int>(sim.global_domain.Nz) + hz_domain - 1,
                                dx, dy, dz);
 
         // Add fields to declare arrays in the PVTI

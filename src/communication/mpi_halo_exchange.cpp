@@ -57,7 +57,7 @@ void MpiHaloExchange::init(
             // Map the Cartesian offset to an axis category (0–6 for
             // face / edge / corner groups).  Both sides have the same
             // |dx|,|dy|,|dz| so the category is identical.
-            auto off = lattice_dir_to_cartesian(dir);
+            auto off = get_lattice_offset(blk.lattice_tag, dir);
             int ax = (off.dx != 0) ? 1 : 0;
             int ay = (off.dy != 0) ? 2 : 0;
             int az = (off.dz != 0) ? 4 : 0;

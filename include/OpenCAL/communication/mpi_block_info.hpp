@@ -11,6 +11,7 @@
 //  velocity direction.  For regular rectangular faces (fluid >= 99 %) an
 //  optional RegularFace descriptor enables stride-based pack/unpack.
 
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -31,6 +32,11 @@ struct MpiBlockInfo {
 
     /// MPI rank that owns this block.
     int owner_rank = 0;
+
+    /// Lattice tag used to interpret direction indices in communication_halos.
+    /// Set by HaloTopologyBuilder; consumed by MpiHaloExchange for tag
+    /// computation.  Single source of truth — not derived from distributions.
+    LatticeTag lattice_tag = LatticeTag::D2Q9;
 
     // ── Convenience accessors ──
 
