@@ -626,9 +626,6 @@ static void compile_mpi_decomposition(CompileContext& ctx)
             domain::BlockDecompositionSpec bspec;
             bspec.blocks = {mpi.size(), 1, 1};  // default: 1D along X
             bspec.halo_radius = 1;
-            bspec.per_x = s.grid.per_x;
-            bspec.per_y = s.grid.per_y;
-            bspec.per_z = s.grid.per_z;
             std::string assign_mode_str = "Greedy";
             std::string pack_mode_str  = "FullPdf";
 
@@ -706,14 +703,6 @@ static void compile_mpi_decomposition(CompileContext& ctx)
                 ctx.Ny = local_Ny;
                 ctx.Nz = local_Nz;
                 ctx.num_nodes = local_Nx * local_Ny * local_Nz;
-                s.grid.Nx = local_Nx;
-                s.grid.Ny = local_Ny;
-                s.grid.Nz = local_Nz;
-
-                // Cell-level periodic wrapping is disabled for MPI-decomposed
-                // axes via eff_per_x/y/z in compile_storage_and_init (see §5.4
-                // of domain_module_redesign.md).  GridSpec.per_* no longer
-                // mutated — it remains the immutable physical description.
 
                 OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), "/", mpi.size(),
                                  " — block ", static_cast<long long>(ctx.my_block_info.block_id()),
@@ -798,14 +787,22 @@ static void compile_classify_and_build(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    OPENCAL_INFO("GridClassifier: classifying ", s.grid.alloc_num_nodes(), " nodes...");
+    OPENCAL_INFO("GridClassifier: classifying ", ctx.num_nodes, " nodes...");
 
     // ── Stage 1: classify every allocated node ──
+    // BlockDomain is the single source of truth for local dimensions, halos,
+    // offsets, and per_* — no separate GridSpec or MpiBlockInfo needed.
+    domain::BlockDomain classify_block = ctx.use_mpi
+        ? ctx.my_block_info.block
+        : domain::BlockDomain(0, ctx.Nx, ctx.Ny, ctx.Nz, /*halo=*/0);
+    // Non-MPI block needs periodicity set from global config
+    if (!ctx.use_mpi) {
+        classify_block.set_periodicity(ctx.global_domain.per_x,
+                                       ctx.global_domain.per_y,
+                                       ctx.global_domain.per_z);
+    }
     auto classify_result = domain::GridClassifier::classify_points(
-        s.grid,
-        ctx.physical_flag_field,
-        ctx.use_mpi ? &ctx.my_block_info : nullptr,
-        ctx.global_domain);
+        classify_block, ctx.physical_flag_field, ctx.global_domain);
 
     // ── Stage 2: split FLUID nodes into inner / outer ──
     if (!sim.distributions.empty()) {
@@ -832,7 +829,7 @@ static void compile_classify_and_build(CompileContext& ctx)
 #ifdef OPENCAL_ENABLE_MPI
     if (ctx.use_mpi) {
         ctx.mpi_physical_boundaries.clear();
-        for (core::Index idx = 0; idx < s.grid.alloc_num_nodes(); ++idx) {
+        for (core::Index idx = 0; idx < ctx.num_nodes; ++idx) {
             if (ctx.point_classes[idx] == domain::PointClass::OutOfDomain) {
                 ctx.mpi_physical_boundaries.push_back(idx);
             }
@@ -909,21 +906,21 @@ static void compile_storage_and_init(CompileContext& ctx)
         d.pdf_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 2 * d.q());
         d.pdf_view_any = core::LatticeFactory::create_pdf_view(
             ds.lattice, *d.pdf_storage,
-            s.grid.Nx, s.grid.Ny, s.grid.Nz,
+            ctx.Nx, ctx.Ny, ctx.Nz,
             eff_per_x, eff_per_y, eff_per_z);
 
         if (ds.has_macro_fields)
         {
             d.macro_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
             d.macro_view.emplace(*d.macro_storage,
-                                 s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                 ctx.Nx, ctx.Ny, ctx.Nz,
                                  eff_per_x, eff_per_y, eff_per_z);
         }
         if (ds.has_force_field)
         {
             d.force_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 3);
             d.force_view.emplace(*d.force_storage,
-                                 s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                 ctx.Nx, ctx.Ny, ctx.Nz,
                                  eff_per_x, eff_per_y, eff_per_z);
             sim.scheduler->add_force_field(*d.force_view);
         }
@@ -931,7 +928,7 @@ static void compile_storage_and_init(CompileContext& ctx)
         {
             auto st = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 1);
             d.scalar_views.emplace(sf, domain::ScalarView(
-                                           *st, s.grid.Nx, s.grid.Ny, s.grid.Nz,
+                                           *st, ctx.Nx, ctx.Ny, ctx.Nz,
                                            eff_per_x, eff_per_y, eff_per_z));
             d.scalar_storages.push_back(std::move(st));
         }
@@ -1109,7 +1106,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             {
                 using L = typename decltype(lat)::type;
                 domain::NeighborOffsets<L> host_offsets =
-                    domain::NeighborOffsets<L>::compute(s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                    domain::NeighborOffsets<L>::compute(ctx.Nx, ctx.Ny, ctx.Nz);
                 OPENCAL_INFO("Uploading gather offsets to GPU constant memory...");
                 backend::upload_gather_offsets<L>(host_offsets);
                 OPENCAL_INFO("Gather offsets uploaded to GPU.");
@@ -1619,8 +1616,8 @@ static void compile_boundaries(CompileContext& ctx)
                     backend::DeviceConvectiveOutflowParams hp;
                     core::Index stride = 1;
                     if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = s.grid.Nx;
-                    else stride = s.grid.Nx * s.grid.Ny;
+                    else if (zd.wall_axis == 1) stride = ctx.Nx;
+                    else stride = ctx.Nx * ctx.Ny;
                     hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
@@ -1646,8 +1643,8 @@ static void compile_boundaries(CompileContext& ctx)
                     hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
                     core::Index stride = 1;
                     if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = s.grid.Nx;
-                    else stride = s.grid.Nx * s.grid.Ny;
+                    else if (zd.wall_axis == 1) stride = ctx.Nx;
+                    else stride = ctx.Nx * ctx.Ny;
                     hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
@@ -1713,7 +1710,7 @@ static void compile_boundaries(CompileContext& ctx)
                         core::Index, core::Index, core::Index
                     >::instance().create(zd.boundary_kind, pdfs, macro,
                                          *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
-                                         zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                                         zd, ctx.Nx, ctx.Ny, ctx.Nz);
                     if (bc)
                         sim.scheduler->add_boundary_sweep(
                             std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
@@ -1734,7 +1731,7 @@ static void compile_boundaries(CompileContext& ctx)
                 core::Index, core::Index, core::Index
             >::instance().create(zd.boundary_kind, pdfs, macro,
                                  *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
-                                 zd, s.grid.Nx, s.grid.Ny, s.grid.Nz);
+                                 zd, ctx.Nx, ctx.Ny, ctx.Nz);
             if (bc)
                 sim.scheduler->add_boundary_sweep(
                     std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
@@ -1919,9 +1916,9 @@ static void compile_diagnostics(const CompileContext& ctx)
     auto& sim = ctx.sim;
 
     OPENCAL_INFO("── Diagnostic Dashboard ──");
-    OPENCAL_INFO("  Grid: ", static_cast<long long>(s.grid.Nx), " × ",
-                 static_cast<long long>(s.grid.Ny), " × ",
-                 static_cast<long long>(s.grid.Nz),
+    OPENCAL_INFO("  Grid: ", static_cast<long long>(ctx.Nx), " × ",
+                 static_cast<long long>(ctx.Ny), " × ",
+                 static_cast<long long>(ctx.Nz),
                  "  nodes=", static_cast<long long>(ctx.num_nodes));
     OPENCAL_INFO("  Distributions: ", static_cast<int>(sim.distributions.size()));
     for (const auto &d : sim.distributions)

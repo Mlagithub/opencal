@@ -25,7 +25,6 @@
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
-#include <OpenCAL/communication/mpi_block_info.hpp>
 
 #include <memory>
 #include <vector>
@@ -93,16 +92,16 @@ public:
     //  Stage 1 — classify every allocated node (non-templated)
     // =========================================================================
     //
-    //    grid         — GridSpec with alloc_N*() / ghost_offset_*() methods.
+    //    block          — BlockDomain with local dimensions, halos, offsets, and
+    //                     per_* periodicity (set by DomainDecomposer).  For
+    //                     single-rank runs, pass a BlockDomain with halo=0.
     //    physical_flags — FlagField on *physical* dimensions.
-    //    mpi_info      — nullptr for single-rank runs.
-    //    global_grid   — immutable global domain GridSpec (Nx,Ny,Nz,per_* before
-    //                    MPI decomposition).  Sourced from BlockForest::global_grid().
+    //    global_grid    — immutable global domain GridSpec (Nx,Ny,Nz,per_* before
+    //                     MPI decomposition).  Sourced from BlockForest::global_grid().
 
     static Result classify_points(
-        const GridSpec&                       grid,
+        const BlockDomain&                    block,
         const FlagField&                      physical_flags,
-        const communication::MpiBlockInfo*    mpi_info,
         const GridSpec&                       global_grid);
 
 

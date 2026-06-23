@@ -133,7 +133,8 @@ namespace opencal
             auto &d = sim.distributions[0];
             auto &pdfs = d.pdf_view<Lattice>();
             auto &macro = *d.macro_view;
-            auto num_nodes = spec.grid.num_nodes();
+            // Use PdfView dimensions — spec.grid is the immutable global domain
+            auto num_nodes = static_cast<core::Index>(pdfs.nx()) * pdfs.ny() * pdfs.nz();
 
             const bool has_materials = !sim.material_ids.empty() && !sim.material_table.empty();
             core::Vector<core::real_t, Lattice::D> u{};
@@ -158,7 +159,7 @@ namespace opencal
 
             // Step 2: Smooth interface (Laplacian smoothing)
             // Reduces the shock of sharp density jumps for SC stability
-            const core::Index Nx = spec.grid.Nx, Ny = spec.grid.Ny;
+            const core::Index Nx = static_cast<core::Index>(pdfs.nx()), Ny = static_cast<core::Index>(pdfs.ny());
             std::vector<core::real_t> tmp(num_nodes);
             for (int pass = 0; pass < 8; ++pass)
             {

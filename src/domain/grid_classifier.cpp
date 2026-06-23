@@ -20,35 +20,35 @@ namespace opencal::domain {
 // ============================================================================
 
 GridClassifier::Result GridClassifier::classify_points(
-    const GridSpec&                       grid,
+    const BlockDomain&                    block,
     const FlagField&                      physical_flags,
-    const communication::MpiBlockInfo*    mpi_info,
     const GridSpec&                       global_grid)
 {
     Result result;
 
-    // ── Grid dimensions ────────────────────────────────────────────────
-    const core::Index alloc_N  = grid.alloc_num_nodes();
-    const core::Index alloc_Nx = grid.alloc_Nx();
-    const core::Index alloc_Ny = grid.alloc_Ny();
-    (void)grid.alloc_Nz();  // reserved for future 3D ghost-layer expansion
-    const int goff_x = grid.ghost_offset_x();
-    const int goff_y = grid.ghost_offset_y();
-    const int goff_z = grid.ghost_offset_z();
-    const int Nx = static_cast<int>(grid.Nx);
-    const int Ny = static_cast<int>(grid.Ny);
-    const int Nz = static_cast<int>(grid.Nz);
+    // ── Grid dimensions (derived from BlockDomain, single source of truth) ──
+    const core::Index alloc_N  = block.total_nodes();
+    const core::Index alloc_Nx = block.nx();
+    const core::Index alloc_Ny = block.ny();
+    const core::Index alloc_Nz = block.nz();
+    const int goff_x = 0;  // ghost offset — reserved for future ghost-layer expansion
+    const int goff_y = 0;
+    const int goff_z = 0;
+    const int Nx = static_cast<int>(block.nx());
+    const int Ny = static_cast<int>(block.ny());
+    const int Nz = static_cast<int>(block.nz());
     const int gNx = static_cast<int>(global_grid.Nx);
     const int gNy = static_cast<int>(global_grid.Ny);
     const int gNz = static_cast<int>(global_grid.Nz);
 
-    // ── MPI parameters (read from BlockDomain via MpiBlockInfo) ─────────
-    const int hx = mpi_info ? mpi_info->block.halo_x() : 0;
-    const int hy = mpi_info ? mpi_info->block.halo_y() : 0;
-    const int hz = mpi_info ? mpi_info->block.halo_z() : 0;
-    const int off_x = mpi_info ? static_cast<int>(mpi_info->block.off_x()) : 0;
-    const int off_y = mpi_info ? static_cast<int>(mpi_info->block.off_y()) : 0;
-    const int off_z = mpi_info ? static_cast<int>(mpi_info->block.off_z()) : 0;
+    // ── MPI parameters (0 when halo == 0, i.e. single-rank) ─────────
+    const int hx = block.halo_x();
+    const int hy = block.halo_y();
+    const int hz = block.halo_z();
+    const bool has_mpi = (hx > 0) || (hy > 0) || (hz > 0);
+    const int off_x = static_cast<int>(block.off_x());
+    const int off_y = static_cast<int>(block.off_y());
+    const int off_z = static_cast<int>(block.off_z());
     const int inner_Nx = Nx - 2 * hx;
     const int inner_Ny = Ny - 2 * hy;
     const int inner_Nz = Nz - 2 * hz;
@@ -65,8 +65,6 @@ GridClassifier::Result GridClassifier::classify_points(
     // ── Single pass over every allocated node ──────────────────────────
     for (core::Index mem_idx = 0; mem_idx < alloc_N; ++mem_idx) {
         // ── Step 1: memory → local-physical coordinates ────────────────
-        // Use BlockDomain::index_to_coord_static — single source of truth
-        // for the row-major decomposition (replaces duplicated inline logic).
         core::Index mx_raw, my_raw, mz_raw;
         BlockDomain::index_to_coord_static(mem_idx, alloc_Nx, alloc_Ny,
                                             mx_raw, my_raw, mz_raw);
@@ -79,7 +77,7 @@ GridClassifier::Result GridClassifier::classify_points(
 
         // ── Step 2: local-physical → global coordinates ────────────────
         int gx, gy, gz;
-        if (mpi_info) {
+        if (has_mpi) {
             gx = off_x + (px - hx);
             gy = off_y + (py - hy);
             gz = off_z + (pz - hz);
@@ -88,10 +86,6 @@ GridClassifier::Result GridClassifier::classify_points(
         }
 
         // ── Step 3: global domain check ──
-        // We use global periodic wrapping settings (global_grid.per_x, etc.)
-        // to correctly determine if global coordinates fall inside the global domain,
-        // even when local cell-level wrapping (grid.per_x) is disabled for MPI.
-
         int wrapped_gx = gx;
         if (global_grid.per_x) wrapped_gx = (gx % gNx + gNx) % gNx;
         int wrapped_gy = gy;
@@ -103,13 +97,6 @@ GridClassifier::Result GridClassifier::classify_points(
                       && (wrapped_gy >= 0 && wrapped_gy < gNy)
                       && (wrapped_gz >= 0 && wrapped_gz < gNz);
 
-        // Nodes inside the local physical grid MUST be added to IndexLists
-        // even when their global coordinates fall outside the global domain.
-        // Boundary sweeps (compile_boundaries) discover nodes via
-        //   idx_lists.get_nodes(flag_type)
-        // — if a SOLID_BOUNCE_BACK node on the MPI padding edge is missing
-        // from IndexLists, BounceBack never processes it and adjacent fluid
-        // nodes read stale PDFs.
         bool in_physical = (px >= 0 && px < Nx)
                         && (py >= 0 && py < Ny)
                         && (pz >= 0 && pz < Nz);
@@ -129,16 +116,16 @@ GridClassifier::Result GridClassifier::classify_points(
         if (outside_physical) {
             // 5a — wrapped physical coordinates (only periodic directions)
             int wrapped_px = px, wrapped_py = py, wrapped_pz = pz;
-            if (grid.per_x && px < 0)        wrapped_px = px + Nx;
-            else if (grid.per_x && px >= Nx) wrapped_px = px - Nx;
-            if (grid.per_y && py < 0)        wrapped_py = py + Ny;
-            else if (grid.per_y && py >= Ny) wrapped_py = py - Ny;
-            if (grid.per_z && pz < 0)        wrapped_pz = pz + Nz;
-            else if (grid.per_z && pz >= Nz) wrapped_pz = pz - Nz;
+            if (block.per_x() && px < 0)        wrapped_px = px + Nx;
+            else if (block.per_x() && px >= Nx) wrapped_px = px - Nx;
+            if (block.per_y() && py < 0)        wrapped_py = py + Ny;
+            else if (block.per_y() && py >= Ny) wrapped_py = py - Ny;
+            if (block.per_z() && pz < 0)        wrapped_pz = pz + Nz;
+            else if (block.per_z() && pz >= Nz) wrapped_pz = pz - Nz;
 
-            // 5b — does the wrapped node belong to this rank? (decision 1)
+            // 5b — does the wrapped node belong to this rank?
             bool owned_by_me = true;
-            if (mpi_info) {
+            if (has_mpi) {
                 int w_gx = off_x + (wrapped_px - hx);
                 int w_gy = off_y + (wrapped_py - hy);
                 int w_gz = off_z + (wrapped_pz - hz);
@@ -151,14 +138,14 @@ GridClassifier::Result GridClassifier::classify_points(
                            && (w_gz >= off_z && w_gz < off_z + inner_Nz);
             }
 
-            // 5c — validate all wrapped coords are in range (decision 3)
+            // 5c — validate all wrapped coords are in range
             bool all_valid =
-                (!grid.per_x || (wrapped_px >= 0 && wrapped_px < Nx)) &&
-                (!grid.per_y || (wrapped_py >= 0 && wrapped_py < Ny)) &&
-                (!grid.per_z || (wrapped_pz >= 0 && wrapped_pz < Nz)) &&
-                ( grid.per_x || (px >= 0 && px < Nx)) &&
-                ( grid.per_y || (py >= 0 && py < Ny)) &&
-                ( grid.per_z || (pz >= 0 && pz < Nz));
+                (!block.per_x() || (wrapped_px >= 0 && wrapped_px < Nx)) &&
+                (!block.per_y() || (wrapped_py >= 0 && wrapped_py < Ny)) &&
+                (!block.per_z() || (wrapped_pz >= 0 && wrapped_pz < Nz)) &&
+                ( block.per_x() || (px >= 0 && px < Nx)) &&
+                ( block.per_y() || (py >= 0 && py < Ny)) &&
+                ( block.per_z() || (pz >= 0 && pz < Nz));
 
             if (owned_by_me && all_valid) {
                 result.point_classes[mem_idx] = PointClass::PeriodicGhost;
@@ -181,14 +168,8 @@ GridClassifier::Result GridClassifier::classify_points(
         }
 
         // ── Step 6: inside physical range → Interior vs MPI halo ───────
-        //
-        // IMPORTANT: nodes that are in the local physical grid but whose
-        // global coordinates fall outside the global domain (in_physical
-        // && !in_global) are MPI padding.  They must still be added to
-        // IndexLists as SOLID_BOUNCE_BACK so that boundary sweeps find
-        // them via get_nodes(SOLID_BOUNCE_BACK).
         bool in_mpi_halo = false;
-        if (mpi_info && in_global) {
+        if (has_mpi && in_global) {
             in_mpi_halo =
                 (hx > 0 && (px < hx || px >= Nx - hx)) ||
                 (hy > 0 && (py < hy || py >= Ny - hy)) ||
@@ -204,7 +185,6 @@ GridClassifier::Result GridClassifier::classify_points(
         } else if (in_mpi_halo) {
             result.point_classes[mem_idx] = PointClass::MpiHaloCell;
             result.num_mpi_halos++;
-            // Local physical index for flag lookup
             core::Index phys_idx = BlockDomain::coord_to_index_static(
                 static_cast<core::Index>(px),
                 static_cast<core::Index>(py),
@@ -212,7 +192,6 @@ GridClassifier::Result GridClassifier::classify_points(
                 static_cast<core::Index>(Nx), static_cast<core::Index>(Ny));
             core::NodeFlag flag = physical_flags.get_flag(phys_idx);
             result.flag_field.set_flag(mem_idx, flag);
-            // MPI halo boundary nodes must run boundary sweeps locally to avoid boundary lag
             if (flag != core::NodeFlag::FLUID) {
                 result.index_lists.add_node(mem_idx, flag);
             }

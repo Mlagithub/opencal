@@ -135,7 +135,7 @@ namespace opencal
                           "IsothermalFlow: no distributions in assembly");
             auto &d = sim.distributions[0];
             auto &pdfs = d.pdf_view<Lattice>();
-            auto num_nodes = spec.grid.num_nodes();
+            auto num_nodes = static_cast<core::Index>(pdfs.nx()) * pdfs.ny() * pdfs.nz();
             core::Vector<core::real_t, Lattice::D> u{};
 
             // Precompute feq once (same for all nodes when u=0, rho=RHO_0).

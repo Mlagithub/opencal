@@ -91,6 +91,7 @@ BlockForest DomainDecomposer::generate_uniform(
                 // Create BlockDomain directly with per-dimension halos
                 auto block = std::make_shared<BlockDomain>(
                     block_id, local_Nx, local_Ny, local_Nz, hx, hy, hz);
+                block->set_periodicity(spec.per_x, spec.per_y, spec.per_z);
                 forest.add_block(block);
                 forest.set_global_offset(block_id,
                     bi.offset_x, bi.offset_y, bi.offset_z);
@@ -137,19 +138,6 @@ BlockForest DomainDecomposer::generate_uniform(
                     int nby = by + (By > 1 ? off.dy : 0);
                     int nbz = bz + (Bz > 1 ? off.dz : 0);
 
-                    if (spec.per_x && Bx > 1) {
-                        nbx = (nbx % Bx + Bx) % Bx;
-                    }
-                    if (spec.per_y && By > 1) {
-                        nby = (nby % By + By) % By;
-                    }
-                    if (spec.per_z && Bz > 1) {
-                        nbz = (nbz % Bz + Bz) % Bz;
-                    }
-
-                    // Periodic wrapping at block level: when an axis is both
-                    // decomposed AND periodic, wrap block indices so that MPI
-                    // halo exchange covers the periodic boundary correctly.
                     if (spec.per_x && Bx > 1) {
                         nbx = (nbx % Bx + Bx) % Bx;
                     }

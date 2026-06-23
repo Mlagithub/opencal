@@ -79,7 +79,11 @@ namespace opencal
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
-            const core::Index num_nodes = spec.grid.num_nodes();
+            // Use PdfView dimensions (local grid, includes halo) — spec.grid
+            // is now the immutable global domain, not the per-rank local grid.
+            const auto& pdfs0 = sim.distributions[0].pdf_view<FL>();
+            const core::Index num_nodes = static_cast<core::Index>(pdfs0.nx())
+                                        * pdfs0.ny() * pdfs0.nz();
             const core::Index Ny = spec.grid.Ny;
 
             // ── Detect temperature walls from materials ──
