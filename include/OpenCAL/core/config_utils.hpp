@@ -124,4 +124,11 @@ inline core::Vector<T, N> get_vec_or(const cfg::View& view, std::string_view pat
     return res;
 }
 
+/// Convert axis name string to index: "x"/"X"→0, "y"/"Y"→1, "z"/"Z"→2, default →2.
+inline int axis_index(std::string_view ax) {
+    if (ax == "x" || ax == "X") return 0;
+    if (ax == "y" || ax == "Y") return 1;
+    return 2;
+}
+
 } // namespace opencal::core

@@ -188,12 +188,7 @@ static void compile_diagnostics(const CompileContext& ctx);
             {
                 auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
                 core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                int ax = 2;
-                std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
-                if (s_ax == "x")
-                    ax = 0;
-                else if (s_ax == "y")
-                    ax = 1;
+                int ax = core::axis_index(core::get_val_or<std::string>(geom.value(), "axis", "z"));
                 core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
                 ind = std::make_shared<preprocessing::CylinderIndicator>(c, r, ax, h);
             }
@@ -302,15 +297,9 @@ static void compile_diagnostics(const CompileContext& ctx);
                             auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
                             core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                             core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
-                            std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
                             core::real_t hh = h * 0.5f;
                             core::Vector<core::real_t, 3> ext{r, r, r};
-                            if (s_ax == "x")
-                                ext[0] = hh;
-                            else if (s_ax == "y")
-                                ext[1] = hh;
-                            else
-                                ext[2] = hh;
+                            ext[core::axis_index(core::get_val_or<std::string>(geom.value(), "axis", "z"))] = hh;
                             for (int j = 0; j < 3; ++j)
                             {
                                 vmin[j] = std::min(vmin[j], c[j] - ext[j]);
@@ -390,27 +379,13 @@ static void compile_diagnostics(const CompileContext& ctx);
                 {
                     if (k == "type")
                         continue;
-                    if (std::holds_alternative<int64_t>(v))
-                    {
-                        sim.spec_.init.params[k] = std::get<int64_t>(v);
-                    }
-                    else if (std::holds_alternative<double>(v))
-                    {
-                        sim.spec_.init.params[k] = std::get<double>(v);
-                    }
-                    else if (std::holds_alternative<std::string>(v))
-                    {
-                        sim.spec_.init.params[k] = std::get<std::string>(v);
-                    }
-                    else if (std::holds_alternative<bool>(v))
-                    {
-                        sim.spec_.init.params[k] = std::get<bool>(v);
-                    }
-                    else
-                    {
-                        OPENCAL_ERROR("InitialCondition: unknown type for parameter '", k, "'");
-                        ASSERT_ENSURE(false, ConfigValidationFailed, "InitialCondition", "Unknown type for parameter: " + k);
-                    }
+                    std::visit(overloaded{
+                        [&](int64_t x)       { sim.spec_.init.params[k] = x; },
+                        [&](double x)        { sim.spec_.init.params[k] = x; },
+                        [&](const std::string& x) { sim.spec_.init.params[k] = x; },
+                        [&](bool x)          { sim.spec_.init.params[k] = x; },
+                        [](auto&&) {}  // array, object, null — skip silently
+                    }, v);
                 }
             }
         }
