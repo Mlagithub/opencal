@@ -534,6 +534,8 @@ static void compile_materials(CompileContext& ctx)
                 m.viscosity = read_num("viscosity");
                 m.density = read_num("density");
                 m.thermal_diffusivity = read_num("thermal_diffusivity");
+                m.phase_value  = read_num("phase_value");
+                m.contact_angle = read_num("contact_angle");
                 int id = static_cast<int>(mat_table.size());
                 name_to_id[mat_name] = id;
                 mat_table.push_back(std::move(m));

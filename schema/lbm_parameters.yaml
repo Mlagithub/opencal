@@ -59,10 +59,13 @@ Materials:
   description: >
     Named material property bundles referenced by Zones. Each key is a
     material name; each value is an object with optional physical properties
-    (viscosity, density, temperature, thermal_diffusivity, body_force).
+    (viscosity, density, temperature, thermal_diffusivity, body_force,
+     phase_value, contact_angle).
     Example:
       Materials:
-        water:   { viscosity: 1e-6, density: 1000 }
+        water:   { viscosity: 1e-6, density: 1000, phase_value: -1.0 }
+        air:     { density: 1.2, phase_value: 1.0 }
+        wall:    { contact_angle: 45.0 }
         hot_wall: { temperature: 373 }
         cold_wall: { temperature: 273 }
 
@@ -77,7 +80,7 @@ Physics:
     type: string
     required: false
     default: "IsothermalFlow"
-    enum: ["IsothermalFlow", "ThermalConvection", "Pseudopotential"]
+    enum: ["IsothermalFlow", "ThermalConvection", "Pseudopotential", "PhaseField"]
     description: Physical model (registered via ComponentFactory<IPhysicsModel>)
   # ── Physical scaling ──
   Re:
@@ -150,6 +153,90 @@ Physics:
     required: false
     default: "ShanChen"
     description: Equation of state for pseudopotential. Currently only ShanChen is implemented.
+  # ── PhaseField two-phase flow ──
+  PhaseField:
+    type: view
+    required: false
+    description: >
+      Phase-field two-phase flow parameters (Zhan, Chai, Shi 2022).
+      Only effective when Physics.Model == "PhaseField".
+    Formulation:
+      type: string
+      required: false
+      default: "ZhanChaiShi2022"
+      enum: ["ZhanChaiShi2022"]
+      description: >
+        Phase-field formulation identifier.
+        ZhanChaiShi2022: Consistent & conservative phase-field LBM
+        (PR-E 106, 025319).
+    Equation:
+      type: string
+      required: false
+      default: "AllenCahn"
+      enum: ["AllenCahn", "CahnHilliard"]
+      description: Order parameter evolution equation.
+    beta:
+      type: number
+      required: false
+      default: 1.0
+      description: Double-well free energy coefficient. Larger = sharper interface, higher surface tension.
+    kappa:
+      type: number
+      required: false
+      default: 0.01
+      description: Gradient energy coefficient controlling interface thickness. Larger = thicker interface.
+    phi_A:
+      type: number
+      required: false
+      default: -1.0
+      description: Order parameter equilibrium value for fluid A (e.g. liquid).
+    phi_B:
+      type: number
+      required: false
+      default: 1.0
+      description: Order parameter equilibrium value for fluid B (e.g. gas).
+    M:
+      type: number
+      required: false
+      default: 0.1
+      description: Allen-Cahn mobility. τ_φ = M/cs² + 0.5.
+    rho_A:
+      type: number
+      required: false
+      default: 1.0
+      description: Density of fluid A (liquid). Can be overridden by Materials.
+    rho_B:
+      type: number
+      required: false
+      default: 1.0
+      description: Density of fluid B (gas). Can be overridden by Materials.
+    nu_A:
+      type: number
+      required: false
+      default: 0.0
+      description: Kinematic viscosity of fluid A (0 = use Physics.Re or Physics.Nu).
+    nu_B:
+      type: number
+      required: false
+      default: 0.0
+      description: Kinematic viscosity of fluid B (0 = use Physics.Re or Physics.Nu).
+    theta_eq:
+      type: number
+      required: false
+      default: 90.0
+      min: 0.0
+      max: 180.0
+      description: Equilibrium contact angle in degrees. 90 = neutral, <90 = hydrophilic, >90 = hydrophobic.
+    consistent_flux:
+      type: bool
+      required: false
+      default: false
+      description: Enable consistent momentum flux Korteweg stress correction.
+    gravity:
+      type: vector_number
+      required: false
+      default: [0.0, 0.0, 0.0]
+      description: Gravitational acceleration [gx, gy, gz].
   # ── Thermal convection ──
   Dynamics:
     type: string

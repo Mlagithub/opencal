@@ -78,6 +78,8 @@ add_library(OpenCAL++ STATIC
     src/pipeline/simulation.cpp
     src/pipeline/interaction_registry.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
+    src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
+    src/dynamics/multiphase/phase_field/wetting_boundary.cpp
     src/pipeline/convergence_monitor.cpp
     src/pipeline/statistics_convergence_monitor.cpp
     src/observers/observer_output.cpp

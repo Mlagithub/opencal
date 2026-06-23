@@ -2,6 +2,8 @@
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
+#include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
+#include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 
 namespace opencal
 {
@@ -15,6 +17,8 @@ namespace opencal
                 register_pseudopotential(sim, c);
             else if (c.type == "Boussinesq")
                 register_boussinesq(sim, c);
+            else if (c.type == "PhaseField")
+                register_phasefield(sim, c);
             else
             {
                 OPENCAL_ERROR("InteractionRegistry: unknown coupling type '", c.type, "'");
@@ -123,6 +127,97 @@ namespace opencal
                 gravity_dir);
             sim.scheduler->add_pre_collision_sweep(std::move(bf));
         }
+    }
+
+    void InteractionRegistry::register_phasefield(SimulationAssembly &sim,
+                                                  const CouplingSpec &spec)
+    {
+        if (spec.sources.empty() || spec.targets.empty())
+            return;
+        int src_idx = spec.sources[0];  // phase_field distribution
+        int tgt_idx = spec.targets[0];  // fluid distribution
+        if (src_idx >= static_cast<int>(sim.distributions.size()) ||
+            tgt_idx >= static_cast<int>(sim.distributions.size()))
+        {
+            OPENCAL_ERROR("InteractionRegistry: PhaseField source/target index out of bounds");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Source/target index out of bounds");
+            return;
+        }
+
+        auto &src_dist = sim.distributions[src_idx];
+        auto &tgt_dist = sim.distributions[tgt_idx];
+
+        // Find order_parameter scalar view in source distribution
+        auto it_phi = src_dist.scalar_views.find("order_parameter");
+        if (it_phi == src_dist.scalar_views.end())
+        {
+            OPENCAL_ERROR("InteractionRegistry: PhaseField source has no 'order_parameter' scalar field");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Source has no order_parameter scalar field");
+            return;
+        }
+        if (!src_dist.force_view)
+        {
+            OPENCAL_ERROR("InteractionRegistry: PhaseField source has no force field");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Source has no force field");
+            return;
+        }
+        if (!tgt_dist.force_view)
+        {
+            OPENCAL_ERROR("InteractionRegistry: PhaseField target (fluid) has no force field");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Target has no force field");
+            return;
+        }
+        if (!tgt_dist.has_macro_fields)
+        {
+            OPENCAL_ERROR("InteractionRegistry: PhaseField target (fluid) has no macro fields");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Target has no macro fields");
+            return;
+        }
+
+        double beta    = param_get<double>(spec.params, "beta", 1.0);
+        double kappa   = param_get<double>(spec.params, "kappa", 0.01);
+        double phi_A   = param_get<double>(spec.params, "phi_A", -1.0);
+        double phi_B   = param_get<double>(spec.params, "phi_B", 1.0);
+        double rho_A   = param_get<double>(spec.params, "rho_A", 1.0);
+        double rho_B   = param_get<double>(spec.params, "rho_B", 1.0);
+        double gravity = param_get<double>(spec.params, "gravity", 0.0);
+        int gravity_dir = static_cast<int>(param_get<int64_t>(spec.params, "gravity_dir", int64_t(1)));
+
+        auto fluid = sim.index_lists->fluid();
+        if (!fluid.empty())
+        {
+            // Create PhaseFieldCoupling based on fluid lattice
+            dispatch_by_lattice(tgt_dist.lattice_tag, [&](auto lat) {
+                using L = typename decltype(lat)::type;
+
+                using ChemPot = dynamics::phase_field::template ChemicalPotential<L>;
+                ChemPot chem(
+                    static_cast<core::real_t>(beta),
+                    static_cast<core::real_t>(kappa),
+                    static_cast<core::real_t>(phi_A),
+                    static_cast<core::real_t>(phi_B));
+
+                using PFC = dynamics::phase_field::template PhaseFieldCoupling<L>;
+                auto pf_coupling = std::make_shared<PFC>(
+                    it_phi->second,        // order_parameter ScalarView
+                    *src_dist.force_view,  // phase_field ForceView (output: μ)
+                    *tgt_dist.macro_view,  // fluid MacroView (output: ρ(φ))
+                    *tgt_dist.force_view,  // fluid ForceView (output: F_s)
+                    core::span<const core::Index>(fluid.data(), fluid.size()),
+                    chem,
+                    static_cast<core::real_t>(rho_A),
+                    static_cast<core::real_t>(rho_B),
+                    static_cast<core::real_t>(phi_A),
+                    static_cast<core::real_t>(phi_B),
+                    static_cast<core::real_t>(gravity),
+                    gravity_dir);
+
+                sim.scheduler->add_pre_collision_sweep(std::move(pf_coupling));
+            });
+        }
+
+        OPENCAL_INFO("InteractionRegistry: PhaseField coupling registered (β=", beta,
+                     ", κ=", kappa, ", ρ_A=", rho_A, ", ρ_B=", rho_B, ")");
     }
 
 } // namespace opencal

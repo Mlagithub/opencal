@@ -31,6 +31,10 @@ struct Material {
     // ── Body force ───────────────────────────────────────────────────
     std::optional<std::array<core::real_t, 3>> body_force;  // [fx, fy, fz]
 
+    // ── Phase-field properties ────────────────────────────────────────
+    std::optional<core::real_t> phase_value;          // φ (order parameter)
+    std::optional<core::real_t> contact_angle;        // θ_eq [degrees]
+
     // ── Future multiphase ────────────────────────────────────────────
     // std::optional<core::real_t> interaction_strength;  // G (Shan-Chen)
     // std::optional<core::real_t> surface_tension;        // σ

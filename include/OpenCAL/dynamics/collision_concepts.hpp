@@ -28,11 +28,24 @@ enum class SgsVariant : int {
 };
 
 enum class ForceVariant : int {
-    None          = 0,
-    Guo           = 1,
-    Edm           = 2,
-    VelocityShift = 3,
+    None              = 0,
+    Guo               = 1,
+    Edm               = 2,
+    VelocityShift     = 3,
+    // --- 标量源项 ---
+    ChemicalPotential = 10,
 };
+
+// is_scalar_source trait: 检查 SourceScheme 是否为标量源项
+template <typename T, typename = void>
+struct is_scalar_source : std::false_type {};
+
+template <typename T>
+struct is_scalar_source<T, std::void_t<decltype(T::is_scalar)>>
+    : std::bool_constant<T::is_scalar> {};
+
+template <typename T>
+inline constexpr bool is_scalar_source_v = is_scalar_source<T>::value;
 
 enum class ForceMode {
     VelocityShift,

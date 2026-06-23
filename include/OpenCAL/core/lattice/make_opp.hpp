@@ -10,7 +10,7 @@ namespace opencal::core::lattice::detail {
 /// direction array `c`.  Returns opp[i] = j where c[j] == -c[i].
 /// Works for any D (2 or 3).  Constexpr — evaluated at compile time.
 template <std::size_t Q, int D>
-constexpr std::array<int, Q> compute_opp(const std::array<core::Vector<int, D>, Q>& c) {
+constexpr std::array<int, Q> compute_opp(const std::array<Vector<int, D>, Q>& c) {
     std::array<int, Q> o{};
     for (std::size_t i = 0; i < Q; ++i) {
         for (std::size_t j = 0; j < Q; ++j) {

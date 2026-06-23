@@ -108,6 +108,7 @@
 #include "physics/isothermal_flow.hpp"
 #include "physics/thermal_convection.hpp"
 #include "physics/pseudopotential.hpp"
+#include "physics/phasefield.hpp"
 
 // ParamWeave — schema-driven configuration
 #include <paramweave/parameter.h>

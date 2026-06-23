@@ -29,6 +29,9 @@ namespace opencal
 
         void register_boussinesq(SimulationAssembly &sim,
                                  const CouplingSpec &spec);
+
+        void register_phasefield(SimulationAssembly &sim,
+                                 const CouplingSpec &spec);
     };
 
 } // namespace opencal

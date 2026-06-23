@@ -1,0 +1,63 @@
+# Square Droplet Deformation — PhaseField Two-Phase Flow
+#
+# A square droplet of fluid A immersed in fluid B deforms into a circle
+# under surface tension. Quantitative validation of incompressibility and
+# mass conservation for the Zhan-Chai-Shi phase-field LBM.
+#
+# Reference: Zhan, Chai, Shi (2022), Phys. Rev. E 106, 025319.
+#
+# Key metrics:
+#   - Mass conservation error: Σ φ(t) − Σ φ(0) → 0
+#   - Incompressibility: |ρ − ρ_avg| → 0
+
+Materials:
+  fluid_A: { density: 1.0, phase_value: -1.0 }
+  fluid_B: { density: 0.5, phase_value: 1.0 }
+
+Domain:
+  Resolution: 128
+
+Physics:
+  Model: "PhaseField"
+  Re: 10.0
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "AllenCahn"
+    beta: 0.05
+    kappa: 0.005
+    phi_A: -1.0
+    phi_B: 1.0
+    M: 0.1
+    rho_A: 1.0
+    rho_B: 0.5
+    theta_eq: 90.0
+
+Execution:
+  MaxSteps: 5000
+  LogInterval: 500
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-5
+    Interval: 100
+    Mode: "Statistics"
+    Factor: 0.1
+    Warmup: 500
+  Observers:
+    - type: "PointProbe"
+      interval: 500
+      output_path: "probe_center.csv"
+      probe_point: [0.5, 0.5, 0.0]   # 液滴中心，φ 应为 -1
+    - type: "PointProbe"  
+      interval: 500
+      output_path: "probe_corner.csv"
+      probe_point: [0.1, 0.1, 0.0]   # 角落（流体 B），φ 应为 +1
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "ambient"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }
+    material: "fluid_B"
+
+  - name: "droplet"
+    geometry: { type: "Box", min: [0.35, 0.35, 0.0], max: [0.65, 0.65, 0.0] }
+    material: "fluid_A"

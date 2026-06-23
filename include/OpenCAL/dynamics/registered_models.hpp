@@ -20,6 +20,8 @@
 #include <OpenCAL/dynamics/transform/trt_transform.hpp>
 #include <OpenCAL/dynamics/collision/lift_to_moment_space.hpp>
 #include <OpenCAL/dynamics/composed_dynamics.hpp>
+#include <OpenCAL/dynamics/multiphase/phase_field/phase_field_dynamics.hpp>
+
 
 namespace opencal::dynamics {
 
@@ -183,6 +185,21 @@ OPENCAL_REGISTER(core::IDynamics, BgkWaleComposed, core::lattice::D2Q9,
 OPENCAL_REGISTER(core::IDynamics, BgkWaleComposed, core::lattice::D3Q19,
                  (domain::PdfView<core::lattice::D3Q19> &, domain::MacroView &,
                   core::real_t), "Wale", wale_composed_d3q19);
+
+// ═══════════════════════════════════════════════════════════════════════
+//  PhaseField scalar dynamics (for Allen-Cahn order parameter on reduced lattices)
+// ═══════════════════════════════════════════════════════════════════════
+
+OPENCAL_REGISTER(core::IDynamics,
+    phase_field::PhaseFieldDynamics, core::lattice::D2Q5,
+    (domain::PdfView<core::lattice::D2Q5>&, domain::ScalarView&,
+     domain::ForceView&, core::real_t, core::real_t),
+    "PhaseFieldScalar", pfdyn_d2q5);
+OPENCAL_REGISTER(core::IDynamics,
+    phase_field::PhaseFieldDynamics, core::lattice::D3Q7,
+    (domain::PdfView<core::lattice::D3Q7>&, domain::ScalarView&,
+     domain::ForceView&, core::real_t, core::real_t),
+    "PhaseFieldScalar", pfdyn_d3q7);
 
 // ═══════════════════════════════════════════════════════════════════════
 //  多相流模型示例 (需显式 include multiphase/ 头文件)
