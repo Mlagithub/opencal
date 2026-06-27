@@ -1,0 +1,44 @@
+# Case 4: Rayleigh-Taylor Instability (CH equation, §4.4)
+# Heavy fluid (top) over light fluid (bottom) with cosine perturbation.
+# Paper: d=150, 150x600 grid, At=0.5, Re=3000, Pe=105, σ=5e-5
+# Body force: G = -[0, ρ - (ρ_A+ρ_B)/2] * g
+Materials:
+  fluid_A: { density: 1.5, phase_value: -1.0 }    # heavy fluid (top)
+  fluid_B: { density: 0.5, phase_value: 1.0 }     # light fluid (bottom)
+  # At = (1.5-0.5)/(1.5+0.5) = 0.5
+
+Domain:
+  Resolution: [150, 600]
+
+Physics:
+  Model: "PhaseField"
+  Re: 3000
+  gravity: [0.0, -0.02, 0.0]
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "CahnHilliard"
+    beta: 0.001
+    kappa: 0.008       # W = sqrt(2×0.008/0.001) = 4.0 lu
+    M: 0.005
+    theta_eq: 90.0
+    consistent_flux: false
+
+Execution:
+  MaxSteps: 50000
+  LogInterval: 500
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "PointProbe"
+      interval: 500
+      output_path: "probe_interface.csv"
+      probe_point: [0.5, 0.5, 0.0]
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "light_fluid"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
+    material: "fluid_B"
+  - name: "heavy_fluid"
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.0, 1.0, 0.0] }
+    material: "fluid_A"

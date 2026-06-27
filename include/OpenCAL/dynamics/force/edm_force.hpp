@@ -33,7 +33,9 @@ struct EdmForce {
         const core::real_t u[],
         const core::real_t force[],
         core::real_t /*omega*/,
-        core::real_t f_post[])
+        core::real_t f_post[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr)
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;

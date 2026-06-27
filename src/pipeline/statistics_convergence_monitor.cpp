@@ -48,7 +48,7 @@ core::real_t StatisticsConvergenceMonitor::compute_energy() const {
 }
 
 void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) const {
-    if (step % interval_ != 0) return;
+    if (step % interval_ != 0 && step > 150) return;
 
     // 1. Compute LOCAL sum of kinetic energy and local fluid node count.
     //    Each MPI rank contributes its own subdomain.

@@ -10,8 +10,8 @@
 //
 //  此模型不是矩空间变换 — 必须实现为独立叶节点。
 //
-//  统一 6 参数签名:
-//    operator()(f_in, rho, u, force, d_params, f_out)
+//  统一 8 参数签名:
+//    operator()(f_in, rho, u, force, d_params, f_out, idx, extra)
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
@@ -39,14 +39,16 @@ struct RegularizedCollision {
     OPENCAL_HOST_DEV RegularizedCollision() : omega(core::real_t(2.0)) {}
     explicit RegularizedCollision(core::real_t omega_) : omega(omega_) {}
 
-    // ---- 核心碰撞 (统一 6 参数) ----
+    // ---- 核心碰撞 (统一 8 参数) ----
     OPENCAL_HOST_DEV void operator()(
         const core::real_t f_in[],
         core::real_t rho,
         const core::real_t u[],
         [[maybe_unused]] const core::real_t force[],
         const void* d_params,
-        core::real_t f_out[]) const
+        core::real_t f_out[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;

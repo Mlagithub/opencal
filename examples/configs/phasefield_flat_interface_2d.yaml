@@ -1,0 +1,63 @@
+# Flat Interface — Static Equilibrium Test
+#
+# Two immiscible fluids separated by a flat horizontal interface at y=0.5.
+# Since there is no curvature, there should be zero velocity everywhere
+# (no surface tension force), and the interface should maintain its profile.
+#
+# Key metrics:
+#   - Velocity: |u| ≈ 0 everywhere (no driving force)
+#   - φ profile: maintained or smoothed from initial step to tanh(W)
+#   - Pressure: uniform in each phase
+
+Materials:
+  fluid_A: { density: 1.0, phase_value: -1.0 }
+  fluid_B: { density: 0.01, phase_value: 1.0 }
+
+Domain:
+  Resolution: 128
+
+Physics:
+  Model: "PhaseField"
+  Nu: 0.1
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "AllenCahn"
+    beta: 0.0001875    # W=4
+    kappa: 0.0015      # σ=0.001
+    M: 5.0             # stable Pe
+    theta_eq: 90.0
+    consistent_flux: false
+
+Execution:
+  MaxSteps: 2000
+  LogInterval: 200
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-5
+    Interval: 100
+    Mode: "Statistics"
+    Factor: 0.1
+    Warmup: 500
+  Observers:
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_bottom.csv"
+      probe_point: [0.5, 0.25, 0.0]  # fluid A (φ = −1)
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_top.csv"
+      probe_point: [0.5, 0.75, 0.0]  # fluid B (φ = +1)
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_interface.csv"
+      probe_point: [0.5, 0.5, 0.0]   # interface (φ ≈ 0)
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "bottom"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.5, 0.0] }
+    material: "fluid_A"
+
+  - name: "top"
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.0, 1.0, 0.0] }
+    material: "fluid_B"

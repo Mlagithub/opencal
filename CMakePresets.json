@@ -11,7 +11,8 @@
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
         "OPENCAL_ENABLE_CUDA": "OFF",
-        "OPENCAL_ENABLE_MPI": "ON"
+        "OPENCAL_ENABLE_MPI": "ON",
+        "OPENCAL_LOG_LEVEL": "1"
       }
     },
     {

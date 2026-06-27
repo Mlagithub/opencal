@@ -1,0 +1,64 @@
+# Circular Droplet — Laplace Pressure Test
+#
+# A circular droplet of fluid A (radius 0.25) immersed in fluid B.
+# The droplet should maintain its circular shape with a pressure jump
+# Δp = σ / R = 0.001 / 0.25 = 0.004 (Laplace's law).
+#
+# Key metrics:
+#   - Pressure jump: p_in − p_out ≈ σ/R
+#   - Velocity: |u| ≈ 0 (static equilibrium)
+#   - φ profile: maintained tanh shape
+
+Materials:
+  fluid_A: { density: 1.0, phase_value: -1.0 }
+  fluid_B: { density: 0.01, phase_value: 1.0 }
+
+Domain:
+  Resolution: 128
+
+Physics:
+  Model: "PhaseField"
+  Nu: 0.1
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "AllenCahn"
+    beta: 0.0001875    # W=4
+    kappa: 0.0015      # σ=0.001
+    M: 5.0             # optimal for circle (not too stiff)
+    theta_eq: 90.0
+    consistent_flux: false
+    debug_no_force: true   # disables surface tension force for isolation
+
+Execution:
+  MaxSteps: 2000
+  LogInterval: 200
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-5
+    Interval: 100
+    Mode: "Statistics"
+    Factor: 0.1
+    Warmup: 500
+  Observers:
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_center.csv"
+      probe_point: [0.5, 0.5, 0.0]   # droplet center (φ = −1, high ρ)
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_corner.csv"
+      probe_point: [0.1, 0.1, 0.0]   # corner (φ = +1, low ρ)
+    - type: "PointProbe"
+      interval: 200
+      output_path: "probe_interface.csv"
+      probe_point: [0.75, 0.5, 0.0]  # right edge of droplet (φ ≈ 0)
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "ambient"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }
+    material: "fluid_B"
+
+  - name: "droplet"
+    geometry: { type: "Cylinder", center: [0.5, 0.5, 0.0], radius: 0.25, axis: "z" }
+    material: "fluid_A"

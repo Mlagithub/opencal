@@ -25,12 +25,14 @@ struct LiftToMomentSpace : BaseCollision {
     OPENCAL_HOST_DEV LiftToMomentSpace() : Base(core::real_t(2.0)) {}
     explicit LiftToMomentSpace(core::real_t omega) : Base(omega) {}
 
-    // ── 核心碰撞 (统一 6 参数) ──
+    // ── 核心碰撞 (统一 8 参数) ──
     OPENCAL_HOST_DEV void operator()(
         const core::real_t f_in[], core::real_t rho,
         const core::real_t u[],
         [[maybe_unused]] const core::real_t force[],
-        const void* d_params, core::real_t f_out[]) const
+        const void* d_params, core::real_t f_out[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
     {
         core::real_t m[Lattice::Q], m_eq[Lattice::Q];
 

@@ -27,11 +27,11 @@ struct GuoForce {
         const core::real_t u[],
         const core::real_t force[],
         core::real_t rho,
-        core::real_t tau,
+        core::real_t /*tau*/,
         core::real_t u_eff[])
     {
         for (int d = 0; d < Lattice::D; ++d)
-            u_eff[d] = u[d] + tau * force[d] / rho;
+            u_eff[d] = u[d] + core::real_t(0.5) * force[d] / rho;
     }
 
     // 碰撞后源项: S_i = (1-ω/2)·w_i·[(c_i-u)·F/cs² + (c_i·u)(c_i·F)/cs⁴]
@@ -42,7 +42,9 @@ struct GuoForce {
         const core::real_t u[],
         const core::real_t force[],
         core::real_t omega,
-        core::real_t f_post[])
+        core::real_t f_post[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr)
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;

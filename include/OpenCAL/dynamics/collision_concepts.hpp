@@ -15,6 +15,14 @@
 
 #include <type_traits>
 
+// Forward declarations
+namespace opencal::dynamics {
+    struct ExtraDataView;
+}
+namespace opencal::domain {
+    class MacroView;
+}
+
 namespace opencal::dynamics {
 
 // ============================================================================
@@ -32,6 +40,7 @@ enum class ForceVariant : int {
     Guo               = 1,
     Edm               = 2,
     VelocityShift     = 3,
+    Zcs               = 4,
     // --- 标量源项 ---
     ChemicalPotential = 10,
 };
@@ -62,9 +71,10 @@ enum class ForceMode {
 //   concept CollisionOp = requires(T op,
 //       const real_t f_in[Lattice::Q], real_t rho,
 //       const real_t u[Lattice::D], const real_t force[Lattice::D],
-//       const void* d_params, real_t f_out[Lattice::Q])
+//       const void* d_params, real_t f_out[Lattice::Q],
+//       core::Index idx, const ExtraDataView* extra)       // ← 新增 (可为 nullptr)
 //   {
-//       { op.operator()(f_in, rho, u, force, d_params, f_out) } -> same_as<void>;
+//       { op.operator()(f_in, rho, u, force, d_params, f_out, idx, extra) } -> same_as<void>;
 //       typename T::param_type;
 //       { T::has_force }      -> same_as<bool>;
 //       { T::has_sgs }        -> same_as<bool>;
@@ -157,6 +167,36 @@ inline constexpr bool is_shear_aware_collision_op_v =
     static_assert(::opencal::dynamics::is_shear_aware_collision_op_v< \
                       CollisionType, Lattice>,                                 \
                   #CollisionType " must satisfy ShearAwareCollisionOp<" #Lattice ">")
+
+// ============================================================================
+//  has_custom_macro_compute trait
+// ============================================================================
+//  Detects whether a CollisionOp provides a custom macro computation method
+//  (const instance method compute_and_write_macro). Used by gather_then_collapse
+//  to dispatch between the default LBM path (compute_rho + compute_velocity +
+//  half-force correction) and a collision-operator-specific path (e.g. scalar
+//  distributions that read advection velocity from a peer distribution).
+// ============================================================================
+
+template <typename T, typename Lattice, typename = void>
+struct has_custom_macro_compute : std::false_type {};
+
+template <typename T, typename Lattice>
+struct has_custom_macro_compute<T, Lattice, std::void_t<
+    decltype(std::declval<const T&>().compute_and_write_macro(
+        std::declval<const core::real_t*>(),                     // f_in[Q]
+        std::declval<core::Index>(),                              // idx
+        std::declval<const ExtraDataView*>(),                     // extra
+        std::declval<core::real_t&>(),                            // rho (out)
+        std::declval<core::real_t*>(),                            // u[D] (out)
+        std::declval<domain::MacroView&>(),                      // macro
+        std::declval<const core::Vector<core::real_t, Lattice::D>&>()  // force
+    ))
+>> : std::true_type {};
+
+template <typename T, typename Lattice>
+inline constexpr bool has_custom_macro_compute_v =
+    has_custom_macro_compute<T, Lattice>::value;
 
 } // namespace opencal::dynamics
 

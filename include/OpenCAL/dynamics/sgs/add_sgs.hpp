@@ -68,7 +68,9 @@ struct AddSGS : BaseCollision {
         const core::real_t u[],
         const core::real_t force[],
         const void* d_params,
-        core::real_t f_out[]) const
+        core::real_t f_out[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
     {
         // 1) 获取剪切松弛时间
         // CPU 路径 (d_params==nullptr): 从成员 omega 推导
@@ -101,7 +103,7 @@ struct AddSGS : BaseCollision {
         Base::modify_shear_params(modified_params, tau_eff);
 
         // 7) 委托 (统一 6 参数)
-        Base::operator()(f_in, rho, u, force, &modified_params, f_out);
+        Base::operator()(f_in, rho, u, force, &modified_params, f_out, idx, extra);
     }
 };
 

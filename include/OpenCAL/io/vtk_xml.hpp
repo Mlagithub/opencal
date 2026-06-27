@@ -171,7 +171,7 @@ public:
         for (int g = 0; g < field.num_vec_groups(); ++g) {
             domain::VecGroupInfo vg = field.vec_group(g);
             const core::real_t* uz_ptr = (vg.z_idx >= 0) ? field.data(vg.z_idx) : nullptr;
-            add_vector(vg.name, field.data(vg.x_idx), field.data(vg.y_idx), uz_ptr);
+            add_vector(prefix + vg.name, field.data(vg.x_idx), field.data(vg.y_idx), uz_ptr);
             grouped[vg.x_idx] = true;
             grouped[vg.y_idx] = true;
             if (vg.z_idx >= 0) grouped[vg.z_idx] = true;

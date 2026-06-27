@@ -31,6 +31,7 @@ namespace opencal::backend {
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
+#include <OpenCAL/dynamics/extra_data_view.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 
 #include <any>
@@ -104,6 +105,9 @@ namespace opencal
 
             // ── Collision ─────────────────────────────────────────────────
             std::shared_ptr<core::IDynamics> dynamics;
+
+            // ── Extra data bus (per-node scalar/vector/macro for collision) ──
+            dynamics::ExtraDataView extra_data;
         };
 
         // =========================================================================
@@ -116,11 +120,13 @@ namespace opencal
         // Populated during compile() when Backend::Cuda is selected.
         // Each DeviceAssembly holds DeviceDistributions that mirror the host
         // Distribution vector above.
+#ifdef OPENCAL_ENABLE_CUDA
         std::vector<backend::DeviceAssembly> device_assemblies;
 
         /// Device-side flag field (owned shared_ptr — keeps memory alive across
         /// the simulation lifetime).  Used by GPU boundary kernels.
         std::shared_ptr<uint8_t> d_flags_guard;
+#endif
 
         Distribution *find(std::string_view name)
         {

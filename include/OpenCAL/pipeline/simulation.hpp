@@ -55,8 +55,8 @@ namespace opencal
     //  1. ParamValue + param_get — keeps existing definitions (compat w/ distribution_spec.hpp)
     // ============================================================================
 
-    // ParamValue and param_get now live in distribution_spec.hpp
-    using ParamValue = std::variant<int64_t, double, std::string, bool>;
+    // ParamValue and param_get now live in core/config_utils.hpp
+    using core::ParamValue;
 
     // ============================================================================
     //  2. ComponentSpec — keeps (used for boundaries, observers)

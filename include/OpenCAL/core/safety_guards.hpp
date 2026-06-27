@@ -54,3 +54,43 @@
 #else
     #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) (0ULL)
 #endif
+
+// =============================================================================
+// Hot-path stability diagnostic — guarded by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
+//
+// Two variants:
+//   OPENCAL_HOT_STABILITY_CHECK      — full check (rho<=0, NaN, Ma>1)
+//   OPENCAL_HOT_STABILITY_CHECK_MACH — Mach-number only (for scalar φ where
+//                                      rho≤0 is normal; φ ∈ [φ_A, φ_B] can be negative).
+//
+// Call only when the bitmask is non-zero, to avoid polluting the hot loop.
+// =============================================================================
+#ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
+    #include <OpenCAL/io/logger.hpp>
+    #define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx)               \
+        do {                                                                  \
+            if ((rho) <= core::real_t(0))                                     \
+                OPENCAL_DEBUG("STABILITY: rho=", (rho),                      \
+                              " <= 0 at idx=", (idx));                       \
+            if (std::isnan(static_cast<double>(rho)))                         \
+                OPENCAL_DEBUG("STABILITY: rho=NaN at idx=", (idx));          \
+            if ((u_sq) >= (cs_sq))                                            \
+                OPENCAL_DEBUG("STABILITY: |u|^2=", (u_sq),                   \
+                              " >= cs^2=", (cs_sq), " at idx=", (idx));      \
+    } while(0)
+    /// Mach-only check: for scalar distributions where rho (= φ) can be negative.
+    #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx)          \
+        do {                                                                  \
+            if (std::isnan(static_cast<double>(rho)))                         \
+                OPENCAL_DEBUG("STABILITY: phi=NaN at idx=", (idx));          \
+            if ((u_sq) >= (cs_sq))                                            \
+                OPENCAL_DEBUG("STABILITY: |u|^2=", (u_sq),                   \
+                              " >= cs^2=", (cs_sq), " at idx=", (idx));      \
+            if ((rho) > core::real_t(10) || (rho) < core::real_t(-10))       \
+                OPENCAL_DEBUG("STABILITY: phi=", (rho),                      \
+                              " out of range at idx=", (idx));               \
+    } while(0)
+#else
+    #define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx) ((void)0)
+    #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx) ((void)0)
+#endif

@@ -4,6 +4,7 @@
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
+#include <OpenCAL/dynamics/extra_data_view.hpp>
 
 namespace opencal
 {
@@ -180,10 +181,13 @@ namespace opencal
         double phi_B   = param_get<double>(spec.params, "phi_B", 1.0);
         double rho_A   = param_get<double>(spec.params, "rho_A", 1.0);
         double rho_B   = param_get<double>(spec.params, "rho_B", 1.0);
-        double gravity = param_get<double>(spec.params, "gravity", 0.0);
-        int gravity_dir = static_cast<int>(param_get<int64_t>(spec.params, "gravity_dir", int64_t(1)));
+        core::Vector<core::real_t, 3> gravity_vec{
+            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_x", 0.0)),
+            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_y", 0.0)),
+            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_z", 0.0))};
         double mobility = param_get<double>(spec.params, "M", 0.1);
         bool consistent_flux = param_get<bool>(spec.params, "consistent_flux", false);
+        std::string equation = param_get<std::string>(spec.params, "equation", std::string("AllenCahn"));
 
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())
@@ -211,10 +215,58 @@ namespace opencal
                     static_cast<core::real_t>(rho_B),
                     static_cast<core::real_t>(phi_A),
                     static_cast<core::real_t>(phi_B),
-                    static_cast<core::real_t>(gravity),
-                    gravity_dir,
+                    gravity_vec,
                     static_cast<core::real_t>(mobility),
-                    consistent_flux);
+                    consistent_flux,
+                    equation);
+
+                // Register m^(φC) and ∇ρ channels in fluid ExtraDataView
+                // for ZCS collision operator access.
+                //
+                // Handle layout (must match extra_handles.hpp):
+                //   M_PHI_C  = 0 → slots 0..D-1
+                //   GRAD_RHO = 3 → slots 3..3+D-1
+                // For D=2: slot 2 is padded; for D=3: no padding needed.
+                if (consistent_flux) {
+                    auto& extra = tgt_dist.extra_data;
+                    constexpr int D = L::D;
+
+                    // Register m^(φC) components contiguously at M_PHI_C=0
+                    for (int d = 0; d < D; ++d) {
+                        extra.reg_scalar_in_ptr(
+                            "m_phi_c_" + std::to_string(d),
+                            pf_coupling->m_phi_c_data(d));
+                    }
+
+                    // Pad unused slots between M_PHI_C and GRAD_RHO
+                    for (int d = D; d < 3; ++d) {
+                        extra.reg_scalar_in_ptr("_pad_mc_gr", nullptr);
+                    }
+
+                    // Register ∇ρ components contiguously at GRAD_RHO=3
+                    for (int d = 0; d < D; ++d) {
+                        extra.reg_scalar_in_ptr(
+                            "grad_rho_" + std::to_string(d),
+                            pf_coupling->grad_rho_data(d));
+                    }
+                }
+
+                // Register ∇μ channels in scalar ExtraDataView for Cahn-Hilliard
+                if (equation == "CahnHilliard") {
+                    auto& scalar_extra = src_dist.extra_data;
+                    constexpr int D = L::D;
+                    // Handle layout: LAMBDA_N=0 occupies 0..D-1,
+                    // GRAD_MU=3 occupies 3..3+D-1.
+                    // Pad slots D through 2 with nullptr.
+                    for (int d = D; d < 3; ++d) {
+                        scalar_extra.reg_scalar_in_ptr("_pad_ln_gm", nullptr);
+                    }
+                    for (int d = 0; d < D; ++d) {
+                        scalar_extra.reg_scalar_in_ptr(
+                            "grad_mu_" + std::to_string(d),
+                            pf_coupling->grad_mu_data(d));
+                    }
+                }
 
                 sim.scheduler->add_pre_collision_sweep(std::move(pf_coupling));
             });

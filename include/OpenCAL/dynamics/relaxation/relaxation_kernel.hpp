@@ -7,6 +7,8 @@
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
+#include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/extra_data_view.hpp>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -67,7 +69,8 @@ inline void gather_then_collapse(
     int parity,
     const RelaxOp& relax_op,
     uint64_t& err_mask,
-    const core::Vector<core::real_t, Lattice::D>& force = {})
+    const core::Vector<core::real_t, Lattice::D>& force = {},
+    const ExtraDataView* extra = nullptr)
 {
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
@@ -102,22 +105,43 @@ inline void gather_then_collapse(
     // Phase 2: COLLAPSE — macroscopic → stability → relax → write
     // =========================================================================
 
-    // Compute macroscopic state from gathered f_in
-    auto f_accessor = [&](int i) { return f_in[i]; };
-    core::real_t rho = compute_rho<Lattice>(f_accessor);
-    core::Vector<core::real_t, D> u = compute_velocity<Lattice>(f_accessor, rho);
+    core::real_t rho;
+    core::Vector<core::real_t, D> u;
 
-    // Stability guard: branchless bitwise OR mask (Constraint D)
-    // Zero-overhead: compiler optimises the compares to SIMD mask registers
-    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+    if constexpr (has_custom_macro_compute_v<RelaxOp, Lattice>) {
+        // ── Custom path (scalar φ): collision operator computes macro + writes MacroView ──
+        core::real_t u_arr[D];
+        relax_op.compute_and_write_macro(
+            f_in.data(), idx, extra, rho, u_arr, macro, force);
+        for (int d = 0; d < D; ++d) u[d] = u_arr[d];
 
-    // Write macroscopic state
-    macro.rho(idx) = rho;
-    core::Vector<core::real_t, D> u_phy = u + force / (2.0 * rho);
-    macro.template set_velocity<D>(idx, u_phy);
+        err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+        // Scalar φ can be negative — only check Mach number and NaN.
+        // ZCS fluid density must be positive — full check including rho≤0.
+        if constexpr (RelaxOp::force_variant == ForceVariant::Zcs) {
+            OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        } else {
+            OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        }
+    } else {
+        // ── Default path: standard LBM (Navier-Stokes half-force correction) ──
+        auto f_accessor = [&](int i) { return f_in[i]; };
+        rho = compute_rho<Lattice>(f_accessor);
+        u = compute_velocity<Lattice>(f_accessor, rho);
+        macro.rho(idx) = rho;
+        core::Vector<core::real_t, D> u_phy = u + force / (core::real_t(2) * rho);
+        macro.template set_velocity<D>(idx, u_phy);
+
+        // Stability guard: full check including rho≤0 (valid for fluid density)
+        uint64_t local_err = ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+        if (local_err) {
+            OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        }
+        err_mask |= local_err;
+    }
 
     // Collision operator: f_in → f_out
-    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force);
+    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force, idx, extra);
 
     // Write to next parity
     for (int i = 0; i < Q; ++i) {
@@ -148,7 +172,8 @@ inline void gather_then_collapse(
     const domain::NeighborOffsets<Lattice>& offsets,
     const RelaxOp& relax_op,
     uint64_t& err_mask,
-    const core::Vector<core::real_t, Lattice::D>& force = {})
+    const core::Vector<core::real_t, Lattice::D>& force = {},
+    const ExtraDataView* extra = nullptr)
 {
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
@@ -161,18 +186,40 @@ inline void gather_then_collapse(
         f_in[i] = pdfs.f(nei, i, parity);
     }
 
-    // Phase 2: COLLAPSE — identical to safe path
-    auto f_accessor = [&](int i) { return f_in[i]; };
-    core::real_t rho = compute_rho<Lattice>(f_accessor);
-    core::Vector<core::real_t, D> u = compute_velocity<Lattice>(f_accessor, rho);
+    // Phase 2: COLLAPSE — with compile-time dispatch
+    core::real_t rho;
+    core::Vector<core::real_t, D> u;
 
-    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+    if constexpr (has_custom_macro_compute_v<RelaxOp, Lattice>) {
+        core::real_t u_arr[D];
+        relax_op.compute_and_write_macro(
+            f_in.data(), idx, extra, rho, u_arr, macro, force);
+        for (int d = 0; d < D; ++d) u[d] = u_arr[d];
 
-    macro.rho(idx) = rho;
-    core::Vector<core::real_t, D> u_phy = u + force / (2.0 * rho);
-    macro.template set_velocity<D>(idx, u_phy);
+        err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+        // Scalar φ can be negative — only check Mach number and NaN.
+        // ZCS fluid density must be positive — full check including rho≤0.
+        if constexpr (RelaxOp::force_variant == ForceVariant::Zcs) {
+            OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        } else {
+            OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        }
+    } else {
+        auto f_accessor = [&](int i) { return f_in[i]; };
+        rho = compute_rho<Lattice>(f_accessor);
+        u = compute_velocity<Lattice>(f_accessor, rho);
+        macro.rho(idx) = rho;
+        core::Vector<core::real_t, D> u_phy = u + force / (core::real_t(2) * rho);
+        macro.template set_velocity<D>(idx, u_phy);
 
-    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force);
+        uint64_t local_err = ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
+        if (local_err) {
+            OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
+        }
+        err_mask |= local_err;
+    }
+
+    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force, idx, extra);
 
     for (int i = 0; i < Q; ++i) {
         pdfs.f(idx, i, next_parity) = f_out[i];

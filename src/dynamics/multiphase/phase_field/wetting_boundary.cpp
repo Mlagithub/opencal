@@ -70,8 +70,10 @@ void PhaseFieldWettingSweep<SL>::execute(int current_parity, core::Index /*step*
 
 // Explicit template instantiations — MUST be outside the phase_field namespace
 // because lattice headers use opaque namespace references (core::Vector etc.)
-#include <OpenCAL/core/lattice/D2Q5.hpp>
-#include <OpenCAL/core/lattice/D3Q7.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/core/lattice/D3Q27.hpp>
 
-template class opencal::dynamics::phase_field::PhaseFieldWettingSweep<opencal::core::lattice::D2Q5>;
-template class opencal::dynamics::phase_field::PhaseFieldWettingSweep<opencal::core::lattice::D3Q7>;
+template class opencal::dynamics::phase_field::PhaseFieldWettingSweep<opencal::core::lattice::D2Q9>;
+template class opencal::dynamics::phase_field::PhaseFieldWettingSweep<opencal::core::lattice::D3Q19>;
+template class opencal::dynamics::phase_field::PhaseFieldWettingSweep<opencal::core::lattice::D3Q27>;

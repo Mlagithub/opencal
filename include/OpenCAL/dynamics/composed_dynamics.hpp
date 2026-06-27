@@ -15,6 +15,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/dynamics/multiphase/no_multiphase.hpp>
+#include <OpenCAL/dynamics/extra_data_view.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -39,6 +40,10 @@ public:
     using CollisionType = ComposedCollision;
     using ParamType = typename ComposedCollision::param_type;
 
+    /// Forward force_variant from the composed collision so downstream code
+    /// (e.g. gather_then_collapse stability dispatch) can inspect it.
+    static constexpr ForceVariant force_variant = ComposedCollision::force_variant;
+
     ComposedDynamics() = delete;
     ComposedDynamics(domain::PdfView<Lattice>& pdfs,
                      domain::MacroView& macro,
@@ -49,11 +54,29 @@ public:
           multiphase_(interaction)
     {}
 
+    // ---- MacroCompute delegation (for scalar-source collision operators) ----
+    // Forward compute_and_write_macro to the inner collision combinator.
+    // SFINAE-guarded: only available when ComposedCollision supports it,
+    // ensuring has_custom_macro_compute_v<ComposedDynamics> returns true
+    // only for scalar-source types (AddSource<..., ChemicalPotentialSource, ...>).
+    template <int D = Lattice::D,
+              std::enable_if_t<has_custom_macro_compute_v<ComposedCollision, Lattice> && (D >= 1), int> = 0>
+    void compute_and_write_macro(
+        const core::real_t f_in[], core::Index idx,
+        const ExtraDataView* extra,
+        core::real_t& rho_r, core::real_t u[],
+        domain::MacroView& macro,
+        const core::Vector<core::real_t, Lattice::D>& force) const
+    {
+        collision_.compute_and_write_macro(f_in, idx, extra, rho_r, u, macro, force);
+    }
+
     // ---- Collapse-phase contract: 桥接 gather_then_collapse 的 relax() 调用 ----
     std::array<core::real_t, Lattice::Q>
     relax(const std::array<core::real_t, Lattice::Q>& f_in, core::real_t rho,
           const core::Vector<core::real_t, Lattice::D>& u,
-          const core::Vector<core::real_t, Lattice::D>& force) const
+          const core::Vector<core::real_t, Lattice::D>& force,
+          core::Index idx = 0, const ExtraDataView* extra = nullptr) const
     {
         std::array<core::real_t, Lattice::Q> f_out{};
 
@@ -63,9 +86,10 @@ public:
         for (int d = 0; d < Lattice::D; ++d) u_eff[d] = u[d];
 
         // Force is handled internally by AddForce combinator via the
-        // unified 6-parameter operator() signature. No external macro shift.
+        // unified 8-parameter operator() signature. idx and extra are
+        // passed through for ZCS / scalar-source operators.
         collision_(f_in.data(), rho, u_eff, force.data_ptr(),
-                   &params, f_out.data());
+                   &params, f_out.data(), idx, extra);
         return f_out;
     }
 
@@ -81,12 +105,12 @@ public:
                 if (force_field_) {
                     auto fv = force_field_->force(idx);
                     for (int d = 0; d < Lattice::D; ++d) force[d] = fv[d];
-                } else {
-                    for (int d = 0; d < Lattice::D; ++d) force[d] = body_force_[d];
                 }
+                // Always accumulate constant body force on top of per-node force
+                for (int d = 0; d < Lattice::D; ++d) force[d] += body_force_[d];
                 relaxation::gather_then_collapse<Lattice>(
                     pdfs_, macro_, idx, current_parity, *offsets_,
-                    *this, err_mask_, force);
+                    *this, err_mask_, force, extra_data_);
             }
         } else {
             for (core::Index idx : indices) {
@@ -94,12 +118,12 @@ public:
                 if (force_field_) {
                     auto fv = force_field_->force(idx);
                     for (int d = 0; d < Lattice::D; ++d) force[d] = fv[d];
-                } else {
-                    for (int d = 0; d < Lattice::D; ++d) force[d] = body_force_[d];
                 }
+                // Always accumulate constant body force on top of per-node force
+                for (int d = 0; d < Lattice::D; ++d) force[d] += body_force_[d];
                 relaxation::gather_then_collapse<Lattice>(
                     pdfs_, macro_, idx, current_parity,
-                    *this, err_mask_, force);
+                    *this, err_mask_, force, extra_data_);
             }
         }
     }
@@ -115,6 +139,17 @@ public:
     void set_offsets(const domain::NeighborOffsets<Lattice>* off) {
         offsets_ = off;
     }
+    void set_extra_data(const void* extra) override {
+        extra_data_ = static_cast<const ExtraDataView*>(extra);
+    }
+    void set_extra_data(const ExtraDataView* extra) {
+        extra_data_ = extra;
+    }
+    const ExtraDataView* extra_data() const { return extra_data_; }
+
+    /// Mutable access to the underlying collision combinator (for setup-phase configuration).
+    ComposedCollision& collision() { return collision_; }
+    const ComposedCollision& collision() const { return collision_; }
 
     // ---- Pre-collision hook (多相流) ----
     bool needs_pre_collision_hook() const override {
@@ -147,6 +182,7 @@ private:
     core::Vector<core::real_t, 3> body_force_{};
     const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
+    const ExtraDataView* extra_data_ = nullptr;
     uint64_t err_mask_ = 0;
     mutable bool params_dirty_ = false;
 };

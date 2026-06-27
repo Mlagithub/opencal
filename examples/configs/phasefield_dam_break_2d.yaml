@@ -1,0 +1,52 @@
+# Case 5: Dam Break (AC equation, §4.5)
+# Water column collapses under gravity, impacts right wall.
+# Water/air properties, inverse linear viscosity (future).
+# Paper: Lx=0.2m, Ly=0.1m, a=0.05m, Re=24655
+Materials:
+  fluid_A: { density: 1.0, phase_value: -1.0 }      # water
+  fluid_B: { density: 0.0012, phase_value: 1.0 }    # air (~830:1 ratio)
+
+Domain:
+  Resolution: [200, 100]
+
+Physics:
+  Model: "PhaseField"
+  Nu: 0.1
+  gravity: [0.0, -9.81, 0.0]
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "AllenCahn"
+    beta: 0.001
+    kappa: 0.008       # W = sqrt(2×0.008/0.001) = 4.0 lu
+    M: 0.001
+    theta_eq: 90.0
+    consistent_flux: false
+
+Execution:
+  MaxSteps: 50000
+  LogInterval: 1000
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "PointProbe"
+      interval: 1000
+      output_path: "probe_front.csv"
+      probe_point: [0.25, 0.01, 0.0]
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "bottom_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.02, 0.0] }
+    boundary: "BounceBack"
+  - name: "left_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.02, 1.0, 0.0] }
+    boundary: "BounceBack"
+  - name: "right_wall"
+    geometry: { type: "Box", min: [0.98, 0.0, 0.0], max: [1.0, 1.0, 0.0] }
+    boundary: "BounceBack"
+  - name: "ambient"
+    geometry: { type: "Box", min: [0.02, 0.02, 0.0], max: [0.98, 0.5, 0.0] }
+    material: "fluid_B"
+  - name: "water_column"
+    geometry: { type: "Box", min: [0.02, 0.02, 0.0], max: [0.25, 0.25, 0.0] }
+    material: "fluid_A"

@@ -55,6 +55,8 @@ option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON
 option(OPENCAL_ENABLE_CUDA "Enable CUDA GPU backend" OFF)
 # MPI support (CPU domain decomposition + optional GPU-aware compi)
 option(OPENCAL_ENABLE_MPI  "Enable MPI support (CPU domain decomposition)" OFF)
+# Hot-path safety guards (stability masks + debug diagnostics)
+option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with debug logging" OFF)
 
 
 # Core engine library target
@@ -77,6 +79,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/scheduler.cpp
     src/pipeline/simulation.cpp
     src/pipeline/interaction_registry.cpp
+    src/dynamics/extra_data_view.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
     src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
     src/dynamics/multiphase/phase_field/wetting_boundary.cpp
@@ -137,6 +140,17 @@ if(OPENCAL_ENABLE_PERFORMANCE)
     target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_PERFORMANCE)
     message(STATUS "Performance monitoring: ENABLED")
 endif()
+
+# Hot-path safety guards (stability masks + debug diagnostics)
+if(OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
+    message(STATUS "Hot-path safety guards: ENABLED")
+endif()
+
+# Log level: 0=Trace, 1=Debug, 2=Info (default), 3=Warn, 4=Error, 5=Fatal
+set(OPENCAL_LOG_LEVEL "2" CACHE STRING "Minimum log level (0=Trace 1=Debug 2=Info 3=Warn 4=Error 5=Fatal)")
+target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_LOG_LEVEL=${OPENCAL_LOG_LEVEL})
+message(STATUS "Log level: ${OPENCAL_LOG_LEVEL}")
 
 # GTest Submodule
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)

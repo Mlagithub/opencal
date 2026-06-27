@@ -115,13 +115,20 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     }
 
     // Gather fields from all distributions
-    std::vector<domain::AnyFieldView> fields;
+    struct FieldEntry {
+        domain::AnyFieldView view;
+        std::string prefix;
+    };
+    std::vector<FieldEntry> fields;
+    bool is_first = true;
     for (const auto& d : sim.distributions) {
         if (d.macro_view) {
-            fields.push_back(domain::AnyFieldView(*d.macro_view));
+            std::string prefix = is_first ? "" : (d.name + "_");
+            fields.push_back({domain::AnyFieldView(*d.macro_view), prefix});
+            is_first = false;
         }
         for (const auto& [name, view] : d.scalar_views) {
-            fields.push_back(domain::AnyFieldView(view));
+            fields.push_back({domain::AnyFieldView(view), ""});
         }
     }
 
@@ -139,8 +146,8 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     fname << ".vti";
 
     io::VtkXmlWriter vti(fname.str(), macro, dx, dy, dz);
-    for (const auto& field : fields) {
-        vti.add_field(field);
+    for (const auto& f : fields) {
+        vti.add_field(f.view, f.prefix);
     }
     vti.set_field_data("Step", step);
 
@@ -188,18 +195,18 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                                dx, dy, dz);
 
         // Add fields to declare arrays in the PVTI
-        for (const auto& field : fields) {
-            std::vector<bool> grouped(field.num_components(), false);
-            for (int g = 0; g < field.num_vec_groups(); ++g) {
-                auto vg = field.vec_group(g);
-                pvti.add_vector(vg.name);
+        for (const auto& f : fields) {
+            std::vector<bool> grouped(f.view.num_components(), false);
+            for (int g = 0; g < f.view.num_vec_groups(); ++g) {
+                auto vg = f.view.vec_group(g);
+                pvti.add_vector(f.prefix + vg.name);
                 grouped[vg.x_idx] = true;
                 grouped[vg.y_idx] = true;
                 if (vg.z_idx >= 0) grouped[vg.z_idx] = true;
             }
-            for (int c = 0; c < field.num_components(); ++c) {
+            for (int c = 0; c < f.view.num_components(); ++c) {
                 if (grouped[c]) continue;
-                pvti.add_scalar(field.name(c));
+                pvti.add_scalar(f.prefix + f.view.name(c));
             }
         }
 

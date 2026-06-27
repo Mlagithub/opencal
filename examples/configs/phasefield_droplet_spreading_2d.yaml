@@ -1,0 +1,49 @@
+# Case 3: Droplet Spreading on Ideal Wall (AC equation, §4.3)
+# Semicircular droplet on bottom wall, periodic x, no-flux top.
+# Contact angles: 30,45,60,90,120,150 deg (edit theta_eq)
+# Paper: ρ=1000:1, μ ratio=100:1, R0=35, W=5, σ=0.2, M=0.1
+Materials:
+  fluid_A: { density: 1.0, phase_value: -1.0 }      # droplet
+  fluid_B: { density: 0.001, phase_value: 1.0 }     # ambient (1000:1)
+
+Domain:
+  Resolution: 200
+
+Physics:
+  Model: "PhaseField"
+  Nu: 0.1
+  PhaseField:
+    Formulation: "ZhanChaiShi2022"
+    Equation: "AllenCahn"
+    beta: 0.00125
+    kappa: 0.015625    # W = sqrt(2×0.015625/0.00125) = 5.0 lu (paper §4.3)
+    M: 0.1
+    theta_eq: 60.0       # change for different contact angles
+    consistent_flux: false
+
+Execution:
+  MaxSteps: 50000
+  LogInterval: 5000
+  Convergence:
+    Enabled: true
+    Tolerance: 1e-5
+    Interval: 1000
+    Mode: "Statistics"
+    Warmup: 10000
+  Observers:
+    - type: "PointProbe"
+      interval: 5000
+      output_path: "probe_top.csv"
+      probe_point: [0.5, 0.3, 0.0]
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "bottom_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.01, 0.0] }
+    boundary: "BounceBack"
+  - name: "ambient"
+    geometry: { type: "Box", min: [0.0, 0.01, 0.0], max: [1.0, 0.5, 0.0] }
+    material: "fluid_B"
+  - name: "droplet"
+    geometry: { type: "Cylinder", center: [0.5, 0.01, 0.0], radius: 0.175, axis: "z" }
+    material: "fluid_A"

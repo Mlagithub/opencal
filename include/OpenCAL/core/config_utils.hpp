@@ -8,8 +8,28 @@
 #include <string_view>
 #include <type_traits>
 #include <optional>
+#include <map>
+#include <variant>
+#include <string>
 
 namespace opencal::core {
+
+// ============================================================================
+//  ParamValue / param_get — generic accessor for variant-based param maps
+// ============================================================================
+//  Used by DistributionSpec, CouplingSpec, interaction_registry, observers,
+//  and Materials iteration in physics models.
+
+using ParamValue = std::variant<int64_t, double, std::string, bool>;
+
+template <typename T>
+inline T param_get(const std::map<std::string, ParamValue>& params,
+                   const std::string& key, T fallback) {
+    auto it = params.find(key);
+    if (it == params.end()) return fallback;
+    const T* val = std::get_if<T>(&it->second);
+    return val ? *val : fallback;
+}
 
 namespace detail {
     template <typename T>

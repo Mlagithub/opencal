@@ -94,6 +94,10 @@ public:
     /// Set the per-node force field pointer (for Boussinesq buoyancy, etc.).
     /// Default no-op; ComposedDynamics and interaction wrappers override to enable force reading.
     virtual void set_force_field(const domain::ForceView* /*ff*/) {}
+
+    /// Set the ExtraDataView pointer for per-node extra data access.
+    /// Default no-op; ComposedDynamics overrides to enable ExtraDataView passthrough.
+    virtual void set_extra_data(const void* /*extra*/) {}
 };
 
 } // namespace opencal::core

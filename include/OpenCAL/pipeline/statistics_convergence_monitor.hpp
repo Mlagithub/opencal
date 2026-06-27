@@ -52,6 +52,10 @@ public:
           tolerance_(tolerance)
     {}
 
+    bool should_execute(core::Index step) const override {
+        return (interval_ > 0 && (step % interval_ == 0)) || (step <= 150);
+    }
+
     void process(core::Index step, int /*parity*/) const override;
 
     // ── Queries ──────────────────────────────────────────────────────

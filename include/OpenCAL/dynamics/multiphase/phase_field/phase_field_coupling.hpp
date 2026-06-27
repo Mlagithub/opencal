@@ -37,8 +37,8 @@ public:
     /// @param chem             化学势计算工具
     /// @param rho_A, rho_B     流体 A/B 密度
     /// @param phi_A, phi_B     序参数 A/B 值
-    /// @param gravity          重力加速度
-    /// @param gravity_dir      重力方向 (0=x, 1=y, 2=z)
+    /// @param gravity          重力加速度向量 [gx, gy, gz]
+    /// @param equation         "AllenCahn" or "CahnHilliard"
     PhaseFieldCoupling(const domain::ScalarView& order_parameter,
                        domain::ForceView& pf_force,
                        domain::MacroView& fluid_macro,
@@ -47,15 +47,43 @@ public:
                        const ChemicalPotential<Lattice>& chem,
                        core::real_t rho_A, core::real_t rho_B,
                        core::real_t phi_A, core::real_t phi_B,
-                       core::real_t gravity = 0,
-                       int gravity_dir = 1,
+                       core::Vector<core::real_t, 3> gravity = {0, 0, 0},
                        core::real_t mobility = 0.1,
-                       bool consistent_flux = false);
+                       bool consistent_flux = false,
+                       const std::string& equation = "AllenCahn");
 
     void execute(int current_parity, core::Index step) override;
 
     // --- Accessors ---
-    void set_gravity(core::real_t g, int dir) { gravity_ = g; gravity_dir_ = dir; }
+    void set_gravity(const core::Vector<core::real_t, 3>& g) { gravity_ = g; }
+
+    /// Raw pointer access for ExtraDataView registration (ZCS mode).
+    /// Returns nullptr if the component index is out of range.
+    const core::real_t* m_phi_c_data(int d) const {
+        switch (d) {
+            case 0: return m_phi_c_x_.empty() ? nullptr : m_phi_c_x_.data();
+            case 1: return m_phi_c_y_.empty() ? nullptr : m_phi_c_y_.data();
+            case 2: return m_phi_c_z_.empty() ? nullptr : m_phi_c_z_.data();
+            default: return nullptr;
+        }
+    }
+    const core::real_t* grad_rho_data(int d) const {
+        switch (d) {
+            case 0: return grad_rho_x_.empty() ? nullptr : grad_rho_x_.data();
+            case 1: return grad_rho_y_.empty() ? nullptr : grad_rho_y_.data();
+            case 2: return grad_rho_z_.empty() ? nullptr : grad_rho_z_.data();
+            default: return nullptr;
+        }
+    }
+    /// ∇μ component accessors (for Cahn-Hilliard).
+    const core::real_t* grad_mu_data(int d) const {
+        switch (d) {
+            case 0: return grad_mu_x_.empty() ? nullptr : grad_mu_x_.data();
+            case 1: return grad_mu_y_.empty() ? nullptr : grad_mu_y_.data();
+            case 2: return grad_mu_z_.empty() ? nullptr : grad_mu_z_.data();
+            default: return nullptr;
+        }
+    }
 
 private:
     const domain::ScalarView& phi_;
@@ -66,10 +94,28 @@ private:
     ChemicalPotential<Lattice> chem_;
     core::real_t rho_A_, rho_B_;
     core::real_t phi_A_, phi_B_;
-    core::real_t gravity_;
-    int gravity_dir_;
+    core::Vector<core::real_t, 3> gravity_{0, 0, 0};
     core::real_t mobility_;
     bool consistent_flux_;
+    std::string equation_;  // "AllenCahn" or "CahnHilliard"
+    core::real_t rho_mean_ = 0;  // (ρ_A+ρ_B)/2 for RTI gravity offset
+
+    // Per-node m^(φC) storage (SoA layout for ExtraDataView)
+    std::vector<core::real_t> m_phi_c_x_;
+    std::vector<core::real_t> m_phi_c_y_;
+    std::vector<core::real_t> m_phi_c_z_;
+
+    // Per-node ∇ρ storage (SoA layout for ExtraDataView)
+    std::vector<core::real_t> grad_rho_x_;
+    std::vector<core::real_t> grad_rho_y_;
+    std::vector<core::real_t> grad_rho_z_;
+
+    // Per-node ∇μ storage (SoA layout for ExtraDataView, Cahn-Hilliard)
+    std::vector<core::real_t> grad_mu_x_;
+    std::vector<core::real_t> grad_mu_y_;
+    std::vector<core::real_t> grad_mu_z_;
+
+    // Deprecated AoS m^(φC) — kept for consistent_flux_ computation
     std::vector<core::Vector<core::real_t, 3>> m_phi_c_;
 
     // Grid dimensions (from ScalarView)

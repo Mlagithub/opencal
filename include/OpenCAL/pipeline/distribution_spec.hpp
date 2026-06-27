@@ -4,27 +4,18 @@
 // ============================================================================
 
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/config_utils.hpp>  // ParamValue, param_get
 
 #include <cstdint>
 #include <map>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace opencal {
 
-// Note: ParamValue also defined in simulation.hpp (ODR-safe: identical using alias)
-using ParamValue = std::variant<int64_t, double, std::string, bool>;
-
-/// Type-safe accessor for ParamValue maps.
-template <typename T>
-T param_get(const std::map<std::string, ParamValue>& params,
-            const std::string& key, T fallback) {
-    auto it = params.find(key);
-    if (it == params.end()) return fallback;
-    const T* val = std::get_if<T>(&it->second);
-    return val ? *val : fallback;
-}
+// Re-export for backward compatibility (defined in core/config_utils.hpp)
+using core::ParamValue;
+using core::param_get;
 
 // ============================================================================
 //  DistributionSpec — model's declaration of one LBM distribution

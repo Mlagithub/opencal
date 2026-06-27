@@ -28,6 +28,8 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/extra_data_view.hpp>
+#include <OpenCAL/dynamics/extra_data_handles.hpp>
 
 namespace opencal::dynamics {
 
@@ -45,14 +47,20 @@ struct ChemicalPotentialSource {
     ///
     /// @param force[]  Pre-computed λ n vector (λ times interface normal).
     ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|
+    ///                 In the new architecture, λ n is read from ExtraDataView
+    ///                 via extra->scalar_in_ptr(H_LAMBDA_N + d)[idx].
     /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
+    /// @param idx      Flat node index.
+    /// @param extra    ExtraDataView for reading λ n (may be nullptr).
     OPENCAL_HOST_DEV void apply_source_term(
         const core::real_t /*f_in*/[],
         core::real_t /*phi*/,
         const core::real_t /*u*/[],
         const core::real_t force[],
         core::real_t omega,
-        core::real_t f_out[]) const
+        core::real_t f_out[],
+        [[maybe_unused]] core::Index idx = 0,
+        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
@@ -61,12 +69,25 @@ struct ChemicalPotentialSource {
         // Prefactor: −M · ω / cs²
         core::real_t prefactor = -M * omega / cs2;
 
+        // Resolve λ n vector: prefer ExtraDataView, fall back to force[].
+        // After Phase 2 migration, λ n lives in ExtraDataView (pointing to ForceView's
+        // internal data via reg_scalar_in_ptr), eliminating the force[] parameter.
+        const core::real_t* lambda_n[D];
+        if (extra) {
+            for (int d = 0; d < D; ++d) {
+                lambda_n[d] = extra->scalar_in_ptr(extra_handles::LAMBDA_N + d);
+            }
+        }
+
         #pragma unroll
         for (int i = 0; i < Q; ++i) {
             core::real_t c_dot_ln = 0;
             #pragma unroll
             for (int d = 0; d < D; ++d) {
-                c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * force[d];
+                core::real_t ln_d = (extra && lambda_n[d])
+                    ? lambda_n[d][idx]
+                    : force[d];
+                c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * ln_d;
             }
             f_out[i] += Lattice::w_at(i) * prefactor * c_dot_ln;
         }
