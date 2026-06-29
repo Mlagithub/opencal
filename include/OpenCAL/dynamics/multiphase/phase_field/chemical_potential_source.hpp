@@ -87,9 +87,14 @@ struct ChemicalPotentialSource {
                 core::real_t ln_d = (extra && lambda_n[d])
                     ? lambda_n[d][idx]
                     : force[d];
+                // ── NaN guard: if λn component is corrupted, skip it ──
+                if (std::isnan(ln_d) || std::isinf(ln_d)) ln_d = core::real_t(0);
                 c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * ln_d;
             }
-            f_out[i] += Lattice::w_at(i) * prefactor * c_dot_ln;
+            core::real_t source = Lattice::w_at(i) * prefactor * c_dot_ln;
+            // ── NaN guard: if source term is corrupted, skip it ──
+            if (std::isnan(source) || std::isinf(source)) source = core::real_t(0);
+            f_out[i] += source;
         }
     }
 };

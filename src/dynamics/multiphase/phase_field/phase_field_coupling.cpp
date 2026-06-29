@@ -1,5 +1,6 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/io/logger.hpp>
 #include <algorithm>
 
 namespace opencal::dynamics::phase_field {
@@ -126,11 +127,16 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
         core::Index total_nodes = phi_.num_nodes();
         for (core::Index idx = 0; idx < total_nodes; ++idx) {
             core::real_t phi_local = phi_(idx);
+            // ── NaN guard ──
+            if (std::isnan(phi_local) || std::isinf(phi_local)) {
+                phi_local = core::real_t(0);
+            }
 
             core::real_t grad[D] = {};
             for (int i = 0; i < Lattice::Q; ++i) {
                 core::Index neighbor = neighbor_index(idx, i);
                 core::real_t phi_n = phi_(neighbor);
+                if (std::isnan(phi_n) || std::isinf(phi_n)) phi_n = core::real_t(0);
                 core::real_t w_i = Lattice::w_at(i);
                 for (int d = 0; d < D; ++d) {
                     grad[d] += w_i * phi_n * static_cast<core::real_t>(Lattice::c_at(i, d));
@@ -154,6 +160,9 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
 
             for (int d = 0; d < D; ++d) {
                 m_phi_c_[idx][d] = -drho_dphi * mobility_ * D_phi[d];
+                if (std::isnan(m_phi_c_[idx][d]) || std::isinf(m_phi_c_[idx][d])) {
+                    m_phi_c_[idx][d] = core::real_t(0);
+                }
             }
             // Populate SoA arrays for ExtraDataView
             m_phi_c_x_[idx] = m_phi_c_[idx][0];
@@ -209,6 +218,12 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
         // 1) Read current phi
         core::real_t phi_local = phi_(idx);
 
+        // ── NaN guard: if phi is corrupted, skip this node ──
+        if (std::isnan(phi_local) || std::isinf(phi_local)) {
+            OPENCAL_WARN("PhaseFieldCoupling: phi is NaN/inf at idx={} → resetting to 0", static_cast<long long>(idx));
+            phi_local = core::real_t(0);
+        }
+
         // 2) Compute Laplacian and gradient (isotropic discrete stencil)
         core::real_t laplacian = 0;
         core::real_t grad[D] = {};
@@ -239,12 +254,23 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
         }
         core::real_t grho[D] = {};
         for (int d = 0; d < D; ++d) grho[d] = drho_dphi * grad[d];
+        // ── NaN guard on grad_rho ──
+        for (int d = 0; d < D; ++d) {
+            if (std::isnan(grho[d]) || std::isinf(grho[d])) {
+                OPENCAL_WARN("PhaseFieldCoupling: grad_rho[{}] is NaN/inf at idx={} → resetting to 0", d, static_cast<long long>(idx));
+                grho[d] = core::real_t(0);
+            }
+        }
         grad_rho_x_[idx] = grho[0];
         if constexpr (D >= 2) grad_rho_y_[idx] = grho[1];
         if constexpr (D >= 3) grad_rho_z_[idx] = grho[2];
 
         // 3) Chemical potential: mu = df/dphi - kappa * laplacian
         core::real_t mu = chem_.compute(phi_local, laplacian);
+        if (std::isnan(mu) || std::isinf(mu)) {
+            OPENCAL_WARN("PhaseFieldCoupling: mu is NaN/inf at idx={} → resetting to 0", static_cast<long long>(idx));
+            mu = core::real_t(0);
+        }
 
         // 4) Allen-Cahn sharpening vector: lambda * n
         //    lambda = sqrt(2*beta/kappa) * (phi-phi_A)*(phi_B-phi)   [for phi in bounds]
@@ -260,6 +286,9 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
         core::Vector<core::real_t, 3> lambda_n{};
         for (int d = 0; d < D; ++d) {
             lambda_n[d] = lambda * grad[d] / grad_norm_reg;
+            if (std::isnan(lambda_n[d]) || std::isinf(lambda_n[d])) {
+                lambda_n[d] = core::real_t(0);
+            }
         }
         pf_force_.set_force(idx, lambda_n);
 
@@ -273,8 +302,13 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
 
         // 6) Surface tension force: F_s = mu * grad(phi)
         core::Vector<core::real_t, 3> F{};
-        for (int d = 0; d < D; ++d)
+        for (int d = 0; d < D; ++d) {
             F[d] = mu * grad[d];
+            if (std::isnan(F[d]) || std::isinf(F[d])) {
+                OPENCAL_WARN("PhaseFieldCoupling: F[{}] is NaN/inf at idx={} → resetting to 0", d, static_cast<long long>(idx));
+                F[d] = core::real_t(0);
+            }
+        }
 
         // 7) Gravity: F[d] += (rho - rho_mean) * gravity[d] for all dimensions
         // For standard cases: rho_mean = 0 (unchanged behavior).

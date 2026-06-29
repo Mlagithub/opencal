@@ -231,8 +231,10 @@ public:
     // ===================================================================
     std::vector<DistributionSpec> distribution_specs() const override
     {
-        // Select collision type: ZCS for consistent-flux, BGK for standard
-        std::string fluid_collision = consistent_flux_ ? "ZCS_Guo" : "BGK";
+        // Select collision type:
+        //   consistent_flux → PhaseMRT (MRT multi-relaxation, ZCS equilibrium)
+        //   otherwise       → BGK   (standard compressible BGK)
+        std::string fluid_collision = consistent_flux_ ? "PhaseMRT" : "BGK";
         return {
             // 流体分布 — 动量 NS
             {"fluid", lattice_tag_of<FL>, true, true, {},
@@ -509,8 +511,21 @@ public:
                             + drho * (phi_n_clamped - static_cast<core::real_t>(phi_A_)) * inv_dphi;
 
                         if (consistent_flux_) {
-                            pdfs.f(i, q, 0) = pdfs.f(i, q, 1) = 0.0;
+                            // ZCS eq at u=0: g_q = α_q(p) = w_q·p/c_s² (q≠0),
+                            //   g_0 = (w_0-1)·p/c_s² + ρ_0 (ρ_0=0).
+                            // With p = ρ_n·c_s²: α_q = w_q·ρ_n (q≠0),
+                            //   α_0 = (w_0-1)·ρ_n.
+                            // Well-balanced: after streaming, Σf_in=0, j=0.
+                            core::real_t g_init;
+                            if (q == 0)
+                                g_init = (FL::w_at(0) - core::real_t(1)) * rho_n;
+                            else
+                                g_init = FL::w_at(q) * rho_n;
+                            pdfs.f(i, q, 0) = pdfs.f(i, q, 1) = g_init;
                         } else {
+                            // Standard BGK well-balanced init:
+                            //   g_i(x,0) = w_i · ρ(φ(x + c_i))
+                            // After streaming: Σ f_in = ρ(x), Σ c_i f_in = 0 (exact).
                             pdfs.f(i, q, 0) = pdfs.f(i, q, 1) = FL::w_at(q) * rho_n;
                         }
                     }

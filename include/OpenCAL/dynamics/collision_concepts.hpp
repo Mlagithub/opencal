@@ -198,5 +198,52 @@ template <typename T, typename Lattice>
 inline constexpr bool has_custom_macro_compute_v =
     has_custom_macro_compute<T, Lattice>::value;
 
+// ============================================================================
+//  has_extended_relax trait
+// ============================================================================
+//  Detects whether a Transform provides extended_relax — a method that handles
+//  equilibrium + force moments + relaxation internally, receiving the full
+//  collision context (m, rho, u, force, params, m_out, idx, extra).
+//  Used by LiftToMomentSpace to dispatch between the standard two-step
+//  (equilibrium + relax_moments) and the extended single-step path.
+
+template <typename T, typename Lattice, typename = void>
+struct has_extended_relax : std::false_type {};
+
+template <typename T, typename Lattice>
+struct has_extended_relax<T, Lattice, std::void_t<
+    decltype(T::extended_relax(
+        std::declval<const core::real_t*>(),      // m[Q]
+        std::declval<core::real_t>(),              // rho
+        std::declval<const core::real_t*>(),       // u[D]
+        std::declval<const core::real_t*>(),       // force[D]
+        std::declval<const typename T::param_type&>(), // params
+        std::declval<core::real_t*>(),             // m_out[Q]
+        std::declval<core::Index>(),               // idx
+        std::declval<const ExtraDataView*>()       // extra
+    ))
+>> : std::true_type {};
+
+template <typename T, typename Lattice>
+inline constexpr bool has_extended_relax_v = has_extended_relax<T, Lattice>::value;
+
+// ============================================================================
+//  get_force_variant helper trait
+// ============================================================================
+//  Transforms may optionally expose force_variant.  When absent the default
+//  ForceVariant::None is used.  LiftToMomentSpace propagates this to the
+//  ComposedDynamics layer so that MacroCompute dispatch (ZCS vs. standard)
+//  works correctly without wrapping with AddSource.
+
+template <typename T, typename = void>
+struct get_force_variant {
+    static constexpr ForceVariant value = ForceVariant::None;
+};
+
+template <typename T>
+struct get_force_variant<T, std::void_t<decltype(T::force_variant)>> {
+    static constexpr ForceVariant value = T::force_variant;
+};
+
 } // namespace opencal::dynamics
 

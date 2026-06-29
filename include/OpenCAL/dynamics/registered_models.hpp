@@ -22,6 +22,7 @@
 #include <OpenCAL/dynamics/composed_dynamics.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_force.hpp>
+#include <OpenCAL/dynamics/transform/phase_mrt_transform.hpp>
 namespace opencal::dynamics {
 
 // ── 类型别名 (OPENCAL_REGISTER 宏需要单模板参数) ────────────────────
@@ -201,6 +202,18 @@ OPENCAL_REGISTER(core::IDynamics, ZcsBgkGuoComposed, core::lattice::D3Q19,
                   core::real_t), "ZCS_Guo", zcs_bgk_guo_d3q19);
 
 // ═══════════════════════════════════════════════════════════════════════
+//  PhaseMRT — phase-field MRT (Zhan-Chai-Shi 2022) collision
+// ═══════════════════════════════════════════════════════════════════════
+
+template <typename Lattice>
+using PhaseMrtComposed = ComposedDynamics<Lattice,
+    LiftToMomentSpace<BgkCollision<Lattice>, PhaseMrtTransform<Lattice>>>;
+
+OPENCAL_REGISTER(core::IDynamics, PhaseMrtComposed, core::lattice::D2Q9,
+                 (domain::PdfView<core::lattice::D2Q9> &, domain::MacroView &,
+                  core::real_t), "PhaseMRT", phase_mrt_d2q9);
+
+// ═══════════════════════════════════════════════════════════════════════
 //  多相流模型示例 (需显式 include multiphase/ 头文件)
 // ═══════════════════════════════════════════════════════════════════════
 //
@@ -224,6 +237,7 @@ OPENCAL_REGISTER(core::IDynamics, ZcsBgkGuoComposed, core::lattice::D3Q19,
 // NOLINTEND(cert-err58-cpp)
 
 static_assert(has_custom_macro_compute_v<ZcsBgkGuoComposed<core::lattice::D2Q9>, core::lattice::D2Q9>, "ZCS has custom macro compute");
+static_assert(has_custom_macro_compute_v<PhaseMrtComposed<core::lattice::D2Q9>, core::lattice::D2Q9>, "PhaseMRT has custom macro compute");
 
 } // namespace opencal::dynamics
 

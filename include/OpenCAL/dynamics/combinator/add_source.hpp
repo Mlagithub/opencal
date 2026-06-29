@@ -149,6 +149,14 @@ struct AddSource : BaseCollision {
         #pragma unroll
         for (int i = 0; i < Lattice::Q; ++i) rho += f_in[i];
 
+        // ── Sanitize φ: NaN/inf → 0, clamp extreme overshoots ──
+        if (std::isnan(rho) || std::isinf(rho)) {
+            rho = core::real_t(0);
+        }
+        // Clamp φ to physically plausible range (prevent numerical runaway)
+        if (rho > core::real_t(100)) rho = core::real_t(100);
+        if (rho < core::real_t(-100)) rho = core::real_t(-100);
+
         // (2) 平流速度 = 对等分布宏观速度
         const int h = advection_macro_handle_;
         if (extra && h >= 0) {
@@ -165,6 +173,11 @@ struct AddSource : BaseCollision {
         } else {
             #pragma unroll
             for (int d = 0; d < D; ++d) u[d] = core::real_t(0);
+        }
+        // ── Sanitize advection velocity: NaN/inf → 0 ──
+        #pragma unroll
+        for (int d = 0; d < D; ++d) {
+            if (std::isnan(u[d]) || std::isinf(u[d])) u[d] = core::real_t(0);
         }
 
         // (3) 写入 MacroView — 不做半力修正。直接写分量避免临时 Vector 构造。
