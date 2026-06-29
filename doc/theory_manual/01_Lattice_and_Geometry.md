@@ -56,3 +56,46 @@ void compute_rho(const double* f, double& rho) {
 ```
 
 这不仅极大提升了代码复用率，还能让编译器自动展开固定大小的循环。
+
+---
+
+## 3. BlockForest 与网格分解 (Domain Decomposition)
+
+在处理大规模计算（特别是 MPI 并行）时，OpenCAL++ 放弃了 Cartesian 均匀切分，引入了以块（Block）为核心的 **BlockForest** 基础设施。
+
+* **Block 结构**：每个 Block 拥有局部的网格维度、幽灵层半径 `halo_radius` 以及局部的内存偏移量。
+* **BlockForest 邻接表**：基于八叉树，使用 `blocks_` 和邻接表 `adjacency_` 显式维护三维空间中块与块之间的邻近方向连接，从而支持未来的自适应网格细化 (AMR)。
+
+---
+
+## 4. 网格分类器与点归属 (Grid Classifier & Point Class)
+
+在初始化（冷路径）编译阶段，网格点分类器 `GridClassifier` 执行单次空间扫描，为每个内存索引划分点归属类别 `PointClass`。这一机制将边界处理逻辑集中化：
+
+```cpp
+enum class PointClass : uint8_t {
+    InteriorPhysical = 0,  // 本 rank 拥有的物理内部节点
+    PeriodicGhost    = 1,  // 物理周期幽灵层（数据来自本地对应边界拷贝）
+    MpiHaloCell      = 2,  // MPI 通信幽灵层（数据来自邻居 rank）
+    OutOfDomain      = 3,  // 全局域外（MPI 角部填充或非周期边界外）
+};
+```
+
+1. **`InteriorPhysical`**：真实参与物理计算并加入本地 `IndexLists`（inner/outer 列表）。
+2. **`PeriodicGhost`**：物理边界开启周期性（如 Periodic）时的幽灵层。分类器生成 `ghost_sync_map`（src->dst 内存索引对），在每一步前将对侧物理节点的数据直接拷贝拷贝过来。
+3. **`MpiHaloCell`**：跨 rank MPI 分解时分配的 Halo 数据层。
+4. **`OutOfDomain`**：不属于任何物理域的网格层（如拐角等），退化为 Bounce-Back 节点。
+
+---
+
+## 5. 幽灵层域扩展 (Ghost Layers) 与邻居快速寻址
+
+为使 GPU 碰撞内核能够无需任何分支判断、安全地使用邻居偏移读取周围节点分布函数，OpenCAL++ 采用了**幽灵层域扩展 (Ghost Layers)** 机制：
+
+* **按需扩展维度**：如果方向 $d$ 具有周期性，内存坐标在 $d$ 方向两端各自扩展 $g_d=1$ 的幽灵层：
+  $$\text{alloc\_}N_d = N_d + 2 \cdot g_d$$
+* **快速邻居寻址 (NeighborOffsets)**：对于内部流体节点（其 Q 个邻居都在合法内存空间中），通过 `NeighborOffsets::compute` 预计算线性索引偏移：
+  $$\text{neighbor\_idx} = \text{idx} + \text{gather\_offset}[i]$$
+  这免除了三维坐标转换与越界分支，可被编译器自动向量化（SIMD）。
+* **安全路径回退**：对于外部节点（PointClass 包含 OutOfDomain 或 MpiHaloCell），在 Phase B3 阶段由安全路径 `neighbor_index` 执行边界安全寻址或 Anti-bounce-back 退化。
+

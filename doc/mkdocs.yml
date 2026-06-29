@@ -52,10 +52,6 @@ extra_javascript:
 
 nav:
   - "Home": index.md
-  - "Architecture":
-    - "Framework Design": framework_design.md
-    - "Component Centric": component_centric_architecture.md
-    - "GPU Backend Design": gpu_backend_design.md
   - "LBM Theory Manual":
     - "00. Introduction": theory_manual/00_Introduction.md
     - "01. Lattice & Geometry": theory_manual/01_Lattice_and_Geometry.md
@@ -65,3 +61,4 @@ nav:
     - "05. Boundary Conditions": theory_manual/05_Boundary_Conditions.md
     - "06. Advanced Physics": theory_manual/06_Advanced_Physics.md
     - "07. Execution Pipeline & Data Flow": theory_manual/07_Execution_Pipeline.md
+

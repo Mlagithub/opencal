@@ -10,9 +10,10 @@
 
 三阶段调度强制执行这一约束：
 
-$$ \text{Phase A (Pre-collision)} \rightarrow \text{Phase B1 (Boundaries)} \rightarrow \text{Phase B2/B3 (Collision)} \rightarrow \text{Phase C (Post-collision)} $$
+$$ \text{Phase A (Pre-collision)} \rightarrow \text{Halo Exchange} \rightarrow \text{Phase B1 (Boundaries)} \rightarrow \text{Phase B2/B3 (Collision)} \rightarrow \text{Phase C (Post-collision)} $$
 
-Phase B2（内部节点，纯加法无分支）执行期间可与 MPI Halo 通信重叠，Phase B3（外部节点，需要安全路径坐标运算）在通信完成后执行。
+在每个时间步开始，进行 Phase A 预碰撞计算。随后在 Phase B1 边界计算之前，调用 `halo_begin` 和 `halo_end` 触发非阻塞 MPI 通信并进行同步，以确保边界节点及内部节点能正确拉取来自邻近 rank 的最新分布函数。通信完成后，依次执行 Phase B1 (Boundaries)、Phase B2 (Inner collision) 与 Phase B3 (Outer collision)。
+
 
 ---
 
@@ -151,19 +152,18 @@ flowchart TD
     PHASE_A --> A_DETAIL["for sweep in pre_collision_sweeps_:<br/>sweep->execute(parity, step)"]
     A_DETAIL --> A_SC["┌─ Shan-Chen: PseudopotentialDynamics<br/>│  pre_collision_hook(indices, parity)<br/>│  ① 计算所有节点的 ψ(ρ) = eos.psi(rho)<br/>│  ② F = -G·ψ(x)·Σwᵢ·ψ(x+cᵢ)·cᵢ<br/>│  ③ F += gravity<br/>│  ④ force_field->set_force(idx, F)<br/>└─ Boussinesq: F = gβ(T-Tref)·ĝ → ForceView"]
 
-    A_SC --> PHASE_B1["🟢 Phase B1: BOUNDARIES<br/>⚠️ Pull 硬约束：必须在碰撞前"]
+    A_SC --> HALO_START["📡 beginHaloExchange(parity)<br/>非阻塞 MPI: 发送边界层 PDF"]
+    HALO_START --> HALO_END["📡 endHaloExchange()<br/>等待 MPI 通信完成并将数据解包"]
+
+    HALO_END --> PHASE_B1["🟢 Phase B1: BOUNDARIES<br/>⚠️ Pull 硬约束：必须在碰撞前"]
     PHASE_B1 --> B1_DETAIL["for sweep in boundary_sweeps_:<br/>sweep->execute(parity, step)"]
     B1_DETAIL --> B1_BC["┌─ BounceBack<L>::apply(parity)<br/>│  for wall_idx: for dir i:<br/>│    若邻居是 FLUID: fᵢ(wall) = f_opp[i](fluid)<br/>├─ ZouHeVelocityInlet<L>::apply(parity)<br/>│  给定 u_inlet, ρ: 重填未知方向 PDF<br/>└─ Periodic<L>::apply(parity)<br/>   f(边界) = f(对侧边界)"]
 
-    B1_BC --> HALO_START["📡 beginHaloExchange(parity)<br/>非阻塞 MPI: 发送边界层 PDF"]
-
-    HALO_START --> PHASE_B2["🟡 Phase B2: INNER COLLISION<br/>(>90% 节点，纯加法，零分支)"]
+    B1_BC --> PHASE_B2["🟡 Phase B2: INNER COLLISION<br/>(>90% 节点，纯加法，零分支)"]
     PHASE_B2 --> B2_DETAIL["for sweep in inner_collision_sweeps_:<br/>BackendDynamicsSweep::execute()"]
-    B2_DETAIL --> B2_KERNEL["┌─ CpuOmp::execute(indices, lambda)<br/>│  #pragma omp parallel for<br/>│  for idx in inner_nodes:<br/>│    dynamics.collide_one(idx, parity)<br/>│      └─ gather_then_collapse<L>(<br/>│           pdfs, macro, idx, parity,<br/>│           offsets, relax_op, err_mask, F)<br/>│         ├─ GATHER: nei=idx+offset[i] → f_in[i]<br/>│         └─ COLLAPSE: rho,u → feq → f_out → write<br/>└─ 与 Halo 通信重叠执行"]
+    B2_DETAIL --> B2_KERNEL["┌─ CpuOmp::execute(indices, lambda)<br/>│  #pragma omp parallel for<br/>│  for idx in inner_nodes:<br/>│    dynamics.collide_one(idx, parity)<br/>│      └─ gather_then_collapse<L>(<br/>│           pdfs, macro, idx, parity,<br/>│           offsets, relax_op, err_mask, F)<br/>│         ├─ GATHER: nei=idx+offset[i] → f_in[i]<br/>│         └─ COLLAPSE: rho,u → feq → f_out → write<br/>└─ 使用 NeighborOffsets 快速偏移访问"]
 
-    B2_DETAIL --> HALO_END["📡 endHaloExchange()<br/>等待 MPI 通信完成"]
-
-    HALO_END --> PHASE_B3["🟠 Phase B3: OUTER COLLISION<br/>(<10% 节点，坐标运算 + bounds check)"]
+    B2_KERNEL --> PHASE_B3["🟠 Phase B3: OUTER COLLISION<br/>(<10% 节点，坐标运算 + bounds check)"]
     PHASE_B3 --> B3_DETAIL["for sweep in outer_collision_sweeps_:<br/>同 B2，但使用 outer_nodes span"]
     B3_DETAIL --> B3_KERNEL["gather_then_collapse<L>(安全路径)<br/>nei = neighbor_index(idx, opp[i])<br/>if nei: f_in[i] = f(nei)<br/>else:   f_in[i] = f(idx, opp[i])  ← BB 回退"]
 
@@ -179,6 +179,7 @@ flowchart TD
     OBS --> OBS_DETAIL["ConvergenceMonitor: |uⁿ-uⁿ⁻¹| < tol?<br/>StatisticsConvergenceMonitor: σ/Ē < tol?<br/>ForceCoefficients: Cd, Cl 输出<br/>Exporter: VTI 快照写入<br/>CheckpointManager: 断点保存"]
 
     OBS_DETAIL --> END["返回 true ✅"]
+
 ```
 
 **性能关键**：Phase B2 (inner collision) 与 Halo 通信重叠是强扩展性的核心。B2 使用预计算的 `NeighborOffsets::gather_offset[i]`——单次整数加法 `nei = idx + offset[i]`，无坐标转换，无边界检查，编译器可将其向量化为 SIMD。
@@ -365,36 +366,43 @@ graph TB
 
 ---
 
-### 7.8 扩展点：GPU Backend 的插入位置
+### 7.8 GPU 异构执行与 GpuCompiler
 
-当前 `BackendDynamicsSweep<Backend>` 模板已为 GPU 预留了精确的插入点：
+OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输）。为此，框架引入了 `GpuCompiler` 模块和组件注册表，用于在初始化冷路径期间编译并上传设备资源。
 
-```cpp
-// 现状（CPU）:
-template <typename Backend>
-void BackendDynamicsSweep<Backend>::execute(int parity, Index) {
-    Backend::execute(idxs, [this, parity](Index idx) {
-        dynamics_.collide_one(idx, parity);
-    });
-}
+> **核心文件**：
+> - [gpu_compiler.hpp](../../include/OpenCAL/backend/gpu_compiler.hpp) — 设备编译装配器
+> - [gpu_sweep.hpp](../../include/OpenCAL/backend/gpu_sweep.hpp) — GPU 碰撞 Sweep 封装
+> - [gpu_collision_registry.hpp](../../include/OpenCAL/backend/gpu_collision_registry.hpp) — GPU 碰撞核函数注册表
 
-// 未来（GPU）— 无需修改 sweeps/scheduler/pipeline:
-template <>
-void BackendDynamicsSweep<Cuda>::execute(int parity, Index) {
-    dispatch_by_lattice(tag_, [&](auto lat) {
-        using L = typename decltype(lat)::type;
-        launch_cuda_kernel<L>(d_pdfs_, d_macro_, parity, num_nodes);
-        // ↑ GPU kernel 内部展开 gather_then_collapse，零虚函数
-    });
-}
-```
+#### A. 编译与设备分配
+在 `Simulation::compile()` 中，若启用了 CUDA 后端：
+1. **统一上传**：`upload_flag_field` 上传格点标记；`upload_gather_offsets` 将邻居线性寻址偏移表上传至 GPU 的 `__constant__` 内存。
+2. **分布编译**：对每个分布，`compile_distribution` 分配 GPU 二进制缓冲（`d_pdf`、`d_macro` 等 SoA 数据场）以及错误监控掩码 `d_err_mask`。
+3. **边界编译**：`compile_boundary` 将边界网格索引上传，并生成对应的 `GpuBoundarySweep`。
 
-关键设计决策：
-- SoA 布局已是 GPU 最优（合并访问）
-- 稳定性守卫已是位掩码归约（无逐元素分支）
-- Inner/outer 分离天然匹配 GPU warp 无分支发散的需求
-- `dispatch_by_lattice` 在 kernel 启动前恢复编译期类型，GPU 侧零开销
+#### B. 碰撞核函数动态分发
+由于采用了组合子设计，GPU 端需要根据编译期的 `CollisionOp` 嵌套类型生成对应的 CUDA 核函数，并通过 Registry 机制动态路由：
+* 在 `gpu_collision_register.cu` 中使用宏进行单态核函数实例化并注册。
+* `GpuCompiler::build_collision_sweep` 根据配置中的碰撞模型名称（如 "BGK", "MRT"）从 `GpuCollisionRegistry` 中提取出对应的 GPU 启动句柄（`GpuCollisionLauncher`），避免在运行时进行类型擦除或多态开销。
 
 ---
 
-*（本章与 [framework_design.md](../framework_design.md) 中的模块描述及 [component_centric_architecture.md](../component_centric_architecture.md) 中的分布中心化设计互补。理论公式请参阅对应的 LBM 理论章节。）*
+### 7.9 MPI 多节点并行管线
+
+对于多节点 CPU 并行，OpenCAL++ 通过 `BlockForest` 和 `compi` 通信库实现了强扩展性的并行计算管线。
+
+#### A. 阶段前置的 Halo 交换
+```
+[Phase A: 预碰撞计算] ──> [beginHaloExchange()] ──> [endHaloExchange()] ──> [Phase B1: 边界计算] ──> [Phase B2/B3: 碰撞计算]
+                             (异步发送/接收包打包)      (等待通信就绪并解包)      (可正常拉取邻居 Halo 值)
+```
+1. **通信启动与等待**：在 Phase A 预碰撞计算之后、边界计算 Phase B1 之前，依次调用 `halo_begin` 和 `halo_end`。`begin()` 发起非阻塞的 MPI 异步发送/接收（`MPI_Isend` / `MPI_Irecv`）传输当前 parity 的分布函数值，并由 `end()` 等待通信就绪并解包到幽灵层。
+2. **时序合理性**：这确保了在执行 Phase B1 边界条件以及后续碰撞（Phase B2 / Phase B3）时，节点拉取外部邻域（MpiHaloCell）数据时总能获取到最新的、来自相邻 rank 的上一步已碰撞数据。
+
+#### B. 并行 I/O 与全局观测器归约
+* **并行快照**：采用 MPI-IO 直接向单个共享 VTI/VTR 文件写入，绕过了繁琐的单节点串行合并步骤。
+* **全局归约**：`KineticEnergy` 和 `Enstrophy` 等观测器在每个时间步计算局部 block 的累加值，并在 CPU 侧执行 `MPI_Allreduce` 归约，以极低的网络开销维护物理诊断的同步输出。
+* **一致性重启**：保存点（Checkpoint）和重启逻辑自动考虑了 rank 分割与幽灵层状态，支持在不同 MPI rank 数量间进行恢复。
+
+

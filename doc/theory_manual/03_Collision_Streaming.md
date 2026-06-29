@@ -27,42 +27,79 @@ $$ f_i(\mathbf{x} + \mathbf{c}_i \Delta t, t + \Delta t) = f_i^*(\mathbf{x}, t) 
 
 > **核心文件**：[relaxation_kernel.hpp](../../include/OpenCAL/dynamics/relaxation/relaxation_kernel.hpp)
 
-OpenCAL++ 采用了高性能的 **Pull 模式 (Gather-then-Collapse)**，并且将碰撞和迁移这两步融合为了单一的一次遍历，避免了内存的重复读写（Fuse）。
+OpenCAL++ 采用了融合的 **Pull 模式 (Gather-then-Collapse)** 碰撞核。为实现极致性能，代码中为碰撞核函数定义了两个重载：**安全路径重载**和**快速路径重载**。
 
-### Gather 阶段 (获取宏观量)
-在 `relaxation_kernel.hpp` 中，我们首先定义了如何从相邻节点收集 `f_i`：
+---
+
+### 3.1 快速路径重载 (Fast-Path Overload)
+针对内部流体节点（占全场 90% 以上，邻域全部在物理域内存空间内），使用预计算的 `NeighborOffsets` 进行无分支的快速寻址：
+
 ```cpp
-template <typename Lattice>
-inline core::real_t gather_then_collapse(
-    const domain::PdfView<Lattice>& pdfs,
+template <typename Lattice, typename RelaxOp>
+inline void gather_then_collapse(
+    domain::PdfView<Lattice>& pdfs,
+    domain::MacroView& macro,
     core::Index idx,
     int parity,
-    /* ... */) 
+    const domain::NeighborOffsets<Lattice>& offsets,
+    const RelaxOp& relax_op,
+    uint64_t& err_mask,
+    const core::Vector<core::real_t, Lattice::D>& force = {},
+    const ExtraDataView* extra = nullptr)
 {
-    // 1. Gather 过程：从空间周围“拉取”上一时间步的分布函数
-    for (int i = 0; i < Lattice::Q; ++i) {
-        auto opt_nb = domain::neighbor_index<Lattice>(idx, i, nx, ny, nz);
-        if (opt_nb) {
-            f_local[i] = pdfs.get(*opt_nb, i, parity); // 从邻居获取
-        } else {
-            // 如果越界（仅在外边界发生），可能采用 bounce-back 处理
-            f_local[i] = pdfs.get(idx, Lattice::opp[i], parity); 
-        }
+    constexpr int Q = Lattice::Q;
+    constexpr int D = Lattice::D;
+    const int next_parity = 1 - parity;
+
+    // 1. GATHER 阶段：直接加上线性偏移，避免坐标变换与越界检查 (SIMD 友好)
+    std::array<core::real_t, Q> f_in;
+    for (int i = 0; i < Q; ++i) {
+        core::Index nei = idx + offsets.gather_offset[i];
+        f_in[i] = pdfs.f(nei, i, parity);
     }
-```
 
-### Collapse 阶段 (就地写入)
-计算并施加碰撞算子后（例如 BGK 将在这一步执行 $f_i = f_i - \omega(f_i - f_i^{eq})$），然后连续写回本节点：
-```cpp
-    // 2. 本地碰撞... (通过回调传入的碰撞算子完成)
-    collision_op(f_local, rho, u, ...);
+    // 2. COLLAPSE 与宏观量计算阶段
+    core::real_t rho;
+    core::Vector<core::real_t, D> u;
+    // (如果 RelaxOp 声明了自定义宏观量计算，如标量场，则执行 custom 分发；否则执行 Navier-Stokes 半力修正路径)
+    // ... 计算并写入 macro 场，更新 err_mask 稳定性掩码 ...
 
-    // 3. Collapse 过程：就地写入到另一侧缓存 (1-parity)
-    for (int i = 0; i < Lattice::Q; ++i) {
-        pdfs.set(idx, i, 1 - parity, f_local[i]);
+    // 3. COLLAPSE 与碰撞逻辑阶段：调用单态碰撞算子的 relax() 静态方法
+    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force, idx, extra);
+
+    // 4. 就地写入到另一侧缓存 (next_parity = 1 - parity)
+    for (int i = 0; i < Q; ++i) {
+        pdfs.f(idx, i, next_parity) = f_out[i];
     }
 }
 ```
 
-### Parity（奇偶校验缓冲）
-LBM 通常需要两份分布函数数组：分别存储时刻 $t$ 和 $t+\Delta t$。代码中的 `parity` 参数即用于标识当前帧读取哪块缓存，写入另一块缓存，在下一个时间步时反转 `parity`。通过这种方式，`OpenCAL++` 极大地优化了内存带宽使用率。
+---
+
+### 3.2 安全路径重载 (Safe-Path Overload)
+针对外部/边界节点，使用 `BlockDomain::neighbor_static` 进行具备越界边界和周期性检查的坐标化寻址。如果越界则 fallback 回退至 half-way bounce-back：
+
+```cpp
+// 在 gather_then_collapse 安全路径重载中：
+for (int i = 0; i < Q; ++i) {
+    int gather_dir = Lattice::opp[i];
+    auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
+        idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
+
+    if (opt_neighbor) {
+        f_in[i] = pdfs.f(*opt_neighbor, i, parity);
+    } else {
+        // 边界处半程反弹 (Half-way bounce-back)
+        f_in[i] = pdfs.f(idx, Lattice::opp[i], parity);
+    }
+}
+```
+
+---
+
+### 3.3 Parity（奇偶缓冲反转）
+LBM 的 Pull 模式需要读取时刻 $t$ 的 PDF 场并写入 $t+\Delta t$。代码中将当前帧奇偶性 `parity` 作为参数传入：
+* 从 `parity` 缓冲中拉取 `f_in`。
+* 将碰撞后的 `f_out` 写入 `1 - parity` 缓冲。
+* 并在每一个时间步结束、进入下一次演化循环时，在 `execute_step()` 中使 `parity` 翻转（`0 ↔ 1`），以实现零拷贝交替，极大优化了内存带宽使用率。
+

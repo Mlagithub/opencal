@@ -25,19 +25,27 @@ $$ f_i^{neq}(\mathbf{x}_b, t) \approx f_i(\mathbf{x}_f, t) - f_i^{eq}(\mathbf{x}
 
 > **核心文件**：
 > - 标记阶段：[indicators.hpp](../../include/OpenCAL/preprocessing/indicators.hpp) 和 [grid_from_zones.cpp](../../src/preprocessing/grid_from_zones.cpp)
-> - 运行时：[boundaries](../../include/OpenCAL/dynamics/boundaries/) 目录
+> - 运行时：[boundaries](../../include/OpenCAL/boundaries/) 目录（如 [bounce_back.hpp](../../include/OpenCAL/boundaries/wall/bounce_back.hpp)）
+> - 核心标记定义：[node_flags.hpp](../../include/OpenCAL/core/geometry_data/node_flags.hpp)
 
 ### 预处理：Zone 到 Grid Flag
-在 `lbm_parameters.yaml` 中定义了各种 `Zones`。在 OpenCAL++ 启动时，`grid_from_zones.cpp` 会把这些几何包围盒映射为节点层面上的 32位标记 `NodeFlag`。
+在 `lbm_parameters.yaml` 中定义了各种 `Zones`。在 OpenCAL++ 启动时，`grid_from_zones.cpp` 会把这些几何包围盒映射为节点层面上的单字节 `NodeFlag`。
 ```cpp
 // 标记位定义 (node_flags.hpp)
-enum class NodeFlag : uint32_t {
-    FLUID                = 1 << 0,
-    BOUNCE_BACK          = 1 << 1,
-    VELOCITY_INLET       = 1 << 2,
-    // ...
+enum class NodeFlag : uint8_t {
+    FLUID = 0,             ///< Bulk fluid node
+    SOLID_BOUNCE_BACK = 1, ///< Solid node (no-slip, standard half-way bounce-back)
+    MOVING_WALL = 2,       ///< Moving no-slip wall (momentum-augmented bounce-back)
+    SOLID_CURVED = 3,      ///< Curved solid boundary
+    INLET_VELOCITY = 4,    ///< Velocity inlet
+    INLET_PRESSURE = 5,    ///< Pressure inlet/outlet
+    OUTLET = 6,            ///< Outflow boundary
+    SYMMETRY = 7,          ///< Free-slip / symmetry plane
+    PERIODIC = 8,          ///< Periodic boundary
+    COUNT
 };
 ```
+
 在执行碰撞迁移时，调度器会根据 `IndexLists`（内部节点和外部边界节点的索引列表）进行多态派发，而并非在 GPU 核函数中写大量 `if-else`。
 
 ### 运行时的多态调度

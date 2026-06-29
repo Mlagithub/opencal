@@ -61,7 +61,77 @@ class PseudopotentialDynamics : public core::IDynamics {
 ```cpp
 auto sc_dyn = std::make_shared<PseudopotentialDynamics<L, ShanChenEOS>>(
     pdfs, *d.macro_view, *sim.flag_field, d.dynamics, eos, G);
-d.dynamics = sc_dyn;  // 动态替换原本的 BGK 指针
+d.dynamics = sc_dyn;  // 动态替换原本 of BGK 指针
 ```
 
 > 📖 **下一步**：[07. Execution Pipeline & Data Flow](07_Execution_Pipeline.md) 将这些物理模型串联为完整的三阶段调度与数据流，展示从 `main()` → YAML → `compile()` → `execute_step()` → `gather_then_collapse()` 的完整调用栈。
+
+---
+
+## 4. ZCS 相容且守恒相场模型 (Consistent & Conservative Phase Field Model)
+
+为了解决传统多相流 LBM 在大密度比（如 $1000:1$ 水-气）下由于质量不守恒引发的界面数值不稳定性，OpenCAL++ 实现了 Zhan-Chai-Shi (2022) 提出的相容且守恒相场模型。
+
+### 4.1 物理控制方程
+模型由相场方程（Allen-Cahn 或 Cahn-Hilliard）与相容重构的 Navier-Stokes 方程组成。为满足质量与动量输运的一致性，动量方程的对流项中引入了界面扩散引起的额外动量通量 $\mathbf{m}^{\phi C} \mathbf{u}$：
+$$ \frac{\partial(\rho\mathbf{u})}{\partial t} + \nabla\cdot(\rho\mathbf{u}\mathbf{u} + \mathbf{m}^{\phi C}\mathbf{u}) = -\nabla p + \nabla\cdot\mu[\nabla\mathbf{u} + (\nabla\mathbf{u})^T] + \mathbf{F} $$
+其中 $\mathbf{m}^{\phi C} = -\frac{d\rho}{d\phi} M_\phi \mathbf{D}(\phi)$。
+
+### 4.2 💻 代码映射 (Code Mapping)
+> **核心文件**：
+> - [zcs_equilibrium.hpp](../../include/OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp) — ZCS 平衡态计算
+> - [zcs_bgk_collision.hpp](../../include/OpenCAL/dynamics/multiphase/phase_field/zcs_bgk_collision.hpp) — ZCS 叶节点碰撞算子
+> - [zcs_force.hpp](../../include/OpenCAL/dynamics/multiphase/phase_field/zcs_force.hpp) — ZCS 一致力源项计算
+> - [phase_field_coupling.cpp](../../src/dynamics/multiphase/phase_field/phase_field_coupling.cpp) — 预碰撞扫掠
+
+#### A. 界面通量内化于平衡态二阶矩
+为保持 LBM 的纯显式计算高效特性（避免在源项中隐式计算速度梯度），ZCS 模型将 $\mathbf{m}^{\phi C}\mathbf{u}$ 作为内禀对流的一部分塞入平衡态分布函数 $g_i^{eq}$ 的二阶矩项中。
+在 `ZcsEquilibrium::compute` 中，定义二阶张量 $\mathbf{Q}$ 并计算双点乘（Frobenius 乘积） $\mathbf{Q} : (\mathbf{c}_i\mathbf{c}_i - c_s^2\mathbf{I})$：
+```cpp
+// Q_ab = ρ * u_a * u_b + m^(φC)_a * u_b
+core::real_t Q_ab = rho * u[a] * u[b] + m_phi_c[a] * u[b];
+```
+双点乘在代码中拆分为迹的偏差 `dev = Q_cc - cs2 * Q_trace` 并通过模板展开：
+```cpp
+core::real_t dev = Q_cc - cs2 * Q_trace;
+s_i = w_i * (c_dot_ru / cs2 + dev / (2.0 * cs2 * cs2));
+```
+
+#### B. 一致力源项简化 (`ZcsForce`)
+由于修改了平衡态，泰勒展开会引入非物理截断误差。`ZcsForce` 借助论文的 Remark 3 简化方案（低马赫数下误差在 $O(Ma\Delta t)$ 以内），将二阶矩 $\mathbf{M}_{2F}$ 逼近为：
+$$ \mathbf{M}_{2F} \approx \mathbf{u}\mathbf{F} + \mathbf{F}\mathbf{u} $$
+并在 `ZcsForce::compute_source_term` 中施加相应的力修正源项。
+
+---
+
+## 5. 亚格子湍流模型 (Subgrid-scale Turbulence Models)
+
+对于高雷诺数流动，OpenCAL++ 在组合子碰撞框架下集成了大涡模拟 (LES) 亚格子尺度 (SGS) 湍流模型。
+
+### 5.1 理论基础
+SGS 模型通过在流体分子粘度 $\nu_0$ 上叠加一个局部涡粘度（Eddy Viscosity） $\nu_t$ 来模拟亚格子脉动产生的耗散：
+$$ \nu_{total} = \nu_0 + \nu_t $$
+相应的松弛频率变为 $\omega_{total} = 1 / (\tau_0 + \tau_t)$。
+
+* **Smagorinsky 模型**：
+  $$ \nu_t = (C_s \Delta x)^2 |\bar{S}| $$
+  其中 $|\bar{S}| = \sqrt{2\bar{S}_{ij}\bar{S}_{ij}}$ 是应变率张量的模。
+* **WALE 模型**：
+  $$ \nu_t = (C_w \Delta x)^2 \frac{(s_{ij}^d s_{ij}^d)^{3/2}}{(\bar{S}_{ij}\bar{S}_{ij})^{5/2} + (s_{ij}^d s_{ij}^d)^{5/4}} $$
+  其中 $s_{ij}^d$ 是速度梯度张量的对称平方和。WALE 的优势在于在壁面剪切流层流区其涡粘度能自发降为 0（满足 $y^3$ 渐近特征），无需壁面函数。
+
+### 5.2 💻 代码映射 (Code Mapping)
+SGS 涡粘度的计算和叠加均通过碰撞组合子 `AddSGS` 装饰在基础碰撞算子外层：
+> **核心文件**：
+> - [smagorinsky_sgs.hpp](../../include/OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp) — Smagorinsky 涡粘度计算
+> - [wale_sgs.hpp](../../include/OpenCAL/dynamics/sgs/wale_sgs.hpp) — WALE 涡粘度计算
+> - [add_sgs.hpp](../../include/OpenCAL/dynamics/sgs/add_sgs.hpp) — SGS 叠加组合子
+
+在 `AddSGS` 算子的执行中，首先提取局部的应变率张量 $\bar{S}_{ij}$（从非平衡态二阶矩 $f_i - f_i^{eq}$ 自动重构），然后调用具体 SGS 策略（`SmagorinskySgs` 或 `WaleSgs`）的静态方法计算出相应的 `tau_t`，并修改松弛频率参数传递给基础碰撞算子：
+```cpp
+real_t nu_t = SgsPolicy::compute_nu_t(f_in, rho, u, ...);
+real_t tau_total = tau_phys + nu_t / cs_sq;
+// 动态覆写 tau 参数后，委托给 BaseOp 执行碰撞
+```
+通过这种高度内联的方式，SGS 计算完全零虚函数开销，且能与任意 LBM 碰撞模型（BGK, MRT, TRT 等）进行无缝组合。
+
