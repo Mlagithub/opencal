@@ -125,7 +125,7 @@ SGS 涡粘度的计算和叠加均通过碰撞组合子 `AddSGS` 装饰在基础
 > **核心文件**：
 > - [smagorinsky_sgs.hpp](../../include/OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp) — Smagorinsky 涡粘度计算
 > - [wale_sgs.hpp](../../include/OpenCAL/dynamics/sgs/wale_sgs.hpp) — WALE 涡粘度计算
-> - [add_sgs.hpp](../../include/OpenCAL/dynamics/sgs/add_sgs.hpp) — SGS 叠加组合子
+> - [add_sgs.hpp](../../include/OpenCAL/dynamics/combinator/add_sgs.hpp) — SGS 叠加组合子
 
 在 `AddSGS` 算子的执行中，首先提取局部的应变率张量 $\bar{S}_{ij}$（从非平衡态二阶矩 $f_i - f_i^{eq}$ 自动重构），然后调用具体 SGS 策略（`SmagorinskySgs` 或 `WaleSgs`）的静态方法计算出相应的 `tau_t`，并修改松弛频率参数传递给基础碰撞算子：
 ```cpp

@@ -20,7 +20,6 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential_source.hpp>
-#include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential_ch_source.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/wetting_boundary.hpp>
@@ -28,8 +27,7 @@
 #include <OpenCAL/dynamics/collision/bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/scalar_bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
@@ -568,7 +566,7 @@ public:
             auto &pdfs_t = td.pdf_view<SL>();
             auto &phi_view = td.scalar_views.at("order_parameter");
 
-            // ── Configure ExtraDataView + ComposedDynamics (replaces PhaseFieldDynamics) ──
+            // ── Configure ChannelStorage + ComposedDynamics ──
             auto &fd = sim.distributions[0];
             ASSERT_ENSURE(fd.macro_view.has_value(), InvalidArgument, "macro_view",
                           "PhaseField: fluid distribution has no macro view");
@@ -577,43 +575,37 @@ public:
             ASSERT_ENSURE(td.force_view.has_value(), InvalidArgument, "force_view",
                           "PhaseField: scalar distribution has no force view");
 
-            // Build ExtraDataView for the scalar distribution
-            auto& extra = td.extra_data;
-            extra.reg_scalar_out("order_parameter", &phi_view);
+            // Bind channels for the scalar distribution
+            auto& ch = td.channels;
+            ch.bind_out<dynamics::channel::OrderParameter>(phi_view.data());
 
-            // λn: D components point directly to ForceView's internal data (zero copy)
-            for (int d = 0; d < SL::D; ++d) {
-                std::string comp_name = "lambda_n_" + std::to_string(d);
-                extra.reg_scalar_in_ptr(comp_name, td.force_view->component_data(d));
+            // λn: D components from ForceView (zero copy)
+            {
+                const core::real_t* lambda_n[3] = {};
+                for (int d = 0; d < SL::D; ++d)
+                    lambda_n[d] = td.force_view->component_data(d);
+                ch.bind_vector_in<dynamics::channel::LambdaN<SL::D>>(lambda_n);
             }
 
-            // Advection velocity source: fluid distribution's MacroView
-            int adv_handle = extra.reg_macro("advection_velocity", &*fd.macro_view);
+            // Advection velocity: peer fluid distribution's MacroView
+            int adv_handle = ch.bind_macro(&*fd.macro_view);
 
             // Create ComposedDynamics with scalar collision + source term.
-            // AC: ChemicalPotentialSource (λn)  /  CH: ChemicalPotentialCHSource (∇μ)
             if (equation_ == "CahnHilliard") {
                 using ScalarCollisionCH = dynamics::AddSource<
                     dynamics::ScalarBgkCollision<SL>,
-                    dynamics::ChemicalPotentialCHSource<SL>, SL>;
+                    dynamics::ChemicalPotentialSource<SL>, SL>;
                 using ScalarDynamicsCH = dynamics::ComposedDynamics<SL, ScalarCollisionCH>;
 
                 auto scalar_dyn = std::make_shared<ScalarDynamicsCH>(
                     pdfs_t, *td.macro_view,
                     static_cast<core::real_t>(omega_phi_));
-                scalar_dyn->set_extra_data(&extra);
+                scalar_dyn->set_channels(&ch);
                 scalar_dyn->collision().set_advection_macro_handle(adv_handle);
                 scalar_dyn->collision().source_scheme_.M = static_cast<core::real_t>(M_);
                 td.dynamics = std::move(scalar_dyn);
-
-                // Register ∇μ channels for CH source
-                constexpr int D = SL::D;
-                for (int d = D; d < 3; ++d) {
-                    extra.reg_scalar_in_ptr("_pad_ln_gm", nullptr);
-                }
-                // Note: GRAD_MU handles are registered by interaction_registry
-                // after the coupling is created. The coupling writes ∇μ data,
-                // and the CH source reads it via extra->scalar_in_ptr(GRAD_MU+d).
+                // Note: GradMu channels are bound by interaction_registry
+                // after the coupling is created.
             } else {
                 using ScalarCollisionAC = dynamics::AddSource<
                     dynamics::ScalarBgkCollision<SL>,
@@ -623,7 +615,7 @@ public:
                 auto scalar_dyn = std::make_shared<ScalarDynamicsAC>(
                     pdfs_t, *td.macro_view,
                     static_cast<core::real_t>(omega_phi_));
-                scalar_dyn->set_extra_data(&extra);
+                scalar_dyn->set_channels(&ch);
                 scalar_dyn->collision().set_advection_macro_handle(adv_handle);
                 scalar_dyn->collision().source_scheme_.M = static_cast<core::real_t>(M_);
                 td.dynamics = std::move(scalar_dyn);
@@ -640,7 +632,7 @@ public:
         if (sim.distributions.size() < 2) return;
         auto &td = sim.distributions[1];
 
-        // Note: ExtraDataView for fluid distribution is auto-connected
+        // Note: ChannelStorage for fluid distribution is auto-connected
         // by the pipeline (simulation.cpp) via d.dynamics->set_extra_data(&d.extra_data).
         // For ZCS mode, the coupling (interaction_registry.cpp) registers
         // m^(φC) and ∇ρ into fd.extra_data during coupling creation.

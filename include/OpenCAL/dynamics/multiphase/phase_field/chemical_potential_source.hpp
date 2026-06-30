@@ -28,8 +28,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 
 namespace opencal::dynamics {
 
@@ -47,11 +46,11 @@ struct ChemicalPotentialSource {
     ///
     /// @param force[]  Pre-computed λ n vector (λ times interface normal).
     ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|
-    ///                 In the new architecture, λ n is read from ExtraDataView
+    ///                 In the new architecture, λ n is read from ChannelStorage
     ///                 via extra->scalar_in_ptr(H_LAMBDA_N + d)[idx].
     /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
     /// @param idx      Flat node index.
-    /// @param extra    ExtraDataView for reading λ n (may be nullptr).
+    /// @param channels ChannelStorage for reading λ n (may be nullptr).
     OPENCAL_HOST_DEV void apply_source_term(
         const core::real_t /*f_in*/[],
         core::real_t /*phi*/,
@@ -60,23 +59,23 @@ struct ChemicalPotentialSource {
         core::real_t omega,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* channels = nullptr) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
         core::real_t cs2 = Lattice::cs_sq;
-
-        // Prefactor: −M · ω / cs²
         core::real_t prefactor = -M * omega / cs2;
 
-        // Resolve λ n vector: prefer ExtraDataView, fall back to force[].
-        // After Phase 2 migration, λ n lives in ExtraDataView (pointing to ForceView's
-        // internal data via reg_scalar_in_ptr), eliminating the force[] parameter.
-        const core::real_t* lambda_n[D];
-        if (extra) {
+        // Resolve λn from channels (each component d in slots base_slot+d),
+        // falling back to force[] if channel not bound.
+        core::real_t lambda_n[D];
+        if (channels) {
             for (int d = 0; d < D; ++d) {
-                lambda_n[d] = extra->scalar_in_ptr(extra_handles::LAMBDA_N + d);
+                const core::real_t* ptr = channels->in_ptr<channel::LambdaN<D>>(d);
+                lambda_n[d] = ptr ? ptr[idx] : force[d];
             }
+        } else {
+            for (int d = 0; d < D; ++d) lambda_n[d] = force[d];
         }
 
         #pragma unroll
@@ -84,15 +83,11 @@ struct ChemicalPotentialSource {
             core::real_t c_dot_ln = 0;
             #pragma unroll
             for (int d = 0; d < D; ++d) {
-                core::real_t ln_d = (extra && lambda_n[d])
-                    ? lambda_n[d][idx]
-                    : force[d];
-                // ── NaN guard: if λn component is corrupted, skip it ──
+                core::real_t ln_d = lambda_n[d];
                 if (std::isnan(ln_d) || std::isinf(ln_d)) ln_d = core::real_t(0);
                 c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * ln_d;
             }
             core::real_t source = Lattice::w_at(i) * prefactor * c_dot_ln;
-            // ── NaN guard: if source term is corrupted, skip it ──
             if (std::isnan(source) || std::isinf(source)) source = core::real_t(0);
             f_out[i] += source;
         }

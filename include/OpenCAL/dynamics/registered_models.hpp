@@ -12,13 +12,13 @@
 #include <OpenCAL/dynamics/transform/central_moment_transform.hpp>
 #include <OpenCAL/dynamics/force/guo_force.hpp>
 #include <OpenCAL/dynamics/force/edm_force.hpp>
-#include <OpenCAL/dynamics/force/add_force.hpp>
+#include <OpenCAL/dynamics/combinator/add_force.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
-#include <OpenCAL/dynamics/sgs/add_sgs.hpp>
+#include <OpenCAL/dynamics/combinator/add_sgs.hpp>
 #include <OpenCAL/dynamics/transform/mrt_transform.hpp>
 #include <OpenCAL/dynamics/transform/trt_transform.hpp>
-#include <OpenCAL/dynamics/collision/lift_to_moment_space.hpp>
+#include <OpenCAL/dynamics/combinator/lift_to_moment_space.hpp>
 #include <OpenCAL/dynamics/composed_dynamics.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_force.hpp>
@@ -236,8 +236,13 @@ OPENCAL_REGISTER(core::IDynamics, PhaseMrtComposed, core::lattice::D2Q9,
 
 // NOLINTEND(cert-err58-cpp)
 
-static_assert(has_custom_macro_compute_v<ZcsBgkGuoComposed<core::lattice::D2Q9>, core::lattice::D2Q9>, "ZCS has custom macro compute");
-static_assert(has_custom_macro_compute_v<PhaseMrtComposed<core::lattice::D2Q9>, core::lattice::D2Q9>, "PhaseMRT has custom macro compute");
+// ZCS & PhaseMRT leaf nodes: verify CollisionOp contract
+static_assert(is_collision_op_v<ZcsBgkCollision<core::lattice::D2Q9>, core::lattice::D2Q9>, "ZCS leaf must satisfy CollisionOp");
+static_assert(is_collision_op_v<BgkCollision<core::lattice::D2Q9>, core::lattice::D2Q9>, "BGK leaf must satisfy CollisionOp (PhaseMRT base)");
+
+// compute_and_write_macro unified: every CollisionOp inherits DefaultMacroCompute,
+// every ComposedDynamics always forwards. No has_custom_macro_compute SFINAE needed.
+// Verified by kernel instantiation, not static_assert.
 
 } // namespace opencal::dynamics
 

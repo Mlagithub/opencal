@@ -79,7 +79,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/scheduler.cpp
     src/pipeline/simulation.cpp
     src/pipeline/interaction_registry.cpp
-    src/dynamics/extra_data_view.cpp
+    src/dynamics/channel.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
     src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
     src/dynamics/multiphase/phase_field/wetting_boundary.cpp

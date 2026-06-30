@@ -15,7 +15,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/dynamics/multiphase/no_multiphase.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -54,16 +54,13 @@ public:
           multiphase_(interaction)
     {}
 
-    // ---- MacroCompute delegation (for scalar-source collision operators) ----
-    // Forward compute_and_write_macro to the inner collision combinator.
-    // SFINAE-guarded: only available when ComposedCollision supports it,
-    // ensuring has_custom_macro_compute_v<ComposedDynamics> returns true
-    // only for scalar-source types (AddSource<..., ChemicalPotentialSource, ...>).
-    template <int D = Lattice::D,
-              std::enable_if_t<has_custom_macro_compute_v<ComposedCollision, Lattice> && (D >= 1), int> = 0>
+    // ---- MacroCompute delegation (all CollisionOps) ----
+    // Every CollisionOp now provides compute_and_write_macro (either via
+    // DefaultMacroCompute inheritance or a combinator override).
+    // ComposedDynamics always forwards to the inner collision combinator.
     void compute_and_write_macro(
         const core::real_t f_in[], core::Index idx,
-        const ExtraDataView* extra,
+        const ChannelStorage* extra,
         core::real_t& rho_r, core::real_t u[],
         domain::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& force) const
@@ -76,7 +73,7 @@ public:
     relax(const std::array<core::real_t, Lattice::Q>& f_in, core::real_t rho,
           const core::Vector<core::real_t, Lattice::D>& u,
           const core::Vector<core::real_t, Lattice::D>& force,
-          core::Index idx = 0, const ExtraDataView* extra = nullptr) const
+          core::Index idx = 0, const ChannelStorage* extra = nullptr) const
     {
         std::array<core::real_t, Lattice::Q> f_out{};
 
@@ -110,7 +107,7 @@ public:
                 for (int d = 0; d < Lattice::D; ++d) force[d] += body_force_[d];
                 relaxation::gather_then_collapse<Lattice>(
                     pdfs_, macro_, idx, current_parity, *offsets_,
-                    *this, err_mask_, force, extra_data_);
+                    *this, err_mask_, force, channels_);
             }
         } else {
             for (core::Index idx : indices) {
@@ -123,7 +120,7 @@ public:
                 for (int d = 0; d < Lattice::D; ++d) force[d] += body_force_[d];
                 relaxation::gather_then_collapse<Lattice>(
                     pdfs_, macro_, idx, current_parity,
-                    *this, err_mask_, force, extra_data_);
+                    *this, err_mask_, force, channels_);
             }
         }
     }
@@ -139,13 +136,13 @@ public:
     void set_offsets(const domain::NeighborOffsets<Lattice>* off) {
         offsets_ = off;
     }
-    void set_extra_data(const void* extra) override {
-        extra_data_ = static_cast<const ExtraDataView*>(extra);
+    void set_channels(const void* channels) override {
+        channels_ = static_cast<const ChannelStorage*>(channels);
     }
-    void set_extra_data(const ExtraDataView* extra) {
-        extra_data_ = extra;
+    void set_channels(const ChannelStorage* channels) {
+        channels_ = channels;
     }
-    const ExtraDataView* extra_data() const { return extra_data_; }
+    const ChannelStorage* channels() const { return channels_; }
 
     /// Mutable access to the underlying collision combinator (for setup-phase configuration).
     ComposedCollision& collision() { return collision_; }
@@ -182,7 +179,7 @@ private:
     core::Vector<core::real_t, 3> body_force_{};
     const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
-    const ExtraDataView* extra_data_ = nullptr;
+    const ChannelStorage* channels_ = nullptr;
     uint64_t err_mask_ = 0;
     mutable bool params_dirty_ = false;
 };

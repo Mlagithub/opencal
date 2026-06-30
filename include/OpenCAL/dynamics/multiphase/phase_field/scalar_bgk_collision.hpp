@@ -24,11 +24,13 @@
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/bgk_param_interface.hpp>
+#include <OpenCAL/dynamics/macroscopic.hpp>
 
 namespace opencal::dynamics {
 
 template <typename Lattice>
-struct ScalarBgkCollision : BgkParamInterface<ScalarBgkCollision<Lattice>, Lattice> {
+struct ScalarBgkCollision : BgkParamInterface<ScalarBgkCollision<Lattice>, Lattice>,
+                            DefaultMacroCompute<Lattice> {
     using Base = BgkParamInterface<ScalarBgkCollision<Lattice>, Lattice>;
     using param_type = typename Base::param_type;
     using Base::get_tau;
@@ -63,7 +65,7 @@ struct ScalarBgkCollision : BgkParamInterface<ScalarBgkCollision<Lattice>, Latti
         const void* d_params,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* extra = nullptr) const
     {
         core::real_t omega_eff = omega;
         if (d_params != nullptr) {

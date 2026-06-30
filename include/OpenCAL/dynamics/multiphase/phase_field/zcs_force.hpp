@@ -30,8 +30,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 
 namespace opencal::dynamics {
 
@@ -66,7 +65,7 @@ struct ZcsForce {
     /// @param omega    Relaxation frequency ω
     /// @param f_out    Post-collision distribution (force added in-place)
     /// @param idx      Flat node index (unused)
-    /// @param extra    ExtraDataView for reading ∇ρ (may be nullptr)
+    /// @param channels ChannelStorage for reading ∇ρ (may be nullptr)
     OPENCAL_HOST_DEV static void compute_source_term(
         const core::real_t /*f_in*/[],
         core::real_t rho,
@@ -75,17 +74,16 @@ struct ZcsForce {
         core::real_t omega,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr)
+        [[maybe_unused]] const ChannelStorage* channels = nullptr)
     {
         core::real_t cs2 = Lattice::cs_sq;
         core::real_t cs4 = cs2 * cs2;
 
-        // ── Resolve ∇ρ from ExtraDataView ──
+        // ── Resolve ∇ρ from ChannelStorage ──
         core::real_t grad_rho[D] = {};
-        if (extra) {
+        if (channels) {
             for (int d = 0; d < D; ++d) {
-                const core::real_t* ptr = extra->scalar_in_ptr(
-                    extra_handles::GRAD_RHO + d);
+                const core::real_t* ptr = channels->in_ptr<channel::GradRho<D>>(d);
                 if (ptr) grad_rho[d] = ptr[idx];
             }
         }

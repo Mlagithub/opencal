@@ -1431,8 +1431,8 @@ static void compile_collision_sweeps(CompileContext& ctx)
                     d.pdf_view_any, *d.macro_view, d.omega());
                 if (d.has_force_field && d.force_view)
                     d.dynamics->set_force_field(&d.force_view.value());
-                // Connect ExtraDataView (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
-                d.dynamics->set_extra_data(&d.extra_data);
+                // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
+                d.dynamics->set_channels(&d.channels);
                 // TODO: combinator SGS 参数注入 (Cs, Cw) — 当前使用组合子内嵌默认值
                 // 旧 SgsDecorator 路径已迁移; ComposedDynamics 不使用 SgsDecorator
                 if (!dist_specs[i].sgs_params.empty()) {

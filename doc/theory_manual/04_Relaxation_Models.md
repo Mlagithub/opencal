@@ -32,9 +32,11 @@ $$ f_i^+ = \frac{f_i + f_{\bar{i}}}{2}, \quad f_i^- = \frac{f_i - f_{\bar{i}}}{2
 > - [collision_concepts.hpp](../../include/OpenCAL/dynamics/collision_concepts.hpp) — 编译期 CollisionOp 概念契约
 > - [composed_dynamics.hpp](../../include/OpenCAL/dynamics/composed_dynamics.hpp) — 碰撞内核调度装配器
 > - [bgk_collision.hpp](../../include/OpenCAL/dynamics/collision/bgk_collision.hpp) — 分布空间碰撞叶节点
-> - [lift_to_moment_space.hpp](../../include/OpenCAL/dynamics/collision/lift_to_moment_space.hpp) — 投影/矩空间碰撞组合子
-> - [add_force.hpp](../../include/OpenCAL/dynamics/combinator/add_source.hpp) — 外力/源项注入组合子
-> - [add_sgs.hpp](../../include/OpenCAL/dynamics/combinator/add_source.hpp) — 亚格子涡粘度注入组合子
+> - [lift_to_moment_space.hpp](../../include/OpenCAL/dynamics/combinator/lift_to_moment_space.hpp) — 投影/矩空间碰撞组合子
+> - [add_source.hpp](../../include/OpenCAL/dynamics/combinator/add_source.hpp) — 外力/源项注入组合子
+> - [add_sgs.hpp](../../include/OpenCAL/dynamics/combinator/add_sgs.hpp) — 亚格子涡粘度注入组合子
+> - [macroscopic.hpp](../../include/OpenCAL/dynamics/macroscopic.hpp) — 宏计算 (DefaultMacroCompute + ZCS 共享函数)
+> - [moment_transform.hpp](../../include/OpenCAL/dynamics/transform/moment_transform.hpp) — 矩变换基类 + default_relax
 > - [registered_models.hpp](../../include/OpenCAL/dynamics/registered_models.hpp) — 碰撞模型统一注册表
 
 ---
@@ -161,30 +163,27 @@ struct AddSource : BaseCollision {
 
 ---
 
-### 4.5 宏观量自定义计算：`MacroCompute` 特征 (Trait)
+### 4.5 宏观量自定义计算：`MacroCompute` 统一接口
 
-在标准的流体演化中，`relaxation_kernel.hpp` 内部默认通过 $\rho = \sum f_i$ 和对分布的一阶矩求得动量，并在 MacroView 中执行 Navier-Stokes 的半力修正（即 $u_{\mathrm{phy}} = u + \frac{\mathbf{F}}{2\rho}$）。
+在标准的流体演化中，宏观量的默认计算为 $\rho = \sum f_i$、动量 $j = \sum c_i f_i$，并在 MacroView 中执行 Navier-Stokes 的半力修正（即 $u_{\mathrm{phy}} = u + \frac{\mathbf{F}}{2\rho}$）。
 
 但在以下两类特殊算子中，该假设不再成立：
 1. **标量相场分布**：其 $\sum g_i = \phi$（序参数），并且它不满足动量守恒，其平流速度 $u$ 必须从流体分布中获取（通过 `advection_macro_handle_` 查表），并且不需要半力修正。
 2. **ZCS 相容流体分布**：由于界面处的密度剧烈变化且不守恒，$\sum g_i \neq \rho$。实际密度由 PhaseFieldCoupling 显式写入，所以碰撞核应该直接读取已有的 `macro.rho`，而不是从 $f_i$ 重构。
 
-为解决这一冲突，框架在 `relaxation_kernel.hpp` 中通过 `has_custom_macro_compute_v` trait 在编译期检测算子是否声明了 `compute_and_write_macro` 方法。
-如果声明了，则内核把宏观量计算与写入的职责**完全委托给碰撞算子内部**：
+为解决这一冲突，**所有 `CollisionOp` 都通过 `compute_and_write_macro` 方法提供宏观计算，内核无条件委托，不再需要 SFINAE 分发**：
+
+- **默认实现**：由 `DefaultMacroCompute<Lattice>` 基类提供（标准 LBM 求和与半力修正）。所有叶节点（`BgkCollision`、`RegularizedCollision`、`ScalarBgkCollision`、`ZcsBgkCollision`）继承此默认。
+- **标量覆写**：`AddSource` 组合子对标量源项模式覆写该方法（φ = Σg, u = 对等分布速度, 无半力修正）。
+- **ZCS 覆写**：`AddSource` 和 `LiftToMomentSpace` 对 ZCS 模式覆写，委托给共享函数 `compute_and_write_macro_zcs<Lattice>`（ρ 从 MacroView 读取, u = j/ρ）。
 
 ```cpp
-// 在 relaxation_kernel.hpp 内部：
-if constexpr (has_custom_macro_compute_v<RelaxOp, Lattice>) {
-    // 委托路径：碰撞算子自定义计算并写入 MacroView
-    relax_op.compute_and_write_macro(f_in.data(), idx, extra, rho, u_arr, macro, force);
-} else {
-    // 默认路径：标准 LBM 密度求和与半力速度修正
-    rho = compute_rho<Lattice>(f_in);
-    u = compute_velocity<Lattice>(f_in, rho);
-    macro.rho(idx) = rho;
-    macro.set_velocity(idx, u + force / (2 * rho));
-}
+// 在 relaxation_kernel.hpp 内部 — 无条件统一调用:
+relax_op.compute_and_write_macro(f_in.data(), idx, extra, rho, u_arr, macro, force);
+// ↑ 不再有 if constexpr 分支; 默认行为由 DefaultMacroCompute<Lattice> 基类提供
 ```
+
+> **核心文件**：[macroscopic.hpp](../../include/OpenCAL/dynamics/macroscopic.hpp)（`DefaultMacroCompute`）和 [moment_transform.hpp](../../include/OpenCAL/dynamics/transform/moment_transform.hpp)（`default_relax`）
 
 这展示了组合子架构在保证高性能的同时，所具备的极强物理模型表达能力。
 

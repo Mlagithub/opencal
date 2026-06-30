@@ -31,7 +31,7 @@ namespace opencal::backend {
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 
 #include <any>
@@ -107,7 +107,7 @@ namespace opencal
             std::shared_ptr<core::IDynamics> dynamics;
 
             // ── Extra data bus (per-node scalar/vector/macro for collision) ──
-            dynamics::ExtraDataView extra_data;
+            dynamics::ChannelStorage channels;
         };
 
         // =========================================================================

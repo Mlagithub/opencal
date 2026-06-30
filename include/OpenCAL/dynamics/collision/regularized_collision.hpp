@@ -20,11 +20,12 @@
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/macroscopic.hpp>
 
 namespace opencal::dynamics {
 
 template <typename Lattice>
-struct RegularizedCollision {
+struct RegularizedCollision : DefaultMacroCompute<Lattice> {
     using param_type = backend::DeviceRegularizedParams;
 
     static constexpr bool has_force       = false;
@@ -48,7 +49,7 @@ struct RegularizedCollision {
         const void* d_params,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* extra = nullptr) const
     {
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;

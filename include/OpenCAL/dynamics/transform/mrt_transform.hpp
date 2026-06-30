@@ -10,7 +10,9 @@ namespace opencal::dynamics {
 template <typename Lattice>
 struct MrtTransform;
 
-// ── D2Q9 (手工展开, bit-exact vs old MrtRelaxOp) ────────────────────
+// ── D2Q9 — delegates to_moments/to_populations to MomentTransform<D2Q9> ──
+//  Only overrides: equilibrium (raw-array interface), make_default_params
+//  (Lallemand & Luo rates), relax_moments, and relax().
 template <>
 struct MrtTransform<core::lattice::D2Q9> {
     using Lattice = core::lattice::D2Q9;
@@ -18,27 +20,18 @@ struct MrtTransform<core::lattice::D2Q9> {
     static constexpr bool is_velocity_dependent = false;
     static constexpr int Q = 9;
 
+    // ── Forward to MomentTransform (single source of truth for M/M⁻¹) ──
     OPENCAL_HOST_DEV static void to_moments(const core::real_t f[], core::real_t m[]) {
-        m[0]=f[0]+f[1]+f[2]+f[3]+f[4]+f[5]+f[6]+f[7]+f[8];
-        m[1]=-4*f[0]-f[1]-f[2]-f[3]-f[4]+2*(f[5]+f[6]+f[7]+f[8]);
-        m[2]=4*f[0]-2*(f[1]+f[2]+f[3]+f[4])+(f[5]+f[6]+f[7]+f[8]);
-        m[3]=f[1]-f[3]+f[5]-f[6]-f[7]+f[8];
-        m[4]=-2*(f[1]-f[3])+f[5]-f[6]-f[7]+f[8];
-        m[5]=f[2]-f[4]+f[5]+f[6]-f[7]-f[8];
-        m[6]=-2*(f[2]-f[4])+f[5]+f[6]-f[7]-f[8];
-        m[7]=f[1]+f[3]-f[2]-f[4];
-        m[8]=f[5]-f[6]+f[7]-f[8];
+        std::array<core::real_t, Q> fa, ma;
+        for (int i = 0; i < Q; ++i) fa[i] = f[i];
+        ma = dynamics::MomentTransform<Lattice>::to_moments(fa);
+        for (int i = 0; i < Q; ++i) m[i] = ma[i];
     }
     OPENCAL_HOST_DEV static void to_populations(const core::real_t m[], core::real_t f[]) {
-        f[0]=(m[0]-m[1]+m[2])/9.0;
-        f[1]=m[0]/9-m[1]/36-m[2]/18+m[3]/6-m[4]/6+m[7]/4;
-        f[2]=m[0]/9-m[1]/36-m[2]/18+m[5]/6-m[6]/6-m[7]/4;
-        f[3]=m[0]/9-m[1]/36-m[2]/18-m[3]/6+m[4]/6+m[7]/4;
-        f[4]=m[0]/9-m[1]/36-m[2]/18-m[5]/6+m[6]/6-m[7]/4;
-        f[5]=m[0]/9+m[1]/18+m[2]/36+m[3]/6+m[4]/12+m[5]/6+m[6]/12+m[8]/4;
-        f[6]=m[0]/9+m[1]/18+m[2]/36-m[3]/6-m[4]/12+m[5]/6+m[6]/12-m[8]/4;
-        f[7]=m[0]/9+m[1]/18+m[2]/36-m[3]/6-m[4]/12-m[5]/6-m[6]/12+m[8]/4;
-        f[8]=m[0]/9+m[1]/18+m[2]/36+m[3]/6+m[4]/12-m[5]/6-m[6]/12-m[8]/4;
+        std::array<core::real_t, Q> ma, fa;
+        for (int i = 0; i < Q; ++i) ma[i] = m[i];
+        fa = dynamics::MomentTransform<Lattice>::to_populations(ma);
+        for (int i = 0; i < Q; ++i) f[i] = fa[i];
     }
     OPENCAL_HOST_DEV static void equilibrium(core::real_t rho, const core::real_t u[], core::real_t m_eq[]) {
         core::real_t jx=rho*u[0], jy=rho*u[1], j2=(jx*jx+jy*jy)/rho;
@@ -69,6 +62,13 @@ struct MrtTransform<core::lattice::D2Q9> {
     OPENCAL_HOST_DEV static void relax_moments(
         const core::real_t m[], const core::real_t m_eq[], const param_type& p, core::real_t m_out[]) {
         for(int k=0;k<Q;++k) m_out[k]=m[k]-p.s[k]*(m[k]-m_eq[k]);
+    }
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[], core::real_t rho, const core::real_t u[],
+        const core::real_t force[], const param_type& params,
+        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+    {
+        default_relax<MrtTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
     }
     OPENCAL_HOST_DEV static core::real_t get_shear_tau(const param_type& p) { return 1.0/p.s[7]; }
     OPENCAL_HOST_DEV static void modify_shear_params(param_type& p, core::real_t te) {
@@ -142,6 +142,13 @@ struct MrtTransform {
     OPENCAL_HOST_DEV static void relax_moments(
         const core::real_t m[], const core::real_t m_eq[], const param_type& p, core::real_t m_out[]) {
         for(int k=0;k<Q;++k) m_out[k]=m[k]-p.s[k]*(m[k]-m_eq[k]);
+    }
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[], core::real_t rho, const core::real_t u[],
+        const core::real_t force[], const param_type& params,
+        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+    {
+        default_relax<MrtTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
     }
     OPENCAL_HOST_DEV static core::real_t get_shear_tau(const param_type& p) { return 1.0/p.s[9]; }
     OPENCAL_HOST_DEV static void modify_shear_params(param_type& p, core::real_t te) {

@@ -21,6 +21,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/transform/moment_transform.hpp>
 
 namespace opencal::dynamics {
 
@@ -77,6 +78,14 @@ struct CentralMomentTransform<core::lattice::D2Q9> {
         m_out[0] = m[0] - s_nu * (m[0] - m_eq[0]);
         m_out[1] = m[1] - s_nu * (m[1] - m_eq[1]);
         m_out[2] = m[2] - s_nu * (m[2] - m_eq[2]);
+    }
+    
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[], core::real_t rho, const core::real_t u[],
+        const core::real_t force[], const param_type& params,
+        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+    {
+        default_relax<CentralMomentTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
     }
 
     OPENCAL_HOST_DEV static void to_populations(
@@ -169,6 +178,13 @@ struct CentralMomentTransform {
             m_out[k] = m[k] - s_nu * (m[k] - m_eq[k]);
         // Bulk trace relaxation
         m_out[6] = m[6] - s_e_val * (m[6] - m_eq[6]);
+    }
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[], core::real_t rho, const core::real_t u[],
+        const core::real_t force[], const param_type& params,
+        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+    {
+        default_relax<CentralMomentTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
     }
 
     OPENCAL_HOST_DEV static void to_populations(

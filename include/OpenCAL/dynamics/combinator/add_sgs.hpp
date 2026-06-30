@@ -70,7 +70,7 @@ struct AddSGS : BaseCollision {
         const void* d_params,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* extra = nullptr) const
     {
         // 1) 获取剪切松弛时间
         // CPU 路径 (d_params==nullptr): 从成员 omega 推导

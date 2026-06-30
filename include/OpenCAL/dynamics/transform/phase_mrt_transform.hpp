@@ -10,7 +10,7 @@
 //
 //  Reference: Zhan, Chai, Shi (2022), arXiv:2111.00847v1, Appendix D
 //
-//  Provides an extended_relax method that computes the ZCS consistent-
+//  Provides a relax() method that computes the ZCS consistent-
 //  conservative equilibrium moments m_g^eq (Eq. MgMF1, manuscript.tex:867)
 //  and force moments m_F, then relaxes in moment space with independent
 //  rates per moment (s_g^k).
@@ -26,9 +26,9 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/dynamics/transform/moment_transform.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 namespace opencal::dynamics {
@@ -52,34 +52,23 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     //     MacroView, j from PDF).
     static constexpr ForceVariant force_variant = ForceVariant::Zcs;
 
-    // ═════════════════════════════════════════════════════════════════
-    //  to_moments / to_populations — same M / M⁻¹ as MrtTransform<D2Q9>
-    // ═════════════════════════════════════════════════════════════════
+    // ── to_moments / to_populations — delegated to MomentTransform<D2Q9> ──
+    //  (single source of truth for the Lallemand & Luo M / M⁻¹ matrices)
 
     OPENCAL_HOST_DEV static void to_moments(const core::real_t f[],
                                              core::real_t m[]) {
-        m[0]=f[0]+f[1]+f[2]+f[3]+f[4]+f[5]+f[6]+f[7]+f[8];
-        m[1]=-4*f[0]-f[1]-f[2]-f[3]-f[4]+2*(f[5]+f[6]+f[7]+f[8]);
-        m[2]=4*f[0]-2*(f[1]+f[2]+f[3]+f[4])+(f[5]+f[6]+f[7]+f[8]);
-        m[3]=f[1]-f[3]+f[5]-f[6]-f[7]+f[8];
-        m[4]=-2*(f[1]-f[3])+f[5]-f[6]-f[7]+f[8];
-        m[5]=f[2]-f[4]+f[5]+f[6]-f[7]-f[8];
-        m[6]=-2*(f[2]-f[4])+f[5]+f[6]-f[7]-f[8];
-        m[7]=f[1]+f[3]-f[2]-f[4];
-        m[8]=f[5]-f[6]+f[7]-f[8];
+        std::array<core::real_t, Q> fa, ma;
+        for (int i = 0; i < Q; ++i) fa[i] = f[i];
+        ma = dynamics::MomentTransform<Lattice>::to_moments(fa);
+        for (int i = 0; i < Q; ++i) m[i] = ma[i];
     }
 
     OPENCAL_HOST_DEV static void to_populations(const core::real_t m[],
                                                  core::real_t f[]) {
-        f[0]=(m[0]-m[1]+m[2])/9.0;
-        f[1]=m[0]/9-m[1]/36-m[2]/18+m[3]/6-m[4]/6+m[7]/4;
-        f[2]=m[0]/9-m[1]/36-m[2]/18+m[5]/6-m[6]/6-m[7]/4;
-        f[3]=m[0]/9-m[1]/36-m[2]/18-m[3]/6+m[4]/6+m[7]/4;
-        f[4]=m[0]/9-m[1]/36-m[2]/18-m[5]/6+m[6]/6-m[7]/4;
-        f[5]=m[0]/9+m[1]/18+m[2]/36+m[3]/6+m[4]/12+m[5]/6+m[6]/12+m[8]/4;
-        f[6]=m[0]/9+m[1]/18+m[2]/36-m[3]/6-m[4]/12+m[5]/6+m[6]/12-m[8]/4;
-        f[7]=m[0]/9+m[1]/18+m[2]/36-m[3]/6-m[4]/12-m[5]/6-m[6]/12+m[8]/4;
-        f[8]=m[0]/9+m[1]/18+m[2]/36+m[3]/6+m[4]/12-m[5]/6-m[6]/12-m[8]/4;
+        std::array<core::real_t, Q> ma, fa;
+        for (int i = 0; i < Q; ++i) ma[i] = m[i];
+        fa = dynamics::MomentTransform<Lattice>::to_populations(ma);
+        for (int i = 0; i < Q; ++i) f[i] = fa[i];
     }
 
     // ═════════════════════════════════════════════════════════════════
@@ -122,18 +111,18 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     }
 
     // ═════════════════════════════════════════════════════════════════
-    //  extended_relax — ZCS equilibrium + force + relaxation in one pass
+    //  relax — ZCS equilibrium + force + relaxation in one pass
     // ═════════════════════════════════════════════════════════════════
     //
     //  Receives raw moments m = M · f_in, plus all collision context.
     //  The method:
     //    1. Reconstructs f_in from m (for pressure)
-    //    2. Reads m^(φC), ∇ρ from ExtraDataView
+    //    2. Reads m^(φC), ∇ρ from ChannelStorage
     //    3. Computes pressure p (ZCS formula, Eq. 328)
     //    4. Computes equilibrium moments m_eq (Eq. MgMF1, line 867)
     //    5. Computes force moments m_F  (Eq. MgMF1, line 878, Remark 3)
     //    6. Relaxes:  m_out = m - S·(m - m_eq) + (I - S/2)·m_F
-    OPENCAL_HOST_DEV static void extended_relax(
+    OPENCAL_HOST_DEV static void relax(
         const core::real_t m[],
         core::real_t rho,
         const core::real_t u[],
@@ -141,7 +130,7 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
         const param_type& p,
         core::real_t m_out[],
         [[maybe_unused]] core::Index idx,
-        const ExtraDataView* extra)
+        const ChannelStorage* channels)
     {
         core::real_t cs2 = Lattice::cs_sq;
         // For D2Q9 in lattice units: c = Δx/Δt = 1, c² = 3·c_s²
@@ -151,14 +140,13 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
         core::real_t f[Q];
         to_populations(m, f);
 
-        // ── 2. Read m^(φC) and ∇ρ from ExtraDataView ──
+        // ── 2. Read m^(φC) and ∇ρ from ChannelStorage ──
         core::real_t m_phi_c[D] = {};
         core::real_t grad_rho[D] = {};
-        if (extra) {
+        if (channels) {
             #pragma unroll
 for (int d = 0; d < D; ++d) {
-    const core::real_t* ptr = extra->scalar_in_ptr(
-        extra_handles::M_PHI_C + d);
+    const core::real_t* ptr = channels->in_ptr<channel::MPhiC<Lattice::D>>(d);
     if (ptr) {
         core::real_t val = ptr[idx];
         if (std::isnan(val)) val = core::real_t(0);
@@ -167,8 +155,7 @@ for (int d = 0; d < D; ++d) {
 }
 #pragma unroll
 for (int d = 0; d < D; ++d) {
-    const core::real_t* ptr = extra->scalar_in_ptr(
-        extra_handles::GRAD_RHO + d);
+    const core::real_t* ptr = channels->in_ptr<channel::GradRho<Lattice::D>>(d);
     if (ptr) {
         core::real_t val = ptr[idx];
         if (std::isnan(val)) val = core::real_t(0);

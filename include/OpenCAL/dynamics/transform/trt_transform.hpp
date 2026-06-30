@@ -8,6 +8,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/dynamics/transform/moment_transform.hpp>
 
 namespace opencal::dynamics {
 
@@ -78,6 +79,13 @@ struct TrtTransform {
             m_out[k] = m[k] - p.omega_plus * (m[k] - m_eq[k]);
         for (int k = Q/2; k < Q; ++k)
             m_out[k] = m[k] - p.omega_minus * (m[k] - m_eq[k]);
+    }
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[], core::real_t rho, const core::real_t u[],
+        const core::real_t force[], const param_type& params,
+        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+    {
+        default_relax<TrtTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
     }
 
     // 剪切感知: omega_minus 控制剪切粘度

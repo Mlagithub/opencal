@@ -17,7 +17,7 @@
 
 // Forward declarations
 namespace opencal::dynamics {
-    struct ExtraDataView;
+    struct ChannelStorage;
 }
 namespace opencal::domain {
     class MacroView;
@@ -72,7 +72,7 @@ enum class ForceMode {
 //       const real_t f_in[Lattice::Q], real_t rho,
 //       const real_t u[Lattice::D], const real_t force[Lattice::D],
 //       const void* d_params, real_t f_out[Lattice::Q],
-//       core::Index idx, const ExtraDataView* extra)       // ← 新增 (可为 nullptr)
+//       core::Index idx, const ChannelStorage* extra)       // ← 新增 (可为 nullptr)
 //   {
 //       { op.operator()(f_in, rho, u, force, d_params, f_out, idx, extra) } -> same_as<void>;
 //       typename T::param_type;
@@ -169,63 +169,17 @@ inline constexpr bool is_shear_aware_collision_op_v =
                   #CollisionType " must satisfy ShearAwareCollisionOp<" #Lattice ">")
 
 // ============================================================================
-//  has_custom_macro_compute trait
+//  has_extended_relax trait — REMOVED (Phase 5 unification)
 // ============================================================================
-//  Detects whether a CollisionOp provides a custom macro computation method
-//  (const instance method compute_and_write_macro). Used by gather_then_collapse
-//  to dispatch between the default LBM path (compute_rho + compute_velocity +
-//  half-force correction) and a collision-operator-specific path (e.g. scalar
-//  distributions that read advection velocity from a peer distribution).
+//
+//  Every Transform now provides relax(). The default implementation
+//  (default_relax<Transform, Lattice> in moment_transform.hpp)
+//  calls equilibrium() + relax_moments(). PhaseMrtTransform overrides with
+//  a single-step ZCS version.
+//
+//  LiftToMomentSpace always calls Transform::relax() unconditionally —
+//  no SFINAE dispatch needed.
 // ============================================================================
-
-template <typename T, typename Lattice, typename = void>
-struct has_custom_macro_compute : std::false_type {};
-
-template <typename T, typename Lattice>
-struct has_custom_macro_compute<T, Lattice, std::void_t<
-    decltype(std::declval<const T&>().compute_and_write_macro(
-        std::declval<const core::real_t*>(),                     // f_in[Q]
-        std::declval<core::Index>(),                              // idx
-        std::declval<const ExtraDataView*>(),                     // extra
-        std::declval<core::real_t&>(),                            // rho (out)
-        std::declval<core::real_t*>(),                            // u[D] (out)
-        std::declval<domain::MacroView&>(),                      // macro
-        std::declval<const core::Vector<core::real_t, Lattice::D>&>()  // force
-    ))
->> : std::true_type {};
-
-template <typename T, typename Lattice>
-inline constexpr bool has_custom_macro_compute_v =
-    has_custom_macro_compute<T, Lattice>::value;
-
-// ============================================================================
-//  has_extended_relax trait
-// ============================================================================
-//  Detects whether a Transform provides extended_relax — a method that handles
-//  equilibrium + force moments + relaxation internally, receiving the full
-//  collision context (m, rho, u, force, params, m_out, idx, extra).
-//  Used by LiftToMomentSpace to dispatch between the standard two-step
-//  (equilibrium + relax_moments) and the extended single-step path.
-
-template <typename T, typename Lattice, typename = void>
-struct has_extended_relax : std::false_type {};
-
-template <typename T, typename Lattice>
-struct has_extended_relax<T, Lattice, std::void_t<
-    decltype(T::extended_relax(
-        std::declval<const core::real_t*>(),      // m[Q]
-        std::declval<core::real_t>(),              // rho
-        std::declval<const core::real_t*>(),       // u[D]
-        std::declval<const core::real_t*>(),       // force[D]
-        std::declval<const typename T::param_type&>(), // params
-        std::declval<core::real_t*>(),             // m_out[Q]
-        std::declval<core::Index>(),               // idx
-        std::declval<const ExtraDataView*>()       // extra
-    ))
->> : std::true_type {};
-
-template <typename T, typename Lattice>
-inline constexpr bool has_extended_relax_v = has_extended_relax<T, Lattice>::value;
 
 // ============================================================================
 //  get_force_variant helper trait

@@ -164,7 +164,7 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
                     m_phi_c_[idx][d] = core::real_t(0);
                 }
             }
-            // Populate SoA arrays for ExtraDataView
+            // Populate SoA arrays for ChannelStorage
             m_phi_c_x_[idx] = m_phi_c_[idx][0];
             if constexpr (D >= 2) m_phi_c_y_[idx] = m_phi_c_[idx][1];
             if constexpr (D >= 3) m_phi_c_z_[idx] = m_phi_c_[idx][2];
@@ -247,7 +247,7 @@ void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*
         laplacian *= core::real_t(2) / Lattice::cs_sq;
         for (int d = 0; d < D; ++d) grad[d] *= inv_cs2;
 
-        // Store ∇ρ = (dρ/dφ)·∇φ for ZCS ExtraDataView access
+        // Store ∇ρ = (dρ/dφ)·∇φ for ZCS ChannelStorage access
         core::real_t drho_dphi = 0;
         if (std::abs(phi_B_ - phi_A_) > 1e-12) {
             drho_dphi = (rho_B_ - rho_A_) / (phi_B_ - phi_A_);

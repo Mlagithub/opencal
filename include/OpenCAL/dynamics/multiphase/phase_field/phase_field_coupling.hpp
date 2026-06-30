@@ -57,7 +57,7 @@ public:
     // --- Accessors ---
     void set_gravity(const core::Vector<core::real_t, 3>& g) { gravity_ = g; }
 
-    /// Raw pointer access for ExtraDataView registration (ZCS mode).
+    /// Raw pointer access for ChannelStorage registration (ZCS mode).
     /// Returns nullptr if the component index is out of range.
     const core::real_t* m_phi_c_data(int d) const {
         switch (d) {
@@ -100,17 +100,17 @@ private:
     std::string equation_;  // "AllenCahn" or "CahnHilliard"
     core::real_t rho_mean_ = 0;  // (ρ_A+ρ_B)/2 for RTI gravity offset
 
-    // Per-node m^(φC) storage (SoA layout for ExtraDataView)
+    // Per-node m^(φC) storage (SoA layout for ChannelStorage)
     std::vector<core::real_t> m_phi_c_x_;
     std::vector<core::real_t> m_phi_c_y_;
     std::vector<core::real_t> m_phi_c_z_;
 
-    // Per-node ∇ρ storage (SoA layout for ExtraDataView)
+    // Per-node ∇ρ storage (SoA layout for ChannelStorage)
     std::vector<core::real_t> grad_rho_x_;
     std::vector<core::real_t> grad_rho_y_;
     std::vector<core::real_t> grad_rho_z_;
 
-    // Per-node ∇μ storage (SoA layout for ExtraDataView, Cahn-Hilliard)
+    // Per-node ∇μ storage (SoA layout for ChannelStorage, Cahn-Hilliard)
     std::vector<core::real_t> grad_mu_x_;
     std::vector<core::real_t> grad_mu_y_;
     std::vector<core::real_t> grad_mu_z_;

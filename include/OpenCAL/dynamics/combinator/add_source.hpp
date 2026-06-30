@@ -26,8 +26,8 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/macroscopic.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/domain/field_view.hpp>
 
 namespace opencal::dynamics {
@@ -37,6 +37,9 @@ struct AddSource : BaseCollision {
     using Base = BaseCollision;
     using param_type = typename Base::param_type;
     using Base::Base;
+    // Bring in DefaultMacroCompute's compute_and_write_macro for non-scalar,
+    // non-ZCS modes where the SFINAE-guarded overrides are disabled
+    using Base::compute_and_write_macro;
 
     static constexpr bool has_force = true;
     static constexpr ForceVariant force_variant = SourceScheme::variant;
@@ -60,13 +63,13 @@ struct AddSource : BaseCollision {
         const void* d_params,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* channels = nullptr) const
     {
         if constexpr (is_scalar_source) {
             // ============================================================
             // 标量源项: force[0] = μ (化学势)
             // ============================================================
-            Base::operator()(f_in, rho, u, force, d_params, f_out, idx, extra);
+            Base::operator()(f_in, rho, u, force, d_params, f_out, idx, channels);
 
             core::real_t omega;
             if (d_params != nullptr)
@@ -74,7 +77,7 @@ struct AddSource : BaseCollision {
             else
                 omega = this->omega;
 
-            source_scheme_.apply_source_term(f_in, rho, u, force, omega, f_out, idx, extra);
+            source_scheme_.apply_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
         } else {
             // ============================================================
             // 矢量力模式 — 与 AddForce 行为完全相同 (静态调用)
@@ -94,16 +97,16 @@ struct AddSource : BaseCollision {
                 SourceScheme::compute_effective_velocity(u, force, rho, tau, u_eff);
 
                 // 2) 委托给 Base
-                Base::operator()(f_in, rho, u_eff, force, d_params, f_out, idx, extra);
+                Base::operator()(f_in, rho, u_eff, force, d_params, f_out, idx, channels);
 
                 // 3) 碰撞后源项
                 if constexpr (SourceScheme::has_post_collision_source_term) {
-                    SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, extra);
+                    SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
                 }
             } else {
                 // SourceTerm 模式
-                Base::operator()(f_in, rho, u, force, d_params, f_out, idx, extra);
-                SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, extra);
+                Base::operator()(f_in, rho, u, force, d_params, f_out, idx, channels);
+                SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
             }
         }
     }
@@ -126,7 +129,7 @@ struct AddSource : BaseCollision {
     //  两版本通过互斥的 SFINAE 守卫区分。
 
     /// 存储提供平流速度的对等分布宏场句柄（-1 = 未设置）。
-    /// 由 init_fields() 在 ExtraDataView 注册阶段设置。
+    /// 由 init_fields() 在 ChannelStorage 绑定阶段设置。
     /// 仅在标量源项模式下有意义。
     int advection_macro_handle_ = -1;
 
@@ -138,7 +141,7 @@ struct AddSource : BaseCollision {
     void compute_and_write_macro(
         const core::real_t f_in[],
         core::Index idx,
-        const ExtraDataView* extra,
+        const ChannelStorage* channels,
         core::real_t& rho,
         core::real_t u[],
         domain::MacroView& macro,
@@ -159,15 +162,15 @@ struct AddSource : BaseCollision {
 
         // (2) 平流速度 = 对等分布宏观速度
         const int h = advection_macro_handle_;
-        if (extra && h >= 0) {
-            u[0] = extra->macro_ux_ptr(h) ? extra->macro_ux_ptr(h)[idx]
+        if (channels && h >= 0) {
+            u[0] = channels->macro_ux_ptr(h) ? channels->macro_ux_ptr(h)[idx]
                    : core::real_t(0);
             if constexpr (D >= 2) {
-                u[1] = extra->macro_uy_ptr(h) ? extra->macro_uy_ptr(h)[idx]
+                u[1] = channels->macro_uy_ptr(h) ? channels->macro_uy_ptr(h)[idx]
                        : core::real_t(0);
             }
             if constexpr (D >= 3) {
-                u[2] = extra->macro_uz_ptr(h) ? extra->macro_uz_ptr(h)[idx]
+                u[2] = channels->macro_uz_ptr(h) ? channels->macro_uz_ptr(h)[idx]
                        : core::real_t(0);
             }
         } else {
@@ -187,24 +190,22 @@ struct AddSource : BaseCollision {
         if constexpr (D >= 3) macro.uz(idx) = u[2];
 
         // (4) 同步 phi 到 ScalarView（供耦合/润湿 BC 读取）
-        if (extra) {
-            core::real_t* phi_out = extra->scalar_out_ptr(extra_handles::ORDER_PARAMETER);
+        if (channels) {
+            core::real_t* phi_out = channels->out_ptr<channel::OrderParameter>();
             if (phi_out) phi_out[idx] = rho;
         }
     }
 
     // ── Version 2: ZCS 多相流体 (ForceVariant::Zcs, is_scalar_source == false) ──
+    //  Delegates to shared compute_and_write_macro_zcs<Lattice> (macroscopic.hpp).
+    //
     //  ZCS 平衡态 g_i^eq = α_i(p) + s_i(ρ,u) 中 α_i(p) 只编码压力。
     //  Σ g_i ≠ ρ — 物理密度 ρ(φ) 已由 PhaseFieldCoupling 写入 macro.rho。
-    //  此方法读取 macro.rho 而**不覆盖**它，仅计算并写入速度分量。
     //
-    //  关键约定（与 relaxation_kernel.hpp 默认路径一致）:
+    //  关键约定:
     //   - 输出参数 u[] = j/ρ  (原始动量速度，**不做**半力修正)
     //     → 此值传入 relax()，由 AddSource::operator() 内部进行 Guo 力位移
     //   - MacroView 写入 u_phy = j/ρ + F/(2ρ)  (物理速度，含半力修正)
-    //     → 供诊断/输出使用
-    //  如果在 u[] 中加入半力修正，AddSource 的 Guo 位移会重复加力，
-    //  在低密度 (ρ~0.01) 下产生 O(1/ρ²) 级别的速度爆炸。
     template <int D = Lattice::D,
               std::enable_if_t<!is_scalar_source
                              && SourceScheme::variant == ForceVariant::Zcs
@@ -212,36 +213,13 @@ struct AddSource : BaseCollision {
     void compute_and_write_macro(
         const core::real_t f_in[],
         core::Index idx,
-        const ExtraDataView* /*extra*/,
+        const ChannelStorage* /*channels*/,
         core::real_t& rho,
         core::real_t u[],
         domain::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        // (1) rho = ρ(φ) — 已由 PhaseFieldCoupling 设置在 macro 中
-        rho = macro.rho(idx);
-
-        // (2) 动量 j = Σ c_i g_i (ZCS 第一矩仍为动量)
-        core::real_t j[D] = {};
-        for (int i = 0; i < Lattice::Q; ++i) {
-            core::real_t fi = f_in[i];
-            for (int d = 0; d < D; ++d) {
-                j[d] += fi * static_cast<core::real_t>(Lattice::c_at(i, d));
-            }
-        }
-
-        // (3) u = j / rho  (原始动量速度，不做半力修正)
-        //     半力修正由 AddSource::operator() 的 Guo 位移负责:
-        //     u_eff = u + τ * F / rho
-        core::real_t inv_rho = core::real_t(1) / rho;
-        for (int d = 0; d < D; ++d) {
-            u[d] = j[d] * inv_rho;
-        }
-
-        // (4) 写入物理速度到 MacroView (含半力修正，与默认路径一致)
-        macro.ux(idx) = u[0] + force[0] * inv_rho * core::real_t(0.5);
-        if constexpr (D >= 2) macro.uy(idx) = u[1] + force[1] * inv_rho * core::real_t(0.5);
-        if constexpr (D >= 3) macro.uz(idx) = u[2] + force[2] * inv_rho * core::real_t(0.5);
+        compute_and_write_macro_zcs<Lattice>(f_in, idx, rho, u, macro, force);
     }
 };
 

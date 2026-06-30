@@ -25,6 +25,9 @@
 
 namespace opencal::dynamics {
 
+// Forward declaration (used by default_relax signature)
+struct ChannelStorage;
+
 template <typename Lattice>
 struct MomentTransform;
 
@@ -80,7 +83,7 @@ constexpr auto inv_orthogonal(const std::array<std::array<core::real_t, Q>, Q>& 
 /// Exact when rows of M are orthogonal under weighted inner product.
 /// Used for Gram-Schmidt-generated bases.
 template <std::size_t Q>
-inline auto inv_weighted(const std::array<std::array<core::real_t, Q>, Q>& M,
+constexpr auto inv_weighted(const std::array<std::array<core::real_t, Q>, Q>& M,
                   const std::array<core::real_t, Q>& w)
     -> std::array<std::array<core::real_t, Q>, Q> {
     std::array<std::array<core::real_t, Q>, Q> Mi{};
@@ -460,5 +463,40 @@ struct MomentTransform {
         return to_moments(f_eq);
     }
 };
+
+} // namespace opencal::dynamics
+
+// ============================================================================
+//  default_relax — two-step equilibrium + relax_moments
+// ============================================================================
+//
+//  Every Transform must provide relax(m, rho, u, force, params, m_out, idx, extra).
+//  The default implementation calls equilibrium() + relax_moments() — the standard
+//  two-step moment relaxation. Transforms that need single-pass handling (e.g.
+//  PhaseMrtTransform with ZCS force moments) override with their own version.
+//
+//  This eliminates the has_extended_relax SFINAE trait — LiftToMomentSpace
+//  always calls Transform::relax unconditionally.
+// ============================================================================
+
+namespace opencal::dynamics {
+
+template <typename Transform, typename Lattice>
+OPENCAL_HOST_DEV inline void default_relax(
+    const core::real_t m[],
+    core::real_t rho,
+    const core::real_t u[],
+    [[maybe_unused]] const core::real_t force[],
+    const typename Transform::param_type& params,
+    core::real_t m_out[],
+    [[maybe_unused]] core::Index idx,
+    [[maybe_unused]] const ChannelStorage* extra)
+{
+    constexpr int Q = Lattice::Q;
+
+    core::real_t m_eq[Q];
+    Transform::equilibrium(rho, u, m_eq);
+    Transform::relax_moments(m, m_eq, params, m_out);
+}
 
 } // namespace opencal::dynamics

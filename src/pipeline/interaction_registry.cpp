@@ -4,7 +4,7 @@
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 
 namespace opencal
 {
@@ -220,52 +220,33 @@ namespace opencal
                     consistent_flux,
                     equation);
 
-                // Register m^(φC) and ∇ρ channels in fluid ExtraDataView
+                // Bind m^(φC) and ∇ρ channels in fluid ChannelStorage
                 // for ZCS collision operator access.
-                //
-                // Handle layout (must match extra_handles.hpp):
-                //   M_PHI_C  = 0 → slots 0..D-1
-                //   GRAD_RHO = 3 → slots 3..3+D-1
-                // For D=2: slot 2 is padded; for D=3: no padding needed.
                 if (consistent_flux) {
-                    auto& extra = tgt_dist.extra_data;
+                    auto& ch = tgt_dist.channels;
                     constexpr int D = L::D;
 
-                    // Register m^(φC) components contiguously at M_PHI_C=0
-                    for (int d = 0; d < D; ++d) {
-                        extra.reg_scalar_in_ptr(
-                            "m_phi_c_" + std::to_string(d),
-                            pf_coupling->m_phi_c_data(d));
-                    }
+                    // Bind m^(φC) vector at MPhiC<D>::base_slot=0 (D components)
+                    const core::real_t* m_phi_c_comps[3] = {};
+                    for (int d = 0; d < D; ++d)
+                        m_phi_c_comps[d] = pf_coupling->m_phi_c_data(d);
+                    ch.bind_vector_in<dynamics::channel::MPhiC<D>>(m_phi_c_comps);
 
-                    // Pad unused slots between M_PHI_C and GRAD_RHO
-                    for (int d = D; d < 3; ++d) {
-                        extra.reg_scalar_in_ptr("_pad_mc_gr", nullptr);
-                    }
-
-                    // Register ∇ρ components contiguously at GRAD_RHO=3
-                    for (int d = 0; d < D; ++d) {
-                        extra.reg_scalar_in_ptr(
-                            "grad_rho_" + std::to_string(d),
-                            pf_coupling->grad_rho_data(d));
-                    }
+                    // Bind ∇ρ vector at GradRho<D>::base_slot=3 (D components)
+                    const core::real_t* grad_rho_comps[3] = {};
+                    for (int d = 0; d < D; ++d)
+                        grad_rho_comps[d] = pf_coupling->grad_rho_data(d);
+                    ch.bind_vector_in<dynamics::channel::GradRho<D>>(grad_rho_comps);
                 }
 
-                // Register ∇μ channels in scalar ExtraDataView for Cahn-Hilliard
+                // Bind ∇μ channels in scalar ChannelStorage for Cahn-Hilliard
                 if (equation == "CahnHilliard") {
-                    auto& scalar_extra = src_dist.extra_data;
+                    auto& sch = src_dist.channels;
                     constexpr int D = L::D;
-                    // Handle layout: LAMBDA_N=0 occupies 0..D-1,
-                    // GRAD_MU=3 occupies 3..3+D-1.
-                    // Pad slots D through 2 with nullptr.
-                    for (int d = D; d < 3; ++d) {
-                        scalar_extra.reg_scalar_in_ptr("_pad_ln_gm", nullptr);
-                    }
-                    for (int d = 0; d < D; ++d) {
-                        scalar_extra.reg_scalar_in_ptr(
-                            "grad_mu_" + std::to_string(d),
-                            pf_coupling->grad_mu_data(d));
-                    }
+                    const core::real_t* grad_mu_comps[3] = {};
+                    for (int d = 0; d < D; ++d)
+                        grad_mu_comps[d] = pf_coupling->grad_mu_data(d);
+                    sch.bind_vector_in<dynamics::channel::GradMu<D>>(grad_mu_comps);
                 }
 
                 sim.scheduler->add_pre_collision_sweep(std::move(pf_coupling));

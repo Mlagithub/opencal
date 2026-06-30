@@ -36,14 +36,15 @@
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/bgk_param_interface.hpp>
-#include <OpenCAL/dynamics/extra_data_view.hpp>
-#include <OpenCAL/dynamics/extra_data_handles.hpp>
+#include <OpenCAL/dynamics/macroscopic.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp>
 
 namespace opencal::dynamics {
 
 template <typename Lattice>
-struct ZcsBgkCollision : BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice> {
+struct ZcsBgkCollision : BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice>,
+                         DefaultMacroCompute<Lattice> {
     using Base = BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice>;
     using param_type = typename Base::param_type;
     using Base::get_tau;
@@ -78,7 +79,7 @@ struct ZcsBgkCollision : BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice> {
         const void* d_params,
         core::real_t f_out[],
         [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ExtraDataView* extra = nullptr) const
+        [[maybe_unused]] const ChannelStorage* channels = nullptr) const
     {
         core::real_t omega_eff = omega;
         core::real_t tau_eff = core::real_t(1) / omega;
@@ -87,19 +88,18 @@ struct ZcsBgkCollision : BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice> {
             tau_eff   = static_cast<const param_type*>(d_params)->tau;
         }
 
-        // -- Resolve m^(phiC) from ExtraDataView --
+        // -- Resolve m^(phiC) from ChannelStorage --
         core::real_t m_phi_c[D] = {};
-        if (extra) {
+        if (channels) {
             #pragma unroll
             for (int d = 0; d < D; ++d) {
-                const core::real_t* ptr = extra->scalar_in_ptr(
-                    extra_handles::M_PHI_C + d);
+                const core::real_t* ptr = channels->in_ptr<channel::MPhiC<D>>(d);
                 if (ptr) m_phi_c[d] = ptr[idx];
             }
         }
 
         // -- Compute pressure from pre-collision distribution --
-        core::real_t p = compute_pressure(f_in, rho, u, m_phi_c, tau_eff, extra, idx);
+        core::real_t p = compute_pressure(f_in, rho, u, m_phi_c, tau_eff, channels, idx);
 
         // -- BGK collision with ZCS equilibrium --
         // Note: the equilibrium uses u_eff (velocity + half-force correction)
@@ -133,7 +133,7 @@ private:
         [[maybe_unused]] const core::real_t u_eff[],
         const core::real_t m_phi_c[],
         [[maybe_unused]] core::real_t tau,
-        const ExtraDataView* extra, core::Index idx)
+        const ChannelStorage* channels, core::Index idx)
     {
         core::real_t cs2 = Lattice::cs_sq;
         core::real_t w0 = Lattice::w_at(0);
@@ -164,14 +164,13 @@ private:
             }
         }
 
-        // u_phys . grad_rho from ExtraDataView
+        // u_phys . grad_rho from ChannelStorage
         core::real_t u_dot_grad_rho = 0;
-        if (extra) {
+        if (channels) {
             core::real_t grad_rho[D] = {};
             #pragma unroll
             for (int d = 0; d < D; ++d) {
-                const core::real_t* ptr = extra->scalar_in_ptr(
-                    extra_handles::GRAD_RHO + d);
+                const core::real_t* ptr = channels->in_ptr<channel::GradRho<D>>(d);
                 if (ptr) grad_rho[d] = ptr[idx];
             }
             #pragma unroll

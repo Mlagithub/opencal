@@ -95,9 +95,11 @@ public:
     /// Default no-op; ComposedDynamics and interaction wrappers override to enable force reading.
     virtual void set_force_field(const domain::ForceView* /*ff*/) {}
 
-    /// Set the ExtraDataView pointer for per-node extra data access.
-    /// Default no-op; ComposedDynamics overrides to enable ExtraDataView passthrough.
-    virtual void set_extra_data(const void* /*extra*/) {}
+    /// Set the ChannelStorage pointer for per-node coupling data.
+    /// Default no-op; ComposedDynamics overrides to enable passthrough.
+    virtual void set_channels(const void* /*channels*/) {}
+    // Backward-compat
+    void set_extra_data(const void* extra) { set_channels(extra); }
 };
 
 } // namespace opencal::core
