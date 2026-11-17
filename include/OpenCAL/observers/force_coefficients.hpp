@@ -41,17 +41,17 @@ public:
             pdfs_ = &args.sim.distributions[0].pdf_view<Lattice>();
 
         core::real_t ref_vel = static_cast<core::real_t>(
-            param_get<double>(args.params, "ref_velocity", 1.0));
+            core::get_val_or<double>(args.config, "ref_velocity", 1.0));
         core::real_t ref_area = static_cast<core::real_t>(
-            param_get<double>(args.params, "ref_area", 1.0));
+            core::get_val_or<double>(args.config, "ref_area", 1.0));
         q_ = 0.5 * core::RHO_0 * ref_vel * ref_vel * ref_area;
 
         core::real_t flow_dir_x = static_cast<core::real_t>(
-            param_get<double>(args.params, "flow_dir_x", 1.0));
+            core::get_val_or<double>(args.config, "flow_dir_x", 1.0));
         core::real_t flow_dir_y = static_cast<core::real_t>(
-            param_get<double>(args.params, "flow_dir_y", 0.0));
+            core::get_val_or<double>(args.config, "flow_dir_y", 0.0));
         core::real_t flow_dir_z = static_cast<core::real_t>(
-            param_get<double>(args.params, "flow_dir_z", 0.0));
+            core::get_val_or<double>(args.config, "flow_dir_z", 0.0));
         if constexpr (Lattice::D >= 1) flow_dir_[0] = flow_dir_x;
         if constexpr (Lattice::D >= 2) flow_dir_[1] = flow_dir_y;
         if constexpr (Lattice::D >= 3) flow_dir_[2] = flow_dir_z;

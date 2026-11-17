@@ -29,7 +29,7 @@ void TimeAveragedField::configure(const pipeline::ObserverFactoryArgs& args)
         macro_ = &*args.sim.distributions[0].macro_view;
 
     start_step_ = static_cast<core::Index>(
-        param_get<int64_t>(args.params, "start_step", int64_t(1000)));
+        core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
     // Extract prefix from output_path
     auto pos = args.output_path.rfind('.');

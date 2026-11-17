@@ -102,24 +102,14 @@ namespace opencal
                          " rho_range=[", mat_rho_min, ", ", mat_rho_max, "]",
                          " wall_psi=", wall_psi_.value_or(0.5),
                          " EOS=", eos_type_);
+            physics_config_ = pv;
         }
 
-        PhysicsSpec derive_physics(const GridSpec & /*grid*/) const override
-        {
-            PhysicsSpec ps;
-            ps.tau = static_cast<core::real_t>(tau_);
-            ps.need_force_field = true;
-            return ps;
-        }
+        LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
-        std::vector<DistributionSpec> distribution_specs() const override
+        std::vector<CouplingSpec> coupling_specs() const
         {
-            return {{"fluid", lattice_tag_of<Lattice>, true /*macro*/, true /*force*/, {}, "BGK", tau_, rho_init_, {}}};
-        }
-
-        std::vector<CouplingSpec> coupling_specs() const override
-        {
-            return {{"Pseudopotential", {0}, {0}, {{"G", G_}, {"gravity", gravity_}, {"wall_psi", static_cast<double>(wall_psi())}, {"EOS", eos_type_}}}};
+            return {{"Pseudopotential", {0}, {0}, physics_config_}};
         }
 
         void init_fields(
@@ -128,9 +118,9 @@ namespace opencal
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
-            ASSERT_ENSURE(!sim.distributions.empty(), InvalidArgument, "distributions",
-                          "Pseudopotential: no distributions in assembly");
-            auto &d = sim.distributions[0];
+            auto& d = sim.add_fluid_distribution("fluid", lattice_tag_of<Lattice>, true, true);
+            d.tau = static_cast<core::real_t>(tau_);
+            d.collision_type = "BGK";
             auto &pdfs = d.pdf_view<Lattice>();
             auto &macro = *d.macro_view;
             // Use PdfView dimensions — spec.grid is the immutable global domain
@@ -221,6 +211,7 @@ namespace opencal
         }
 
     private:
+        cfg::View physics_config_{nullptr};
         double G_ = -5.0, gravity_ = -5e-6;
         double tau_ = 0.8;
         double rho_init_ = 1.0;

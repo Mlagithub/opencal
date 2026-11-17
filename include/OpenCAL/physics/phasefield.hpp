@@ -170,106 +170,48 @@ public:
                     }
                 }
             }
+            physics_config_ = pv;
         }
     }
 
     // ===================================================================
-    //  derive_physics() — 计算格子参数
+    //  init_fields() — 创建分布、初始化
     // ===================================================================
-    PhysicsSpec derive_physics(const GridSpec &grid) const override
+    LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
+
+    std::vector<CouplingSpec> coupling_specs() const
     {
-        PhysicsSpec ps;
-        ps.need_force_field = true;
-
-        // Propagate constant body force to pipeline
-        if (body_force_x_ != 0.0 || body_force_y_ != 0.0 || body_force_z_ != 0.0)
-            ps.body_force = core::Vector<core::real_t, 3>{
-                static_cast<core::real_t>(body_force_x_),
-                static_cast<core::real_t>(body_force_y_),
-                static_cast<core::real_t>(body_force_z_)};
-
-        double tau_f = 0.58;
-        if (Re_ > 0.0) {
-            double L_lb = static_cast<double>(std::max<core::Index>(1, grid.Ny));
-            double u_lb = 0.05;
-            double nu_lb = u_lb * L_lb / Re_;
-            tau_f = 0.5 + nu_lb / FL::cs_sq;
-        } else if (nu_f_ > 0.0) {
-            tau_f = 0.5 + nu_f_ / FL::cs_sq;
-        }
-
-        // tau_phi = M/cs² + 0.5
-        double tau_phi = M_ / SL::cs_sq + 0.5;
-        tau_phi_ = tau_phi;
-        omega_phi_ = 1.0 / tau_phi;
-        tau_f_ = tau_f;
-
-        ps.tau = static_cast<core::real_t>(tau_f);
-
-        OPENCAL_INFO("PhaseField: tau_f=", tau_f, " tau_phi=", tau_phi,
-                     " omega_phi=", omega_phi_);
-        return ps;
+        return {{"PhaseField", {1}, {0}, physics_config_}};
     }
 
-    void set_L0(double L0) override
-    {
-        // Re-derive tau if L0 is auto-detected
-        if (Re_ > 0.0 && L0 > 0.0) {
-            double u_lb = 0.05;
-            double nu_phys = nu_f_; // physical viscosity if provided
-            if (nu_phys <= 0.0) nu_phys = 1.0;
-            double N = L0; // lattice nodes across L0
-            double nu_lb = u_lb * L0 / Re_;
-            tau_f_ = 0.5 + nu_lb / FL::cs_sq;
-        }
-    }
-
-    // ===================================================================
-    //  distribution_specs() — 声明两个分布
-    // ===================================================================
-    std::vector<DistributionSpec> distribution_specs() const override
-    {
-        // Select collision type:
-        //   consistent_flux → PhaseMRT (MRT multi-relaxation, ZCS equilibrium)
-        //   otherwise       → BGK   (standard compressible BGK)
-        std::string fluid_collision = consistent_flux_ ? "PhaseMRT" : "BGK";
-        return {
-            // 流体分布 — 动量 NS
-            {"fluid", lattice_tag_of<FL>, true, true, {},
-             fluid_collision, tau_f_, 1.0, {}},
-            // 序参数分布 — Allen-Cahn 标量 (has_macro_fields=true 用于存储 φ + 平流速度)
-            {"phase_field", lattice_tag_of<SL>, true, true,
-             {"order_parameter"}, "PhaseFieldScalar", tau_phi_, 0.0, {}},
-        };
-    }
-
-    // ===================================================================
-    //  coupling_specs() — 声明相场耦合
-    // ===================================================================
-    std::vector<CouplingSpec> coupling_specs() const override
-    {
-        return {{"PhaseField", {1}, {0}, {
-            {"beta", beta_}, {"kappa", kappa_},
-            {"phi_A", phi_A_}, {"phi_B", phi_B_},
-            {"rho_A", rho_A_}, {"rho_B", rho_B_},
-            {"M", M_}, {"theta_eq", theta_eq_deg_},
-            {"gravity_x", gravity_[0]}, {"gravity_y", gravity_[1]}, {"gravity_z", gravity_[2]},
-            {"consistent_flux", consistent_flux_}
-        }}};
-    }
-
-    // ===================================================================
-    //  init_fields() — 初始化两个分布
-    // ===================================================================
     void init_fields(
         SimulationAssembly &sim,
         const SimulationSpec &spec,
         const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
         const preprocessing::DistanceField * /*sdf*/) const override
     {
-        const auto& pdfs0 = sim.distributions[0].pdf_view<FL>();
-        const core::Index num_nodes = static_cast<core::Index>(pdfs0.nx())
-                                    * pdfs0.ny() * pdfs0.nz();
+        // Derive tau values
+        double tau_f = 0.58;
+        if (Re_ > 0.0) {
+            double L_lb = static_cast<double>(std::max<core::Index>(1, spec.grid.Ny));
+            tau_f = 0.5 + (0.05 * L_lb / Re_) / FL::cs_sq;
+        } else if (nu_f_ > 0.0) {
+            tau_f = 0.5 + nu_f_ / FL::cs_sq;
+        }
+        double tau_phi = M_ / SL::cs_sq + 0.5;
+        tau_f_ = tau_f; tau_phi_ = tau_phi; omega_phi_ = 1.0 / tau_phi;
+
+        std::string fluid_collision = consistent_flux_ ? "PhaseMRT" : "BGK";
+        auto& fd = sim.add_fluid_distribution("fluid", lattice_tag_of<FL>, true, true);
+        fd.tau = static_cast<core::real_t>(tau_f);
+        fd.collision_type = fluid_collision;
+
+        auto& td = sim.add_scalar_distribution("phase_field", lattice_tag_of<SL>, {"order_parameter"}, true, true);
+        td.tau = static_cast<core::real_t>(tau_phi);
+        td.collision_type = "PhaseFieldScalar";
+
+        const auto& pdfs0 = fd.pdf_view<FL>();
+        const core::Index num_nodes = spec.grid.num_nodes();
 
         OPENCAL_INFO("init_fields: num_nodes=", num_nodes,
                      " material_ids size=", sim.material_ids.size(),
@@ -633,7 +575,7 @@ public:
         auto &td = sim.distributions[1];
 
         // Note: ChannelStorage for fluid distribution is auto-connected
-        // by the pipeline (simulation.cpp) via d.dynamics->set_extra_data(&d.extra_data).
+        // by the pipeline (simulation.cpp) via d.dynamics->set_channels(&d.extra_data).
         // For ZCS mode, the coupling (interaction_registry.cpp) registers
         // m^(φC) and ∇ρ into fd.extra_data during coupling creation.
 
@@ -668,6 +610,7 @@ public:
     }
 
 private:
+    cfg::View physics_config_{nullptr};
     // ===================================================================
     //  标量格子平衡态 (根据格子速度集适配)
     // ===================================================================

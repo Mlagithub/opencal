@@ -44,33 +44,14 @@ namespace opencal
                           "ThermalConvection: Physics.Ra is required and must be > 0");
 
             OPENCAL_INFO("ThermalConvection: Ra=", Ra_, " Pr=", Pr_, " ThermalDynamics=", thermal_dynamics_type_);
+            physics_config_ = pv;
         }
 
-        PhysicsSpec derive_physics(const GridSpec &grid) const override
-        {
-            (void)grid;
-            PhysicsSpec ps;
-            double tau = 0.55;
-            double tau_T = 0.5 + (tau - 0.5) / Pr_;
-            ps.tau = static_cast<core::real_t>(tau);
-            ps.need_force_field = true;
-            tau_T_ = tau_T;
-            omega_T_ = 1.0 / tau_T;
-            OPENCAL_INFO("tau=", tau, " tau_T=", tau_T);
-            return ps;
-        }
+        LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
 
-        std::vector<DistributionSpec> distribution_specs() const override
+        std::vector<CouplingSpec> coupling_specs() const
         {
-            return {
-                {"fluid", lattice_tag_of<FL>, true, true, {}, "BGK", 0.55, 1.0, {}},
-                {"temperature", lattice_tag_of<TL>, false, false, {"temperature"}, thermal_dynamics_type_, tau_T_, 0.0, {}},
-            };
-        }
-
-        std::vector<CouplingSpec> coupling_specs() const override
-        {
-            return {{"Boussinesq", {1}, {0}, {{"g_beta", g_beta_}, {"T_ref", T_ref_}, {"gravity_dir", int64_t(1)}}}};
+            return {{"Boussinesq", {1}, {0}, physics_config_}};
         }
 
         void init_fields(
@@ -79,12 +60,21 @@ namespace opencal
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
-            // Use PdfView dimensions (local grid, includes halo) — spec.grid
-            // is now the immutable global domain, not the per-rank local grid.
-            const auto& pdfs0 = sim.distributions[0].pdf_view<FL>();
-            const core::Index num_nodes = static_cast<core::Index>(pdfs0.nx())
-                                        * pdfs0.ny() * pdfs0.nz();
-            const core::Index Ny = spec.grid.Ny;
+            double tau_f = 0.55;
+            double tau_T = 0.5 + (tau_f - 0.5) / Pr_;
+            tau_T_ = tau_T;
+
+            auto& fd = sim.add_fluid_distribution("fluid", lattice_tag_of<FL>, true, true);
+            fd.tau = static_cast<core::real_t>(tau_f);
+            fd.collision_type = "BGK";
+
+            auto& td = sim.add_scalar_distribution("temperature", lattice_tag_of<TL>, {"temperature"}, false, false);
+            td.tau = static_cast<core::real_t>(tau_T);
+            td.collision_type = thermal_dynamics_type_;
+
+            auto& pdfs0 = fd.pdf_view<FL>();
+            core::Index num_nodes = spec.grid.num_nodes();
+            core::Index Ny = spec.grid.Ny;
 
             // ── Detect temperature walls from materials ──
             double T_hot = 0.0, T_cold = 0.0;
@@ -259,6 +249,7 @@ namespace opencal
         };
 
     private:
+        cfg::View physics_config_{nullptr};
         double Ra_ = 0, Pr_ = 0.71;
         std::string thermal_dynamics_type_ = "ThermalBGK";
         mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;

@@ -14,16 +14,16 @@ Domain:
 
 Physics:
   Model: "IsothermalFlow"
-  Lattice: "D3Q27"          # MUST specify explicitly — auto-detection defaults to D3Q19
+  Lattice: "D3Q19"          # MUST specify explicitly — auto-detection defaults to D3Q19
   Re: 3900.0
   LatticeVelocity: 0.05
   Sgs: "Wale"
   WaleCw: 0.35
 
 Execution:
-  MaxSteps: 80000
+  MaxSteps: 8000
   LogInterval: 500
-  Backend: "Cuda"
+  Backend: "CpuOmp"
   Convergence:
     Enabled: true
     Tolerance: 5e-3           # Relaxed tolerance for oscillatory flow

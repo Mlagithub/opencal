@@ -33,9 +33,9 @@ namespace opencal
     {
         using namespace dynamics::multiphase;
 
-        double G = param_get<double>(spec.params, "G", -5.0);
-        double gravity = param_get<double>(spec.params, "gravity", -5e-6);
-        double wall_psi = param_get<double>(spec.params, "wall_psi", 1.0);
+        double G = core::get_val_or<double>(spec.config, "G", -5.0);
+        double gravity = core::get_val_or<double>(spec.config, "gravity", -5e-6);
+        double wall_psi = core::get_val_or<double>(spec.config, "wall_psi", 1.0);
 
         for (int idx : spec.targets)
         {
@@ -113,9 +113,9 @@ namespace opencal
             return;
         }
 
-        double g_beta = param_get<double>(spec.params, "g_beta", 0.0);
-        double T_ref = param_get<double>(spec.params, "T_ref", 0.5);
-        int gravity_dir = static_cast<int>(param_get<int64_t>(spec.params, "gravity_dir", int64_t(1)));
+        double g_beta = core::get_val_or<double>(spec.config, "g_beta", 0.0);
+        double T_ref = core::get_val_or<double>(spec.config, "T_ref", 0.5);
+        int gravity_dir = static_cast<int>(core::get_val_or<int64_t>(spec.config, "gravity_dir", int64_t(1)));
 
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())
@@ -175,19 +175,17 @@ namespace opencal
             return;
         }
 
-        double beta    = param_get<double>(spec.params, "beta", 1.0);
-        double kappa   = param_get<double>(spec.params, "kappa", 0.01);
-        double phi_A   = param_get<double>(spec.params, "phi_A", -1.0);
-        double phi_B   = param_get<double>(spec.params, "phi_B", 1.0);
-        double rho_A   = param_get<double>(spec.params, "rho_A", 1.0);
-        double rho_B   = param_get<double>(spec.params, "rho_B", 1.0);
-        core::Vector<core::real_t, 3> gravity_vec{
-            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_x", 0.0)),
-            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_y", 0.0)),
-            static_cast<core::real_t>(param_get<double>(spec.params, "gravity_z", 0.0))};
-        double mobility = param_get<double>(spec.params, "M", 0.1);
-        bool consistent_flux = param_get<bool>(spec.params, "consistent_flux", false);
-        std::string equation = param_get<std::string>(spec.params, "equation", std::string("AllenCahn"));
+        double beta    = core::get_val_or<double>(spec.config, "beta", 1.0);
+        double kappa   = core::get_val_or<double>(spec.config, "kappa", 0.01);
+        double phi_A   = core::get_val_or<double>(spec.config, "phi_A", -1.0);
+        double phi_B   = core::get_val_or<double>(spec.config, "phi_B", 1.0);
+        double rho_A   = core::get_val_or<double>(spec.config, "rho_A", 1.0);
+        double rho_B   = core::get_val_or<double>(spec.config, "rho_B", 1.0);
+        auto gv = core::get_vec_or<core::real_t, 3>(spec.config, "gravity", {0,0,0});
+        core::Vector<core::real_t, 3> gravity_vec{gv[0], gv[1], gv[2]};
+        double mobility = core::get_val_or<double>(spec.config, "M", 0.1);
+        bool consistent_flux = core::get_val_or<bool>(spec.config, "consistent_flux", false);
+        std::string equation = core::get_val_or<std::string>(spec.config, "equation", std::string("AllenCahn"));
 
         auto fluid = sim.index_lists->fluid();
         if (!fluid.empty())

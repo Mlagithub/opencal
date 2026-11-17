@@ -42,14 +42,14 @@ namespace pipeline {
 // ============================================================================
 
 struct ObserverFactoryArgs {
-    const std::map<std::string, ParamValue>& params;
-    core::Index          interval;
-    std::string_view     output_path;
-    SimulationAssembly&  sim;
+    cfg::View             config;              // observer's YAML sub-object
+    core::Index           interval;
+    std::string           output_path;
+    SimulationAssembly&   sim;
     const SimulationSpec& spec;
     const preprocessing::PreprocessingResult& prep;
     const domain::IndexLists& idx_lists;
-    pipeline::Scheduler& scheduler;
+    pipeline::Scheduler&  scheduler;
 };
 
 // ============================================================================

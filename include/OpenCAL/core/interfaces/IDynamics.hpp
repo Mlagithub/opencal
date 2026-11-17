@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <configweave/config.h>
 
 namespace opencal::domain { class ForceView; }
 
@@ -88,9 +89,6 @@ public:
     // Configuration Injection
     // =========================================================================
 
-    /// Set a global constant body force for the collision operator.
-    virtual void set_body_force(const core::Vector<core::real_t, 3>& /*F*/) {}
-
     /// Set the per-node force field pointer (for Boussinesq buoyancy, etc.).
     /// Default no-op; ComposedDynamics and interaction wrappers override to enable force reading.
     virtual void set_force_field(const domain::ForceView* /*ff*/) {}
@@ -98,8 +96,13 @@ public:
     /// Set the ChannelStorage pointer for per-node coupling data.
     /// Default no-op; ComposedDynamics overrides to enable passthrough.
     virtual void set_channels(const void* /*channels*/) {}
-    // Backward-compat
-    void set_extra_data(const void* extra) { set_channels(extra); }
+
+    /// Configure from a read-only config view (body force, SGS constants, etc.).
+    /// Called once after construction; default is no-op.
+    virtual void configure(const cfg::View& /*cfg*/) {}
+
+    /// Constant body force vector (for GPU device params). Default zero.
+    virtual core::Vector<core::real_t, 3> body_force() const { return {}; }
 };
 
 } // namespace opencal::core

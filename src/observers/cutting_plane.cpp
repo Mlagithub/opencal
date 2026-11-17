@@ -21,9 +21,9 @@ void CuttingPlane::configure(const pipeline::ObserverFactoryArgs& args)
         macro_ = &*args.sim.distributions[0].macro_view;
 
     plane_axis_ = static_cast<int>(
-        param_get<int64_t>(args.params, "plane_axis", int64_t(2)));
+        core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));
     plane_pos_ = static_cast<core::Index>(
-        param_get<int64_t>(args.params, "plane_pos", int64_t(0)));
+        core::get_val_or<int64_t>(args.config, "plane_pos", int64_t(0)));
 
     if (macro_)
         build_indices();

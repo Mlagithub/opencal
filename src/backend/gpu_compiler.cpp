@@ -88,7 +88,6 @@ void GpuCompiler::upload_gather_offsets(LatticeTag lattice_tag)
 
 GpuCompiler::DistributionGpuResources
 GpuCompiler::compile_distribution(Distribution& d,
-                                  const DistributionSpec& spec,
                                   core::Index N_total)
 {
     DistributionGpuResources res;
@@ -137,7 +136,7 @@ GpuCompiler::compile_distribution(Distribution& d,
         // (eliminates fragile string-based if/else chain).  Each combinator
         // registration declares its GpuCollisionParamType at static-init time.
         {
-            auto& coll_type = spec.collision_type;
+            auto& coll_type = d.collision_type;
             auto param_ty = GpuCollisionRegistry::instance()
                 .param_type(coll_type.c_str(), d.lattice_tag);
 

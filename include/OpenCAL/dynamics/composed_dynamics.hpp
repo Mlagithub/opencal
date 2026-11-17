@@ -127,9 +127,6 @@ public:
 
     uint64_t last_error_mask() const override { return err_mask_; }
 
-    void set_body_force(const core::Vector<core::real_t, 3>& F) override {
-        for (int d = 0; d < Lattice::D; ++d) body_force_[d] = F[d];
-    }
     void set_force_field(const domain::ForceView* fv) override {
         force_field_ = fv;
     }
@@ -143,6 +140,40 @@ public:
         channels_ = channels;
     }
     const ChannelStorage* channels() const { return channels_; }
+
+    core::Vector<core::real_t, 3> body_force() const override {
+        return {body_force_[0], body_force_[1], body_force_[2]};
+    }
+
+    void configure(const cfg::View& cfg) override {
+        // Body force
+        if (auto v = cfg.lookup("BodyForce")) {
+            auto arr = v->array_view();
+            if (arr) {
+                for (size_t j = 0; j < arr->size() && j < 3; ++j) {
+                    auto child = v->at(j);
+                    if (child) {
+                        auto val = child->get_number();
+                        if (val) body_force_[j] = static_cast<core::real_t>(*val);
+                    }
+                }
+            }
+        }
+        // SGS model constants
+        if constexpr (ComposedCollision::has_sgs) {
+            if constexpr (ComposedCollision::sgs_variant == SgsVariant::Smagorinsky) {
+                if (auto cs = cfg.lookup("SmagorinskyCs")) {
+                    auto val = cs->get_number();
+                    if (val) collision_.sgs_model.set_Cs(static_cast<core::real_t>(*val));
+                }
+            } else if constexpr (ComposedCollision::sgs_variant == SgsVariant::Wale) {
+                if (auto cw = cfg.lookup("WaleCw")) {
+                    auto val = cw->get_number();
+                    if (val) collision_.sgs_model.set_Cw(static_cast<core::real_t>(*val));
+                }
+            }
+        }
+    }
 
     /// Mutable access to the underlying collision combinator (for setup-phase configuration).
     ComposedCollision& collision() { return collision_; }

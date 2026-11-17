@@ -42,7 +42,7 @@ public:
             macro_ = &*args.sim.distributions[0].macro_view;
 
         probe_idx_ = static_cast<core::Index>(
-            param_get<int64_t>(args.params, "probe_idx", int64_t(0)));
+            core::get_val_or<int64_t>(args.config, "probe_idx", int64_t(0)));
     }
 
 protected:

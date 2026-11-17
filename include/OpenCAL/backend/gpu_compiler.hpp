@@ -29,7 +29,6 @@ namespace opencal {
 // fwd
 struct SimulationSpec;
 struct Distribution;
-struct DistributionSpec;
 
 namespace backend {
 
@@ -76,7 +75,6 @@ public:
     /// Allocate device fields, upload params/indices/error mask.
     DistributionGpuResources compile_distribution(
         Distribution& d,
-        const DistributionSpec& spec,
         core::Index N_total);
 
     // ── Per-boundary ──

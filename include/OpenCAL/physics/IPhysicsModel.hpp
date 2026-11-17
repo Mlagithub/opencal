@@ -9,19 +9,17 @@
 //  Contract:
 //    name() / description() / supported_dimensions()  → metadata
 //    configure(view)                                   → YAML → parameters
-//    derive_physics(grid)                              → lattice parameters (τ, …)
-//    distribution_specs()                              → declare distributions
-//    coupling_specs()                                  → declare interactions
-//    init_fields(assembly, spec, zones, sdf)           → initialise fields
+//    init_fields(assembly, spec, zones, sdf)           → allocate + initialise
 //    assemble(assembly, spec)                          → escape hatch (optional)
+//    physics_config()                                  → cfg::View for pipeline
 //
-//  No template parameter — lattice diversity is expressed via DistributionSpec.
+//  Models call sim.add_fluid_distribution() / add_scalar_distribution()
+//  to allocate storage, then set tau, create dynamics, and initialise PDFs
+//  directly on the returned Distribution references.
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
-#include <OpenCAL/pipeline/physics_spec.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
 
@@ -53,43 +51,28 @@ namespace opencal
 
         // ── Metadata ──────────────────────────────────────────────────────
 
-        /// Human-readable model name (e.g. "IsothermalFlow", "Pseudopotential").
         virtual std::string_view name() const = 0;
-
-        /// One-line description for logging and diagnostics.
         virtual std::string_view description() const = 0;
-
-        /// Spatial dimensions this model supports (e.g. {2, 3} or {2}).
         virtual std::vector<int> supported_dimensions() const { return {2, 3}; }
 
         // ── Configuration ──────────────────────────────────────────────────
 
         /// Extract and validate physics parameters from the full YAML config.
-        /// Models can read Physics.* and Materials.* sections.
-        /// Called once; grid is not yet determined at this point.
+        /// Models read Physics.* and Materials.* sections.
         virtual void configure(cfg::View full_config) = 0;
 
-        /// Derive lattice-scale parameters from physical parameters and grid size.
-        virtual PhysicsSpec derive_physics(const GridSpec &grid) const = 0;
+        /// Return the physics sub-view stored during configure().
+        /// Used by the pipeline to call dynamics->configure(cfg) on default dynamics.
+        virtual cfg::View physics_config() const { return cfg::View{nullptr}; }
 
-        /// Override the characteristic length (called when L0 is auto-detected).
-        virtual void set_L0(double /*L0*/) {}
-
-        // ── Declarations (replaces old num_distributions / distribution_tag /
-        //     collision_type / additional_scalar_fields / has_interaction_force) ──
-
-        /// Declare all distributions this model requires.
-        virtual std::vector<DistributionSpec> distribution_specs() const = 0;
-
-        /// Declare all inter-distribution couplings.
-        /// Default: none (single-phase, single-component models).
-        virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
+        /// Primary lattice tag (used by MPI halo topology before distributions exist).
+        virtual LatticeTag primary_lattice() const = 0;
 
         // ── Initialization & assembly ─────────────────────────────────────
 
-        /// Initialise all distribution fields before the time loop starts.
-        /// Concrete model implementations recover typed PdfViews via
-        ///   d.pdf_view<Lattice>()   (std::any_cast + lattice_tag ASSERT).
+        /// Allocate storage, create dynamics, initialise PDFs, bind channels,
+        /// and create couplings.  All distributions are created by calling
+        /// sim.add_fluid_distribution() / sim.add_scalar_distribution().
         virtual void init_fields(
             SimulationAssembly &sim,
             const SimulationSpec &spec,
@@ -97,10 +80,9 @@ namespace opencal
             const preprocessing::DistanceField *sdf = nullptr) const = 0;
 
         /// Escape hatch: register custom sweeps not expressible via declarations.
-        /// Default: no-op.
         virtual void assemble(
-            SimulationAssembly & /*sim*/,
-            const SimulationSpec & /*spec*/) const {}
+            SimulationAssembly &sim,
+            const SimulationSpec &spec) const {}
     };
 
 } // namespace opencal

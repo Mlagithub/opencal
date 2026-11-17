@@ -36,7 +36,7 @@ public:
         if (args.sim.flag_field)
             flag_field_ = args.sim.flag_field.get();
         normal_dir_ = static_cast<int>(
-            param_get<int64_t>(args.params, "normal_dir", int64_t(0)));
+            core::get_val_or<int64_t>(args.config, "normal_dir", int64_t(0)));
         // plane_nodes_ populated externally from zone data
     }
 

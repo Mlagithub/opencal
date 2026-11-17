@@ -359,35 +359,16 @@ static void compile_diagnostics(const CompileContext& ctx);
             }
         }
 
-        // 4. Derive physics
-        if (L0_phys > 0)
-            model->set_L0(L0_phys);
-        sim.spec_.physics = model->derive_physics(sim.spec_.grid);
-        sim.spec_.physics.validate();
+        // 4. Derive physics (models compute tau etc. internally in init_fields)
 
         // 5. Execution spec (includes Backend, Convergence, Observers)
         sim.spec_.execution = ExecutionSpec::from_view(root_view);
 
-        // 6. InitialCondition
+        // 6. InitialCondition — stored as cfg::View for potential use
         if (auto init_view = root_view.lookup("InitialCondition"))
         {
             sim.spec_.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
-            auto obj_res = init_view.value().object_view();
-            if (obj_res && *obj_res)
-            {
-                for (const auto &[k, v] : (*obj_res)->props)
-                {
-                    if (k == "type")
-                        continue;
-                    std::visit(overloaded{
-                        [&](int64_t x)       { sim.spec_.init.params[k] = x; },
-                        [&](double x)        { sim.spec_.init.params[k] = x; },
-                        [&](const std::string& x) { sim.spec_.init.params[k] = x; },
-                        [&](bool x)          { sim.spec_.init.params[k] = x; },
-                        [](auto&&) {}  // array, object, null — skip silently
-                    }, v);
-                }
-            }
+            sim.spec_.init.config = init_view.value();
         }
 
         // 7. Keep model alive
@@ -426,17 +407,7 @@ static void compile_diagnostics(const CompileContext& ctx);
                                          // GPU sweeps need d.dynamics != nullptr
         compile_gpu_setup(ctx);
 
-        // Body force injection
-        if (ctx.spec.physics.body_force && !ctx.sim.distributions.empty()
-            && ctx.sim.distributions[0].dynamics)
-        {
-            ctx.sim.distributions[0].dynamics->set_body_force(
-                *ctx.spec.physics.body_force);
-        }
-
-        // Interactions
-        InteractionRegistry ir;
-        ir.apply(ctx.sim, ctx.model.coupling_specs());
+        // Interactions (models create couplings directly in init_fields/assemble)
 
         // Mixture velocity (lazy — only when >= 2 fluid distributions)
         if (ctx.sim.fluid_count() >= 2)
@@ -652,10 +623,7 @@ static void compile_mpi_decomposition(CompileContext& ctx)
                 ctx.use_mpi ? &ctx.prep->flag_field : nullptr);
 
             // 3. Build communication metadata
-            auto dist_specs = ctx.model.distribution_specs();
-            ASSERT_ENSURE(!dist_specs.empty(), InvalidArgument,
-                          "MPI compile", "MPI simulation requires at least one distribution");
-            LatticeTag lattice_tag = dist_specs[0].lattice;
+            LatticeTag lattice_tag = ctx.model.primary_lattice();
             ctx.all_mpi_blocks = communication::HaloTopologyBuilder::build(
                 forest, rank_to_blocks, lattice_tag);
 
@@ -836,12 +804,7 @@ static void compile_storage_and_init(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    // ── Effective periodicity for Views ──
-    // For MPI-decomposed axes, halo exchange handles cross-rank
-    // communication (including periodic wrapping).  Cell-level periodic
-    // wrapping must be disabled so that neighbor_index() reads the
-    // correctly-filled halo layer instead of wrapping within the local block.
-    // These flags replace the former GridSpec mutation (s.grid.per_x=false).
+    // ── Effective periodicity ──
     bool eff_per_x = s.grid.per_x;
     bool eff_per_y = s.grid.per_y;
     bool eff_per_z = s.grid.per_z;
@@ -852,55 +815,20 @@ static void compile_storage_and_init(CompileContext& ctx)
         if (bd.halo_z() > 0) eff_per_z = false;
     }
 
-    // ── Allocate storage from model declarations ──
-    auto dist_specs = ctx.model.distribution_specs();
-    for (auto &ds : dist_specs)
-    {
-        auto &d = sim.distributions.emplace_back();
-        d.name = ds.name;
-        d.lattice_tag = ds.lattice;
-        d.has_macro_fields = ds.has_macro_fields;
-        d.has_force_field = ds.has_force_field;
-        d.tau = static_cast<core::real_t>(ds.tau);
-        d.rho_init = static_cast<core::real_t>(ds.rho_init);
+    // ── Set grid context on assembly (used by add_*_distribution factories) ──
+    sim.nx = ctx.Nx; sim.ny = ctx.Ny; sim.nz = ctx.Nz;
+    sim.per_x = eff_per_x; sim.per_y = eff_per_y; sim.per_z = eff_per_z;
 
-        d.pdf_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 2 * d.q());
-        d.pdf_view_any = core::LatticeFactory::create_pdf_view(
-            ds.lattice, *d.pdf_storage,
-            ctx.Nx, ctx.Ny, ctx.Nz,
-            eff_per_x, eff_per_y, eff_per_z);
-
-        if (ds.has_macro_fields)
-        {
-            d.macro_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
-            d.macro_view.emplace(*d.macro_storage,
-                                 ctx.Nx, ctx.Ny, ctx.Nz,
-                                 eff_per_x, eff_per_y, eff_per_z);
-        }
-        if (ds.has_force_field)
-        {
-            d.force_storage = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 3);
-            d.force_view.emplace(*d.force_storage,
-                                 ctx.Nx, ctx.Ny, ctx.Nz,
-                                 eff_per_x, eff_per_y, eff_per_z);
-            sim.scheduler->add_force_field(*d.force_view);
-        }
-        for (auto &sf : ds.scalar_fields)
-        {
-            auto st = std::make_shared<domain::FieldStorage>(ctx.num_nodes, 1);
-            d.scalar_views.emplace(sf, domain::ScalarView(
-                                           *st, ctx.Nx, ctx.Ny, ctx.Nz,
-                                           eff_per_x, eff_per_y, eff_per_z));
-            d.scalar_storages.push_back(std::move(st));
-        }
-    }
-
+    // ── Model allocates storage, creates dynamics, initialises PDFs ──
+    OPENCAL_INFO("Initializing fields via model...");
+    ctx.model.init_fields(sim, s, ctx.prep->zones, /*sdf*/ nullptr);
     OPENCAL_INFO("Storage allocated: ", sim.distributions.size(), " distribution(s).");
 
-    // ── Model initialises PDF fields ──
-    OPENCAL_INFO("Initializing PDF fields...");
-    ctx.model.init_fields(sim, s, ctx.prep->zones, /*sdf*/ nullptr);
-    OPENCAL_INFO("PDF fields initialized.");
+    // ── Register force fields with scheduler ──
+    for (auto& d : sim.distributions) {
+        if (d.has_force_field && d.force_view)
+            sim.scheduler->add_force_field(*d.force_view);
+    }
 
     // ── MPI: OutOfDomainFillSweep registration moved to ──
     // compile_classify_and_build (needs sim.flag_field from GridClassifier).
@@ -924,9 +852,7 @@ static std::shared_ptr<void> make_collision_params_device(
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
-        hp.body_force = s.physics.body_force
-            ? *s.physics.body_force
-            : core::Vector<core::real_t, 3>{};
+        hp.body_force = d.dynamics ? d.dynamics->body_force() : core::Vector<core::real_t, 3>{};
         auto* raw = backend::upload_device_params(hp);
         return std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
     }
@@ -995,9 +921,7 @@ static void reupload_collision_params(
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
-        hp.body_force = s.physics.body_force
-            ? *s.physics.body_force
-            : core::Vector<core::real_t, 3>{};
+        hp.body_force = d.dynamics ? d.dynamics->body_force() : core::Vector<core::real_t, 3>{};
         cudaMemcpy(d_params, &hp, sizeof(backend::DeviceBgkParams),
                   cudaMemcpyHostToDevice);
     } else if (coll_type == "TRT") {
@@ -1402,7 +1326,6 @@ static void compile_collision_sweeps(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
     auto& idx_lists = *sim.index_lists;
-    auto dist_specs = ctx.model.distribution_specs();
 
     auto make_sweep = [&](auto &dyn, auto span) -> std::shared_ptr<core::ISweep>
     {
@@ -1427,26 +1350,27 @@ static void compile_collision_sweeps(CompileContext& ctx)
             if (d.has_macro_fields)
             {
                 d.dynamics = core::LatticeFactory::create_fluid_dynamics(
-                    d.lattice_tag, dist_specs[i].collision_type,
+                    d.lattice_tag, d.collision_type,
                     d.pdf_view_any, *d.macro_view, d.omega());
                 if (d.has_force_field && d.force_view)
                     d.dynamics->set_force_field(&d.force_view.value());
                 // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
                 d.dynamics->set_channels(&d.channels);
-                // TODO: combinator SGS 参数注入 (Cs, Cw) — 当前使用组合子内嵌默认值
-                // 旧 SgsDecorator 路径已迁移; ComposedDynamics 不使用 SgsDecorator
-                if (!dist_specs[i].sgs_params.empty()) {
-                    OPENCAL_WARN("SGS params in YAML not yet supported for combinator models; using defaults");
-                }
             }
             else if (!d.scalar_views.empty())
             {
                 auto &fluid_macro = *sim.distributions[0].macro_view;
                 auto &scalar = d.scalar_views.begin()->second;
                 d.dynamics = core::LatticeFactory::create_scalar_dynamics(
-                    d.lattice_tag, dist_specs[i].collision_type,
+                    d.lattice_tag, d.collision_type,
                     d.pdf_view_any, scalar, fluid_macro, d.omega());
             }
+        }
+
+        // Configure dynamics from YAML (body force, SGS constants)
+        if (d.dynamics) {
+            auto phys_cfg = ctx.model.physics_config();
+            d.dynamics->configure(phys_cfg);
         }
 
         if (!d.dynamics)
@@ -1726,12 +1650,10 @@ static void compile_observers(CompileContext& ctx)
 
     for (const auto &obs_spec : s.execution.observers)
     {
+        auto& cfg = obs_spec.config;
         core::Index interval = static_cast<core::Index>(
-            param_get<int64_t>(obs_spec.params, "interval", int64_t(100)));
-        auto path_it = obs_spec.params.find("output_path");
-        std::string out_path = (path_it != obs_spec.params.end() && std::holds_alternative<std::string>(path_it->second))
-                                   ? std::get<std::string>(path_it->second)
-                                   : obs_spec.type + ".csv";
+            core::get_val_or<int64_t>(cfg, "interval", int64_t(100)));
+        std::string out_path = core::get_val_or<std::string>(cfg, "output_path", obs_spec.type + ".csv");
 
         std::shared_ptr<core::IObserver> obs;
         {
@@ -1739,9 +1661,9 @@ static void compile_observers(CompileContext& ctx)
                 obs_spec.type);
             if (uniq) {
                 pipeline::ObserverFactoryArgs fargs{
-                    obs_spec.params, interval, out_path,
+                    cfg, interval, out_path,
                     sim, s, *ctx.prep, idx_lists,
-                    *sim.scheduler  // direct scheduler ref — avoids ODR-layout issues
+                    *sim.scheduler
                 };
                 uniq->configure(fargs);
                 obs = std::shared_ptr<core::IObserver>(std::move(uniq));
@@ -1759,9 +1681,9 @@ static void compile_observers(CompileContext& ctx)
             }
 
             pipeline::ObserverFactoryArgs fargs{
-                obs_spec.params, interval, out_path,
+                cfg, interval, out_path,
                 sim, s, *ctx.prep, idx_lists,
-                *sim.scheduler  // direct scheduler ref
+                *sim.scheduler
             };
 
             dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
@@ -1891,21 +1813,9 @@ static void compile_diagnostics(const CompileContext& ctx)
                      " tau=", d.tau, " omega=", d.omega());
     }
     OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
-    if (s.physics.L_lb.has_value())
-    {
-        OPENCAL_INFO("  L_lb = ", *s.physics.L_lb,
-                     "  Re = ", *s.physics.Re,
-                     "  u_lbm = ", *s.physics.u_lbm);
-        core::real_t nu_lb = (s.physics.tau - core::real_t(0.5)) / core::real_t(3.0);
-        OPENCAL_INFO("  nu_lb = ", nu_lb,
-                     "  tau = ", s.physics.tau,
-                     "  omega = ", s.physics.omega());
-    }
-    else
-    {
-        OPENCAL_INFO("  tau = ", s.physics.tau,
-                     "  omega = ", s.physics.omega(),
-                     "  (Nu direct)");
+    if (!sim.distributions.empty()) {
+        auto& d = sim.distributions[0];
+        OPENCAL_INFO("  tau = ", d.tau, "  omega = ", d.omega());
     }
     OPENCAL_INFO("──────────────────────────────");
 }
@@ -2038,53 +1948,11 @@ static void compile_diagnostics(const CompileContext& ctx)
                 for (size_t i = 0; i < obs_arr->size(); ++i)
                 {
                     auto ov = root_view.lookup("Execution.Observers")->at(i);
-                    if (!ov)
-                        continue;
+                    if (!ov) continue;
                     ComponentSpec cs;
                     cs.type = core::get_val_or<std::string>(ov.value(), "type", std::string{});
-                    if (cs.type.empty())
-                        continue;
-                    cs.params["interval"] = core::get_val_or<int64_t>(ov.value(), "interval", int64_t(100));
-                    cs.params["output_path"] = core::get_val_or<std::string>(ov.value(), "output_path", cs.type + ".csv");
-
-                    // ── Parse observer-specific YAML params ─────────────────
-                    if (cs.type == "ForceCoefficients" || cs.type == "MomentumExchangeForce")
-                    {
-                        if (auto fd_view = ov.value().lookup("flow_dir"))
-                        {
-                            auto arr = fd_view->array_view();
-                            if (arr && arr->size() >= 3)
-                            {
-                                static const char* flow_keys[] = {"flow_dir_x", "flow_dir_y", "flow_dir_z"};
-                                for (size_t j = 0; j < 3; ++j)
-                                {
-                                    auto child = fd_view->at(j);
-                                    cs.params[flow_keys[j]] = child
-                                        ? core::get_val_or<double>(child.value(), 0.0)
-                                        : double(0.0);
-                                }
-                            }
-                        }
-                        if (auto v = ov.value().lookup("ref_area"))
-                            cs.params["ref_area"] = core::get_val_or<double>(v.value(), 1.0);
-                        if (auto v = ov.value().lookup("ref_velocity"))
-                            cs.params["ref_velocity"] = core::get_val_or<double>(v.value(), 1.0);
-                    }
-                    else if (cs.type == "StrouhalNumber")
-                    {
-                        if (auto v = ov.value().lookup("ref_length"))
-                            cs.params["ref_length"] = core::get_val_or<double>(v.value(), 1.0);
-                        if (auto v = ov.value().lookup("ref_velocity"))
-                            cs.params["ref_velocity"] = core::get_val_or<double>(v.value(), 1.0);
-                        if (auto v = ov.value().lookup("window_size"))
-                            cs.params["window_size"] = core::get_val_or<int64_t>(v.value(), int64_t(500));
-                    }
-                    else if (cs.type == "TimeAveragedField")
-                    {
-                        if (auto v = ov.value().lookup("start_step"))
-                            cs.params["start_step"] = core::get_val_or<int64_t>(v.value(), int64_t(1000));
-                    }
-                    // ── End observer-specific params ────────────────────────
+                    if (cs.type.empty()) continue;
+                    cs.config = ov.value();  // cfg::View sub-object — observer reads its own params
                     e.observers.push_back(std::move(cs));
                 }
             }

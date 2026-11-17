@@ -28,11 +28,8 @@
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
-#include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/pipeline/physics_spec.hpp>
 #include <OpenCAL/pipeline/scheduler.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
@@ -65,10 +62,10 @@ namespace opencal
     struct ComponentSpec
     {
         std::string type;
-        std::map<std::string, ParamValue> params;
+        cfg::View config{nullptr};
         ComponentSpec() = default;
-        ComponentSpec(std::string t, std::map<std::string, ParamValue> p = {})
-            : type(std::move(t)), params(std::move(p)) {}
+        ComponentSpec(std::string t, cfg::View c = cfg::View{nullptr})
+            : type(std::move(t)), config(c) {}
     };
 
     // ============================================================================
@@ -137,10 +134,9 @@ namespace opencal
     {
         std::string name;
         GridSpec grid;
-        PhysicsSpec physics;
         ExecutionSpec execution;
         std::vector<ComponentSpec> boundaries;
-        ComponentSpec init{"Equilibrium", {}};
+        ComponentSpec init{"Equilibrium", cfg::View{nullptr}};
 
         using StepCallback = std::function<void(core::Index, domain::MacroView &,
                                                 observers::ObserverOutput &)>;

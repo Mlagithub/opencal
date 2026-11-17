@@ -71,10 +71,11 @@ namespace opencal
             int q() const { return lattice_q(lattice_tag); }
             int d() const { return lattice_d(lattice_tag); }
 
-            // ── Physical parameters (tau is single source of truth) ───────
+            // ── Physical parameters ──────────────────────────────────────
             core::real_t tau = 0.8;
             core::real_t omega() const { return 1.0 / tau; }
             core::real_t rho_init = 1.0;
+            std::string collision_type = "BGK";  // for pipeline default dynamics creation
 
             // ── PDF: the ONLY type-erased field ───────────────────────────
             std::shared_ptr<domain::FieldStorage> pdf_storage;
@@ -111,6 +112,51 @@ namespace opencal
         };
 
         // =========================================================================
+        //  Factory methods (called by physics models in init_fields)
+        // =========================================================================
+
+        Distribution& add_fluid_distribution(
+            const std::string& name, LatticeTag lattice,
+            bool has_force, bool has_macro)
+        {
+            core::Index num_nodes = nx * ny * nz;
+            auto& d = distributions.emplace_back();
+            d.name = name;
+            d.lattice_tag = lattice;
+            d.has_macro_fields = has_macro;
+            d.has_force_field = has_force;
+
+            d.pdf_storage = std::make_shared<domain::FieldStorage>(num_nodes, 2 * d.q());
+            d.pdf_view_any = core::LatticeFactory::create_pdf_view(
+                lattice, *d.pdf_storage, nx, ny, nz, per_x, per_y, per_z);
+
+            if (has_macro) {
+                d.macro_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
+                d.macro_view.emplace(*d.macro_storage, nx, ny, nz, per_x, per_y, per_z);
+            }
+            if (has_force) {
+                d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
+                d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
+            }
+            return d;
+        }
+
+        Distribution& add_scalar_distribution(
+            const std::string& name, LatticeTag lattice,
+            const std::vector<std::string>& scalar_fields,
+            bool has_force, bool has_macro)
+        {
+            auto& d = add_fluid_distribution(name, lattice, has_force, has_macro);
+            core::Index num_nodes = nx * ny * nz;
+            for (auto& sf : scalar_fields) {
+                auto st = std::make_shared<domain::FieldStorage>(num_nodes, 1);
+                d.scalar_views.emplace(sf, domain::ScalarView(*st, nx, ny, nz, per_x, per_y, per_z));
+                d.scalar_storages.push_back(std::move(st));
+            }
+            return d;
+        }
+
+        // =========================================================================
         //  Distributions — all equal peers
         // =========================================================================
 
@@ -143,6 +189,13 @@ namespace opencal
                     return &d;
             return nullptr;
         }
+
+        // =========================================================================
+        //  Grid context (set by pipeline before init_fields)
+        // =========================================================================
+
+        core::Index nx = 0, ny = 0, nz = 1;
+        bool per_x = false, per_y = false, per_z = false;
 
         // =========================================================================
         //  Shared infrastructure

@@ -66,64 +66,8 @@ namespace opencal
                           "IsothermalFlow: Physics.LatticeVelocity must be > 0");
         }
 
-        PhysicsSpec derive_physics(const GridSpec &grid) const override
-        {
-            PhysicsSpec ps;
-            if (nu_direct_)
-            {
-                derived_tau_ = 3.0 * (*nu_direct_) + 0.5;
-                ps.tau = static_cast<core::real_t>(derived_tau_);
-                OPENCAL_INFO("IsothermalFlow: nu_direct=", *nu_direct_, " tau=", ps.tau);
-            }
-            else
-            {
-                double L_lb;
-                if (L0_)
-                {
-                    double dx = static_cast<double>(grid.dx[0]);
-                    L_lb = *L0_ / dx;
-                }
-                else
-                {
-                    L_lb = 0.0;
-                    if (!grid.per_x)
-                        L_lb = std::max(L_lb, static_cast<double>(grid.Nx));
-                    if (!grid.per_y)
-                        L_lb = std::max(L_lb, static_cast<double>(grid.Ny));
-                    if constexpr (Lattice::D >= 3)
-                        if (!grid.per_z)
-                            L_lb = std::max(L_lb, static_cast<double>(grid.Nz));
-                    ASSERT_ENSURE(L_lb > 0.0, ConfigValidationFailed, "Physics.L0",
-                                  "IsothermalFlow: all dimensions are periodic — specify Physics.L0");
-                }
-                double nu_lb = u_lbm_ * L_lb / Re_;
-                double tau = 3.0 * nu_lb + 0.5;
-                derived_tau_ = tau;
-                ps.tau = static_cast<core::real_t>(tau);
-                ps.L_lb = L_lb;
-                ps.Re = Re_;
-                ps.u_lbm = u_lbm_;
-                OPENCAL_INFO("IsothermalFlow: L_lb=", L_lb, " Re=", Re_,
-                             " u_lbm=", u_lbm_, " nu_lb=", nu_lb, " tau=", tau);
-            }
-            if (body_force_)
-                ps.body_force = body_force_;
-            return ps;
-        }
-
-        std::vector<DistributionSpec> distribution_specs() const override
-        {
-            std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
-            DistributionSpec ds{"fluid", lattice_tag_of<Lattice>, true /*macro*/, false /*force*/,
-                                {}, ct, tau_(), 1.0};
-            if (sgs_type_ && *sgs_type_ != "None") {
-                if (sgs_cs_) ds.sgs_params["Cs"] = *sgs_cs_;
-                if (sgs_cw_) ds.sgs_params["Cw"] = *sgs_cw_;
-            }
-            return {ds};
-        }
-
-        void set_L0(double val) override { L0_ = val; }
+        cfg::View physics_config() const override { return physics_config_; }
+        LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
         void init_fields(
             SimulationAssembly &sim,
@@ -131,34 +75,49 @@ namespace opencal
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
-            ASSERT_ENSURE(!sim.distributions.empty(), InvalidArgument, "distributions",
-                          "IsothermalFlow: no distributions in assembly");
-            auto &d = sim.distributions[0];
-            auto &pdfs = d.pdf_view<Lattice>();
-            auto num_nodes = static_cast<core::Index>(pdfs.nx()) * pdfs.ny() * pdfs.nz();
-            core::Vector<core::real_t, Lattice::D> u{};
+            // Derive tau
+            double tau_val;
+            if (nu_direct_) {
+                tau_val = 3.0 * (*nu_direct_) + 0.5;
+            } else {
+                double L_lb;
+                if (L0_) L_lb = *L0_ / static_cast<double>(spec.grid.dx[0]);
+                else {
+                    L_lb = 0.0;
+                    if (!spec.grid.per_x) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nx));
+                    if (!spec.grid.per_y) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Ny));
+                    if constexpr (Lattice::D >= 3)
+                        if (!spec.grid.per_z) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nz));
+                    ASSERT_ENSURE(L_lb > 0.0, ConfigValidationFailed, "Physics.L0",
+                                  "all dimensions are periodic — specify Physics.L0");
+                }
+                double nu_lb = u_lbm_ * L_lb / Re_;
+                tau_val = 3.0 * nu_lb + 0.5;
+            }
 
-            // Precompute feq once (same for all nodes when u=0, rho=RHO_0).
-            // This avoids ~57M heavy debug-mode feq computations (each
-            // std::array::operator[] gets STL bounds-checking in MSVC debug).
+            std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
+            auto& d = sim.add_fluid_distribution("fluid", lattice_tag_of<Lattice>, false, true);
+            d.tau = static_cast<core::real_t>(tau_val);
+            d.collision_type = ct;
+
+            auto& pdfs = d.pdf_view<Lattice>();
+            core::Index num_nodes = spec.grid.num_nodes();
+            core::Vector<core::real_t, Lattice::D> u{};
             core::real_t feq[Lattice::Q];
             for (int q = 0; q < Lattice::Q; ++q)
                 feq[q] = dynamics::compute_feq<Lattice>(q, core::RHO_0, u);
 
-            // Fill each component contiguously (SoA layout: parity * Q * N + q * N)
             core::real_t* const base = pdfs.data();
             const core::Index QN = static_cast<core::Index>(Lattice::Q) * num_nodes;
             for (int q = 0; q < Lattice::Q; ++q) {
-                std::fill_n(base + 0 * QN + q * num_nodes, num_nodes, feq[q]); // parity 0
-                std::fill_n(base + 1 * QN + q * num_nodes, num_nodes, feq[q]); // parity 1
+                std::fill_n(base + 0 * QN + q * num_nodes, num_nodes, feq[q]);
+                std::fill_n(base + 1 * QN + q * num_nodes, num_nodes, feq[q]);
             }
         }
 
     private:
-        double tau_() const { return derived_tau_; }
-
+        cfg::View physics_config_{nullptr};
         double u_lbm_ = 0.05, Re_ = 0;
-        mutable double derived_tau_ = 0.58;
         std::optional<double> nu_direct_, L0_;
         std::optional<core::Vector<core::real_t, 3>> body_force_;
         std::string dynamics_type_ = "BGK";

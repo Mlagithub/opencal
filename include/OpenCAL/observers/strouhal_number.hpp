@@ -33,11 +33,11 @@ public:
     {
         configure_csv(std::string(args.output_path), args.interval, {"StrouhalNumber"});
         ref_len_ = static_cast<core::real_t>(
-            param_get<double>(args.params, "ref_length", 1.0));
+            core::get_val_or<double>(args.config, "ref_length", 1.0));
         ref_vel_ = static_cast<core::real_t>(
-            param_get<double>(args.params, "ref_vel", 1.0));
+            core::get_val_or<double>(args.config, "ref_vel", 1.0));
         window_size_ = static_cast<core::Index>(
-            param_get<int64_t>(args.params, "window_size", int64_t(500)));
+            core::get_val_or<int64_t>(args.config, "window_size", int64_t(500)));
     }
 
     /// Feed a Cl value.
