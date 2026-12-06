@@ -5,6 +5,8 @@
 
 Domain:
   Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
 
 Physics:
   Model: "IsothermalFlow"
@@ -12,11 +14,15 @@ Physics:
   L0: 1.0
   LatticeVelocity: 0.05
 
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
 Execution:
   MaxSteps: 2000
   LogInterval: 200
   Convergence:
-    Enabled: true
+    Enabled: false
     Tolerance: 1e-2
     Interval: 10
     Mode: "Statistics"

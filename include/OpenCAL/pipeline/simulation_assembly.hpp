@@ -33,6 +33,7 @@ namespace opencal::backend {
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 
 #include <any>
 #include <memory>

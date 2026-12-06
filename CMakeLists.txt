@@ -255,7 +255,8 @@ add_subdirectory(tests)
 add_subdirectory(examples)
 
 # Tools
-add_subdirectory(tools/OpenCAL-Studio)
+# OpenCAL-Studio excluded in this fork (UI target not copied).
+# add_subdirectory(tools/OpenCAL-Studio)
 
 # --- Installation ---
 include(GNUInstallDirs)

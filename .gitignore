@@ -1,106 +1,61 @@
-#sst output example files
-*.stt
+# ============================================================================
+#  默认拒绝一切，仅放行下方白名单
+# ============================================================================
+*
+!.gitignore
+!.gitmodules
 
-#python
-*.py[co]
+# 显式排除（已被 * 覆盖，此处仅说明意图）：
+#   baseline/                 参考结果（VTI/日志/CSV）
+#   build/ build-opencal/     构建目录
+#   .screenshots/ .vscode/    本地工具与截图
+#   main.cpp main_v1~v3.cpp type.h st.py make_gif.py karman.gif   原型
+#   CMakeLists.prototype.bak  原型 CMake 备份
 
-#bin folders
-bin/
+# ── 顶层构建/文档配置 ────────────────────────────────────────────────
+!CMakeLists.txt
+!CMakePresets.json
+!mkdocs.yml
 
-#log files
-*.log
-*.tlog
+# ── 源码树 ───────────────────────────────────────────────────────────
+!include/
+!include/**
+!src/
+!src/**
+!schema/
+!schema/**
+!tests/
+!tests/**
+!examples/
+!examples/**
+!doc/
+!doc/**
+!tools/
+!tools/**
 
-# Object files
-*.o
-*.ko
-*.obj
-*.elf
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Libraries
-*.lib
-*.a
-*.la
-*.lo
-
-# Shared objects (inc. Windows DLLs)
-*.dll
-*.so
-*.so.*
-*.dylib
-
-# Executables
+# ============================================================================
+#  白名单目录内的构建产物与二进制仍排除，避免随源码误入库
+# ============================================================================
+**/build/
+**/bin/
+**/obj/
+**/out/
+**/Release/
+**/Debug/
+**/x64/
+**/__pycache__/
+**/.cache/
+*.pyc
+*.pyo
 *.exe
-*.out
-*.app
-*.i*86
-*.x86_64
-*.hex
-
-# Visual Studio files
-*/Debug/*
-*/Release/*
-*.exp
-*.opensdf
+*.dll
+*.lib
+*.obj
 *.pdb
-*.sdf
-*.vcxprj*
-
-# Build files
-*/bin/*
-*/build/*
-*build*/
-
-# Debug files
-# *.dSYM/
-
-# Autotools files
-# *sh
-# build
-# configure
-# compile
-# depcomp
-# missing
-# *.in
-# *.m4
-# ar-lib
-# *.cache
-# *.guess
-# *.sub
-
-# OpenCAL examples specific files
-# forestInsect
-# iso
-# life
-# life3D
-# life3D-glut
-# mbusu-glut
-# sciddicaS3Hex
-# sciddicaT
-# realSubstate*
-# width_final*
-/OpenCAL/examples/life3D-glut/_CMakeLists.txt
-
-# Qt files
-CMakeLists.txt.user*
-
-.*/
-
-*.js
-
-*.md
-!doc/**/*.md
-!doc/**/*.js
-
-*.vti
-*.vtk
-*.pvti
-
-*.csv
-*.log
-
-!combinator
+*.ilk
+*.exp
+*.tlog
+*.o
+*.a
+*.so
+*.dylib

@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>

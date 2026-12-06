@@ -25,6 +25,14 @@ Domain:
     required: false
     default: []
     description: Periodic axes. Each element must be "x", "y", or "z".
+  Size:
+    type: vector_number
+    required: false
+    default: [0.0, 0.0, 0.0]
+    description: >
+      Explicit physical domain extent [Lx, Ly, Lz] (m).  Only used when no
+      finite Zones are present (e.g. fully periodic cases).  Nx = round(Lx/Dx).
+      Requires Physics.L0.
   # ── MPI domain decomposition ──
   Decomposition:
     type: view

@@ -4,6 +4,7 @@
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/model_registry.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
@@ -335,6 +336,35 @@ static void compile_diagnostics(const CompileContext& ctx);
                               "All dimensions are periodic or no zones found — specify Physics.L0");
 
                 sim.spec_.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
+            }
+        }
+
+        // Explicit domain extent for zone-less (e.g. fully periodic) cases
+        if (sim.spec_.grid.num_nodes() == 0)
+        {
+            auto size = core::get_vec_or<core::real_t, 3>(
+                root_view, "Domain.Size", core::Vector<core::real_t, 3>{});
+            if (size[0] > 0 || size[1] > 0 || size[2] > 0)
+            {
+                ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Domain.Size",
+                              "Domain.Size requires Physics.L0");
+                core::real_t dx_val =
+                    static_cast<core::real_t>(L0_phys / static_cast<double>(resolution));
+                sim.spec_.grid.dx = {dx_val, dx_val, dx_val};
+                sim.spec_.grid.domain_min = {0, 0, 0};
+                auto cells = [dx_val](core::real_t len) {
+                    if (len <= 0)
+                        return core::Index(1);
+                    return std::max<core::Index>(
+                        1, static_cast<core::Index>(
+                               std::llround(static_cast<double>(len / dx_val))));
+                };
+                sim.spec_.grid.Nx = cells(size[0]);
+                sim.spec_.grid.Ny = cells(size[1]);
+                sim.spec_.grid.Nz = cells(size[2]);
+                OPENCAL_INFO("compute_grid: Domain.Size=[", size[0], ", ", size[1], ", ",
+                             size[2], "] → ", sim.spec_.grid.Nx, "x", sim.spec_.grid.Ny,
+                             "x", sim.spec_.grid.Nz);
             }
         }
 
@@ -799,6 +829,68 @@ static void compile_assembly_base(CompileContext& ctx)
 
 // ═══ 6. Storage allocation + PDF init ═══
 
+// Apply a non-default InitialCondition after the model has allocated and
+// initialised its fields.  "Equilibrium" is handled by the model itself.
+static void apply_initial_condition(SimulationAssembly& sim, const SimulationSpec& s)
+{
+    const std::string& type = s.init.type;
+    if (type.empty() || type == "Equilibrium")
+        return;
+
+    if (type != "TaylorGreenVortex")
+    {
+        OPENCAL_WARN("Unknown InitialCondition type '", type, "' — keeping equilibrium");
+        return;
+    }
+
+    const double u0 = core::get_val_or<double>(s.init.config, "u0", 0.05);
+    const core::real_t dx = s.grid.dx[0];
+    const core::real_t dy = s.grid.dx[1];
+    const double Lx = static_cast<double>(s.grid.Nx) * static_cast<double>(dx);
+    const double Ly = static_cast<double>(s.grid.Ny) * static_cast<double>(dy);
+    const double kx = 2.0 * 3.14159265358979323846 / std::max(Lx, 1e-30);
+    const double ky = 2.0 * 3.14159265358979323846 / std::max(Ly, 1e-30);
+    const core::real_t rho0 = core::RHO_0;
+
+    for (auto& d : sim.distributions)
+    {
+        if (!d.has_macro_fields || !d.macro_view)
+            continue;
+        dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
+            using L = typename decltype(lat)::type;
+            auto& pdfs = d.pdf_view<L>();
+            auto& macro = *d.macro_view;
+            const core::Index N = sim.nx * sim.ny * sim.nz;
+            const core::Index QN = static_cast<core::Index>(L::Q) * N;
+            core::real_t* base = pdfs.data();
+
+            for (core::Index z = 0; z < sim.nz; ++z)
+                for (core::Index y = 0; y < sim.ny; ++y)
+                    for (core::Index x = 0; x < sim.nx; ++x)
+                    {
+                        const core::Index idx = x + sim.nx * (y + sim.ny * z);
+                        const double xp = static_cast<double>(s.grid.domain_min[0] +
+                                                             (static_cast<double>(x) + 0.5) * dx);
+                        const double yp = static_cast<double>(s.grid.domain_min[1] +
+                                                             (static_cast<double>(y) + 0.5) * dy);
+                        core::Vector<core::real_t, L::D> u{};
+                        u[0] = static_cast<core::real_t>(u0 * std::sin(kx * xp) * std::cos(ky * yp));
+                        if constexpr (L::D >= 2)
+                            u[1] = static_cast<core::real_t>(-u0 * std::cos(kx * xp) * std::sin(ky * yp));
+                        macro.rho(idx) = rho0;
+                        macro.set_velocity<L::D>(idx, u);
+                        for (int q = 0; q < L::Q; ++q)
+                        {
+                            const core::real_t feq = dynamics::compute_feq<L>(q, rho0, u);
+                            base[0 * QN + static_cast<core::Index>(q) * N + idx] = feq;
+                            base[1 * QN + static_cast<core::Index>(q) * N + idx] = feq;
+                        }
+                    }
+        });
+    }
+    OPENCAL_INFO("Applied InitialCondition: TaylorGreenVortex (u0=", u0, ")");
+}
+
 static void compile_storage_and_init(CompileContext& ctx)
 {
     auto& s = ctx.spec;
@@ -823,6 +915,8 @@ static void compile_storage_and_init(CompileContext& ctx)
     OPENCAL_INFO("Initializing fields via model...");
     ctx.model.init_fields(sim, s, ctx.prep->zones, /*sdf*/ nullptr);
     OPENCAL_INFO("Storage allocated: ", sim.distributions.size(), " distribution(s).");
+
+    apply_initial_condition(sim, s);
 
     // ── Register force fields with scheduler ──
     for (auto& d : sim.distributions) {

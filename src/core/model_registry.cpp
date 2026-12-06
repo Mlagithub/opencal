@@ -1,4 +1,5 @@
 #include <OpenCAL/core/model_registry.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 
 namespace opencal {
