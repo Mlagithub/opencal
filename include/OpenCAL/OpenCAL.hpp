@@ -23,6 +23,9 @@
 
 // Domain — field containers, grid topology, index lists
 #include "domain/field_view.hpp"
+#include "domain/field_storage.hpp"
+#include "domain/storage_codec.hpp"
+#include "domain/storage_view.hpp"
 #include "domain/flag_field.hpp"
 #include "domain/force_field.hpp"
 #include "domain/block.hpp"

@@ -16,6 +16,7 @@
 !CMakeLists.txt
 !CMakePresets.json
 !mkdocs.yml
+!AGENT.md
 
 # ── 源码树 ───────────────────────────────────────────────────────────
 !include/

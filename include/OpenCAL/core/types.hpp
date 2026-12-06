@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 // ── CUDA host/device annotation macro ──
 #ifdef __CUDACC__
@@ -14,9 +15,21 @@
 
 namespace opencal::core {
 
-// Base floating point type for the simulation.
-// Can be changed to 'float' for single precision.
+// Compute precision: the arithmetic type used by dynamics and combinators.
+// The element type held in memory is independent of it (StorageKind/ValueCodec).
+// -DOPENCAL_COMPUTE_FLOAT=ON selects single precision.
+#if defined(OPENCAL_REAL_T_FLOAT)
+using real_t = float;
+#else
 using real_t = double;
+#endif
+
+// Distinguishes compute precision from storage element type where both appear.
+using compute_t = real_t;
+
+// Element type physically stored in a field buffer.
+// F64/F32 are plain floating point; I16 is a quantized (codec-based) layout.
+enum class StorageKind : std::uint8_t { F64 = 0, F32 = 1, I16 = 2 };
 
 // 1D flattened index for accessing grids and fields
 using Index = std::size_t;

@@ -4,6 +4,7 @@ add_executable(opencal_tests
     test_moment_transform.cpp
     test_block.cpp
     test_cavity_2d.cpp
+    test_storage_precision.cpp
     communication/test_domain_decomposer.cpp
 )
 

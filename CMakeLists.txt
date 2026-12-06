@@ -57,6 +57,8 @@ option(OPENCAL_ENABLE_CUDA "Enable CUDA GPU backend" OFF)
 option(OPENCAL_ENABLE_MPI  "Enable MPI support (CPU domain decomposition)" OFF)
 # Hot-path safety guards (stability masks + debug diagnostics)
 option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with debug logging" OFF)
+# Compute precision: OFF → core::real_t = double, ON → float
+option(OPENCAL_COMPUTE_FLOAT "Use float as core::real_t (compute precision)" OFF)
 
 
 # Core engine library target
@@ -145,6 +147,14 @@ endif()
 if(OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
     target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
     message(STATUS "Hot-path safety guards: ENABLED")
+endif()
+
+# Compute precision (core::real_t)
+if(OPENCAL_COMPUTE_FLOAT)
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_REAL_T_FLOAT)
+    message(STATUS "Compute precision: FLOAT")
+else()
+    message(STATUS "Compute precision: DOUBLE")
 endif()
 
 # Log level: 0=Trace, 1=Debug, 2=Info (default), 3=Warn, 4=Error, 5=Fatal

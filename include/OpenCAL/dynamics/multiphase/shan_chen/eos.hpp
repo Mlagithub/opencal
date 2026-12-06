@@ -192,7 +192,7 @@ struct PengRobinsonEOS {
         // Simplified: use a fixed reduced temperature
         core::real_t kappa = 0.37464 + 1.54226 * omega - 0.26992 * omega * omega;
         core::real_t Tr = RT / (a / (0.45724 * b));  // approximate T/T_c
-        core::real_t sqrt_Tr = std::sqrt(std::max(Tr, 0.01));
+        core::real_t sqrt_Tr = std::sqrt(std::max(Tr, core::real_t(0.01)));
         core::real_t val = 1.0 + kappa * (1.0 - sqrt_Tr);
         return val * val;
     }

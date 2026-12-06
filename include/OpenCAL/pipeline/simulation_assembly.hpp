@@ -78,6 +78,12 @@ namespace opencal
             core::real_t rho_init = 1.0;
             std::string collision_type = "BGK";  // for pipeline default dynamics creation
 
+            // ── Precision policy (per field) ─────────────────────────────
+            // Element type used by the storage views; the default keeps
+            // fields in compute precision.
+            core::StorageKind pdf_storage_kind = core::StorageKind::F64;
+            core::StorageKind macro_storage_kind = core::StorageKind::F64;
+
             // ── PDF: the ONLY type-erased field ───────────────────────────
             std::shared_ptr<domain::FieldStorage> pdf_storage;
             std::any pdf_view_any; // PdfView<L>
