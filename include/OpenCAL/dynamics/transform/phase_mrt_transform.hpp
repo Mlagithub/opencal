@@ -47,7 +47,7 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     static constexpr int Q = 9;
     static constexpr int D = 2;
 
-    // ── Propagated by LiftToMomentSpace → ComposedDynamics ──
+    // ── Propagated by LiftToMomentSpace → PullEngine ──
     //     Zcs-variant triggers the ZCS macro-compute path (rho from
     //     MacroView, j from PDF).
     static constexpr ForceVariant force_variant = ForceVariant::Zcs;

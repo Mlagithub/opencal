@@ -19,9 +19,9 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/core/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
@@ -135,7 +135,7 @@ public:
 template <typename Lattice>
 class OutOfDomainFillSweep : public core::ISweep {
 public:
-    OutOfDomainFillSweep(PdfView<Lattice> pdfs,
+    OutOfDomainFillSweep(opencal::representation::pdf::PdfView<Lattice> pdfs,
                          core::span<const core::Index> ghost_cells,
                          std::shared_ptr<const FlagField> flag_field)
         : pdfs_(std::move(pdfs)),
@@ -157,7 +157,7 @@ public:
     }
 
 private:
-    PdfView<Lattice> pdfs_;
+    opencal::representation::pdf::PdfView<Lattice> pdfs_;
     std::vector<core::Index> ghost_cells_;
     std::shared_ptr<const FlagField> flag_field_;
 };

@@ -2,8 +2,8 @@
 //  greedy_balancer.cpp — Weight-descending greedy block-to-rank assignment
 // ============================================================================
 
-#include <OpenCAL/decomposition/load_balancer.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/decomposition/greedy_balancer.hpp>
+#include <OpenCAL/core/registry.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -63,7 +63,10 @@ std::vector<std::vector<core::Index>> GreedyBalancer::assign(
 //  Component registration
 // ============================================================================
 
-static const core::ComponentRegistrar<ILoadBalancer, GreedyBalancer>
-    _reg_greedy{"Greedy"};
+using LoadBalancerRegistry =
+    core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
+
+static const core::Registrar<LoadBalancerRegistry, GreedyBalancer>
+    _reg_greedy{LoadBalancerRegistry::instance(), "Greedy"};
 
 } // namespace opencal::decomposition

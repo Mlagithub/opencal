@@ -1,0 +1,40 @@
+# HOME-LBM 2D Taylor-Green vortex (moment representation).
+#
+# Same entry point as every other example: main.cpp + this YAML.  The moment
+# backend reads Physics.Representation/Scheme/Dynamics/ReconstructionOrder and
+# runs scheme::HOMEEngine.  Periodic box, no solids.
+#
+# Field: ux = U0 sin(x) cos(y), uy = -U0 cos(x) sin(y) on a 2*pi box, so the
+# kinetic energy decays as exp(-2*nu*(2k^2)*t) with k = 2*pi/Resolution.
+
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Scheme: "Home"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 100.0
+  # Domain.Size/Physics.L0 only set the lattice spacing (dx = L0/Resolution);
+  # the moment backend computes nu = U0 * (N/2pi) / Re in lattice units.
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 2000
+  LogInterval: 200
+  Backend: "CpuSerial"
+  Observers:
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+
+Zones: []

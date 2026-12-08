@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <fstream>
 #include <string>
@@ -83,16 +83,16 @@ public:
 
     /// Unified VTK ImageData snapshot.
     bool write_vti_snapshot(const std::string& channel,
-                            const domain::MacroView& macro,
+                            const domain::MacroFieldView& macro,
                             core::Index step,
                             double dx, double dy, double dz,
                             const std::vector<domain::AnyFieldView>& fields);
 
-    /// Primary user-facing overload: macro field + optional temperature.
+    /// Primary user-facing overload: macro field + optional extra field.
     bool write_vti_snapshot(const std::string& channel,
-                            const domain::MacroView& macro,
+                            const domain::MacroFieldView& macro,
                             core::Index step,
-                            const domain::ScalarView* temperature = nullptr);
+                            const domain::AnyFieldView* extra = nullptr);
 
     /// SimulationAssembly overload: handles parallel domain decomposition automatically.
     bool write_vti_snapshot(const std::string& channel,

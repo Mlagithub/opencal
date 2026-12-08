@@ -1,0 +1,39 @@
+# HOME-LBM 3D Taylor-Green vortex (moment representation), paper Eq. 28.
+#
+# Runs through the same entry point as every other example (main.cpp + YAML).
+# Cubic periodic box, D3Q27 lattice, third-order reconstruction and
+# central-moment collision.  Energy is written by the KineticEnergy observer.
+
+Domain:
+  Resolution: 32
+  Size: [1.0, 1.0, 1.0]
+  Periodic: ["x", "y", "z"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Scheme: "Home"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 2000.0
+  # Only sets dx = L0/Resolution; nu follows U0 * (N/2pi) / Re in lattice units.
+  L0: 1.0
+  LatticeVelocity: 0.2
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.2
+
+Execution:
+  MaxSteps: 2500
+  LogInterval: 250
+  Backend: "CpuOmp"
+  Observers:
+    - type: "KineticEnergy"
+      interval: 250
+      output_path: "kinetic_energy.csv"
+    - type: "KineticEnergySpectrum"
+      interval: 500
+      output_path: "energy_spectrum.csv"
+
+Zones: []

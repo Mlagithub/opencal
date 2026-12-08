@@ -1,11 +1,12 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/observers/force_snapshot.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <optional>
 #include <vector>
 #include <string>
 
@@ -16,24 +17,17 @@ class MomentumExchangeForce : public CsvTimeSeriesObserver {
 public:
     MomentumExchangeForce() = default;
 
-    /// Legacy constructor — kept for backward compatibility.
-    MomentumExchangeForce(const domain::PdfView<Lattice>& pdfs,
-                          std::vector<core::Index> boundary_indices,
-                          core::Index interval,
-                          const std::string& filepath)
-        : CsvTimeSeriesObserver(filepath, interval,
-                                {"ForceX", "ForceY", "ForceZ"}),
-          pdfs_(&pdfs), boundary_indices_(std::move(boundary_indices))
-    {}
-
-    /// Two-phase init: extracts PdfView, boundary_indices, interval, output_path from args.
+    /// Two-phase init: extracts the field view, boundary_indices, interval,
+    /// output_path from args.
     void configure(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval,
                       {"ForceX", "ForceY", "ForceZ"});
 
-        if (!args.sim.distributions.empty())
-            pdfs_ = &args.sim.distributions[0].pdf_view<Lattice>();
+        if (!args.sim.distributions.empty()) {
+            auto state = args.sim.distributions[0].pdf_state<Lattice>();
+            view_.emplace(state.field_view());
+        }
 
         // Collect boundary indices from BounceBack zones
         boundary_indices_.clear();
@@ -48,25 +42,22 @@ public:
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
-        core::Vector<core::real_t, 3> force;
+        if (!view_)
+            return {0.0, 0.0, 0.0};
 
-        for (core::Index idx : boundary_indices_) {
-            for (int i = 0; i < Lattice::Q; ++i) {
-                core::real_t f_in  = pdfs_->f(idx, i, parity);
-                core::real_t f_out = pdfs_->f(idx, Lattice::opp[i], parity);
-                core::real_t diff = f_in + f_out;
+        auto snapshot = sample_momentum_exchange<Lattice>(
+            *view_,
+            core::span<const core::Index>(boundary_indices_.data(),
+                                          boundary_indices_.size()),
+            parity);
 
-                for (int d = 0; d < Lattice::D; ++d)
-                    force[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
-            }
-        }
-
+        core::Vector<core::real_t, 3> force = snapshot.total();
         force = communication::global_sum_vec(force);
         return {force[0], force[1], force[2]};
     }
 
 private:
-    const domain::PdfView<Lattice>* pdfs_ = nullptr;
+    std::optional<domain::AnyFieldView> view_;
     std::vector<core::Index> boundary_indices_;
 };
 

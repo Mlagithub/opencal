@@ -1,9 +1,9 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <vector>
 
@@ -26,7 +26,7 @@ namespace opencal::dynamics::thermal {
  */
 class BoussinesqForce : public core::ISweep {
 public:
-    BoussinesqForce(const domain::ScalarView& temperature,
+    BoussinesqForce(const opencal::representation::pdf::ScalarView& temperature,
                     domain::ForceView& force_field,
                     core::span<const core::Index> fluid_nodes,
                     core::real_t g_beta,
@@ -41,7 +41,7 @@ public:
     core::real_t T_ref() const { return T_ref_; }
 
 private:
-    const domain::ScalarView& temperature_;
+    const opencal::representation::pdf::ScalarView& temperature_;
     domain::ForceView& force_field_;
     std::vector<core::Index> fluid_nodes_;
     core::real_t g_beta_;

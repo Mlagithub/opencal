@@ -6,6 +6,7 @@
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -51,6 +52,11 @@ namespace opencal
                 }
             }
             dynamics_type_ = core::get_val_or<std::string>(pv, "Dynamics", "BGK");
+            const std::string representation =
+                core::get_val_or<std::string>(pv, "Representation", "Pdf");
+            representation_ = representation == "Moment"
+                                  ? core::RepresentationKind::Moment
+                                  : core::RepresentationKind::Pdf;
             sgs_type_ = core::get_opt<std::string>(pv, "Sgs");
             if (sgs_type_ && *sgs_type_ != "None") {
                 if (*sgs_type_ == "Smagorinsky") {
@@ -69,12 +75,28 @@ namespace opencal
         cfg::View physics_config() const override { return physics_config_; }
         LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
-        void init_fields(
+        ModelDefinition definition() const override
+        {
+            BlockDefinition block{"fluid", BlockKind::Fluid,
+                                  lattice_tag_of<Lattice>, {}, false, true,
+                                  dynamics_type_};
+            block.representation = representation_;
+            return {"IsothermalFlow", {block}};
+        }
+
+        void initialize_fields(
             SimulationAssembly &sim,
+            const pipeline::BlockMap &blocks,
             const SimulationSpec &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
+            // A moment block is allocated and advanced by the moment runner;
+            // the PDF initialisation below would address storage that does not
+            // exist for this representation.
+            if (representation_ == core::RepresentationKind::Moment)
+                return;
+
             // Derive tau
             double tau_val;
             if (nu_direct_) {
@@ -96,7 +118,7 @@ namespace opencal
             }
 
             std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
-            auto& d = sim.add_fluid_distribution("fluid", lattice_tag_of<Lattice>, false, true);
+            auto& d = *blocks.at("fluid");
             d.tau = static_cast<core::real_t>(tau_val);
             d.collision_type = ct;
 
@@ -121,6 +143,7 @@ namespace opencal
         std::optional<double> nu_direct_, L0_;
         std::optional<core::Vector<core::real_t, 3>> body_force_;
         std::string dynamics_type_ = "BGK";
+        core::RepresentationKind representation_ = core::RepresentationKind::Pdf;
         std::optional<std::string> sgs_type_;
         std::optional<double> sgs_cs_;   // Smagorinsky constant (from YAML)
         std::optional<double> sgs_cw_;   // WALE constant (from YAML)

@@ -1,0 +1,65 @@
+# main_v3 案例 — PDF 表示（Pull + Regularized 碰撞）
+#
+# 对应用户提供的 main_v3.cpp：400x400，D2Q9，圆柱中心 (80, 200)、半径 10，
+# 入口 u = (0.08, 0)，Re = 150（nu = u*D/Re = 0.0106667，tau = 0.532）。
+#
+# 网格：L0 = 1.0，Resolution = 20 → dx = 0.05；区域物理长度 19.95 → 400 格。
+# PDF 路径按 nu = U0 * (L0/dx) / Re 反推，L0/dx = 20 = 圆柱直径的格子数。
+# 圆柱中心取 [4.0, 10.0]（格点坐标 80*dx, 200*dx），半径 0.5（10 格）。
+
+Domain:
+  Resolution: 20
+  Periodic: ["y-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Pdf"
+  Scheme: "Pull"
+  Dynamics: "Regularized"
+  Re: 150.0
+  L0: 1.0
+  LatticeVelocity: 0.08
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.08, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  MaxSteps: 100
+  LogInterval: 99
+  Convergence:
+    Enabled: false
+  Backend: "CpuSerial"
+  Observers: 
+    - type: "PerformanceObserver"
+      interval: 100
+      output_path: "perf.csv"
+
+Zones:
+  # 区域上界取 19.97 而不是 19.95：格点坐标由 index*dx 计算，
+  # 19.95 的浮点表示会略大于 19.95，导致最后一列/行的格点被判到区域外。
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 19.97, 0.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.08, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry: { type: "Box", min: [19.93, 0.0, 0.0], max: [19.97, 19.97, 0.0] }
+    boundary: "ZeroGradientOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [4.0, 10.0, 0.0]
+      # 0.5 + 1e-6：格点坐标为 index*dx，浮点舍入会让正好落在圆周上的 4 个
+      # 格点被判为外部；加一个极小量以复现 main_v3 的 (dx^2+dy^2 <= r^2) 掩码。
+      radius: 0.500001
+      axis: "z"
+      height: 0.0
+    boundary: "BounceBack"

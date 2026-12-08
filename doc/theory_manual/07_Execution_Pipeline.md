@@ -42,8 +42,8 @@ flowchart TB
         A7 --> A8["Simulation::compile()"]
         A8 --> A9["PreprocessingPipeline<br/>STL → FlagField → IndexLists"]
         A9 --> A10["按 DistributionSpec 分配存储<br/>LatticeFactory 创建 PdfView/Dynamics"]
-        A10 --> A11["InteractionRegistry<br/>声明耦合 → Sweep 注册"]
-        A11 --> A12["ComponentFactory<br/>创建 Boundaries + Observers"]
+        A10 --> A11["apply_interactions<br/>声明耦合 → Sweep 注册"]
+        A11 --> A12["core::Registry<br/>创建 Boundaries + Observers"]
         A12 --> A13["✅ UntypedSimulationAssembly"]
     end
 
@@ -76,8 +76,10 @@ sequenceDiagram
     participant Model as IPhysicsModel
     participant PP as PreprocessingPipeline
     participant LF as LatticeFactory
-    participant CF as ComponentFactory
-    participant IR as InteractionRegistry
+    participant SF as StateFactory
+    participant CF as core::Registry
+    participant IR as apply_interactions
+    participant MSR as create_model_sweeps
 
     User->>Main: ./opencal --config cavity_2d.yaml
     Main->>Main: CliArgs 解析
@@ -111,18 +113,22 @@ sequenceDiagram
         Sim->>Sim: 分配 MacroView / ForceView / ScalarView
     end
 
-    Sim->>Model: init_fields(assembly, spec, zones)
-    Note over Model: d.pdf_view<L>() ← any_cast（< 5 次）<br/>循环: f=feq(ρ₀, u₀)
+    Sim->>SF: StateFactory::create(definition())
+    SF-->>Sim: BlockMap（分配权在 pipeline）
+    Sim->>Model: initialize_fields(blocks, spec, zones)
+    Note over Model: 只写初值/绑定通道<br/>循环: f=feq(ρ₀, u₀)
 
     loop 对每个流体分布
-        Sim->>LF: create_fluid_dynamics(tag, "BGK", pdf_any, macro, ω)
-        LF->>CF: ComponentFactory::create("BGK", pdf, macro, ω)
-        CF-->>Sim: BgkDynamics<L>
+        Sim->>LF: create_fluid_scheme(tag, "BGK", pdf_any, macro, ω)
+        LF->>LF: pdf_collision_registry().create("BGK", macro, ω) → PdfCollisionOperator
+        LF-->>Sim: PullEngine<L>（持有类型擦除的碰撞算子）
         Sim->>Sim: scheduler->add_inner_collision(sweep)
     end
 
     Sim->>IR: apply(assembly, model->coupling_specs())
-    Note over IR: Pseudopotential → BgkDynamics 包装<br/>Boussinesq → 注册浮力 Sweep
+    Note over IR: Pseudopotential → 绑定 ForceView + 注册 ShanChenForceSweep<br/>Boussinesq → 注册浮力 Sweep
+    Sim->>MSR: create_model_sweeps(model->sweep_specs())
+    Note over MSR: MaterialTemperatureWall / PhaseFieldWetting 由注册表构建
 
     loop 对每个 Zone
         Sim->>CF: create(boundary_kind, pdfs, macro, flag, indices, …)
@@ -136,7 +142,7 @@ sequenceDiagram
     Sim-->>Main: UntypedSimulationAssembly
 ```
 
-**关于 `LatticeFactory`**：集中化的类型工厂，封装了所有 `dispatch_by_lattice` 样板代码。`create_pdf_view()` / `create_fluid_dynamics()` / `create_scalar_dynamics()` 三个方法覆盖所有分布创建场景。
+**关于 `LatticeFactory`**：集中化的类型工厂，封装了 `dispatch_by_lattice` 样板代码，`create_pdf_view()` 负责按 lattice 创建 `std::any` 包装的 `PdfView<L>`。流体/标量方案的创建位于 `dynamics/registered_models.hpp`：`create_fluid_scheme()` / `create_scalar_scheme()` 从碰撞注册表取出算子并装入 `PullEngine<L>`。
 
 ---
 
@@ -150,7 +156,7 @@ flowchart TD
 
     CLEAR --> PHASE_A["🔵 Phase A: PRE-COLLISION"]
     PHASE_A --> A_DETAIL["for sweep in pre_collision_sweeps_:<br/>sweep->execute(parity, step)"]
-    A_DETAIL --> A_SC["┌─ Shan-Chen: PseudopotentialDynamics<br/>│  pre_collision_hook(indices, parity)<br/>│  ① 计算所有节点的 ψ(ρ) = eos.psi(rho)<br/>│  ② F = -G·ψ(x)·Σwᵢ·ψ(x+cᵢ)·cᵢ<br/>│  ③ F += gravity<br/>│  ④ force_field->set_force(idx, F)<br/>└─ Boussinesq: F = gβ(T-Tref)·ĝ → ForceView"]
+    A_DETAIL --> A_SC["┌─ Shan-Chen: ShanChenForceSweep (ISweep)<br/>│  execute(parity, step)<br/>│  ① 计算所有节点的 ψ(ρ) = eos.psi(rho)<br/>│  ② F = -G·ψ(x)·Σwᵢ·ψ(x+cᵢ)·cᵢ<br/>│  ③ F += gravity<br/>│  ④ force_field->set_force(idx, F)<br/>└─ Boussinesq: F = gβ(T-Tref)·ĝ → ForceView"]
 
     A_SC --> HALO_START["📡 beginHaloExchange(parity)<br/>非阻塞 MPI: 发送边界层 PDF"]
     HALO_START --> HALO_END["📡 endHaloExchange()<br/>等待 MPI 通信完成并将数据解包"]
@@ -160,8 +166,8 @@ flowchart TD
     B1_DETAIL --> B1_BC["┌─ BounceBack<L>::apply(parity)<br/>│  for wall_idx: for dir i:<br/>│    若邻居是 FLUID: fᵢ(wall) = f_opp[i](fluid)<br/>├─ ZouHeVelocityInlet<L>::apply(parity)<br/>│  给定 u_inlet, ρ: 重填未知方向 PDF<br/>└─ Periodic<L>::apply(parity)<br/>   f(边界) = f(对侧边界)"]
 
     B1_BC --> PHASE_B2["🟡 Phase B2: INNER COLLISION<br/>(>90% 节点，纯加法，零分支)"]
-    PHASE_B2 --> B2_DETAIL["for sweep in inner_collision_sweeps_:<br/>BackendDynamicsSweep::execute()"]
-    B2_DETAIL --> B2_KERNEL["┌─ CpuOmp::execute(indices, lambda)<br/>│  #pragma omp parallel for<br/>│  for idx in inner_nodes:<br/>│    dynamics.collide_one(idx, parity)<br/>│      └─ gather_then_collapse<L>(<br/>│           pdfs, macro, idx, parity,<br/>│           offsets, relax_op, err_mask, F)<br/>│         ├─ GATHER: nei=idx+offset[i] → f_in[i]<br/>│         └─ COLLAPSE: rho,u → feq → f_out → write<br/>└─ 使用 NeighborOffsets 快速偏移访问"]
+    PHASE_B2 --> B2_DETAIL["for sweep in inner_collision_sweeps_:<br/>DynamicsSweep::execute() → IStepScheme::execute(Update)"]
+    B2_DETAIL --> B2_KERNEL["┌─ CpuOmp::execute(indices, lambda)<br/>│  #pragma omp parallel for<br/>│  for idx in inner_nodes:<br/>│    PullEngine::collide_and_stream_batch(indices, parity)<br/>│      └─ collision_op->relax(pdfs, indices, ctx)<br/>│         └─ gather_then_collapse<L>(<br/>│           pdfs, macro, idx, parity,<br/>│           offsets, relax_op, err_mask, F)<br/>│         ├─ GATHER: nei=idx+offset[i] → f_in[i]<br/>│         └─ COLLAPSE: rho,u → feq → f_out → write<br/>└─ 使用 NeighborOffsets 快速偏移访问"]
 
     B2_KERNEL --> PHASE_B3["🟠 Phase B3: OUTER COLLISION<br/>(<10% 节点，坐标运算 + bounds check)"]
     PHASE_B3 --> B3_DETAIL["for sweep in outer_collision_sweeps_:<br/>同 B2，但使用 outer_nodes span"]
@@ -188,7 +194,7 @@ flowchart TD
 
 ### 7.4 碰撞内核展开：Gather-then-Collapse
 
-这是热路径的最内层——每个节点、每个时间步执行一次。以下流程图展开 `collide_one()` → `gather_then_collapse()` 的完整数据路径：
+这是热路径的最内层——每个节点、每个时间步执行一次。以下流程图展开 `collision_op->relax()` → `gather_then_collapse()` 的完整数据路径：
 
 ```mermaid
 flowchart LR
@@ -292,7 +298,7 @@ graph LR
     SPEC -->|"LatticeFactory"| PDF0
     PDF0 <-->|"gather_then_collapse<br/>parity 翻转"| PDF1
     PDF0 -->|"compute_rho + compute_velocity"| MACRO
-    MAT -->|"init_fields 密度赋值"| MACRO
+    MAT -->|"initialize_fields 密度赋值"| MACRO
 
     FLAG --> FLAG2
     IDXL --> IDXL2
@@ -316,7 +322,7 @@ graph LR
 
 - `PdfView<L>` 的 SoA 布局意味着分量 `q` 的所有 `N` 个节点是连续存储的。当 GPU warp 处理相邻节点时，对同一分量 `f[q]` 的访问是**合并访问（coalesced access）**。
 - `MacroView`、`ForceView`、`ScalarView` 不依赖格子模板参数——直接存储，无需 `std::any` 类型擦除。
-- `PdfView<L>` 是**唯一**需要通过 `std::any` + `LatticeTag` 守卫进行类型擦除的场类型，且擦除仅在冷路径（`init_fields`、`InteractionRegistry`）中发生。
+- `PdfView<L>` 是**唯一**需要通过 `std::any` + `LatticeTag` 守卫进行类型擦除的场类型，且擦除仅在冷路径（`initialize_fields`、`interaction_registry()`）中发生。
 
 ---
 
@@ -331,7 +337,7 @@ graph TB
     end
 
     subgraph HotOnly["🔥 热路径（每步·每节点·百万次）— 编译期内联"]
-        BGW["BgkDynamics&lt;D2Q9&gt;"]
+        BGW["PullEngine<D2Q9>"]
         PDFREF["PdfView&lt;D2Q9&gt;&amp;<br/>（直接引用，零 any_cast）"]
         KERNEL["gather_then_collapse&lt;D2Q9&gt;()<br/>Q=9, c[i][d], w[i] 全部 constexpr"]
     end
@@ -346,7 +352,7 @@ graph TB
     style HotOnly fill:#fff3e0,stroke:#e65100
 ```
 
-**这保证了热路径零开销**——碰撞核 `BgkDynamics<L>::collide_one()` 持有编译期具体类型 `PdfView<L>&`，所有格子常量（`Q`、`c[i][d]`、`w[i]`、`cs_sq`）均为 `constexpr`，编译器可完全内联并向量化。
+**这保证了热路径零开销**——碰撞核 `PullEngine<L>::collide_and_stream_batch()` 持有编译期具体类型 `PdfView<L>&`，所有格子常量（`Q`、`c[i][d]`、`w[i]`、`cs_sq`）均为 `constexpr`，编译器可完全内联并向量化。
 
 ---
 
@@ -354,15 +360,15 @@ graph TB
 
 | Sweep 类型 | 模板参数 | 调度阶段 | 内部调用 | 占比 |
 |-----------|---------|---------|---------|------|
-| `PreCollisionSweep` | 无 | Phase A | `IDynamics::pre_collision_hook()` | 若有多相流/热对流 |
-| `BoundarySweep` | 无 | Phase B1 | `IBoundaryProcessor::apply(parity)` | 所有边界节点 |
-| `BackendDynamicsSweep<Backend>` | `CpuSerial` / `CpuOmp` | Phase B2 (inner) | `Backend::execute()` → `collide_one()` | >90% 节点 |
-| `BackendDynamicsSweep<Backend>` | `CpuSerial` / `CpuOmp` | Phase B3 (outer) | `Backend::execute()` → `collide_one()` | <10% 节点 |
-| `PostCollisionSweep` | 无 | Phase C | `IDynamics::post_collision_hook()` | 若有 IBM/温度壁面 |
+| `ShanChenForceSweep` / `BoussinesqForce` 等 | lattice / EOS | Phase A | 直接写入 `ForceView` | 若有多相流/热对流 |
+| `BoundarySweep` | 无 | Phase B1 | `IBoundaryCondition::apply(ApplyBoundary, nodes, ctx)` | 所有边界节点 |
+| `DynamicsSweep` | `CpuSerial` / `CpuOmp` | Phase B2 (inner) | `IStepScheme::execute(Update)` → operator batch | >90% 节点 |
+| `DynamicsSweep` | `CpuSerial` / `CpuOmp` | Phase B3 (outer) | `IStepScheme::execute(Update)` → operator batch | <10% 节点 |
+| 温度壁面 / 润湿 / MPI 填充 | 无 | Phase C | 直接写 PDF / macro | 若启用对应模型 |
 
 每种 Sweep 支持两种构造形式：
-- **直接 span**：`(dynamics, span<const Index>)` — 向后兼容，用于 inner/outer 分离
-- **安全所有权**：`(dynamics, shared_ptr<IndexLists>, NodeFlag)` — `execute()` 时实时从 IndexLists 获取 span
+- **直接 span**：`(scheme, span<const Index>)` — 用于 inner/outer 分离
+- **安全所有权**：`(scheme, shared_ptr<IndexLists>, NodeFlag)` — `execute()` 时实时从 IndexLists 获取 span
 
 ---
 

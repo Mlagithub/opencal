@@ -1,11 +1,11 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/IObserver.hpp>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
-#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/observers/observer_config.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>         // for SimulationSpec full definition
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
@@ -47,8 +47,9 @@ public:
     {
         csv_path_ = args.output_path;
         num_nodes_ = args.spec.grid.num_nodes();
-        // Access scheduler via direct reference (not through sim.scheduler which has ODR-layout issues)
-        reg_ = &args.scheduler.perf_registry();
+        // Access the driver's registry via direct reference (avoiding the
+        // assembly member keeps observer construction independent of layout).
+        reg_ = &args.driver.perf_registry();
         session_start_ = std::chrono::steady_clock::now();
     }
 

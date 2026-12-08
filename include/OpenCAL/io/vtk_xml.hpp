@@ -1,7 +1,6 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/domain/field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <cstdint>
@@ -118,15 +117,17 @@ inline void write_vtk_binary(std::ostream& out, const core::real_t* data,
 class VtkXmlWriter {
 public:
     VtkXmlWriter(const std::string& filepath,
-                 const domain::MacroView& macro,
+                 domain::AnyFieldView field,
+                 core::Index nx, core::Index ny, core::Index nz,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath), macro_(macro), num_points_(macro.num_nodes()),
+        : filepath_(filepath), num_points_(field.num_nodes()),
           dx_(dx), dy_(dy), dz_(dz),
           ox_(0), oy_(0), oz_(0),
           gnx_min_(0), gny_min_(0), gnz_min_(0),
-          gnx_max_(static_cast<int>(macro.nx()) - 1),
-          gny_max_(static_cast<int>(macro.ny()) - 1),
-          gnz_max_(static_cast<int>(macro.nz()) - 1)
+          gnx_max_(static_cast<int>(nx) - 1),
+          gny_max_(static_cast<int>(ny) - 1),
+          gnz_max_(static_cast<int>(nz) - 1),
+          nx_(nx), ny_(ny), nz_(nz)
     {}
 
     /// Set the global-coordinate extent for this parallel piece.
@@ -199,11 +200,11 @@ private:
     struct VEntry { std::string name; const core::real_t* ux, *uy, *uz; };
 
     std::string filepath_;
-    const domain::MacroView& macro_;
     core::Index num_points_;
     double dx_, dy_, dz_;
     int ox_, oy_, oz_;
     int gnx_min_, gnx_max_, gny_min_, gny_max_, gnz_min_, gnz_max_;
+    core::Index nx_, ny_, nz_;
     std::vector<SEntry> scalars_;
     std::vector<VEntry> vectors_;
     std::map<std::string, std::string> field_data_;

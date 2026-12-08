@@ -1,7 +1,7 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/IObserver.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <cmath>
@@ -44,7 +44,7 @@ public:
     /// @param interval   Check convergence every N steps
     /// @param tolerance  Normalized residual threshold for convergence
     /// @param stride     Compare u^n with u^{n-stride} (2 = same parity)
-    ConvergenceMonitor(domain::MacroView macro,
+    ConvergenceMonitor(opencal::representation::pdf::MacroView macro,
                        int dim,
                        core::Index interval = 100,
                        core::real_t tolerance = 1e-6)
@@ -105,7 +105,7 @@ private:
     /// Write current velocity field into the flat buffer.
     void snapshot_velocity(core::real_t* buf) const;
 
-    domain::MacroView macro_;
+    opencal::representation::pdf::MacroView macro_;
     int dim_;
     core::Index interval_;
     core::real_t tolerance_;

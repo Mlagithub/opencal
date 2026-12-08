@@ -37,8 +37,8 @@ OpenCAL++ 采用了融合的 **Pull 模式 (Gather-then-Collapse)** 碰撞核。
 ```cpp
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
-    domain::PdfView<Lattice>& pdfs,
-    domain::MacroView& macro,
+    opencal::representation::pdf::PdfView<Lattice>& pdfs,
+    opencal::representation::pdf::MacroView& macro,
     core::Index idx,
     int parity,
     const domain::NeighborOffsets<Lattice>& offsets,

@@ -6,8 +6,8 @@
 
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_memory.hpp>
-#include <OpenCAL/boundaries/wall/bounce_back_op.hpp>
-#include <OpenCAL/boundaries/wall/moving_wall_op.hpp>
+#include <OpenCAL/boundaries/pdf/wall/bounce_back_op.hpp>
+#include <OpenCAL/boundaries/pdf/wall/moving_wall_op.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -54,7 +54,7 @@ __global__ void launch_bounce_back_kernel(
         d_pdfs[base
                + static_cast<std::size_t>(i) * N_total
                + static_cast<std::size_t>(idx)] =
-            opencal::boundaries::wall::BounceBackOp<Lattice>{}.apply(i, f_opp);
+            opencal::boundaries::pdf::wall::BounceBackOp<Lattice>{}.apply(i, f_opp);
     }
 }
 
@@ -140,7 +140,7 @@ __global__ void launch_moving_wall_kernel(
         core::real_t rho = d_macro[nei_sz];
 
         // Use shared MovingWallOp for per-direction math (Phase 1)
-        opencal::boundaries::wall::MovingWallOp<Lattice> op;
+        opencal::boundaries::pdf::wall::MovingWallOp<Lattice> op;
         op.wall_u[0] = wall_u[0];
         op.wall_u[1] = wall_u[1];
         op.wall_u[2] = wall_u[2];

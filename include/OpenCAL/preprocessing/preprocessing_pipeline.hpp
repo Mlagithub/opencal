@@ -18,14 +18,14 @@ namespace opencal::preprocessing {
 //
 // Constraint B compliance: ZoneDescriptor does NOT include any boundaries/
 // headers — only a string tag (boundary_kind) that SimulationBuilder uses
-// to look up and create the appropriate IBoundaryProcessor.
+// to look up and create the appropriate IBoundaryCondition.
 // =============================================================================
 
 /**
  * @brief Metadata describing one geometric zone for boundary condition creation.
  *
  * Produced by PreprocessingPipeline and consumed by SimulationBuilder.
- * The boundary_kind string is resolved to a concrete IBoundaryProcessor
+ * The boundary_kind string is resolved to a concrete IBoundaryCondition
  * subclass by SimulationBuilder::build().
  */
 struct ZoneDescriptor {

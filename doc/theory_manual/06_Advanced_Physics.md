@@ -26,42 +26,38 @@ $$ \mathbf{F}_b = \rho \mathbf{g} \beta (T - T_{ref}) $$
 ## 💻 代码映射 (Code Mapping)
 
 > **核心文件**：
-> - [pseudopotential_dynamics.hpp](../../include/OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp)
+> - [shan_chen_force_sweep.hpp](../../include/OpenCAL/dynamics/multiphase/shan_chen/shan_chen_force_sweep.hpp)
 > - [interaction_registry.cpp](../../src/pipeline/interaction_registry.cpp)
 > - [boussinesq_coupling.hpp](../../include/OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp)
 
-### Shan-Chen 的代码实现（Hook机制）
-由于计算 $\mathbf{F}(\mathbf{x}, t)$ 需要访问周围邻居的 $\psi$，它不能只在一个节点的碰撞过程中完成（否则会出现读写竞争与依赖问题）。
+### Shan-Chen 的代码实现（Phase A 力 Sweep）
+由于计算 $\mathbf{F}(\mathbf{x}, t)$ 需要访问周围邻居的 $\psi$，它不能只在一个节点的碰撞过程中完成（否则会出现读写竞争与依赖问题）。因此作用力被实现为一个独立的 `ISweep`，由调度器在碰撞前的 Phase A 执行：
 
-在 OpenCAL++ 中，我们利用了 `IDynamics` 接口的 Level 2：**Pre-collision Hook**。
 ```cpp
 template <typename Lattice, typename EOS>
-class PseudopotentialDynamics : public core::IDynamics {
-    // 拦截调度器，声明我们需要前置扫描
-    bool needs_pre_collision_hook() const override { return true; }
-
-    void pre_collision_hook(std::span<const core::Index> indices, int parity) override {
+class ShanChenForceSweep final : public core::ISweep {
+public:
+    void execute(int /*parity*/, core::Index /*step*/) override {
         // 第一步：计算整个网格（流体+固体）的 psi 值
         // 固体节点被赋予设定的 wall_psi_
 
         // 第二步：遍历流体节点，通过 Lattice::c 和邻居索引，加权收集周边的 psi
-        // 计算得到的 F 写入到全局的 ForceView 中
-    }
-
-    void collide_and_stream_batch(...) override {
-        // 委托给基底碰撞器（如 BGK），此时基底碰撞器会从 ForceView 中读取力并施加 Guo 氏力偏移
-        base_dyn_->collide_and_stream_batch(...);
+        // 计算得到的 F（含重力与 Guo 稳定性裁剪）写入全局 ForceView
     }
 };
 ```
-这就是基于**装饰器模式 (Decorator Pattern)** 构建物理引擎的魅力，我们无需修改核心的 `BGK` 或 `MRT` 代码，只需在外部包装一层 `PseudopotentialDynamics` 即可实现功能组合。
+
+流体的碰撞与迁移仍由 `PullEngine` 负责；它只从 ForceView 读取力并施加 Guo 氏力偏移。作用力与碰撞因此完全解耦，调度器按阶段组合二者。
 
 ### Registry 解析
-在 `lbm_parameters.yaml` 的 `Physics.Model: Pseudopotential` 中，一切耦合都由 `interaction_registry.cpp` 完成自动装配：
+在 `lbm_parameters.yaml` 的 `Physics.Model: Pseudopotential` 中，`interaction_registry.cpp` 完成自动装配：
 ```cpp
-auto sc_dyn = std::make_shared<PseudopotentialDynamics<L, ShanChenEOS>>(
-    pdfs, *d.macro_view, *sim.flag_field, d.dynamics, eos, G);
-d.dynamics = sc_dyn;  // 动态替换原本 of BGK 指针
+d.scheme->set_force_field(&d.force_view.value());
+auto sweep = std::make_shared<ShanChenForceSweep<L, ShanChenEOS>>(
+    pdfs, *d.macro_view, *sim.flag_field, *d.force_view, eos, G, wall_psi,
+    gravity, 1, fluid_span);
+sim.scheduler->add_pre_collision_sweep(std::move(sweep));
+// 不再包装或替换分布自身的 scheme
 ```
 
 > 📖 **下一步**：[07. Execution Pipeline & Data Flow](07_Execution_Pipeline.md) 将这些物理模型串联为完整的三阶段调度与数据流，展示从 `main()` → YAML → `compile()` → `execute_step()` → `gather_then_collapse()` 的完整调用栈。

@@ -8,7 +8,9 @@
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -49,13 +51,28 @@ namespace opencal
 
         LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
 
-        std::vector<CouplingSpec> coupling_specs() const
+        ModelDefinition definition() const override
+        {
+            return {"ThermalConvection",
+                    {{"fluid", BlockKind::Fluid, lattice_tag_of<FL>, {}, true, true, "BGK"},
+                     {"temperature", BlockKind::Scalar, lattice_tag_of<TL>,
+                      {"temperature"}, false, false, thermal_dynamics_type_}}};
+        }
+
+        std::vector<CouplingSpec> coupling_specs() const override
         {
             return {{"Boussinesq", {1}, {0}, physics_config_}};
         }
 
-        void init_fields(
+        std::vector<SweepSpec> sweep_specs() const override
+        {
+            return {{"MaterialTemperatureWall", SweepPhase::PostCollision,
+                     "temperature", {}}};
+        }
+
+        void initialize_fields(
             SimulationAssembly &sim,
+            const pipeline::BlockMap &blocks,
             const SimulationSpec &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
@@ -64,13 +81,11 @@ namespace opencal
             double tau_T = 0.5 + (tau_f - 0.5) / Pr_;
             tau_T_ = tau_T;
 
-            auto& fd = sim.add_fluid_distribution("fluid", lattice_tag_of<FL>, true, true);
-            fd.tau = static_cast<core::real_t>(tau_f);
-            fd.collision_type = "BGK";
+            auto& fd = *blocks.at("fluid");
+            auto& td = *blocks.at("temperature");
 
-            auto& td = sim.add_scalar_distribution("temperature", lattice_tag_of<TL>, {"temperature"}, false, false);
+            fd.tau = static_cast<core::real_t>(tau_f);
             td.tau = static_cast<core::real_t>(tau_T);
-            td.collision_type = thermal_dynamics_type_;
 
             auto& pdfs0 = fd.pdf_view<FL>();
             core::Index num_nodes = spec.grid.num_nodes();
@@ -162,91 +177,7 @@ namespace opencal
             }
         }
 
-        void assemble(SimulationAssembly &sim,
-                      const SimulationSpec & /*spec*/) const override
-        {
-            // Register temperature wall BC sweep (Phase C) via escape hatch
-            if (sim.distributions.size() < 2)
-                return;
-            auto &td = sim.distributions[1];
-
-            std::vector<core::Index> wall_nodes;
-            for (auto flag : {core::NodeFlag::SOLID_BOUNCE_BACK, core::NodeFlag::SOLID_CURVED})
-            {
-                auto indices = sim.index_lists->get_nodes(flag);
-                wall_nodes.insert(wall_nodes.end(), indices.begin(), indices.end());
-            }
-            if (!wall_nodes.empty())
-            {
-                auto &pdfs_t = td.pdf_view<TL>();
-                // Create wall sweep directly
-                auto tw_sweep = std::make_shared<MaterialTemperatureWallSweep<TL>>(
-                    pdfs_t, core::span<const core::Index>(wall_nodes.data(), wall_nodes.size()),
-                    sim.material_ids, sim.material_table, *sim.flag_field);
-                sim.scheduler->add_post_collision_sweep(std::move(tw_sweep));
-            }
-        }
-
-        // ── MaterialTemperatureWallSweep (embedded) ───────────────────────
-        template <typename ThermalLattice>
-        class MaterialTemperatureWallSweep : public core::ISweep
-        {
-        public:
-            MaterialTemperatureWallSweep(
-                domain::PdfView<ThermalLattice> &g_pdfs,
-                core::span<const core::Index> wall_nodes,
-                const std::vector<int16_t> &material_ids,
-                const MaterialTable &material_table,
-                const domain::FlagField &flag_field)
-                : g_pdfs_(g_pdfs),
-                  wall_nodes_(wall_nodes.begin(), wall_nodes.end()),
-                  material_ids_(&material_ids),
-                  material_table_(&material_table),
-                  flag_field_(&flag_field) {}
-
-            void execute(int current_parity, core::Index) override
-            {
-                int next_parity = 1 - current_parity;
-                core::Vector<core::real_t, ThermalLattice::D> u_zero{};
-                for (core::Index idx : wall_nodes_)
-                {
-                    int16_t mid = (*material_ids_)[idx];
-                    bool has_t = false;
-                    core::real_t T_wall = 0;
-                    if (mid >= 0 && static_cast<size_t>(mid) < material_table_->size()) {
-                        const auto &mat = (*material_table_)[mid];
-                        if (mat.temperature) {
-                            has_t = true;
-                            T_wall = static_cast<core::real_t>(*mat.temperature);
-                        }
-                    }
-
-                    if (has_t) {
-                        for (int q = 0; q < ThermalLattice::Q; ++q)
-                        {
-                            core::real_t geq = dynamics::thermal::compute_geq<ThermalLattice>(q, T_wall, u_zero);
-                            g_pdfs_.f(idx, q, next_parity) = geq;
-                        }
-                    } else {
-                        for (int q = 0; q < ThermalLattice::Q; ++q) {
-                            auto opt_neighbor = domain::BlockDomain::neighbor_static<ThermalLattice>(
-                                idx, q, g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
-                                g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
-                            if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {
-                                g_pdfs_.f(idx, q, next_parity) = g_pdfs_.f(*opt_neighbor, ThermalLattice::opp[q], next_parity);
-                            }
-                        }
-                    }
-                }
-            }
-
-        private:
-            domain::PdfView<ThermalLattice> &g_pdfs_;
-            std::vector<core::Index> wall_nodes_;
-            const std::vector<int16_t> *material_ids_;
-            const MaterialTable *material_table_;
-            const domain::FlagField *flag_field_;
-        };
+        // ── MaterialTemperatureWallSweep is built by model_sweep_registry() ───
 
     private:
         cfg::View physics_config_{nullptr};

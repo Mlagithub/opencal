@@ -22,15 +22,26 @@ STLGeometry STLParser::parse_binary(const std::string& filename) {
     
     bool first = true;
 
+    // Binary STL stores every coordinate as a 32-bit float regardless of the
+    // solver's working precision.  Read the raw floats and widen on the way in
+    // so double-precision builds still consume standard files.
+    auto read_vec3 = [&file](core::Vector<core::real_t, 3>& v) {
+        float raw[3];
+        file.read(reinterpret_cast<char*>(raw), sizeof(raw));
+        for (int d = 0; d < 3; ++d)
+            v[d] = static_cast<core::real_t>(raw[d]);
+    };
+
     for (uint32_t i = 0; i < num_triangles; ++i) {
         Triangle t;
-        file.read(reinterpret_cast<char*>(&t.normal[0]), 3 * sizeof(core::real_t));
-        file.read(reinterpret_cast<char*>(&t.v1[0]), 3 * sizeof(core::real_t));
-        file.read(reinterpret_cast<char*>(&t.v2[0]), 3 * sizeof(core::real_t));
-        file.read(reinterpret_cast<char*>(&t.v3[0]), 3 * sizeof(core::real_t));
+        read_vec3(t.normal);
+        read_vec3(t.v1);
+        read_vec3(t.v2);
+        read_vec3(t.v3);
         
         uint16_t attr_count = 0;
         file.read(reinterpret_cast<char*>(&attr_count), sizeof(uint16_t));
+        ASSERT_IO_OK(file.good(), filename, "Failed to read triangle data");
         
         geom.triangles.push_back(t);
         

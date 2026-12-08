@@ -89,7 +89,26 @@ Physics:
     required: false
     default: "IsothermalFlow"
     enum: ["IsothermalFlow", "ThermalConvection", "Pseudopotential", "PhaseField"]
-    description: Physical model (registered via ComponentFactory<IPhysicsModel>)
+    description: Physical model (registered via core::Registry)
+  Representation:
+    type: string
+    required: false
+    default: "Pdf"
+    enum: ["Pdf", "Moment"]
+    description: Per-node state representation. Moment supports periodic single-block cases today.
+  Scheme:
+    type: string
+    required: false
+    default: "Pull"
+    enum: ["Pull", "Home"]
+    description: Update scheme. Home is reserved for moment state.
+  ReconstructionOrder:
+    type: int64
+    required: false
+    default: 3
+    min: 2
+    max: 3
+    description: Hermite reconstruction order for moment state (2 or 3).
   # ── Physical scaling ──
   Re:
     type: number
@@ -382,8 +401,8 @@ Execution:
   #   output:     string (optional) — CSV output path
   #   node_index: int    (PointProbe only) — grid index to probe
   #   zone:       string (ForceCoefficients only) — name of the target zone
-  # Supported observer types (add via ComponentFactory registration):
-  #   KineticEnergy, Enstrophy, PointProbe, LineProbe,
+  # Supported observer types (add via core::Registry registration):
+  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe, LineProbe,
   #   ForceCoefficients, MassFlowRate, StrouhalNumber,
   #   CuttingPlane, TimeAveragedField
   Observers:
@@ -474,7 +493,7 @@ InitialCondition:
     parameters:
       Equilibrium:       { rho: 1.0, ux: 0, uy: 0, uz: 0 }
       TaylorGreenVortex: { u0: 0.05 }
-    Custom types are registered via the ComponentFactory system.
+    Custom types are registered via the core::Registry system.
   default:
     type: "Equilibrium"
     rho: 1.0

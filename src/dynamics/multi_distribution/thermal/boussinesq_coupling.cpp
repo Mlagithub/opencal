@@ -3,7 +3,7 @@
 
 namespace opencal::dynamics::thermal {
 
-BoussinesqForce::BoussinesqForce(const domain::ScalarView& temperature,
+BoussinesqForce::BoussinesqForce(const opencal::representation::pdf::ScalarView& temperature,
                                   domain::ForceView& force_field,
                                   core::span<const core::Index> fluid_nodes,
                                   core::real_t g_beta,

@@ -3,30 +3,14 @@
 
 namespace opencal::observers {
 
-TimeAveragedField::TimeAveragedField(const domain::MacroView& macro,
-                  core::Index interval,
-                  core::Index start_step,
-                  const std::string& filepath,
-                  const std::string& prefix)
-    : CsvTimeSeriesObserver(filepath, interval,
-                            {"MeanK", "MaxReynoldsStress", "SampleCount"},
-                            false),
-      macro_(&macro),
-      start_step_(start_step),
-      prefix_(prefix)
-{
-    num_nodes_ = macro_->nx() * macro_->ny() * macro_->nz();
-    allocate_accumulators();
-}
-
 void TimeAveragedField::configure(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval,
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
-    if (!args.sim.distributions.empty() && args.sim.distributions[0].macro_view)
-        macro_ = &*args.sim.distributions[0].macro_view;
+    if (!args.sim.distributions.empty())
+        macro_ = args.sim.distributions[0].macro_field();
 
     start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));

@@ -1,114 +1,103 @@
+// ============================================================================
+//  checkpoint.cpp — checkpoint file manager and the PDF restart codec
+// ============================================================================
+
 #include <OpenCAL/io/checkpoint.hpp>
+#include <OpenCAL/io/checkpoint_codec_pdf.hpp>
+
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/io/logger.hpp>
 
-namespace opencal::io {
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 
-
-template <typename Lattice>
-bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
-          const domain::MacroView& macro,
-          const domain::FlagField& flag_field,
-          const pipeline::TimeStepManager& time_step,
-          const domain::ScalarView* temperature,
-          const domain::ForceView* force_field,
-          core::Index global_off_x, core::Index global_off_y,
-          core::Index global_off_z,
-          core::Index global_Nx, core::Index global_Ny,
-          core::Index global_Nz)
+namespace opencal::io
 {
-    core::Index N = pdfs.num_nodes();
-    core::Index step = time_step.step();
-    int parity = time_step.parity();
 
-    std::string fname = checkpoint_path(step);
+namespace
+{
+
+constexpr uint64_t kMagic = 0x004C41434E45504FULL; // "OPENCAL\0" LE
+constexpr uint32_t kVersion = 2;
+constexpr uint64_t kChecksumSentinel = 0xDEADBEEFCAFEBABEULL;
+
+void write_uint64(std::ostream &out, uint64_t v)
+{
+    out.write(reinterpret_cast<const char *>(&v), 8);
+}
+void write_uint32(std::ostream &out, uint32_t v)
+{
+    out.write(reinterpret_cast<const char *>(&v), 4);
+}
+void write_int32(std::ostream &out, int32_t v)
+{
+    out.write(reinterpret_cast<const char *>(&v), 4);
+}
+void write_real(std::ostream &out, core::real_t v)
+{
+    out.write(reinterpret_cast<const char *>(&v), sizeof(core::real_t));
+}
+
+uint64_t read_uint64(std::istream &in)
+{
+    uint64_t v = 0;
+    in.read(reinterpret_cast<char *>(&v), 8);
+    return v;
+}
+uint32_t read_uint32(std::istream &in)
+{
+    uint32_t v = 0;
+    in.read(reinterpret_cast<char *>(&v), 4);
+    return v;
+}
+int32_t read_int32(std::istream &in)
+{
+    int32_t v = 0;
+    in.read(reinterpret_cast<char *>(&v), 4);
+    return v;
+}
+core::real_t read_real(std::istream &in)
+{
+    core::real_t v = 0;
+    in.read(reinterpret_cast<char *>(&v), sizeof(core::real_t));
+    return v;
+}
+
+} // namespace
+
+// ============================================================================
+//  CheckpointManager — file naming, retention, stream lifetime
+// ============================================================================
+
+CheckpointManager::CheckpointManager(std::string checkpoint_dir, int keep_count)
+    : dir_(std::move(checkpoint_dir)), keep_count_(keep_count)
+{
+    std::filesystem::create_directories(dir_);
+}
+
+bool CheckpointManager::save(core::Index step, const ICheckpointCodec &codec)
+{
+    const std::string fname = checkpoint_path(step);
     std::ofstream out(fname, std::ios::binary);
-    if (!out.is_open()) {
+    if (!out.is_open())
+    {
         OPENCAL_ERROR("CheckpointManager: cannot write ", fname);
         return false;
     }
 
-    // --- Header (44 bytes) ---
-    write_uint64(out, MAGIC);
-    write_uint32(out, VERSION);
-    write_uint64(out, N);
-    write_uint32(out, static_cast<uint32_t>(Q));  // safety check on restore
-    write_uint64(out, step);
-    write_int32(out, parity);
+    codec.write(out);
 
-    // Flags for optional fields
-    uint8_t has_temp = (temperature != nullptr) ? 1 : 0;
-    uint8_t has_force = (force_field != nullptr && force_field->fx_data() != nullptr) ? 1 : 0;
-    out.write(reinterpret_cast<const char*>(&has_temp), 1);
-    out.write(reinterpret_cast<const char*>(&has_force), 1);
-    // padding to 8-byte alignment (6 bytes unused)
-    char pad0[6] = {};
-    out.write(pad0, 6);
-
-    // --- V2 MPI block metadata (56 bytes) ---
-    // Global offset of this block within the full domain.
-    write_uint64(out, static_cast<uint64_t>(global_off_x));
-    write_uint64(out, static_cast<uint64_t>(global_off_y));
-    write_uint64(out, static_cast<uint64_t>(global_off_z));
-    // Total global grid dimensions (0 = serial / not set).
-    write_uint64(out, static_cast<uint64_t>(global_Nx));
-    write_uint64(out, static_cast<uint64_t>(global_Ny));
-    write_uint64(out, static_cast<uint64_t>(global_Nz));
-    // MPI rank and size from the singleton.
+    if (!out.good())
     {
-        auto& mpi = communication::MpiGuard::instance();
-        write_uint32(out, static_cast<uint32_t>(mpi.rank()));
-        write_uint32(out, static_cast<uint32_t>(mpi.size()));
-    }
-
-    // --- PdfView: parity 0 then parity 1 ---
-    for (int p = 0; p < 2; ++p) {
-        for (int q = 0; q < Q; ++q) {
-            for (core::Index i = 0; i < N; ++i) {
-                core::real_t val = pdfs.f(i, q, p);
-                write_real(out, val);
-            }
-        }
-    }
-
-    // --- MacroView ---
-    for (core::Index i = 0; i < N; ++i) write_real(out, macro.rho(i));
-    for (core::Index i = 0; i < N; ++i) write_real(out, macro.ux(i));
-    for (core::Index i = 0; i < N; ++i) write_real(out, macro.uy(i));
-    for (core::Index i = 0; i < N; ++i) write_real(out, macro.uz(i));
-
-    // --- FlagField ---
-    for (core::Index i = 0; i < N; ++i) {
-        uint8_t flag = static_cast<uint8_t>(flag_field.get_flag(i));
-        out.write(reinterpret_cast<const char*>(&flag), 1);
-    }
-
-    // --- Optional: ScalarView (temperature) ---
-    if (has_temp) {
-        for (core::Index i = 0; i < N; ++i)
-            write_real(out, temperature->value(i));
-    }
-
-    // --- Optional: ForceView ---
-    if (has_force) {
-        for (core::Index i = 0; i < N; ++i) {
-            auto F = force_field->force(i);
-            write_real(out, F[0]);
-            write_real(out, F[1]);
-            write_real(out, F[2]);
-        }
-    }
-
-    // Footer checksum
-    uint64_t chk = compute_checksum(out);
-    write_uint64(out, chk);
-
-    // Verify the stream is still healthy after all writes.
-    if (!out.good()) {
         OPENCAL_ERROR("CheckpointManager: stream error while writing ", fname,
                       " — checkpoint may be corrupt");
         return false;
@@ -116,195 +105,76 @@ bool CheckpointManager<Lattice>::save(const domain::PdfView<Lattice>& pdfs,
 
     OPENCAL_INFO("Checkpoint saved: ", fname, " (step=", step, ")");
 
-    // Auto-cleanup old checkpoints
-    if (keep_count_ > 0) cleanup();
+    if (keep_count_ > 0)
+        cleanup();
 
     return true;
 }
 
-template <typename Lattice>
-bool CheckpointManager<Lattice>::restore(domain::PdfView<Lattice>& pdfs,
-             domain::MacroView& macro,
-             domain::FlagField& flag_field,
-             pipeline::TimeStepManager& time_step,
-             core::Index& step,
-             domain::ScalarView* temperature,
-             domain::ForceView* force_field,
-             core::Index* out_global_off_x, core::Index* out_global_off_y,
-             core::Index* out_global_off_z,
-             core::Index* out_global_Nx, core::Index* out_global_Ny,
-             core::Index* out_global_Nz)
+bool CheckpointManager::restore(ICheckpointCodec &codec)
 {
     auto cps = list();
-    if (cps.empty()) {
+    if (cps.empty())
+    {
         OPENCAL_ERROR("CheckpointManager: no checkpoints in ", dir_);
         return false;
     }
 
-    // Restore from latest (highest step)
-    return restore_from(checkpoint_path(cps.back()), pdfs, macro, flag_field,
-                        time_step, step, temperature, force_field,
-                        out_global_off_x, out_global_off_y, out_global_off_z,
-                        out_global_Nx, out_global_Ny, out_global_Nz);
+    return restore_from(checkpoint_path(cps.back()), codec);
 }
 
-template <typename Lattice>
-bool CheckpointManager<Lattice>::restore_from(const std::string& filepath,
-                  domain::PdfView<Lattice>& pdfs,
-                  domain::MacroView& macro,
-                  domain::FlagField& flag_field,
-                  pipeline::TimeStepManager& time_step,
-                  core::Index& step,
-                  domain::ScalarView* temperature,
-                  domain::ForceView* force_field,
-                  core::Index* out_global_off_x, core::Index* out_global_off_y,
-                  core::Index* out_global_off_z,
-                  core::Index* out_global_Nx, core::Index* out_global_Ny,
-                  core::Index* out_global_Nz)
+bool CheckpointManager::restore_from(const std::string &filepath,
+                                     ICheckpointCodec &codec)
 {
     std::ifstream in(filepath, std::ios::binary);
-    if (!in.is_open()) {
+    if (!in.is_open())
+    {
         OPENCAL_ERROR("CheckpointManager: cannot read ", filepath);
         return false;
     }
 
-    // --- Header ---
-    uint64_t magic = read_uint64(in);
-    if (magic != MAGIC) {
-        OPENCAL_ERROR("CheckpointManager: bad magic in ", filepath);
-        return false;
+    try
+    {
+        codec.read(in);
     }
-    uint32_t version = read_uint32(in);
-    core::Index N = read_uint64(in);
-    uint32_t ck_q = read_uint32(in);
-
-    if (N != pdfs.num_nodes()) {
-        OPENCAL_ERROR("CheckpointManager: node count mismatch (ckpt=",
-                      std::to_string(N), " field=", std::to_string(pdfs.num_nodes()), ")");
-        return false;
-    }
-    if (ck_q != static_cast<uint32_t>(Q)) {
-        OPENCAL_ERROR("CheckpointManager: Q mismatch (ckpt=",
-                      std::to_string(ck_q), " lattice=", std::to_string(Q), ")");
+    catch (const std::exception &ex)
+    {
+        OPENCAL_ERROR("CheckpointManager: ", filepath, ": ", ex.what());
         return false;
     }
 
-    step = read_uint64(in);
-    int parity = read_int32(in);
-
-    uint8_t has_temp, has_force;
-    in.read(reinterpret_cast<char*>(&has_temp), 1);
-    in.read(reinterpret_cast<char*>(&has_force), 1);
-    in.seekg(6, std::ios::cur);  // skip padding (6 bytes)
-
-    // --- V2 MPI block metadata ---
-    if (version >= 2) {
-        core::Index gox = static_cast<core::Index>(read_uint64(in));
-        core::Index goy = static_cast<core::Index>(read_uint64(in));
-        core::Index goz = static_cast<core::Index>(read_uint64(in));
-        core::Index gnx = static_cast<core::Index>(read_uint64(in));
-        core::Index gny = static_cast<core::Index>(read_uint64(in));
-        core::Index gnz = static_cast<core::Index>(read_uint64(in));
-        uint32_t ck_rank = read_uint32(in);
-        uint32_t ck_size = read_uint32(in);
-
-        if (out_global_off_x) *out_global_off_x = gox;
-        if (out_global_off_y) *out_global_off_y = goy;
-        if (out_global_off_z) *out_global_off_z = goz;
-        if (out_global_Nx)    *out_global_Nx    = gnx;
-        if (out_global_Ny)    *out_global_Ny    = gny;
-        if (out_global_Nz)    *out_global_Nz    = gnz;
-
-        // Validate MPI rank/size consistency
-        auto& mpi = communication::MpiGuard::instance();
-        if (mpi.enabled()) {
-            if (ck_size != static_cast<uint32_t>(mpi.size())) {
-                OPENCAL_WARN("CheckpointManager: MPI size mismatch (ckpt=",
-                             ck_size, " current=", mpi.size(),
-                             ") — restart may use wrong decomposition");
-            }
-        }
-    } else {
-        // V1 file — no MPI metadata, zero out the output pointers
-        if (out_global_off_x) *out_global_off_x = 0;
-        if (out_global_off_y) *out_global_off_y = 0;
-        if (out_global_off_z) *out_global_off_z = 0;
-        if (out_global_Nx)    *out_global_Nx    = 0;
-        if (out_global_Ny)    *out_global_Ny    = 0;
-        if (out_global_Nz)    *out_global_Nz    = 0;
-    }
-
-    // --- PdfView ---
-    for (int p = 0; p < 2; ++p) {
-        for (int q = 0; q < Q; ++q) {
-            for (core::Index i = 0; i < N; ++i) {
-                pdfs.f(i, q, p) = read_real(in);
-            }
-        }
-    }
-
-    // --- MacroView ---
-    for (core::Index i = 0; i < N; ++i) macro.rho(i) = read_real(in);
-    for (core::Index i = 0; i < N; ++i) macro.ux(i)  = read_real(in);
-    for (core::Index i = 0; i < N; ++i) macro.uy(i)  = read_real(in);
-    for (core::Index i = 0; i < N; ++i) macro.uz(i)  = read_real(in);
-
-    // --- FlagField ---
-    for (core::Index i = 0; i < N; ++i) {
-        uint8_t f;
-        in.read(reinterpret_cast<char*>(&f), 1);
-        flag_field.set_flag(i, static_cast<core::NodeFlag>(f));
-    }
-
-    // --- Optional ---
-    if (has_temp && temperature) {
-        for (core::Index i = 0; i < N; ++i)
-            temperature->value(i) = read_real(in);
-    }
-    if (has_force && force_field && force_field->fx_data() != nullptr) {
-        for (core::Index i = 0; i < N; ++i) {
-            core::real_t fx = read_real(in);
-            core::real_t fy = read_real(in);
-            core::real_t fz = read_real(in);
-            force_field->set_force(i, {fx, fy, fz});
-        }
-    }
-
-    // Set time state: advance to the restored step.
-    // NOTE: This loops step times — O(step) cost.  Warn if step is large.
-    if (step > 1'000'000) {
-        OPENCAL_WARN("CheckpointManager::restore_from: advancing TimeStepManager ",
-                     step, " steps — this is O(n) and may be slow. "
-                     "Consider adding a direct TimeStepManager::set_step() accessor.");
-    }
-    time_step = pipeline::TimeStepManager{};  // reset
-    for (core::Index s = 0; s < step; ++s)
-        time_step.advance();
-
-    OPENCAL_INFO("Checkpoint restored: ", filepath, " (step=", step, ")");
+    OPENCAL_INFO("Checkpoint restored: ", filepath);
     return true;
 }
 
-template <typename Lattice>
-std::vector<core::Index> CheckpointManager<Lattice>::list() const {
+std::vector<core::Index> CheckpointManager::list() const
+{
     std::vector<core::Index> steps;
     std::string expected_suffix = ".ckpt";
-    auto& mpi = communication::MpiGuard::instance();
-    if (mpi.enabled()) {
+    auto &mpi = communication::MpiGuard::instance();
+    if (mpi.enabled())
+    {
         expected_suffix = "_r" + std::to_string(mpi.rank()) + ".ckpt";
     }
 
-    for (auto& entry : std::filesystem::directory_iterator(dir_)) {
+    for (auto &entry : std::filesystem::directory_iterator(dir_))
+    {
         std::string name = entry.path().filename().string();
         if (name.size() > expected_suffix.size() &&
-            name.substr(name.size() - expected_suffix.size()) == expected_suffix) {
-            try {
+            name.substr(name.size() - expected_suffix.size()) == expected_suffix)
+        {
+            try
+            {
                 core::Index s = std::stoull(name.substr(0, name.size() - expected_suffix.size()));
                 steps.push_back(s);
-            } catch (const std::exception& ex) {
+            }
+            catch (const std::exception &ex)
+            {
                 OPENCAL_WARN("CheckpointManager::list: failed to parse filename '",
                              name, "': ", ex.what());
-            } catch (...) {
+            }
+            catch (...)
+            {
                 OPENCAL_WARN("CheckpointManager::list: unknown error parsing '", name, "'");
             }
         }
@@ -313,88 +183,224 @@ std::vector<core::Index> CheckpointManager<Lattice>::list() const {
     return steps;
 }
 
-template <typename Lattice>
-std::string CheckpointManager<Lattice>::checkpoint_path(core::Index step) const {
+std::string CheckpointManager::checkpoint_path(core::Index step) const
+{
     std::ostringstream oss;
     oss << dir_ << "/" << std::setw(12) << std::setfill('0') << step;
     // MPI: append rank suffix so ranks don't overwrite each other
-    auto& mpi = communication::MpiGuard::instance();
+    auto &mpi = communication::MpiGuard::instance();
     if (mpi.enabled())
         oss << "_r" << mpi.rank();
     oss << ".ckpt";
     return oss.str();
 }
 
-template <typename Lattice>
-void CheckpointManager<Lattice>::cleanup() {
+void CheckpointManager::cleanup()
+{
     auto cps = list();
-    if (static_cast<int>(cps.size()) <= keep_count_) return;
+    if (static_cast<int>(cps.size()) <= keep_count_)
+        return;
     int to_delete = static_cast<int>(cps.size()) - keep_count_;
-    for (int i = 0; i < to_delete; ++i) {
+    for (int i = 0; i < to_delete; ++i)
+    {
         std::string path = checkpoint_path(cps[i]);
-        try {
+        try
+        {
             std::filesystem::remove(path);
             OPENCAL_DEBUG("CheckpointManager::cleanup: removed ", path);
-        } catch (const std::exception& ex) {
+        }
+        catch (const std::exception &ex)
+        {
             OPENCAL_WARN("CheckpointManager::cleanup: failed to remove '",
                          path, "': ", ex.what());
         }
     }
 }
 
+// ============================================================================
+//  PdfCheckpointCodec — the PDF on-disk layout
+// ============================================================================
+
 template <typename Lattice>
-void CheckpointManager<Lattice>::write_uint64(std::ofstream& out, uint64_t v) {
-    out.write(reinterpret_cast<const char*>(&v), 8);
-}
-template <typename Lattice>
-void CheckpointManager<Lattice>::write_uint32(std::ofstream& out, uint32_t v) {
-    out.write(reinterpret_cast<const char*>(&v), 4);
-}
-template <typename Lattice>
-void CheckpointManager<Lattice>::write_int32(std::ofstream& out, int32_t v) {
-    out.write(reinterpret_cast<const char*>(&v), 4);
-}
-template <typename Lattice>
-void CheckpointManager<Lattice>::write_real(std::ofstream& out, core::real_t v) {
-    out.write(reinterpret_cast<const char*>(&v), sizeof(core::real_t));
+PdfCheckpointCodec<Lattice>::PdfCheckpointCodec(
+    opencal::representation::pdf::PdfView<Lattice> &pdfs,
+    opencal::representation::pdf::MacroView &macro,
+    domain::FlagField &flag_field,
+    pipeline::TimeStepManager &time_step,
+    opencal::representation::pdf::ScalarView *temperature,
+    domain::ForceView *force_field,
+    BlockInfo block)
+    : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), time_step_(time_step),
+      temperature_(temperature), force_field_(force_field), block_(block)
+{
 }
 
 template <typename Lattice>
-uint64_t CheckpointManager<Lattice>::read_uint64(std::ifstream& in) {
-    uint64_t v = 0;
-    in.read(reinterpret_cast<char*>(&v), 8);
-    return v;
-}
-template <typename Lattice>
-uint32_t CheckpointManager<Lattice>::read_uint32(std::ifstream& in) {
-    uint32_t v = 0;
-    in.read(reinterpret_cast<char*>(&v), 4);
-    return v;
-}
-template <typename Lattice>
-int32_t CheckpointManager<Lattice>::read_int32(std::ifstream& in) {
-    int32_t v = 0;
-    in.read(reinterpret_cast<char*>(&v), 4);
-    return v;
-}
-template <typename Lattice>
-core::real_t CheckpointManager<Lattice>::read_real(std::ifstream& in) {
-    core::real_t v = 0;
-    in.read(reinterpret_cast<char*>(&v), sizeof(core::real_t));
-    return v;
+core::RepresentationKind PdfCheckpointCodec<Lattice>::representation() const
+{
+    return core::RepresentationKind::Pdf;
 }
 
 template <typename Lattice>
-uint64_t CheckpointManager<Lattice>::compute_checksum(std::ofstream& /*out*/) {
-    // STUB: returns a fixed sentinel value, not a real checksum.
-    // A real implementation should use xxHash or CRC32 over the written bytes.
-    OPENCAL_DEBUG("CheckpointManager::compute_checksum: using stub sentinel 0xDEADBEEFCAFEBABE");
-    return 0xDEADBEEFCAFEBABEULL;
+void PdfCheckpointCodec<Lattice>::write(std::ostream &out) const
+{
+    constexpr int Q = Lattice::Q;
+    const core::Index N = pdfs_.num_nodes();
+
+    write_uint64(out, kMagic);
+    write_uint32(out, kVersion);
+    write_uint64(out, static_cast<uint64_t>(N));
+    write_uint32(out, static_cast<uint32_t>(Q)); // safety check on restore
+    write_uint64(out, static_cast<uint64_t>(time_step_.step()));
+    write_int32(out, time_step_.parity());
+
+    const uint8_t has_temp = (temperature_ != nullptr) ? 1 : 0;
+    const uint8_t has_force =
+        (force_field_ != nullptr && force_field_->fx_data() != nullptr) ? 1 : 0;
+    out.write(reinterpret_cast<const char *>(&has_temp), 1);
+    out.write(reinterpret_cast<const char *>(&has_force), 1);
+    char pad0[6] = {};
+    out.write(pad0, 6);
+
+    // Global placement of this block, so a restart can validate decomposition.
+    write_uint64(out, static_cast<uint64_t>(block_.off_x));
+    write_uint64(out, static_cast<uint64_t>(block_.off_y));
+    write_uint64(out, static_cast<uint64_t>(block_.off_z));
+    write_uint64(out, static_cast<uint64_t>(block_.nx));
+    write_uint64(out, static_cast<uint64_t>(block_.ny));
+    write_uint64(out, static_cast<uint64_t>(block_.nz));
+    {
+        auto &mpi = communication::MpiGuard::instance();
+        write_uint32(out, static_cast<uint32_t>(mpi.rank()));
+        write_uint32(out, static_cast<uint32_t>(mpi.size()));
+    }
+
+    // Both parities, each component contiguous.
+    for (int p = 0; p < 2; ++p)
+        for (int q = 0; q < Q; ++q)
+            for (core::Index i = 0; i < N; ++i)
+                write_real(out, pdfs_.f(i, q, p));
+
+    for (core::Index i = 0; i < N; ++i) write_real(out, macro_.rho(i));
+    for (core::Index i = 0; i < N; ++i) write_real(out, macro_.ux(i));
+    for (core::Index i = 0; i < N; ++i) write_real(out, macro_.uy(i));
+    for (core::Index i = 0; i < N; ++i) write_real(out, macro_.uz(i));
+
+    for (core::Index i = 0; i < N; ++i)
+    {
+        const uint8_t flag = static_cast<uint8_t>(flag_field_.get_flag(i));
+        out.write(reinterpret_cast<const char *>(&flag), 1);
+    }
+
+    if (has_temp)
+        for (core::Index i = 0; i < N; ++i)
+            write_real(out, temperature_->value(i));
+
+    if (has_force)
+        for (core::Index i = 0; i < N; ++i)
+        {
+            auto F = force_field_->force(i);
+            write_real(out, F[0]);
+            write_real(out, F[1]);
+            write_real(out, F[2]);
+        }
+
+    write_uint64(out, kChecksumSentinel);
+}
+
+template <typename Lattice>
+void PdfCheckpointCodec<Lattice>::read(std::istream &in)
+{
+    constexpr int Q = Lattice::Q;
+
+    const uint64_t magic = read_uint64(in);
+    if (magic != kMagic)
+        throw std::runtime_error("bad magic");
+
+    const uint32_t version = read_uint32(in);
+    const core::Index N = static_cast<core::Index>(read_uint64(in));
+    const uint32_t ck_q = read_uint32(in);
+
+    if (N != pdfs_.num_nodes())
+        throw std::runtime_error(
+            "node count mismatch (checkpoint=" + std::to_string(N) +
+            " field=" + std::to_string(pdfs_.num_nodes()) + ")");
+    if (ck_q != static_cast<uint32_t>(Q))
+        throw std::runtime_error(
+            "direction count mismatch (checkpoint=" + std::to_string(ck_q) +
+            " lattice=" + std::to_string(Q) + ")");
+
+    const core::Index step = static_cast<core::Index>(read_uint64(in));
+    const int parity = read_int32(in);
+
+    uint8_t has_temp = 0, has_force = 0;
+    in.read(reinterpret_cast<char *>(&has_temp), 1);
+    in.read(reinterpret_cast<char *>(&has_force), 1);
+    in.seekg(6, std::ios::cur); // padding
+
+    if (version >= 2)
+    {
+        block_.off_x = static_cast<core::Index>(read_uint64(in));
+        block_.off_y = static_cast<core::Index>(read_uint64(in));
+        block_.off_z = static_cast<core::Index>(read_uint64(in));
+        block_.nx = static_cast<core::Index>(read_uint64(in));
+        block_.ny = static_cast<core::Index>(read_uint64(in));
+        block_.nz = static_cast<core::Index>(read_uint64(in));
+        const uint32_t ck_rank = read_uint32(in);
+        const uint32_t ck_size = read_uint32(in);
+        (void)ck_rank;
+
+        auto &mpi = communication::MpiGuard::instance();
+        if (mpi.enabled() && ck_size != static_cast<uint32_t>(mpi.size()))
+            OPENCAL_WARN("PdfCheckpointCodec: MPI size mismatch (checkpoint=",
+                         ck_size, " current=", mpi.size(),
+                         ") — restart may use wrong decomposition");
+    }
+    else
+    {
+        block_ = BlockInfo{};
+    }
+
+    for (int p = 0; p < 2; ++p)
+        for (int q = 0; q < Q; ++q)
+            for (core::Index i = 0; i < N; ++i)
+                pdfs_.f(i, q, p) = read_real(in);
+
+    for (core::Index i = 0; i < N; ++i) macro_.rho(i) = read_real(in);
+    for (core::Index i = 0; i < N; ++i) macro_.ux(i) = read_real(in);
+    for (core::Index i = 0; i < N; ++i) macro_.uy(i) = read_real(in);
+    for (core::Index i = 0; i < N; ++i) macro_.uz(i) = read_real(in);
+
+    for (core::Index i = 0; i < N; ++i)
+    {
+        uint8_t f = 0;
+        in.read(reinterpret_cast<char *>(&f), 1);
+        flag_field_.set_flag(i, static_cast<core::NodeFlag>(f));
+    }
+
+    if (has_temp && temperature_)
+        for (core::Index i = 0; i < N; ++i)
+            temperature_->value(i) = read_real(in);
+
+    if (has_force && force_field_ && force_field_->fx_data() != nullptr)
+        for (core::Index i = 0; i < N; ++i)
+        {
+            const core::real_t fx = read_real(in);
+            const core::real_t fy = read_real(in);
+            const core::real_t fz = read_real(in);
+            force_field_->set_force(i, {fx, fy, fz});
+        }
+
+    if (!in.good() && !in.eof())
+        throw std::runtime_error("truncated payload");
+
+    // Restore the clock directly instead of replaying every step.
+    time_step_.set_step(step, parity);
 }
 
 // Explicit instantiations
-template class CheckpointManager<core::lattice::D2Q9>;
-template class CheckpointManager<core::lattice::D3Q19>;
-template class CheckpointManager<core::lattice::D3Q27>;
+template class PdfCheckpointCodec<core::lattice::D2Q9>;
+template class PdfCheckpointCodec<core::lattice::D3Q19>;
+template class PdfCheckpointCodec<core::lattice::D3Q27>;
 
 } // namespace opencal::io

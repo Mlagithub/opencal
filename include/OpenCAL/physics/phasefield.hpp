@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // ============================================================================
 //  phasefield.hpp — PhaseFieldModel
 // ============================================================================
@@ -14,7 +14,9 @@
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -23,8 +25,9 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/wetting_boundary.hpp>
-#include <OpenCAL/dynamics/composed_dynamics.hpp>
-#include <OpenCAL/dynamics/collision/bgk_collision.hpp>
+#include <OpenCAL/dynamics/composed_collision.hpp>
+#include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/scalar_bgk_collision.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -46,6 +49,14 @@ public:
         return "Zhan-Chai-Shi (2022) consistent-conservative phase-field two-phase flow";
     }
     std::vector<int> supported_dimensions() const override { return {2, 3}; }
+
+    ModelDefinition definition() const override
+    {
+        return {"PhaseField",
+                {{"fluid", BlockKind::Fluid, lattice_tag_of<FL>, {}, true, true, "BGK"},
+                 {"phase_field", BlockKind::Scalar, lattice_tag_of<SL>,
+                  {"order_parameter"}, true, true, "PhaseFieldScalar"}}};
+    }
 
     // ===================================================================
     //  configure() — 从 YAML 解析 PhaseField 专有参数
@@ -175,17 +186,31 @@ public:
     }
 
     // ===================================================================
-    //  init_fields() — 创建分布、初始化
+    //  initialize_fields() — 写初值、绑定通道（分配/方案由 pipeline 负责）
     // ===================================================================
     LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
 
-    std::vector<CouplingSpec> coupling_specs() const
+    std::vector<CouplingSpec> coupling_specs() const override
     {
         return {{"PhaseField", {1}, {0}, physics_config_}};
     }
 
-    void init_fields(
+    std::vector<SweepSpec> sweep_specs() const override
+    {
+        dynamics::phase_field::PhaseFieldWettingParams params;
+        params.beta = static_cast<core::real_t>(beta_);
+        params.kappa = static_cast<core::real_t>(kappa_);
+        params.phi_A = static_cast<core::real_t>(phi_A_);
+        params.phi_B = static_cast<core::real_t>(phi_B_);
+        params.theta_rad = static_cast<core::real_t>(
+            theta_eq_deg_ * 3.14159265358979323846 / 180.0);
+        return {{"PhaseFieldWetting", SweepPhase::PostCollision,
+                 "phase_field", std::move(params)}};
+    }
+
+    void initialize_fields(
         SimulationAssembly &sim,
+        const pipeline::BlockMap &blocks,
         const SimulationSpec &spec,
         const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
         const preprocessing::DistanceField * /*sdf*/) const override
@@ -202,11 +227,11 @@ public:
         tau_f_ = tau_f; tau_phi_ = tau_phi; omega_phi_ = 1.0 / tau_phi;
 
         std::string fluid_collision = consistent_flux_ ? "PhaseMRT" : "BGK";
-        auto& fd = sim.add_fluid_distribution("fluid", lattice_tag_of<FL>, true, true);
+        auto& fd = *blocks.at("fluid");
         fd.tau = static_cast<core::real_t>(tau_f);
         fd.collision_type = fluid_collision;
 
-        auto& td = sim.add_scalar_distribution("phase_field", lattice_tag_of<SL>, {"order_parameter"}, true, true);
+        auto& td = *blocks.at("phase_field");
         td.tau = static_cast<core::real_t>(tau_phi);
         td.collision_type = "PhaseFieldScalar";
 
@@ -505,10 +530,9 @@ public:
         // ── 3) 序参数动力学 ──
         {
             auto &td = sim.distributions[1];
-            auto &pdfs_t = td.pdf_view<SL>();
             auto &phi_view = td.scalar_views.at("order_parameter");
 
-            // ── Configure ChannelStorage + ComposedDynamics ──
+            // ── Configure ChannelStorage; the scheme is pipeline-built ──
             auto &fd = sim.distributions[0];
             ASSERT_ENSURE(fd.macro_view.has_value(), InvalidArgument, "macro_view",
                           "PhaseField: fluid distribution has no macro view");
@@ -530,84 +554,23 @@ public:
             }
 
             // Advection velocity: peer fluid distribution's MacroView
-            int adv_handle = ch.bind_macro(&*fd.macro_view);
+            adv_handle_ = ch.bind_macro(&*fd.macro_view);
 
-            // Create ComposedDynamics with scalar collision + source term.
-            if (equation_ == "CahnHilliard") {
-                using ScalarCollisionCH = dynamics::AddSource<
-                    dynamics::ScalarBgkCollision<SL>,
-                    dynamics::ChemicalPotentialSource<SL>, SL>;
-                using ScalarDynamicsCH = dynamics::ComposedDynamics<SL, ScalarCollisionCH>;
-
-                auto scalar_dyn = std::make_shared<ScalarDynamicsCH>(
-                    pdfs_t, *td.macro_view,
-                    static_cast<core::real_t>(omega_phi_));
-                scalar_dyn->set_channels(&ch);
-                scalar_dyn->collision().set_advection_macro_handle(adv_handle);
-                scalar_dyn->collision().source_scheme_.M = static_cast<core::real_t>(M_);
-                td.dynamics = std::move(scalar_dyn);
-                // Note: GradMu channels are bound by interaction_registry
-                // after the coupling is created.
-            } else {
-                using ScalarCollisionAC = dynamics::AddSource<
-                    dynamics::ScalarBgkCollision<SL>,
-                    dynamics::ChemicalPotentialSource<SL>, SL>;
-                using ScalarDynamicsAC = dynamics::ComposedDynamics<SL, ScalarCollisionAC>;
-
-                auto scalar_dyn = std::make_shared<ScalarDynamicsAC>(
-                    pdfs_t, *td.macro_view,
-                    static_cast<core::real_t>(omega_phi_));
-                scalar_dyn->set_channels(&ch);
-                scalar_dyn->collision().set_advection_macro_handle(adv_handle);
-                scalar_dyn->collision().source_scheme_.M = static_cast<core::real_t>(M_);
-                td.dynamics = std::move(scalar_dyn);
-            }
         }
     }
 
-    // ===================================================================
-    //  assemble() — 注册润湿 BC 后碰撞扫掠
-    // ===================================================================
-    void assemble(SimulationAssembly &sim,
-                  const SimulationSpec & /*spec*/) const override
+    void configure_schemes(SimulationAssembly &sim,
+                           const pipeline::BlockMap &blocks) const override
     {
-        if (sim.distributions.size() < 2) return;
-        auto &td = sim.distributions[1];
-
-        // Note: ChannelStorage for fluid distribution is auto-connected
-        // by the pipeline (simulation.cpp) via d.dynamics->set_channels(&d.extra_data).
-        // For ZCS mode, the coupling (interaction_registry.cpp) registers
-        // m^(φC) and ∇ρ into fd.extra_data during coupling creation.
-
-        // Collect solid wall nodes
-        std::vector<core::Index> solid_nodes;
-        for (auto flag : {core::NodeFlag::SOLID_BOUNCE_BACK, core::NodeFlag::SOLID_CURVED}) {
-            auto indices = sim.index_lists->get_nodes(flag);
-            solid_nodes.insert(solid_nodes.end(), indices.begin(), indices.end());
-        }
-
-        if (!solid_nodes.empty()) {
-            auto &pdfs_t = td.pdf_view<SL>();
-            const auto &phi_view = td.scalar_views.at("order_parameter");
-
-            core::real_t theta_rad = static_cast<core::real_t>(theta_eq_deg_ * 3.14159265358979323846 / 180.0);
-
-            auto wet_sweep = std::make_shared<
-                dynamics::phase_field::PhaseFieldWettingSweep<SL>>(
-                pdfs_t, phi_view,
-                core::span<const core::Index>(solid_nodes.data(), solid_nodes.size()),
-                *sim.flag_field,
-                static_cast<core::real_t>(beta_),
-                static_cast<core::real_t>(kappa_),
-                static_cast<core::real_t>(phi_A_),
-                static_cast<core::real_t>(phi_B_),
-                theta_rad);
-
-            sim.scheduler->add_post_collision_sweep(std::move(wet_sweep));
-            OPENCAL_INFO("PhaseField: registered wetting BC sweep on ",
-                         solid_nodes.size(), " solid nodes, theta_eq=", theta_eq_deg_, "°");
-        }
+        (void)sim;
+        auto& td = *blocks.at("phase_field");
+        auto* pdf = dynamic_cast<scheme::IPdfScheme*>(td.scheme.get());
+        if (!pdf) return;
+        pdf->set_channels(&td.channels);
+        pdf->set_advection_macro_handle(adv_handle_);
+        pdf->set_source_mobility(static_cast<core::real_t>(M_));
     }
+
 
 private:
     cfg::View physics_config_{nullptr};
@@ -649,6 +612,7 @@ private:
     // --- Derived ---
     mutable double tau_f_ = 0.58;
     mutable double tau_phi_ = 0.8, omega_phi_ = 1.25;
+    mutable int adv_handle_ = -1;
 };
 
 // ===================================================================

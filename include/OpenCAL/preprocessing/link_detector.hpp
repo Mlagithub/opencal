@@ -10,6 +10,8 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/preprocessing/indicators.hpp>
+#include <array>
+#include <cstdint>
 #include <vector>
 #include <unordered_map>
 #include <cmath>
@@ -62,6 +64,24 @@ public:
      * to find q and normal.
      */
     std::vector<CutLink> detect();
+
+    /**
+     * @brief Enumerate solid/fluid neighbour pairs on a binary solid mask.
+     *
+     * This is the same topology walk `detect()` performs, but the boundary is
+     * taken as the mid-plane between the two node centres.  Callers that only
+     * have a solid mask therefore share one cut-link enumerator instead of
+     * re-implementing the neighbour scan, and q/normal keep the meaning every
+     * downstream consumer assumes (q = 1/2, normal left at zero).
+     *
+     * Pairs whose fluid node lies on a non-periodic face are skipped because
+     * that face belongs to a prescribed boundary, not to the wall correction.
+     */
+    static std::vector<CutLink> detect_half_way(
+        core::span<const std::uint8_t> solid,
+        core::Index nx, core::Index ny, core::Index nz,
+        const std::array<bool, 3>& periodic = {false, false, false},
+        std::int16_t zone_id = 0);
 
     /**
      * @brief Organize cut-links by wall node for fast access.

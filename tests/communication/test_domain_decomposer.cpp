@@ -6,7 +6,9 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
-#include <OpenCAL/decomposition/load_balancer.hpp>
+#include <OpenCAL/decomposition/greedy_balancer.hpp>
+#include <OpenCAL/decomposition/metis_balancer.hpp>
+#include <OpenCAL/decomposition/morton_balancer.hpp>
 
 // Undefine conflicting assertor macros so gtest can define them cleanly
 #undef ASSERT_EQ

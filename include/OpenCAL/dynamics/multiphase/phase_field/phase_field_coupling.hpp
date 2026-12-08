@@ -16,10 +16,10 @@
 //  参考: BoussinesqForce (boussinesq_coupling.hpp) 的注册模式。
 // ============================================================================
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <vector>
@@ -39,9 +39,9 @@ public:
     /// @param phi_A, phi_B     序参数 A/B 值
     /// @param gravity          重力加速度向量 [gx, gy, gz]
     /// @param equation         "AllenCahn" or "CahnHilliard"
-    PhaseFieldCoupling(const domain::ScalarView& order_parameter,
+    PhaseFieldCoupling(const opencal::representation::pdf::ScalarView& order_parameter,
                        domain::ForceView& pf_force,
-                       domain::MacroView& fluid_macro,
+                       opencal::representation::pdf::MacroView& fluid_macro,
                        domain::ForceView& fluid_force,
                        core::span<const core::Index> fluid_nodes,
                        const ChemicalPotential<Lattice>& chem,
@@ -86,9 +86,9 @@ public:
     }
 
 private:
-    const domain::ScalarView& phi_;
+    const opencal::representation::pdf::ScalarView& phi_;
     domain::ForceView& pf_force_;
-    domain::MacroView& fluid_macro_;
+    opencal::representation::pdf::MacroView& fluid_macro_;
     domain::ForceView& fluid_force_;
     std::vector<core::Index> fluid_nodes_;
     ChemicalPotential<Lattice> chem_;

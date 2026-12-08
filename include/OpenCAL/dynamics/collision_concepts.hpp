@@ -19,7 +19,7 @@
 namespace opencal::dynamics {
     struct ChannelStorage;
 }
-namespace opencal::domain {
+namespace opencal::representation::pdf {
     class MacroView;
 }
 
@@ -186,7 +186,7 @@ inline constexpr bool is_shear_aware_collision_op_v =
 // ============================================================================
 //  Transforms may optionally expose force_variant.  When absent the default
 //  ForceVariant::None is used.  LiftToMomentSpace propagates this to the
-//  ComposedDynamics layer so that MacroCompute dispatch (ZCS vs. standard)
+//  PullEngine layer so that MacroCompute dispatch (ZCS vs. standard)
 //  works correctly without wrapping with AddSource.
 
 template <typename T, typename = void>

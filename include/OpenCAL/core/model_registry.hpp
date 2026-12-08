@@ -73,7 +73,7 @@ private:
 //    static const ModelRegistrar<IsothermalFlowModel<D2Q9>>
 //        _reg_iso_d2q9{ "IsothermalFlow", LatticeTag::D2Q9 };
 //
-//  Same pattern as ComponentRegistrar: one declaration, construct → registered.
+//  Same pattern as core::Registrar: one declaration, construct → registered.
 
 template <typename ImplType>
 struct ModelRegistrar {

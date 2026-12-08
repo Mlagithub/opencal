@@ -9,17 +9,22 @@
 //  Contract:
 //    name() / description() / supported_dimensions()  → metadata
 //    configure(view)                                   → YAML → parameters
-//    init_fields(assembly, spec, zones, sdf)           → allocate + initialise
-//    assemble(assembly, spec)                          → escape hatch (optional)
+//    definition()                                      → storage declaration
+//    coupling_specs() / sweep_specs()                  → declared needs
+//    initialize_fields(assembly, blocks, spec, zones)   → initial values only
+//    configure_schemes(assembly, blocks)                → cold-path scheme config
 //    physics_config()                                  → cfg::View for pipeline
 //
-//  Models call sim.add_fluid_distribution() / add_scalar_distribution()
-//  to allocate storage, then set tau, create dynamics, and initialise PDFs
-//  directly on the returned Distribution references.
+//  Models declare storage and cold-path needs; the pipeline allocates blocks,
+//  builds schemes and registers sweeps.  Models only write initial values and
+//  configure already-created objects.
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/physics/model_definition.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
 
@@ -68,21 +73,35 @@ namespace opencal
         /// Primary lattice tag (used by MPI halo topology before distributions exist).
         virtual LatticeTag primary_lattice() const = 0;
 
+        /// Cold-path storage declaration; allocation happens in the state factory.
+        virtual ModelDefinition definition() const = 0;
+
+        /// Inter-distribution couplings the model needs.  The pipeline applies
+        /// them through interaction_registry(); the model never registers sweeps.
+        virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
+
+        /// Model-owned sweeps expressed declaratively.
+        virtual std::vector<SweepSpec> sweep_specs() const { return {}; }
+
         // ── Initialization & assembly ─────────────────────────────────────
 
-        /// Allocate storage, create dynamics, initialise PDFs, bind channels,
-        /// and create couplings.  All distributions are created by calling
-        /// sim.add_fluid_distribution() / sim.add_scalar_distribution().
-        virtual void init_fields(
+        /// Write initial values and bind channels into already-allocated blocks.
+        /// Storage allocation, scheme construction and sweep registration are
+        /// owned by the pipeline.
+        virtual void initialize_fields(
             SimulationAssembly &sim,
+            const pipeline::BlockMap &blocks,
             const SimulationSpec &spec,
             const std::vector<preprocessing::ZoneDescriptor> &zones,
             const preprocessing::DistanceField *sdf = nullptr) const = 0;
 
-        /// Escape hatch: register custom sweeps not expressible via declarations.
-        virtual void assemble(
+        /// Configure schemes the pipeline created from definition().
+        virtual void configure_schemes(
             SimulationAssembly &sim,
-            const SimulationSpec &spec) const {}
+            const pipeline::BlockMap &blocks) const {
+            (void)sim;
+            (void)blocks;
+        }
     };
 
 } // namespace opencal

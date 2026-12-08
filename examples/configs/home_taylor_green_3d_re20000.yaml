@@ -1,0 +1,39 @@
+# HOME-LBM 3D Taylor-Green vortex at Re = 20000 (paper Fig. 7, right).
+#
+# Same entry point as every other example.  The high-Reynolds case is where the
+# second-order BGK (MR-LBM-like) and third-order central-moment (HOME-LBM)
+# options separate: compare the normalized kinetic energy curves and the
+# energy spectrum written by the two observers.
+
+Domain:
+  Resolution: 32
+  Size: [1.0, 1.0, 1.0]
+  Periodic: ["x", "y", "z"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Scheme: "Home"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 20000.0
+  L0: 1.0
+  LatticeVelocity: 0.2
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.2
+
+Execution:
+  MaxSteps: 2500
+  LogInterval: 250
+  Backend: "CpuOmp"
+  Observers:
+    - type: "KineticEnergy"
+      interval: 250
+      output_path: "kinetic_energy.csv"
+    - type: "KineticEnergySpectrum"
+      interval: 500
+      output_path: "energy_spectrum.csv"
+
+Zones: []

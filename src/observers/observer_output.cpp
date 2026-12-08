@@ -1,4 +1,6 @@
 #include <OpenCAL/observers/observer_output.hpp>
+
+#include <optional>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/domain/block.hpp>
@@ -42,7 +44,7 @@ void ObserverOutput::write_csv_row(const std::string& channel,
 }
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
-                        const domain::MacroView& macro,
+                        const domain::MacroFieldView& macro,
                         core::Index step,
                         double dx, double dy, double dz,
                         const std::vector<domain::AnyFieldView>& fields)
@@ -56,7 +58,9 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         fname << "_" << mpi.rank();
     fname << ".vti";
 
-    io::VtkXmlWriter vti(fname.str(), macro, dx, dy, dz);
+    io::VtkXmlWriter vti(fname.str(), macro.field(),
+                         macro.nx(), macro.ny(), macro.nz(),
+                         dx, dy, dz);
     for (const auto& field : fields) {
         vti.add_field(field);
     }
@@ -65,14 +69,14 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
 }
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
-                        const domain::MacroView& macro,
+                        const domain::MacroFieldView& macro,
                         core::Index step,
-                        const domain::ScalarView* temperature)
+                        const domain::AnyFieldView* extra)
 {
     std::vector<domain::AnyFieldView> fields;
-    fields.push_back(domain::AnyFieldView(macro));
-    if (temperature) {
-        fields.push_back(domain::AnyFieldView(*temperature));
+    fields.push_back(macro.field());
+    if (extra) {
+        fields.push_back(*extra);
     }
     return write_vti_snapshot(channel, macro, step,
                               1.0, 1.0, 1.0, fields);
@@ -110,7 +114,10 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         core::Index step,
                         double dx, double dy, double dz)
 {
-    if (sim.distributions.empty() || !sim.distributions[0].macro_view) {
+    auto macro = sim.distributions.empty()
+                     ? std::nullopt
+                     : sim.distributions[0].macro_field();
+    if (!macro) {
         return false;
     }
 
@@ -122,17 +129,15 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     std::vector<FieldEntry> fields;
     bool is_first = true;
     for (const auto& d : sim.distributions) {
-        if (d.macro_view) {
+        if (auto mf = d.macro_field()) {
             std::string prefix = is_first ? "" : (d.name + "_");
-            fields.push_back({domain::AnyFieldView(*d.macro_view), prefix});
+            fields.push_back({mf->field(), prefix});
             is_first = false;
         }
         for (const auto& [name, view] : d.scalar_views) {
             fields.push_back({domain::AnyFieldView(view), ""});
         }
     }
-
-    const auto& macro = *sim.distributions[0].macro_view;
 
     // Construct local vti filename
     std::ostringstream fname;
@@ -145,7 +150,9 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     }
     fname << ".vti";
 
-    io::VtkXmlWriter vti(fname.str(), macro, dx, dy, dz);
+    io::VtkXmlWriter vti(fname.str(), macro->field(),
+                         macro->nx(), macro->ny(), macro->nz(),
+                         dx, dy, dz);
     for (const auto& f : fields) {
         vti.add_field(f.view, f.prefix);
     }

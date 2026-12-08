@@ -1,8 +1,9 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
-#include <OpenCAL/core/interfaces/IDynamics.hpp>
-#include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/interfaces/IBoundaryCondition.hpp>
+#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <memory>
 
@@ -18,60 +19,25 @@ namespace opencal::pipeline {
  */
 class DynamicsSweep : public core::ISweep {
 public:
-    /// Span constructor (backward compat — inner/outer split sweeps).
-    DynamicsSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
-        : dynamics_(dynamics), indices_(indices) {}
+    /// Span constructor (inner/outer split sweeps).
+    DynamicsSweep(core::IStepScheme& scheme, core::span<const core::Index> indices)
+        : scheme_(scheme), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
-    DynamicsSweep(core::IDynamics& dynamics,
+    DynamicsSweep(core::IStepScheme& scheme,
                   std::shared_ptr<const domain::IndexLists> index_lists,
                   core::NodeFlag flag)
-        : dynamics_(dynamics), index_lists_(std::move(index_lists)), flag_(flag) {}
-
-    void execute(int current_parity, core::Index /*step*/) override {
-        if (index_lists_)
-            dynamics_.collide_and_stream_batch(index_lists_->get_nodes(flag_), current_parity);
-        else
-            dynamics_.collide_and_stream_batch(indices_, current_parity);
-    }
-
-    uint64_t last_error_mask() const override { return dynamics_.last_error_mask(); }
-
-protected:
-    core::IDynamics& dynamics_;
-    core::span<const core::Index> indices_{};
-    std::shared_ptr<const domain::IndexLists> index_lists_;
-    core::NodeFlag flag_{};
-};
-
-// =============================================================================
-// BackendDynamicsSweep — backend-parallel collision sweep
-// =============================================================================
-
-template <typename Backend>
-class BackendDynamicsSweep : public core::ISweep {
-public:
-    /// Span constructor (backward compat — inner/outer split sweeps).
-    BackendDynamicsSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
-        : dynamics_(dynamics), indices_(indices) {}
-
-    /// Safe ownership constructor — IndexLists + NodeFlag.
-    BackendDynamicsSweep(core::IDynamics& dynamics,
-                         std::shared_ptr<const domain::IndexLists> index_lists,
-                         core::NodeFlag flag)
-        : dynamics_(dynamics), index_lists_(std::move(index_lists)), flag_(flag) {}
+        : scheme_(scheme), index_lists_(std::move(index_lists)), flag_(flag) {}
 
     void execute(int current_parity, core::Index /*step*/) override {
         auto idxs = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
-        Backend::execute(idxs, [this, current_parity](core::Index idx) {
-            dynamics_.collide_one(idx, current_parity);
-        });
+        scheme_.execute(core::StepStage::Update, idxs, current_parity);
     }
 
-    uint64_t last_error_mask() const override { return dynamics_.last_error_mask(); }
+    uint64_t last_error_mask() const override { return scheme_.last_error_mask(); }
 
-private:
-    core::IDynamics& dynamics_;
+protected:
+    core::IStepScheme& scheme_;
     core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
     core::NodeFlag flag_{};
@@ -79,72 +45,29 @@ private:
 
 /**
  * @brief Adapter sweep that applies a boundary condition (Phase B1).
+ *
+ * The sweep owns the generic condition, so every boundary the scheduler runs
+ * goes through the same entry point.  Ownership is unique: a condition is
+ * bound to one sweep for the lifetime of the scheduler.
  */
 class BoundarySweep : public core::ISweep {
 public:
-    explicit BoundarySweep(std::shared_ptr<core::IBoundaryProcessor> bc)
-        : bc_(std::move(bc)) {}
+    explicit BoundarySweep(
+        std::unique_ptr<core::IBoundaryCondition<core::BoundaryContext>>
+            condition)
+        : condition_(std::move(condition)) {}
 
     void execute(int current_parity, core::Index /*step*/) override {
-        bc_->apply(current_parity);
+        if (!condition_)
+            return;
+        condition_->apply(core::StepStage::ApplyBoundary,
+                          core::span<const core::Index>{},
+                          core::BoundaryContext{current_parity});
     }
 
 private:
-    std::shared_ptr<core::IBoundaryProcessor> bc_;
-};
-
-/**
- * @brief Pre-collision sweep (Phase A).
- */
-class PreCollisionSweep : public core::ISweep {
-public:
-    /// Span constructor (backward compat).
-    PreCollisionSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
-        : dynamics_(dynamics), indices_(indices) {}
-
-    /// Safe ownership constructor — IndexLists + NodeFlag.
-    PreCollisionSweep(core::IDynamics& dynamics,
-                      std::shared_ptr<const domain::IndexLists> index_lists,
-                      core::NodeFlag flag)
-        : dynamics_(dynamics), index_lists_(std::move(index_lists)), flag_(flag) {}
-
-    void execute(int parity, core::Index /*step*/) override {
-        auto idxs = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
-        dynamics_.pre_collision_hook(idxs, parity);
-    }
-
-private:
-    core::IDynamics& dynamics_;
-    core::span<const core::Index> indices_{};
-    std::shared_ptr<const domain::IndexLists> index_lists_;
-    core::NodeFlag flag_{};
-};
-
-/**
- * @brief Post-collision sweep (Phase C).
- */
-class PostCollisionSweep : public core::ISweep {
-public:
-    /// Span constructor (backward compat).
-    PostCollisionSweep(core::IDynamics& dynamics, core::span<const core::Index> indices)
-        : dynamics_(dynamics), indices_(indices) {}
-
-    /// Safe ownership constructor — IndexLists + NodeFlag.
-    PostCollisionSweep(core::IDynamics& dynamics,
-                       std::shared_ptr<const domain::IndexLists> index_lists,
-                       core::NodeFlag flag)
-        : dynamics_(dynamics), index_lists_(std::move(index_lists)), flag_(flag) {}
-
-    void execute(int parity, core::Index /*step*/) override {
-        auto idxs = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
-        dynamics_.post_collision_hook(idxs, parity);
-    }
-
-private:
-    core::IDynamics& dynamics_;
-    core::span<const core::Index> indices_{};
-    std::shared_ptr<const domain::IndexLists> index_lists_;
-    core::NodeFlag flag_{};
+    std::unique_ptr<core::IBoundaryCondition<core::BoundaryContext>>
+        condition_;
 };
 
 } // namespace opencal::pipeline

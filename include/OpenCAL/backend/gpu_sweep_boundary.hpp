@@ -14,7 +14,7 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/io/logger.hpp>
 

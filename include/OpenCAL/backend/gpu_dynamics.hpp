@@ -3,13 +3,12 @@
 //  gpu_dynamics.hpp — IDeviceSyncable + Device-side dynamics parameter PODs
 // ============================================================================
 //
-//  Placed in backend/ so that core/interfaces/IDynamics.hpp stays CUDA-free.
+//  Placed in backend/ so that the core interfaces stay CUDA-free.
 //  Each collision model's device-side parameters are defined as POD structs
 //  that can be uploaded to device memory and read by GPU kernels.
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/core/interfaces/IDynamics.hpp>
 
 #include <cstdint>
 

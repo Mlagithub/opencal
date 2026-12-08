@@ -21,11 +21,12 @@ class MpiHaloExchange {
 public:
     MpiHaloExchange() = default;
 
-    /// Initialise with topology, transport, and pack strategy.
+    /// Initialise with topology, transport, and payload selection.
     /// @param domain        LocalDomain with all blocks owned by this rank.
     /// @param sim           SimulationAssembly (access to distributions).
     /// @param transport     Communication backend.
-    /// @param pack_strategy Data serialisation strategy.
+    /// @param pack_strategy Cold-path selection of the exchanged payload; one
+    ///                      codec is built per distribution here.
     void init(pipeline::LocalDomain domain,
               struct SimulationAssembly& sim,
               std::unique_ptr<IHaloTransport> transport,
@@ -45,7 +46,9 @@ private:
     pipeline::LocalDomain domain_;
     SimulationAssembly* sim_ = nullptr;
     std::unique_ptr<IHaloTransport> transport_;
-    std::unique_ptr<IHaloPackStrategy> pack_;
+    /// One codec per distribution, built once at init.  The loop no longer
+    /// names a representation, so any codec type plugs in here.
+    std::vector<std::unique_ptr<IHaloCodec>> codecs_;
 
     /// A single halo buffer, storing direct pointers back to the per-block
     /// DirectionalHalo it services — no O(N^2) lookup in begin()/end().

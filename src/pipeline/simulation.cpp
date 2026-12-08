@@ -1,10 +1,11 @@
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
@@ -18,14 +19,24 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
+#include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
+#include <OpenCAL/boundaries/boundary_condition_registry.hpp>
+#include <OpenCAL/pipeline/case_setup.hpp>
+#include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/pipeline/step_loop.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/model_sweep_registry.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_memory.hpp>
@@ -103,6 +114,10 @@ struct CompileContext {
     // The assembly being built (reference to compile() local — avoids
     // dangling pointer when MpiHaloExchange stores &sim)
     SimulationAssembly& sim;
+
+    // Blocks allocated from the model definition; retained for cold-path
+    // scheme configuration.
+    pipeline::BlockMap model_blocks;
 
 #ifdef OPENCAL_ENABLE_CUDA
     // GPU state shared between compile_gpu_setup() and compile_boundaries()
@@ -220,186 +235,47 @@ static void compile_diagnostics(const CompileContext& ctx);
         ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
                       "Unknown model: " + model_name);
 
+        const std::string representation_name =
+            core::get_val_or<std::string>(root_view, "Physics.Representation", "Pdf");
+        const std::string scheme_name =
+            core::get_val_or<std::string>(root_view, "Physics.Scheme", "Pull");
+
+        core::RepresentationKind representation = core::RepresentationKind::Pdf;
+        if (representation_name == "Moment") {
+            representation = core::RepresentationKind::Moment;
+        } else {
+            ASSERT_ENSURE(representation_name == "Pdf", ConfigValidationFailed,
+                          "Physics.Representation",
+                          "Unknown representation: " + representation_name);
+        }
+
+        pipeline::SchemeKind scheme = pipeline::SchemeKind::Pull;
+        try {
+            scheme = pipeline::scheme_kind_from_string(scheme_name);
+        } catch (const std::invalid_argument &error) {
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Scheme",
+                          error.what());
+        }
+
+        ASSERT_ENSURE(pipeline::is_combination_supported(representation, scheme),
+                      ConfigValidationFailed,
+                      "Physics.Representation/Physics.Scheme",
+                      "Representation and scheme are incompatible");
+
         OPENCAL_INFO("Physics model: ", model->name());
 
-        // 3. Grid computation
+        // 3. Case front-end: grid, execution and initial condition.
         Simulation sim;
         sim.spec_.name = name;
+        sim.spec_.representation = representation;
+        sim.spec_.scheme = pipeline::to_string(scheme);
         sim.output_dir_ = output_dir;
         sim.root_view_ = root_view;
 
-        int64_t resolution = core::get_val_or<int64_t>(root_view, "Domain.Resolution", 0);
-        ASSERT_ENSURE(resolution >= 2, ConfigValidationFailed, "Domain.Resolution",
-                      "Domain.Resolution must be >= 2");
-
-        double L0_phys = 0.0;
-        bool has_L0 = false;
-
-        // Priority 1: user-specified L0
-        auto phys_view = root_view.subobj("Physics");
-        if (phys_view)
-        {
-            auto L0_opt = core::get_opt<double>(phys_view.value(), "L0");
-            if (L0_opt && *L0_opt > 0)
-            {
-                L0_phys = *L0_opt;
-                has_L0 = true;
-                OPENCAL_INFO("L0 from user config: ", L0_phys, " m");
-            }
-        }
-
-        // Priority 2: auto-detect from zone geometry
-        auto zones_obj = root_view.subobj("Zones");
-        if (!has_L0 && zones_obj)
-        {
-            auto detected = preprocessing::detect_L0_from_zones(*zones_obj);
-            if (detected)
-            {
-                L0_phys = *detected;
-                has_L0 = true;
-            }
-        }
-
-        // Compute grid from zones
-        if (zones_obj)
-        {
-            auto zones_arr = zones_obj->array_view();
-            if (zones_arr && zones_arr->size() > 0)
-            {
-                if (!has_L0)
-                {
-                    core::Vector<core::real_t, 3> vmin{1e30f, 1e30f, 1e30f};
-                    core::Vector<core::real_t, 3> vmax{-1e30f, -1e30f, -1e30f};
-                    for (size_t i = 0; i < zones_arr->size(); ++i)
-                    {
-                        auto zv = zones_obj->at(i);
-                        if (!zv)
-                            continue;
-                        auto geom = zv->subobj("geometry");
-                        if (!geom)
-                            continue;
-                        auto gt = core::get_opt<std::string>(geom.value(), "type");
-                        if (!gt || *gt == "Plane")
-                            continue;
-                        if (*gt == "Box")
-                        {
-                            if (!geom->lookup("min") || !geom->lookup("max"))
-                                continue;
-                            auto lo = core::get_vec_or<core::real_t, 3>(geom.value(), "min");
-                            auto hi = core::get_vec_or<core::real_t, 3>(geom.value(), "max");
-                            for (int j = 0; j < 3; ++j)
-                            {
-                                vmin[j] = std::min(vmin[j], lo[j]);
-                                vmax[j] = std::max(vmax[j], hi[j]);
-                            }
-                        }
-                        else if (*gt == "Cylinder")
-                        {
-                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                            core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
-                            core::real_t hh = h * 0.5f;
-                            core::Vector<core::real_t, 3> ext{r, r, r};
-                            ext[core::axis_index(core::get_val_or<std::string>(geom.value(), "axis", "z"))] = hh;
-                            for (int j = 0; j < 3; ++j)
-                            {
-                                vmin[j] = std::min(vmin[j], c[j] - ext[j]);
-                                vmax[j] = std::max(vmax[j], c[j] + ext[j]);
-                            }
-                        }
-                        else if (*gt == "Sphere")
-                        {
-                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                            for (int j = 0; j < 3; ++j)
-                            {
-                                vmin[j] = std::min(vmin[j], c[j] - r);
-                                vmax[j] = std::max(vmax[j], c[j] + r);
-                            }
-                        }
-                    }
-                    if (vmin[0] < 1e29f)
-                    {
-                        double ex = static_cast<double>(vmax[0] - vmin[0]);
-                        double ey = static_cast<double>(vmax[1] - vmin[1]);
-                        double ez = static_cast<double>(vmax[2] - vmin[2]);
-                        L0_phys = ex;
-                        if (ey > L0_phys)
-                            L0_phys = ey;
-                        if (ez > L0_phys)
-                            L0_phys = ez;
-                        has_L0 = true;
-                        OPENCAL_INFO("L0 from domain extent: ", L0_phys, " m");
-                    }
-                }
-                ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Physics.L0",
-                              "All dimensions are periodic or no zones found — specify Physics.L0");
-
-                sim.spec_.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
-            }
-        }
-
-        // Explicit domain extent for zone-less (e.g. fully periodic) cases
-        if (sim.spec_.grid.num_nodes() == 0)
-        {
-            auto size = core::get_vec_or<core::real_t, 3>(
-                root_view, "Domain.Size", core::Vector<core::real_t, 3>{});
-            if (size[0] > 0 || size[1] > 0 || size[2] > 0)
-            {
-                ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Domain.Size",
-                              "Domain.Size requires Physics.L0");
-                core::real_t dx_val =
-                    static_cast<core::real_t>(L0_phys / static_cast<double>(resolution));
-                sim.spec_.grid.dx = {dx_val, dx_val, dx_val};
-                sim.spec_.grid.domain_min = {0, 0, 0};
-                auto cells = [dx_val](core::real_t len) {
-                    if (len <= 0)
-                        return core::Index(1);
-                    return std::max<core::Index>(
-                        1, static_cast<core::Index>(
-                               std::llround(static_cast<double>(len / dx_val))));
-                };
-                sim.spec_.grid.Nx = cells(size[0]);
-                sim.spec_.grid.Ny = cells(size[1]);
-                sim.spec_.grid.Nz = cells(size[2]);
-                OPENCAL_INFO("compute_grid: Domain.Size=[", size[0], ", ", size[1], ", ",
-                             size[2], "] → ", sim.spec_.grid.Nx, "x", sim.spec_.grid.Ny,
-                             "x", sim.spec_.grid.Nz);
-            }
-        }
-
-        // Periodicity
-        if (auto periodic = root_view.lookup("Domain.Periodic"))
-        {
-            if (auto per_arr = periodic->array_view())
-            {
-                for (size_t i = 0; i < per_arr->size(); ++i)
-                {
-                    if (auto n = periodic->at(i))
-                    {
-                        auto ax = core::get_val_or<std::string>(n.value(), "");
-                        if (ax == "x" || ax == "X")
-                            sim.spec_.grid.per_x = true;
-                        if (ax == "y" || ax == "Y")
-                            sim.spec_.grid.per_y = true;
-                        if (ax == "z" || ax == "Z")
-                            sim.spec_.grid.per_z = true;
-                    }
-                }
-            }
-        }
-
-        // 4. Derive physics (models compute tau etc. internally in init_fields)
-
-        // 5. Execution spec (includes Backend, Convergence, Observers)
-        sim.spec_.execution = ExecutionSpec::from_view(root_view);
-
-        // 6. InitialCondition — stored as cfg::View for potential use
-        if (auto init_view = root_view.lookup("InitialCondition"))
-        {
-            sim.spec_.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
-            sim.spec_.init.config = init_view.value();
-        }
+        auto setup = build_case_setup(root_view, name);
+        sim.spec_.grid = std::move(setup.grid);
+        sim.spec_.execution = std::move(setup.execution);
+        sim.spec_.init = std::move(setup.init);
 
         // 7. Keep model alive
         sim.model_ = std::move(model);
@@ -416,6 +292,7 @@ static void compile_diagnostics(const CompileContext& ctx);
         // stores &sim, and with NRVO the returned object resides at the
         // same address, so the pointer remains valid across the return.
         SimulationAssembly sim;
+
         CompileContext ctx{
             .spec = spec_,
             .model = *model_,
@@ -425,43 +302,88 @@ static void compile_diagnostics(const CompileContext& ctx);
             .sim = sim
         };
 
+        // Grid, zones and node classification are shared by every
+        // representation, so preprocessing always runs first.
         compile_preprocessing(ctx);
         compile_materials(ctx);
-        compile_mpi_decomposition(ctx);
-        compile_mpi_local_data(ctx);
-        compile_assembly_base(ctx);
-        compile_storage_and_init(ctx);
-        compile_classify_and_build(ctx);  // Must run after storage_and_init:
-                                         // needs sim.distributions for build_inner_outer
-        compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
-                                         // GPU sweeps need d.dynamics != nullptr
-        compile_gpu_setup(ctx);
 
-        // Interactions (models create couplings directly in init_fields/assemble)
+        // The driver is representation-agnostic: it advances whatever scheme
+        // the registry returns.
+        sim.driver = std::make_unique<pipeline::Driver>();
 
-        // Mixture velocity (lazy — only when >= 2 fluid distributions)
-        if (ctx.sim.fluid_count() >= 2)
-        {
-            ctx.sim.mixture_velocity_storage =
-                std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
-            ctx.sim.mixture_velocity.emplace(
-                *ctx.sim.mixture_velocity_storage,
-                ctx.spec.grid.Nx, ctx.spec.grid.Ny, ctx.spec.grid.Nz,
-                ctx.spec.grid.per_x, ctx.spec.grid.per_y, ctx.spec.grid.per_z);
-        }
+        // The registry owns scheme construction (and the lowering phases a
+        // representation needs), so compile() itself has a single path.
+        const cfg::View root = root_view_ ? *root_view_ : cfg::View{nullptr};
+        const pipeline::SchemeKind kind =
+            pipeline::scheme_kind_from_string(spec_.scheme);
+        pipeline::SchemeBuildContext build_ctx{
+            spec_, root, *model_, *ctx.prep, sim, output_dir_, &ctx};
+        auto build = pipeline::create_scheme(
+            spec_.representation, kind, build_ctx);
+        sim.scheme = std::move(build.scheme);
+        for (auto &observer : build.observers)
+            sim.driver->add_observer(std::move(observer));
 
-        compile_boundaries(ctx);
-        compile_observers(ctx);
-        compile_convergence(ctx);
-        compile_mpi_halo(ctx);
-        compile_diagnostics(ctx);
-
-        // Escape hatch: model-specific assembly
-        ctx.model.assemble(ctx.sim, ctx.spec);
-
-        OPENCAL_INFO("Compilation complete: '", ctx.spec.name, "'");
+        OPENCAL_INFO("Compilation complete: '", spec_.name, "'");
         return sim;
     }
+
+namespace {
+
+/// Distribution (PDF) lowering: the phase sequence the PDF representation
+/// needs.  Registered as the Pdf/Pull scheme builder so compile() never
+/// branches on the representation.
+pipeline::SchemeBuildResult assemble_pdf_scheme(CompileContext& ctx)
+{
+    auto& sim = ctx.sim;
+
+    auto pdf = std::make_shared<scheme::PdfScheme>(
+        sim.driver->perf_registry());
+    sim.scheme = pdf;
+    sim.pdf_scheme = pdf.get();
+
+    compile_mpi_decomposition(ctx);
+    pdf->set_mpi_enabled(ctx.use_mpi);
+    pdf->set_stability_check_interval(
+        static_cast<core::Index>(ctx.spec.execution.stability_check_interval));
+    compile_mpi_local_data(ctx);
+    compile_assembly_base(ctx);
+    compile_storage_and_init(ctx);
+    compile_classify_and_build(ctx);  // Must run after storage_and_init:
+                                     // needs sim.distributions for build_inner_outer
+    compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
+                                     // GPU sweeps need d.scheme != nullptr
+    ctx.model.configure_schemes(sim, ctx.model_blocks);
+    apply_interactions(sim, ctx.model.coupling_specs());
+    compile_gpu_setup(ctx);
+
+    // Mixture velocity (lazy — only when >= 2 fluid distributions)
+    if (sim.fluid_count() >= 2)
+    {
+        sim.mixture_velocity_storage =
+            std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
+        sim.mixture_velocity.emplace(
+            *sim.mixture_velocity_storage,
+            ctx.spec.grid.Nx, ctx.spec.grid.Ny, ctx.spec.grid.Nz,
+            ctx.spec.grid.per_x, ctx.spec.grid.per_y, ctx.spec.grid.per_z);
+    }
+
+    compile_boundaries(ctx);
+    // Model-declared sweeps are built by their cold-path registry and
+    // appended to the phase named in each spec.
+    pipeline::create_model_sweeps(sim, ctx.model.sweep_specs());
+    compile_observers(ctx);
+    compile_convergence(ctx);
+    compile_mpi_halo(ctx);
+    compile_diagnostics(ctx);
+
+    pipeline::SchemeBuildResult result;
+    result.scheme = pdf;
+    return result;
+}
+
+} // anonymous namespace
+
 
 // ============================================================================
 //  Extracted compilation phases
@@ -642,7 +564,10 @@ static void compile_mpi_decomposition(CompileContext& ctx)
             forest.set_global_grid(ctx.global_domain);
 
             // 2. Create load balancer
-            auto balancer = core::ComponentFactory<decomposition::ILoadBalancer>::instance().create(assign_mode_str);
+            using BalancerRegistry =
+                core::Registry<std::string,
+                               std::unique_ptr<decomposition::ILoadBalancer>>;
+            auto balancer = BalancerRegistry::instance().try_create(assign_mode_str);
             if (!balancer) {
                 OPENCAL_WARN("Unsupported AssignMode '", assign_mode_str,
                              "'.  Falling back to GreedyBalancer.");
@@ -806,7 +731,7 @@ static void compile_classify_and_build(CompileContext& ctx)
                         core::span<const core::Index>(ctx.mpi_physical_boundaries.data(), ctx.mpi_physical_boundaries.size()),
                         sim.flag_field
                     );
-                    sim.scheduler->add_post_collision_sweep(std::move(sweep));
+                    sim.pdf_scheme->add_post_collision_sweep(std::move(sweep));
                 });
             }
         }
@@ -818,10 +743,6 @@ static void compile_classify_and_build(CompileContext& ctx)
 
 static void compile_assembly_base(CompileContext& ctx)
 {
-    ctx.sim.scheduler = std::make_unique<pipeline::Scheduler>();
-    ctx.sim.scheduler->set_stability_check_interval(
-        static_cast<core::Index>(ctx.spec.execution.stability_check_interval));
-    ctx.sim.scheduler->set_mpi_enabled(ctx.use_mpi);
     ctx.sim.material_ids = std::move(ctx.material_ids);
     ctx.sim.material_table = std::move(ctx.material_table);
     OPENCAL_INFO("Assembly base created.");
@@ -837,7 +758,9 @@ static void apply_initial_condition(SimulationAssembly& sim, const SimulationSpe
     if (type.empty() || type == "Equilibrium")
         return;
 
-    if (type != "TaylorGreenVortex")
+    const bool taylor_green = type == "TaylorGreenVortex";
+    const bool uniform_flow = type == "UniformFlow";
+    if (!taylor_green && !uniform_flow)
     {
         OPENCAL_WARN("Unknown InitialCondition type '", type, "' — keeping equilibrium");
         return;
@@ -851,6 +774,16 @@ static void apply_initial_condition(SimulationAssembly& sim, const SimulationSpe
     const double kx = 2.0 * 3.14159265358979323846 / std::max(Lx, 1e-30);
     const double ky = 2.0 * 3.14159265358979323846 / std::max(Ly, 1e-30);
     const core::real_t rho0 = core::RHO_0;
+
+    // UniformFlow: prescribed velocity with an optional transverse perturbation
+    // expressed in lattice units — uy += amplitude * sin(wavenumber * y_index).
+    const core::Vector<core::real_t, 3> uniform_velocity =
+        core::get_vec_or<core::real_t, 3>(s.init.config, "velocity",
+                                          core::Vector<core::real_t, 3>{});
+    const double perturbation_amplitude =
+        core::get_val_or<double>(s.init.config, "perturbation_amplitude", 0.0);
+    const double perturbation_wavenumber =
+        core::get_val_or<double>(s.init.config, "perturbation_wavenumber", 0.0);
 
     for (auto& d : sim.distributions)
     {
@@ -874,9 +807,22 @@ static void apply_initial_condition(SimulationAssembly& sim, const SimulationSpe
                         const double yp = static_cast<double>(s.grid.domain_min[1] +
                                                              (static_cast<double>(y) + 0.5) * dy);
                         core::Vector<core::real_t, L::D> u{};
-                        u[0] = static_cast<core::real_t>(u0 * std::sin(kx * xp) * std::cos(ky * yp));
-                        if constexpr (L::D >= 2)
-                            u[1] = static_cast<core::real_t>(-u0 * std::cos(kx * xp) * std::sin(ky * yp));
+                        if (taylor_green)
+                        {
+                            u[0] = static_cast<core::real_t>(u0 * std::sin(kx * xp) * std::cos(ky * yp));
+                            if constexpr (L::D >= 2)
+                                u[1] = static_cast<core::real_t>(-u0 * std::cos(kx * xp) * std::sin(ky * yp));
+                        }
+                        else
+                        {
+                            for (int d = 0; d < L::D && d < 3; ++d)
+                                u[d] = uniform_velocity[d];
+                            if constexpr (L::D >= 2)
+                                u[1] += static_cast<core::real_t>(
+                                    perturbation_amplitude *
+                                    std::sin(perturbation_wavenumber *
+                                             static_cast<double>(y)));
+                        }
                         macro.rho(idx) = rho0;
                         macro.set_velocity<L::D>(idx, u);
                         for (int q = 0; q < L::Q; ++q)
@@ -888,7 +834,13 @@ static void apply_initial_condition(SimulationAssembly& sim, const SimulationSpe
                     }
         });
     }
-    OPENCAL_INFO("Applied InitialCondition: TaylorGreenVortex (u0=", u0, ")");
+    if (taylor_green)
+        OPENCAL_INFO("Applied InitialCondition: TaylorGreenVortex (u0=", u0, ")");
+    else
+        OPENCAL_INFO("Applied InitialCondition: UniformFlow (u=",
+                     uniform_velocity[0], ",", uniform_velocity[1],
+                     ",", uniform_velocity[2], ", perturbation_amplitude=",
+                     perturbation_amplitude, ")");
 }
 
 static void compile_storage_and_init(CompileContext& ctx)
@@ -911,9 +863,11 @@ static void compile_storage_and_init(CompileContext& ctx)
     sim.nx = ctx.Nx; sim.ny = ctx.Ny; sim.nz = ctx.Nz;
     sim.per_x = eff_per_x; sim.per_y = eff_per_y; sim.per_z = eff_per_z;
 
-    // ── Model allocates storage, creates dynamics, initialises PDFs ──
+    // ── Pipeline allocates what the model declared, then the model writes
+    //    initial values and binds channels into the returned blocks. ──
     OPENCAL_INFO("Initializing fields via model...");
-    ctx.model.init_fields(sim, s, ctx.prep->zones, /*sdf*/ nullptr);
+    ctx.model_blocks = pipeline::StateFactory::create(sim, ctx.model.definition());
+    ctx.model.initialize_fields(sim, ctx.model_blocks, s, ctx.prep->zones, /*sdf*/ nullptr);
     OPENCAL_INFO("Storage allocated: ", sim.distributions.size(), " distribution(s).");
 
     apply_initial_condition(sim, s);
@@ -921,7 +875,7 @@ static void compile_storage_and_init(CompileContext& ctx)
     // ── Register force fields with scheduler ──
     for (auto& d : sim.distributions) {
         if (d.has_force_field && d.force_view)
-            sim.scheduler->add_force_field(*d.force_view);
+            sim.pdf_scheme->add_force_field(*d.force_view);
     }
 
     // ── MPI: OutOfDomainFillSweep registration moved to ──
@@ -931,6 +885,15 @@ static void compile_storage_and_init(CompileContext& ctx)
 // ═══ 8. GPU setup (gather offsets + collision sweeps) ═══
 
 #ifdef OPENCAL_ENABLE_CUDA
+
+/// Body force advertised by the distribution's PDF scheme (zero otherwise).
+static core::Vector<core::real_t, 3>
+scheme_body_force(const SimulationAssembly::Distribution& d)
+{
+    if (auto* pdf = dynamic_cast<const opencal::scheme::IPdfScheme*>(d.scheme.get()))
+        return pdf->body_force();
+    return {};
+}
 
 /// Build collision parameter POD and upload to device (initial allocation).
 /// Returns shared_ptr with cudaFree deleter.
@@ -946,7 +909,7 @@ static std::shared_ptr<void> make_collision_params_device(
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
-        hp.body_force = d.dynamics ? d.dynamics->body_force() : core::Vector<core::real_t, 3>{};
+        hp.body_force = scheme_body_force(d);
         auto* raw = backend::upload_device_params(hp);
         return std::shared_ptr<void>(raw, [](void* p) { cudaFree(p); });
     }
@@ -1015,7 +978,7 @@ static void reupload_collision_params(
         backend::DeviceBgkParams hp;
         hp.omega = d.omega();
         hp.tau   = d.tau;
-        hp.body_force = d.dynamics ? d.dynamics->body_force() : core::Vector<core::real_t, 3>{};
+        hp.body_force = scheme_body_force(d);
         cudaMemcpy(d_params, &hp, sizeof(backend::DeviceBgkParams),
                   cudaMemcpyHostToDevice);
     } else if (coll_type == "TRT") {
@@ -1167,7 +1130,7 @@ static void compile_gpu_setup(CompileContext& ctx)
         for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
         {
             auto& d = sim.distributions[i];
-            if (!d.dynamics) continue;
+            if (!d.scheme) continue;
             auto& spec = dist_specs[i];
 
             // 所有碰撞类型现在均通过 combinator 路径支持 GPU
@@ -1186,7 +1149,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             }
 
             auto nbytes_pdf   = static_cast<std::size_t>(ctx.num_nodes) *
-                                static_cast<std::size_t>(d.pdf_storage->num_components()) *
+                                static_cast<std::size_t>(d.pdf_storage()->num_components()) *
                                 sizeof(core::real_t);
             auto nbytes_macro = static_cast<std::size_t>(ctx.num_nodes) * 4 * sizeof(core::real_t);
 
@@ -1194,7 +1157,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             for (int g = 0; g < gpu_count; ++g) {
                 auto& asm_ = sim.device_assemblies[static_cast<std::size_t>(g)];
                 cudaSetDevice(asm_.gpu_id);
-                auto d_pdf  = DeviceFieldStorage::from_host(*d.pdf_storage, asm_.gpu_id);
+                auto d_pdf  = DeviceFieldStorage::from_host(*d.pdf_storage(), asm_.gpu_id);
                 auto d_macro = DeviceFieldStorage::from_host(*d.macro_storage, asm_.gpu_id);
                 backend::DeviceDistribution dd(std::move(d_pdf), std::move(d_macro));
                 if (d.force_storage) {
@@ -1207,7 +1170,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             {
                 auto& asm0 = sim.device_assemblies[0];
                 asm0.pinned_guards.push_back(
-                    backend::PinnedMemoryGuard::pin(*d.pdf_storage));
+                    backend::PinnedMemoryGuard::pin(*d.pdf_storage()));
                 asm0.pinned_guards.push_back(
                     backend::PinnedMemoryGuard::pin(*d.macro_storage));
                 if (d.force_storage) {
@@ -1261,7 +1224,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             }
 
             // Host-side references
-            auto h_pdf   = d.pdf_storage;
+            auto h_pdf   = d.pdf_storage();
             auto h_macro = d.macro_storage;
             auto h_force = d.force_storage;
             auto lattice_tag = d.lattice_tag;
@@ -1277,7 +1240,7 @@ static void compile_gpu_setup(CompileContext& ctx)
 
             // ── Build GpuCollisionSweep ──
             auto gpu_sweep = std::make_shared<backend::GpuCollisionSweep>();
-            gpu_sweep->set_dynamics(d.dynamics);
+            gpu_sweep->set_scheme(d.scheme);
             ctx.gpu_collision_sweeps.push_back(gpu_sweep);
 
             // Param uploader
@@ -1355,7 +1318,7 @@ static void compile_gpu_setup(CompileContext& ctx)
                                    static_cast<void*>(asm_.compute_stream));
             }
             if (N_inner > 0)
-                sim.scheduler->add_inner_collision(gpu_sweep, "gpu_collision");
+                sim.pdf_scheme->add_inner_collision(gpu_sweep, "gpu_collision");
 
             // ── D2H fetch callbacks ──
             {
@@ -1393,7 +1356,7 @@ static void compile_gpu_setup(CompileContext& ctx)
         // ── Pre-observer D2H trigger ──
         OPENCAL_TRACE("GPU: registering pre-observer D2H callback with ",
                      ctx.gpu_collision_sweeps.size(), " GPU collision sweep(s)");
-        sim.scheduler->set_pre_observer_callback(
+        sim.driver->set_pre_observer_callback(
             [gpu_collision_sweeps = ctx.gpu_collision_sweeps]() {
                 bool any_dirty = false;
                 bool any_fetched = false;
@@ -1421,53 +1384,60 @@ static void compile_collision_sweeps(CompileContext& ctx)
     auto& sim = ctx.sim;
     auto& idx_lists = *sim.index_lists;
 
-    auto make_sweep = [&](auto &dyn, auto span) -> std::shared_ptr<core::ISweep>
+    auto make_sweep = [&](core::IStepScheme &step, auto span) -> std::shared_ptr<core::ISweep>
     {
-#ifdef OPENCAL_ENABLE_CUDA
-        if (s.execution.backend >= Backend::Cuda)
-        {
-            return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
-        }
-#endif
+        auto kind = backend::BackendKind::CpuSerial;
         if (s.execution.backend == Backend::CpuOmp)
-            return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuOmp>>(dyn, span);
-        return std::make_shared<pipeline::BackendDynamicsSweep<backend::CpuSerial>>(dyn, span);
+            kind = backend::BackendKind::CpuOmp;
+        if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(&step))
+            pdf->set_backend(kind);
+        return std::make_shared<pipeline::DynamicsSweep>(step, span);
     };
 
     for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
     {
         auto &d = sim.distributions[i];
 
-        // Create dynamics if not set by init_fields
-        if (!d.dynamics)
+        // Build the update scheme if the model did not install one.  A block
+        // that carries scalar fields is a scalar block even when it also has a
+        // macro view (phase-field), so test it first.
+        if (!d.scheme)
         {
-            if (d.has_macro_fields)
-            {
-                d.dynamics = core::LatticeFactory::create_fluid_dynamics(
-                    d.lattice_tag, d.collision_type,
-                    d.pdf_view_any, *d.macro_view, d.omega());
-                if (d.has_force_field && d.force_view)
-                    d.dynamics->set_force_field(&d.force_view.value());
-                // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
-                d.dynamics->set_channels(&d.channels);
-            }
-            else if (!d.scalar_views.empty())
+            if (!d.scalar_views.empty())
             {
                 auto &fluid_macro = *sim.distributions[0].macro_view;
                 auto &scalar = d.scalar_views.begin()->second;
-                d.dynamics = core::LatticeFactory::create_scalar_dynamics(
+                d.scheme = dynamics::create_scalar_scheme(
                     d.lattice_tag, d.collision_type,
-                    d.pdf_view_any, scalar, fluid_macro, d.omega());
+                    d.pdf_view_any(), scalar,
+                    d.macro_view ? &*d.macro_view : nullptr,
+                    fluid_macro, d.omega());
+                if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.scheme.get())) {
+                    if (d.has_force_field && d.force_view)
+                        pdf->set_force_field(&d.force_view.value());
+                    pdf->set_channels(&d.channels);
+                }
+            }
+            else if (d.has_macro_fields)
+            {
+                d.scheme = dynamics::create_fluid_scheme(
+                    d.lattice_tag, d.collision_type,
+                    d.pdf_view_any(), *d.macro_view, d.omega());
+                if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.scheme.get()))
+                {
+                    if (d.has_force_field && d.force_view)
+                        pdf->set_force_field(&d.force_view.value());
+                    // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
+                    pdf->set_channels(&d.channels);
+                }
             }
         }
 
-        // Configure dynamics from YAML (body force, SGS constants)
-        if (d.dynamics) {
-            auto phys_cfg = ctx.model.physics_config();
-            d.dynamics->configure(phys_cfg);
-        }
+        // Configure the collision operator from YAML (body force, SGS constants).
+        if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.scheme.get()))
+            pdf->configure(ctx.model.physics_config());
 
-        if (!d.dynamics)
+        if (!d.scheme)
             continue;
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -1487,13 +1457,13 @@ static void compile_collision_sweeps(CompileContext& ctx)
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
                                     {
-                sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, inner));
-                sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
+                sim.pdf_scheme->add_inner_collision(make_sweep(*d.scheme, inner));
+                sim.pdf_scheme->add_outer_collision(make_sweep(*d.scheme, outer)); });
             }
             else if (!fluid_all.empty())
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { sim.scheduler->add_inner_collision(make_sweep(*d.dynamics, fluid_all)); });
+                                    { sim.pdf_scheme->add_inner_collision(make_sweep(*d.scheme, fluid_all)); });
             }
         }
         else
@@ -1505,19 +1475,8 @@ static void compile_collision_sweeps(CompileContext& ctx)
             if (!outer.empty())
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { sim.scheduler->add_outer_collision(make_sweep(*d.dynamics, outer)); });
+                                    { sim.pdf_scheme->add_outer_collision(make_sweep(*d.scheme, outer)); });
             }
-        }
-
-        if (d.dynamics->needs_pre_collision_hook() && !fluid_all.empty())
-        {
-            sim.scheduler->add_pre_collision_sweep(
-                std::make_shared<pipeline::PreCollisionSweep>(*d.dynamics, fluid_all));
-        }
-        if (d.dynamics->needs_post_collision_hook() && !fluid_all.empty())
-        {
-            sim.scheduler->add_post_collision_sweep(
-                std::make_shared<pipeline::PostCollisionSweep>(*d.dynamics, fluid_all));
         }
     }
 }
@@ -1534,6 +1493,9 @@ static void compile_boundaries(CompileContext& ctx)
     {
         if (zd.boundary_kind.empty())
             continue;
+
+        boundaries::validate_boundary_name(s.representation, s.scheme,
+                                           zd.boundary_kind);
 
         auto indices = idx_lists.get_nodes(zd.flag_type);
         if (indices.empty())
@@ -1684,16 +1646,21 @@ static void compile_boundaries(CompileContext& ctx)
                     using L = typename decltype(lat)::type;
                     auto& pdfs = sim.distributions[0].pdf_view<L>();
                     auto& macro = *sim.distributions[0].macro_view;
-                    auto bc = core::ComponentFactory<core::IBoundaryProcessor,
-                        domain::PdfView<L>&, domain::MacroView&,
+                    using BoundaryConditionRegistry = core::Registry<
+                        std::string,
+                        std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
+                        opencal::representation::pdf::PdfView<L>&,
+                        opencal::representation::pdf::MacroView&,
                         const domain::FlagField&, core::span<const core::Index>,
                         const preprocessing::ZoneDescriptor&,
-                        core::Index, core::Index, core::Index
-                    >::instance().create(zd.boundary_kind, pdfs, macro,
-                                         *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
-                                         zd, ctx.Nx, ctx.Ny, ctx.Nz);
+                        core::Index, core::Index, core::Index>;
+                    auto bc = BoundaryConditionRegistry::instance().try_create(
+                        zd.boundary_kind, pdfs, macro,
+                        *sim.flag_field,
+                        core::span<const core::Index>(vec.data(), vec.size()),
+                        zd, ctx.Nx, ctx.Ny, ctx.Nz);
                     if (bc)
-                        sim.scheduler->add_boundary_sweep(
+                        sim.pdf_scheme->add_boundary_sweep(
                             std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
                 });
             }
@@ -1705,16 +1672,20 @@ static void compile_boundaries(CompileContext& ctx)
             using L = typename decltype(lat)::type;
             auto& pdfs = sim.distributions[0].pdf_view<L>();
             auto& macro = *sim.distributions[0].macro_view;
-            auto bc = core::ComponentFactory<core::IBoundaryProcessor,
-                domain::PdfView<L>&, domain::MacroView&,
+            using BoundaryConditionRegistry = core::Registry<
+                std::string,
+                std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
+                opencal::representation::pdf::PdfView<L>&,
+                opencal::representation::pdf::MacroView&,
                 const domain::FlagField&, core::span<const core::Index>,
                 const preprocessing::ZoneDescriptor&,
-                core::Index, core::Index, core::Index
-            >::instance().create(zd.boundary_kind, pdfs, macro,
-                                 *sim.flag_field, core::span<const core::Index>(vec.data(), vec.size()),
-                                 zd, ctx.Nx, ctx.Ny, ctx.Nz);
+                core::Index, core::Index, core::Index>;
+            auto bc = BoundaryConditionRegistry::instance().try_create(
+                zd.boundary_kind, pdfs, macro, *sim.flag_field,
+                core::span<const core::Index>(vec.data(), vec.size()),
+                zd, ctx.Nx, ctx.Ny, ctx.Nz);
             if (bc)
-                sim.scheduler->add_boundary_sweep(
+                sim.pdf_scheme->add_boundary_sweep(
                     std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
             });
         }
@@ -1725,7 +1696,7 @@ static void compile_boundaries(CompileContext& ctx)
     int gpu_boundary_total = 0;
     for (auto& gbs : ctx.gpu_boundary_sweeps) {
         if (gbs && gbs->count() > 0) {
-            sim.scheduler->add_boundary_sweep(gbs, "gpu_boundary");
+            sim.pdf_scheme->add_boundary_sweep(gbs, "gpu_boundary");
             gpu_boundary_total += static_cast<int>(gbs->count());
         }
     }
@@ -1751,13 +1722,16 @@ static void compile_observers(CompileContext& ctx)
 
         std::shared_ptr<core::IObserver> obs;
         {
-            auto uniq = core::ComponentFactory<core::IObserver>::instance().create(
+            using ObserverRegistry =
+                core::Registry<std::string,
+                               std::unique_ptr<core::IObserver>>;
+            auto uniq = ObserverRegistry::instance().try_create(
                 obs_spec.type);
             if (uniq) {
                 pipeline::ObserverFactoryArgs fargs{
                     cfg, interval, out_path,
                     sim, s, *ctx.prep, idx_lists,
-                    *sim.scheduler
+                    *sim.driver
                 };
                 uniq->configure(fargs);
                 obs = std::shared_ptr<core::IObserver>(std::move(uniq));
@@ -1777,7 +1751,7 @@ static void compile_observers(CompileContext& ctx)
             pipeline::ObserverFactoryArgs fargs{
                 cfg, interval, out_path,
                 sim, s, *ctx.prep, idx_lists,
-                *sim.scheduler
+                *sim.driver
             };
 
             dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
@@ -1799,15 +1773,19 @@ static void compile_observers(CompileContext& ctx)
             core::ObserverConfig c;
             c.interval = interval;
             c.output_path = out_path;
-            obs = core::ComponentFactory<core::IObserver, const core::ObserverConfig &>::instance().create(obs_spec.type, c);
+            using ConfiguredObserverRegistry = core::Registry<
+                std::string, std::unique_ptr<core::IObserver>,
+                const core::ObserverConfig&>;
+            obs = ConfiguredObserverRegistry::instance().try_create(
+                obs_spec.type, c);
         }
 
         if (obs) {
             OPENCAL_DEBUG("Observer '", obs_spec.type, "' registered at interval=", interval);
-            sim.scheduler->add_observer(std::move(obs), interval);
+            sim.driver->add_observer(std::move(obs), interval);
         } else {
             OPENCAL_WARN("Observer type '", obs_spec.type,
-                         "' not found in ComponentFactory — observer will NOT run. "
+                         "' not found in core::Registry — observer will NOT run. "
                          "Check that the observer is registered before compile().");
         }
     }
@@ -1860,7 +1838,7 @@ static void compile_convergence(CompileContext& ctx)
     }, s.execution.convergence.config);
 
     if (obs) {
-        sim.scheduler->add_observer(std::move(obs), interval);
+        sim.driver->add_observer(std::move(obs), interval);
     }
 }
 
@@ -1879,7 +1857,7 @@ static void compile_mpi_halo(CompileContext& ctx)
         halo_xchg->init(std::move(ctx.local_domain), ctx.sim,
                         std::move(transport), std::move(pack_strat));
 
-        ctx.sim.scheduler->set_halo_exchange(
+        ctx.sim.pdf_scheme->set_halo_exchange(
             [halo_xchg](int p) { halo_xchg->begin(p); },
             [halo_xchg]()      { halo_xchg->end(); });
         OPENCAL_INFO_ALL("MPI: halo exchange registered");
@@ -1920,6 +1898,60 @@ static void compile_diagnostics(const CompileContext& ctx)
 //  run() 
 // ============================================================================
 
+namespace {
+
+// Representation-neutral access to the committed macroscopic field.  A PDF
+// block has a dedicated macro strip; a moment block keeps rho/u in its own
+// storage, so the view is built around the current layer here and lives only
+// for the duration of the callback.
+static bool invoke_step_callback(SimulationAssembly& sim,
+                                 const SimulationSpec& s, core::Index step,
+                                 observers::ObserverOutput& obs_out)
+{
+    if (sim.distributions.empty() || !s.step_callback)
+        return false;
+
+    auto& d = sim.distributions[0];
+    if (d.representation == core::RepresentationKind::Moment)
+    {
+        const core::Index nx = s.grid.Nx;
+        const core::Index ny = s.grid.Ny;
+        const core::Index nz = s.grid.Nz == 0 ? 1 : s.grid.Nz;
+        switch (d.lattice_tag)
+        {
+        case LatticeTag::D2Q9: {
+            auto& state = d.moment_state<2>();
+            auto view = opencal::representation::moment::MomentView<2>(
+                state.storage().current(), state.storage().macro_params(),
+                state.storage().pi_params());
+            domain::MacroFieldView macro(domain::AnyFieldView(view), nx, ny, nz);
+            s.step_callback(step, macro, obs_out);
+            return true;
+        }
+        case LatticeTag::D3Q19:
+        case LatticeTag::D3Q27: {
+            auto& state = d.moment_state<3>();
+            auto view = opencal::representation::moment::MomentView<3>(
+                state.storage().current(), state.storage().macro_params(),
+                state.storage().pi_params());
+            domain::MacroFieldView macro(domain::AnyFieldView(view), nx, ny, nz);
+            s.step_callback(step, macro, obs_out);
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    auto macro = d.macro_field();
+    if (!macro)
+        return false;
+    s.step_callback(step, *macro, obs_out);
+    return true;
+}
+
+} // namespace
+
     void Simulation::run()
     {
         namespace fs = std::filesystem;
@@ -1936,11 +1968,16 @@ static void compile_diagnostics(const CompileContext& ctx)
         observers::ObserverOutput obs_out(output_dir_);
         obs_out.register_vti("field");
 
+        // Publish the committed initial state so interval observers record
+        // step 0 exactly once.  The driver mirrors the scheme's counter.
+        if (sim.scheme)
+            sim.driver->observe_initial(sim.scheme->step_index(),
+                                        sim.scheme->current_parity());
+
         OPENCAL_INFO("Starting main loop: ", static_cast<long long>(max_steps),
                      " steps, log every ", static_cast<long long>(log_interval));
-        for (; step < max_steps; ++step)
-        {
-            sim.scheduler->execute_step();
+        pipeline::run_steps(max_steps, [&]() {
+            sim.driver->execute_step(*sim.scheme);
 
             // Convergence / divergence decisions are globally consistent:
             // both StatisticsConvergenceMonitor and ConvergenceMonitor
@@ -1950,11 +1987,11 @@ static void compile_diagnostics(const CompileContext& ctx)
             // No rank can exit the loop while others continue → no
             // deadlock in subsequent halo exchanges.
 
-            if (sim.has_diverged())
+            if (sim.diverged())
             {
                 OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step));
-                sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
-                return;
+                sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : s.grid.num_nodes(), step);
+                return false;
             }
             if (sim.has_converged())
             {
@@ -1964,16 +2001,17 @@ static void compile_diagnostics(const CompileContext& ctx)
                 else
                     OPENCAL_INFO("Converged at step ", static_cast<long long>(step),
                                  ", residual: ", sim.residual());
-                break;
+                return false;
             }
             if (step % log_interval == 0)
             {
-                if (s.step_callback && !sim.distributions.empty() && sim.distributions[0].macro_view)
-                    s.step_callback(step, *sim.distributions[0].macro_view, obs_out);
-                if (sim.distributions[0].macro_view)
+                invoke_step_callback(sim, s, step, obs_out);
+                if (!sim.distributions.empty() && sim.distributions[0].macro_view)
                     obs_out.write_vti_snapshot("field", sim, step);
             }
-        }
+            ++step;
+            return true;
+        });
 
         // Write manifest at end of simulation
         if (!sim.distributions.empty() && sim.distributions[0].macro_view)
@@ -1982,7 +2020,7 @@ static void compile_diagnostics(const CompileContext& ctx)
             obs_out.write_manifest(mv.nx(), mv.ny(), mv.nz());
         }
 
-        sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : core::Index{0}, step);
+        sim.timer.report(sim.index_lists ? sim.index_lists->fluid().size() : s.grid.num_nodes(), step);
         OPENCAL_INFO("Simulation '", s.name, "' finished at step ", static_cast<long long>(step));
     }
 
@@ -2053,5 +2091,17 @@ static void compile_diagnostics(const CompileContext& ctx)
         }
         return e;
     }
+
+namespace pipeline {
+
+SchemeBuildResult build_pdf_scheme(SchemeBuildContext& ctx)
+{
+    auto* state = static_cast<CompileContext*>(ctx.representation_state);
+    ASSERT_ENSURE(state != nullptr, InvalidArgument, "SchemeBuildContext",
+                  "PDF builder requires the in-flight compile context");
+    return assemble_pdf_scheme(*state);
+}
+
+} // namespace pipeline
 
 } // namespace opencal

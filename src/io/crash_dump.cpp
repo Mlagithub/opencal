@@ -7,11 +7,11 @@
 namespace opencal::io {
 
 template <typename Lattice>
-void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
-          const domain::MacroView& macro,
+void CrashDump<Lattice>::dump(const opencal::representation::pdf::PdfView<Lattice>& pdfs,
+          const opencal::representation::pdf::MacroView& macro,
           const domain::FlagField& flag_field,
           core::Index step, int parity, uint64_t err_mask,
-          const domain::ScalarView* temperature,
+          const opencal::representation::pdf::ScalarView* temperature,
           const domain::ForceView* force_field)
 {
     // Create crash directory with timestamp
@@ -93,7 +93,8 @@ void CrashDump<Lattice>::dump(const domain::PdfView<Lattice>& pdfs,
 
     // 3. Macro VTK for ParaView visualization
     {
-        VtkXmlWriter vti(dir + "/macro.vti", macro);
+        VtkXmlWriter vti(dir + "/macro.vti", domain::AnyFieldView(macro),
+                         macro.nx(), macro.ny(), macro.nz());
         vti.add_scalar("density", macro.rho_data());
         vti.add_vector("velocity", macro.ux_data(), macro.uy_data(), macro.uz_data());
         vti.set_field_data("Step", step);

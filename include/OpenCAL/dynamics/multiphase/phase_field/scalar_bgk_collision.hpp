@@ -13,9 +13,10 @@
 //  but NOT for scalar transport equations.
 //
 //  Usage:
-//    using ScalarDynamics = ComposedDynamics<D2Q5,
-//        AddSource<ScalarBgkCollision<D2Q5>,
-//                  ChemicalPotentialSource<D2Q5>, D2Q5>>;
+//    using ScalarDynamics = scheme::PullEngine<D2Q5,
+//        ComposedCollision<D2Q5,
+//            AddSource<ScalarBgkCollision<D2Q5>,
+//                      ChemicalPotentialSource<D2Q5>, D2Q5>>>;
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>

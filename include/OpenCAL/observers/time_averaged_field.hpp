@@ -1,12 +1,13 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
+#include <optional>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -32,13 +33,6 @@ class TimeAveragedField : public CsvTimeSeriesObserver {
 public:
     TimeAveragedField() = default;
 
-    /// Legacy constructor — kept for backward compatibility.
-    TimeAveragedField(const domain::MacroView& macro,
-                      core::Index interval,
-                      core::Index start_step,
-                      const std::string& filepath,
-                      const std::string& prefix = "");
-
     ~TimeAveragedField() override { finalize(); }
 
     /// Two-phase init: extracts macro, start_step, interval, output_path from args.
@@ -58,7 +52,7 @@ private:
     void write_reynolds_stress() const;
     void write_mean_density() const;
 
-    const domain::MacroView* macro_ = nullptr;
+    std::optional<domain::MacroFieldView> macro_;
     core::Index num_nodes_ = 0;
     core::Index start_step_ = 0;
     std::string prefix_;

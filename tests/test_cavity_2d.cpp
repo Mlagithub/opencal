@@ -51,7 +51,7 @@ TEST_F(Cavity2DTest, GhiaReferenceCenterVelocity)
     auto sim = Simulation::from_yaml(params.view(), "cavity_2d_ci",
                                      (std::filesystem::temp_directory_path() / "opencal_test_ghia").string());
 
-    sim.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {  // log_interval=100: 触发于 step=0,100,200,300,400
             core::Index Nx = macro.nx();
             core::Index Ny = macro.ny();
@@ -94,7 +94,7 @@ TEST_F(Cavity2DTest, DensityWithinBounds)
     auto sim = Simulation::from_yaml(params.view(), "cavity_2d_ci",
                                      (std::filesystem::temp_directory_path() / "opencal_test_rho").string());
 
-    sim.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {  // log_interval=100: 触发于 step=0,100,200,300,400
             core::Index Nx = macro.nx(), Ny = macro.ny();
             // 仅采样内部流体节点 (避开壁面边界, 壁面 ρ=0)
@@ -128,7 +128,7 @@ TEST(Cavity2D_BGKV2, EquivalentToBGK)
     auto sim1 = Simulation::from_yaml(params1.view(), "cavity_bgk",
         (std::filesystem::temp_directory_path() / "opencal_test_bgk").string());
     std::vector<core::real_t> rho_old, ux_old, uy_old;
-    sim1.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim1.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             rho_old.resize(N); ux_old.resize(N); uy_old.resize(N);
@@ -148,7 +148,7 @@ TEST(Cavity2D_BGKV2, EquivalentToBGK)
     auto sim2 = Simulation::from_yaml(params2.view(), "cavity_bgkv2",
         (std::filesystem::temp_directory_path() / "opencal_test_bgkv2").string());
     std::vector<core::real_t> rho_new, ux_new, uy_new;
-    sim2.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim2.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             rho_new.resize(N); ux_new.resize(N); uy_new.resize(N);
@@ -183,7 +183,7 @@ TEST(Cavity2D_BGKGuoV2, EquivalentToBGKWithForce)
     auto sim1 = Simulation::from_yaml(params1.view(), "cavity_force_bgk",
         (std::filesystem::temp_directory_path() / "opencal_test_force_bgk").string());
     std::vector<core::real_t> ux_old, uy_old;
-    sim1.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim1.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             ux_old.resize(N); uy_old.resize(N);
@@ -202,7 +202,7 @@ TEST(Cavity2D_BGKGuoV2, EquivalentToBGKWithForce)
     auto sim2 = Simulation::from_yaml(params2.view(), "cavity_force_bgkv2",
         (std::filesystem::temp_directory_path() / "opencal_test_force_bgkv2").string());
     std::vector<core::real_t> ux_new, uy_new;
-    sim2.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim2.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             ux_new.resize(N); uy_new.resize(N);
@@ -246,7 +246,7 @@ TEST(Cavity2D_SGS, HighReStable)
 
     // 收集最后一步的 rho — 应无 NaN/负数
     std::optional<core::real_t> min_rho;
-    sim.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 800) {
             // 仅采样内部流体节点 (避开壁面)
             core::Index Nx = macro.nx(), Ny = macro.ny();
@@ -279,7 +279,7 @@ TEST(Cavity2D_MRTV2, EquivalentToMRT)
     auto sim1 = Simulation::from_yaml(params1.view(), "cavity_mrt",
         (std::filesystem::temp_directory_path() / "opencal_test_mrt").string());
     std::vector<core::real_t> ux_old, uy_old;
-    sim1.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim1.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             ux_old.resize(N); uy_old.resize(N);
@@ -295,7 +295,7 @@ TEST(Cavity2D_MRTV2, EquivalentToMRT)
     auto sim2 = Simulation::from_yaml(params2.view(), "cavity_mrtv2",
         (std::filesystem::temp_directory_path() / "opencal_test_mrtv2").string());
     std::vector<core::real_t> ux_new, uy_new;
-    sim2.on_step([&](core::Index step, domain::MacroView& macro, observers::ObserverOutput&) {
+    sim2.on_step([&](core::Index step, opencal::domain::MacroFieldView& macro, observers::ObserverOutput&) {
         if (step == 400) {
             core::Index N = macro.num_nodes();
             ux_new.resize(N); uy_new.resize(N);

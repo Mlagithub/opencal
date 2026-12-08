@@ -11,13 +11,11 @@
 //    lattice_tag_of<L>    — compile-time → runtime mapping
 //    lattice_q / lattice_d — dimensions from tag
 //    dispatch_by_lattice  — runtime tag → compile-time type (5-way switch)
-//    LatticeFactory       — centralized PdfView / dynamics creation
+//    LatticeFactory       — centralized PdfView creation
 
-#include <OpenCAL/core/component_factory.hpp>
-#include <OpenCAL/core/interfaces/IDynamics.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -123,7 +121,7 @@ void dispatch_by_lattice(LatticeTag tag, F&& f) {
 #undef DISPATCH_CASE
 
 // ============================================================================
-//  7. LatticeFactory — centralized typed-view and dynamics creation
+//  7. LatticeFactory — centralized typed-view creation
 // ============================================================================
 
 namespace core {
@@ -140,54 +138,8 @@ public:
         std::any result;
         dispatch_by_lattice(tag, [&](auto lat) {
             using L = typename decltype(lat)::type;
-            result = std::make_any<domain::PdfView<L>>(
+            result = std::make_any<opencal::representation::pdf::PdfView<L>>(
                 storage, Nx, Ny, Nz, bool{per_x}, bool{per_y}, bool{per_z});
-        });
-        return result;
-    }
-
-    /// Create a fluid collision dynamics (PdfView + MacroView).
-    static std::unique_ptr<core::IDynamics> create_fluid_dynamics(
-        LatticeTag tag,
-        const std::string& collision_type,
-        std::any& pdf_any,
-        domain::MacroView& macro,
-        core::real_t omega)
-    {
-        std::unique_ptr<core::IDynamics> result;
-        dispatch_by_lattice(tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            auto& pdf = std::any_cast<domain::PdfView<L>&>(pdf_any);
-            result = core::ComponentFactory<
-                core::IDynamics,
-                domain::PdfView<L>&,
-                domain::MacroView&,
-                core::real_t
-            >::instance().create(collision_type, pdf, macro, omega);
-        });
-        return result;
-    }
-
-    /// Create a scalar collision dynamics (PdfView + ScalarView + fluid MacroView reference).
-    static std::unique_ptr<core::IDynamics> create_scalar_dynamics(
-        LatticeTag tag,
-        const std::string& collision_type,
-        std::any& pdf_any,
-        domain::ScalarView& scalar,
-        const domain::MacroView& fluid_macro,
-        core::real_t omega)
-    {
-        std::unique_ptr<core::IDynamics> result;
-        dispatch_by_lattice(tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            auto& pdf = std::any_cast<domain::PdfView<L>&>(pdf_any);
-            result = core::ComponentFactory<
-                core::IDynamics,
-                domain::PdfView<L>&,
-                domain::ScalarView&,
-                const domain::MacroView&,
-                core::real_t
-            >::instance().create(collision_type, pdf, scalar, fluid_macro, omega);
         });
         return result;
     }

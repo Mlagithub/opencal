@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <fstream>
@@ -15,7 +15,7 @@ namespace opencal::io {
  */
 class Exporter {
 public:
-    Exporter(const domain::MacroView& macro,
+    Exporter(const domain::MacroFieldView& macro,
              core::real_t dx = 1.0f, core::real_t dy = 1.0f, core::real_t dz = 1.0f)
         : macro_(macro), dx_(dx), dy_(dy), dz_(dz) {}
 
@@ -83,7 +83,7 @@ private:
 
     void write_vector_data(std::ofstream& out, const core::real_t* ux, const core::real_t* uy, const core::real_t* uz, bool binary) const;
 
-    const domain::MacroView& macro_;
+    const domain::MacroFieldView& macro_;
     core::real_t dx_, dy_, dz_;
 
     // Data descriptor storage

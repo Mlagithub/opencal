@@ -1,36 +1,39 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/core/config_utils.hpp>
-#include <OpenCAL/dynamics/multiphase/shan_chen/pseudopotential_dynamics.hpp>
+#include <OpenCAL/dynamics/multiphase/shan_chen/shan_chen_force_sweep.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/scheme/pdf_scheme.hpp>
 
 namespace opencal
 {
 
-    void InteractionRegistry::apply(SimulationAssembly &sim,
-                                    const std::vector<CouplingSpec> &couplings)
+    InteractionRegistry &interaction_registry()
+    {
+        return InteractionRegistry::instance();
+    }
+
+    void apply_interactions(SimulationAssembly &sim,
+                            const std::vector<CouplingSpec> &couplings)
     {
         for (auto &c : couplings)
         {
-            if (c.type == "Pseudopotential")
-                register_pseudopotential(sim, c);
-            else if (c.type == "Boussinesq")
-                register_boussinesq(sim, c);
-            else if (c.type == "PhaseField")
-                register_phasefield(sim, c);
-            else
+            auto handler = interaction_registry().try_create(c.type);
+            if (!handler)
             {
                 OPENCAL_ERROR("InteractionRegistry: unknown coupling type '", c.type, "'");
                 ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling", "Unknown coupling type: " + c.type);
+                continue;
             }
+            handler(sim, c);
         }
     }
 
-    void InteractionRegistry::register_pseudopotential(SimulationAssembly &sim,
-                                                       const CouplingSpec &spec)
+    void register_pseudopotential(SimulationAssembly &sim,
+                                  const CouplingSpec &spec)
     {
         using namespace dynamics::multiphase;
 
@@ -53,36 +56,42 @@ namespace opencal
             dispatch_by_lattice(d.lattice_tag, [&](auto lat)
                                 {
             using L = typename decltype(lat)::type;
-            if (!d.dynamics) return;
-
-            auto& pdfs = d.pdf_view<L>();
-            auto eos = ShanChenEOS(1.0);
-            auto sc_dyn = std::make_shared<PseudopotentialDynamics<L, ShanChenEOS>>(
-                pdfs, *d.macro_view, *sim.flag_field, d.dynamics, eos,
-                static_cast<core::real_t>(G));
-            sc_dyn->set_wall_psi(static_cast<core::real_t>(wall_psi));
-            sc_dyn->set_gravity(static_cast<core::real_t>(gravity), 1);
-            if (d.force_view) {
-                // Both the SC wrapper and the base BGK need the ForceView:
-                // - SC writes interaction force during pre_collision_hook
-                // - BGK reads it during collision (Guo force shift)
-                d.dynamics->set_force_field(&d.force_view.value());
-                sc_dyn->set_force_field(&d.force_view.value());
+            if (!d.scheme) return;
+            if (!d.force_view) {
+                OPENCAL_ERROR("InteractionRegistry: Pseudopotential target has no force field");
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
+                              "Pseudopotential target has no force field");
+                return;
             }
 
-            d.dynamics = sc_dyn;  // replace with Shan-Chen wrapper
+            auto& pdfs = d.pdf_view<L>();
+            auto* pdf_scheme = dynamic_cast<opencal::scheme::IPdfScheme*>(d.scheme.get());
+            if (!pdf_scheme) {
+                OPENCAL_ERROR("InteractionRegistry: Pseudopotential target is not a PDF scheme");
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
+                              "Pseudopotential target is not a PDF scheme");
+                return;
+            }
+            // The scheme reads ForceView during collision; the sweep below
+            // writes it in Phase A.
+            pdf_scheme->set_force_field(&d.force_view.value());
 
-            // Register pre-collision sweep
             auto fluid = sim.index_lists->fluid();
-            if (!fluid.empty())
-                sim.scheduler->add_pre_collision_sweep(
-                    std::make_shared<pipeline::PreCollisionSweep>(
-                        *sc_dyn, sim.index_lists, core::NodeFlag::FLUID)); });
+            if (!fluid.empty()) {
+                auto sweep = std::make_shared<ShanChenForceSweep<L, ShanChenEOS>>(
+                    pdfs, *d.macro_view, *sim.flag_field, *d.force_view,
+                    ShanChenEOS(1.0),
+                    static_cast<core::real_t>(G),
+                    static_cast<core::real_t>(wall_psi),
+                    static_cast<core::real_t>(gravity), 1,
+                    core::span<const core::Index>(fluid.data(), fluid.size()));
+                sim.pdf_scheme->add_pre_collision_sweep(std::move(sweep));
+            } });
         }
     }
 
-    void InteractionRegistry::register_boussinesq(SimulationAssembly &sim,
-                                                  const CouplingSpec &spec)
+    void register_boussinesq(SimulationAssembly &sim,
+                             const CouplingSpec &spec)
     {
         if (spec.sources.empty() || spec.targets.empty())
             return;
@@ -127,12 +136,12 @@ namespace opencal
                 static_cast<core::real_t>(g_beta),
                 static_cast<core::real_t>(T_ref),
                 gravity_dir);
-            sim.scheduler->add_pre_collision_sweep(std::move(bf));
+            sim.pdf_scheme->add_pre_collision_sweep(std::move(bf));
         }
     }
 
-    void InteractionRegistry::register_phasefield(SimulationAssembly &sim,
-                                                  const CouplingSpec &spec)
+    void register_phasefield(SimulationAssembly &sim,
+                             const CouplingSpec &spec)
     {
         if (spec.sources.empty() || spec.targets.empty())
             return;
@@ -248,12 +257,24 @@ namespace opencal
                     sch.bind_vector_in<dynamics::channel::GradMu<D>>(grad_mu_comps);
                 }
 
-                sim.scheduler->add_pre_collision_sweep(std::move(pf_coupling));
+                sim.pdf_scheme->add_pre_collision_sweep(std::move(pf_coupling));
             });
         }
 
         OPENCAL_INFO("InteractionRegistry: PhaseField coupling registered (β=", beta,
                      ", κ=", kappa, ", ρ_A=", rho_A, ", ρ_B=", rho_B, ")");
     }
+
+    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("Pseudopotential"),
+                           InteractionHandler{&register_pseudopotential},
+                           pseudopotential);
+
+    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("Boussinesq"),
+                           InteractionHandler{&register_boussinesq},
+                           boussinesq);
+
+    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("PhaseField"),
+                           InteractionHandler{&register_phasefield},
+                           phasefield);
 
 } // namespace opencal

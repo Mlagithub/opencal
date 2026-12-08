@@ -2,9 +2,9 @@
 //  morton_balancer.cpp — Morton Z-order contiguous-slice assignment
 // ============================================================================
 
-#include <OpenCAL/decomposition/load_balancer.hpp>
+#include <OpenCAL/decomposition/morton_balancer.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -142,7 +142,10 @@ std::vector<std::vector<core::Index>> MortonBalancer::assign(
 //  Component registration
 // ============================================================================
 
-static const core::ComponentRegistrar<ILoadBalancer, MortonBalancer>
-    _reg_morton{"Morton"};
+using LoadBalancerRegistry =
+    core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
+
+static const core::Registrar<LoadBalancerRegistry, MortonBalancer>
+    _reg_morton{LoadBalancerRegistry::instance(), "Morton"};
 
 } // namespace opencal::decomposition

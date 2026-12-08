@@ -4,7 +4,7 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -69,11 +69,11 @@ public:
      * @param temperature Optional temperature field.
      * @param force_field Optional force field.
      */
-    void dump(const domain::PdfView<Lattice>& pdfs,
-              const domain::MacroView& macro,
+    void dump(const opencal::representation::pdf::PdfView<Lattice>& pdfs,
+              const opencal::representation::pdf::MacroView& macro,
               const domain::FlagField& flag_field,
               core::Index step, int parity, uint64_t err_mask,
-              const domain::ScalarView* temperature = nullptr,
+              const opencal::representation::pdf::ScalarView* temperature = nullptr,
               const domain::ForceView* force_field = nullptr);
 
 private:

@@ -1,0 +1,167 @@
+#include <gtest/gtest.h>
+
+#include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
+#include <OpenCAL/boundaries/zone_boundary.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/interfaces/IBoundaryCondition.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace opencal {
+namespace {
+
+struct CountingCondition final : core::IBoundaryCondition<core::BoundaryContext> {
+    int calls = 0;
+    int parity = -1;
+    core::StepStage last = core::StepStage::Update;
+
+    void apply(core::StepStage stage,
+               core::span<const core::Index> /*nodes*/,
+               const core::BoundaryContext& context) override {
+        if (stage != core::StepStage::ApplyBoundary)
+            return;
+        ++calls;
+        parity = context.parity;
+        last = stage;
+    }
+};
+
+TEST(BoundaryCondition, DistributionSweepUsesGenericCondition) {
+    auto condition = std::make_unique<CountingCondition>();
+    auto* raw = condition.get();
+    pipeline::BoundarySweep sweep(std::move(condition));
+
+    sweep.execute(1, 0);
+
+    EXPECT_EQ(raw->calls, 1);
+    EXPECT_EQ(raw->parity, 1);
+    EXPECT_EQ(raw->last, core::StepStage::ApplyBoundary);
+}
+
+TEST(BoundaryCondition, DistributionConditionOnlyFiresOnApplyStage) {
+    CountingCondition condition;
+
+    condition.apply(core::StepStage::Reconstruct,
+                    core::span<const core::Index>{},
+                    core::BoundaryContext{1});
+    EXPECT_EQ(condition.calls, 0);
+
+    condition.apply(core::StepStage::ApplyBoundary,
+                    core::span<const core::Index>{},
+                    core::BoundaryContext{1});
+    EXPECT_EQ(condition.calls, 1);
+    EXPECT_EQ(condition.parity, 1);
+}
+
+TEST(BoundaryCondition, ZeroGradientOutletStepsInward) {
+    using L = core::lattice::D2Q9;
+    const core::Index nx = 4, ny = 2;
+    const core::Index nodes = nx * ny;
+    domain::FieldStorage storage(nodes, 2 * L::Q);
+    representation::pdf::PdfView<L> pdfs(storage, nx, ny, 1);
+
+    const core::Index wall = 0;   // x = 0
+    const core::Index donor = 1;  // x = 1, the interior neighbour
+    for (core::Index idx = 0; idx < nodes; ++idx)
+        for (int i = 0; i < L::Q; ++i)
+            pdfs.f(idx, i, 0) = 0.0;
+    for (int i = 0; i < L::Q; ++i)
+        pdfs.f(donor, i, 0) = 100.0 + i;
+
+    std::vector<core::Index> indices{wall};
+    boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(
+        pdfs, indices, /*dir_x=*/1, 0, 0);
+    bc.apply(core::StepStage::ApplyBoundary, {},
+             core::BoundaryContext{0});
+
+    for (int i = 0; i < L::Q; ++i)
+        EXPECT_DOUBLE_EQ(pdfs.f(wall, i, 0), pdfs.f(donor, i, 0));
+}
+
+template <int D, class MacroT, class PiT>
+struct CountingMomentBoundary final
+    : boundaries::moment::IMomentBoundary<D, MacroT, PiT> {
+    using context_t = boundaries::moment::BoundaryContext<D, MacroT, PiT>;
+
+    int pre = 0;
+    int post = 0;
+
+    const char* name() const override { return "Counting"; }
+    void pre_stream(context_t&) override { ++pre; }
+    void post_stream(context_t&) override { ++post; }
+};
+
+TEST(BoundaryCondition, MomentConditionMapsStagesToHooks) {
+    using D = opencal::representation::moment::MomentStorage<2, double, double>;
+    using Context = boundaries::moment::BoundaryContext<2, double, double>;
+    using Adapter =
+        boundaries::moment::MomentBoundaryCondition<2, double, double>;
+    using Base = core::IBoundaryCondition<Context>;
+
+    static_assert(std::is_base_of_v<Base, Adapter>);
+
+    D storage(4);
+    Context context{opencal::representation::moment::MomentView<2, double, double>(storage.current()),
+                    opencal::representation::moment::MomentView<2, double, double>(storage.next()),
+                    core::real_t(1), core::real_t(1.9), 0};
+
+    auto raw = std::make_unique<CountingMomentBoundary<2, double, double>>();
+    auto* counter = raw.get();
+    Adapter condition(std::move(raw));
+    Base& base = condition;
+
+    base.apply(core::StepStage::Reconstruct,
+               core::span<const core::Index>{}, context);
+    base.apply(core::StepStage::ApplyBoundary,
+               core::span<const core::Index>{}, context);
+    base.apply(core::StepStage::Update,
+               core::span<const core::Index>{}, context);
+
+    EXPECT_EQ(counter->pre, 1);
+    EXPECT_EQ(counter->post, 1);
+}
+
+TEST(BoundaryCondition, ZonePatchSharesDonorRules) {
+    // The shared builder fills a donor only when the step stays in the grid,
+    // so both representations get the same patch geometry.
+    preprocessing::ZoneDescriptor zone;
+    zone.wall_axis = 0;
+    zone.wall_dir = 1;
+
+    const std::vector<core::Index> nodes{0, 3, 5};
+    const auto patch = boundaries::patch_from_zone(
+        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
+        4, 2, 1, 2);
+
+    EXPECT_EQ(patch.size(), 3u);
+    EXPECT_TRUE(patch[0].has_donor);
+    EXPECT_EQ(patch[0].donor, 1u);
+    EXPECT_FALSE(patch[1].has_donor); // x == nx-1, no interior step
+    EXPECT_TRUE(patch[2].has_donor);
+    EXPECT_EQ(patch[2].donor, 6u); // x == 1
+
+    zone.wall_dir = 0; // invalid direction
+    const auto clamped = boundaries::patch_from_zone(
+        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
+        4, 2, 1, 2);
+    for (const auto& node : clamped)
+        EXPECT_FALSE(node.has_donor);
+
+    const auto spec = boundaries::make_boundary_spec(
+        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
+        4, 2, 1, 2, 7);
+    EXPECT_EQ(spec.zone_id, 7);
+    EXPECT_EQ(spec.patch.size(), 3u);
+}
+
+} // namespace
+} // namespace opencal

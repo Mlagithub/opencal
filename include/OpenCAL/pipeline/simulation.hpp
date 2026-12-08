@@ -11,16 +11,16 @@
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/core/interfaces/ObserverConfig.hpp>
+#include <OpenCAL/observers/observer_config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
@@ -30,7 +30,7 @@
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/pipeline/scheduler.hpp>
+#include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
@@ -135,10 +135,12 @@ namespace opencal
         std::string name;
         GridSpec grid;
         ExecutionSpec execution;
+        core::RepresentationKind representation = core::RepresentationKind::Pdf;
+        std::string scheme = "Pull";
         std::vector<ComponentSpec> boundaries;
         ComponentSpec init{"Equilibrium", cfg::View{nullptr}};
 
-        using StepCallback = std::function<void(core::Index, domain::MacroView &,
+        using StepCallback = std::function<void(core::Index, domain::MacroFieldView &,
                                                 observers::ObserverOutput &)>;
         StepCallback step_callback;
     };

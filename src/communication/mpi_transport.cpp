@@ -5,7 +5,7 @@
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -131,14 +131,17 @@ public:
 //  Component registration
 // ============================================================================
 
-static const core::ComponentRegistrar<IHaloTransport, MpiTransport>
-    _reg_mpi_transport{"Mpi"};
+using HaloTransportRegistry =
+    core::Registry<std::string, std::unique_ptr<IHaloTransport>>;
 
-static const core::ComponentRegistrar<IHaloTransport, IntraRankTransport>
-    _reg_intra_rank{"IntraRank"};
+static const core::Registrar<HaloTransportRegistry, MpiTransport>
+    _reg_mpi_transport{HaloTransportRegistry::instance(), "Mpi"};
 
-static const core::ComponentRegistrar<IHaloTransport, IntraNodeTransport>
-    _reg_intra_node{"IntraNode"};
+static const core::Registrar<HaloTransportRegistry, IntraRankTransport>
+    _reg_intra_rank{HaloTransportRegistry::instance(), "IntraRank"};
+
+static const core::Registrar<HaloTransportRegistry, IntraNodeTransport>
+    _reg_intra_node{HaloTransportRegistry::instance(), "IntraNode"};
 
 // ============================================================================
 //  Transport factory
@@ -152,7 +155,7 @@ std::unique_ptr<IHaloTransport> create_transport(
     // single-process multi-block scenarios (future AMR without MPI).
     auto& mpi = MpiGuard::instance();
     if (mpi.enabled())
-        return core::ComponentFactory<IHaloTransport>::instance().create("Mpi");
+        return HaloTransportRegistry::instance().create("Mpi");
 
     // Single-process: check if all blocks are truly on the same rank
     // (they always are without MPI) and use zero-overhead memcpy.
@@ -164,7 +167,7 @@ std::unique_ptr<IHaloTransport> create_transport(
     if (all_same_rank && !blocks.empty())
         return std::make_unique<IntraRankTransport>();
 
-    return core::ComponentFactory<IHaloTransport>::instance().create("Mpi");
+    return HaloTransportRegistry::instance().create("Mpi");
 }
 
 } // namespace opencal::communication

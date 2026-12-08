@@ -28,7 +28,7 @@
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 
 namespace opencal::dynamics {
 
@@ -129,7 +129,7 @@ struct AddSource : BaseCollision {
     //  两版本通过互斥的 SFINAE 守卫区分。
 
     /// 存储提供平流速度的对等分布宏场句柄（-1 = 未设置）。
-    /// 由 init_fields() 在 ChannelStorage 绑定阶段设置。
+    /// 由 initialize_fields() 在 ChannelStorage 绑定阶段设置。
     /// 仅在标量源项模式下有意义。
     int advection_macro_handle_ = -1;
 
@@ -144,7 +144,7 @@ struct AddSource : BaseCollision {
         const ChannelStorage* channels,
         core::real_t& rho,
         core::real_t u[],
-        domain::MacroView& macro,
+        opencal::representation::pdf::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& /*force*/) const
     {
         // (1) 序参数 φ = Σ g_i
@@ -216,7 +216,7 @@ struct AddSource : BaseCollision {
         const ChannelStorage* /*channels*/,
         core::real_t& rho,
         core::real_t u[],
-        domain::MacroView& macro,
+        opencal::representation::pdf::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& force) const
     {
         compute_and_write_macro_zcs<Lattice>(f_in, idx, rho, u, macro, force);

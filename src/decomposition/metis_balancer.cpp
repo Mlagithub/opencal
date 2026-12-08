@@ -14,8 +14,8 @@
 //
 //  Link-time dependency: libmetis (BSD-licensed, ~2 MB).
 
-#include <OpenCAL/decomposition/load_balancer.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/decomposition/metis_balancer.hpp>
+#include <OpenCAL/core/registry.hpp>
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <string>
@@ -33,10 +33,13 @@ std::vector<std::vector<core::Index>> MetisBalancer::assign(
 
 // ============================================================================
 //  Component registration (stub — throws at runtime, but registered so
-//  ComponentFactory can surface a clear error message rather than "not found").
+//  core::Registry can surface a clear error message rather than "not found").
 // ============================================================================
 
-static const core::ComponentRegistrar<ILoadBalancer, MetisBalancer>
-    _reg_metis{"Metis"};
+using LoadBalancerRegistry =
+    core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
+
+static const core::Registrar<LoadBalancerRegistry, MetisBalancer>
+    _reg_metis{LoadBalancerRegistry::instance(), "Metis"};
 
 } // namespace opencal::decomposition

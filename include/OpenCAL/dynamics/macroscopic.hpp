@@ -23,7 +23,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 
 namespace opencal::dynamics {
 
@@ -77,7 +77,7 @@ struct DefaultMacroCompute {
         [[maybe_unused]] const ChannelStorage* extra,
         core::real_t& rho,
         core::real_t u[],
-        domain::MacroView& macro,
+        opencal::representation::pdf::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& force) const
     {
         // (1) ρ = Σ f_i
@@ -136,7 +136,7 @@ OPENCAL_HOST_DEV inline void compute_and_write_macro_zcs(
     core::Index idx,
     core::real_t& rho,
     core::real_t u[],
-    domain::MacroView& macro,
+    opencal::representation::pdf::MacroView& macro,
     const core::Vector<core::real_t, Lattice::D>& force)
 {
     constexpr int Q = Lattice::Q;

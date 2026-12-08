@@ -23,9 +23,9 @@ bool VtkXmlWriter::write() {
         << " Origin=\"0 0 0\""
         << " Spacing=\"" << dx_ << " " << dy_ << " " << dz_ << "\">\n"
         << "    <Piece Extent=\""
-        << ox_ << " " << (ox_ + macro_.nx() - 1) << " "
-        << oy_ << " " << (oy_ + macro_.ny() - 1) << " "
-        << oz_ << " " << (oz_ + macro_.nz() - 1) << "\">\n"
+        << ox_ << " " << (ox_ + static_cast<int>(nx_) - 1) << " "
+        << oy_ << " " << (oy_ + static_cast<int>(ny_) - 1) << " "
+        << oz_ << " " << (oz_ + static_cast<int>(nz_) - 1) << "\">\n"
         << "      <PointData";
 
     if (!scalars_.empty()) {

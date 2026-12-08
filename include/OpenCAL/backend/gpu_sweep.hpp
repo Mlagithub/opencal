@@ -9,8 +9,8 @@
 //  and registers it with the GpuCollisionSweep.  The GPU kernel itself
 //  contains zero virtual function calls.
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
-#include <OpenCAL/core/interfaces/IDynamics.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -98,7 +98,7 @@ public:
     GpuCollisionSweep(GpuCollisionSweep&& other) noexcept
         : launchers_(std::move(other.launchers_))
         , streams_(std::move(other.streams_))
-        , dynamics_(std::move(other.dynamics_))
+        , scheme_(std::move(other.scheme_))
         , syncable_(other.syncable_)
     {
         other.streams_.clear();  // prevent double-free in moved-from destructor
@@ -113,7 +113,7 @@ public:
 #endif
             launchers_ = std::move(other.launchers_);
             streams_ = std::move(other.streams_);
-            dynamics_ = std::move(other.dynamics_);
+            scheme_ = std::move(other.scheme_);
             syncable_ = other.syncable_;
             other.streams_.clear();
             other.syncable_ = nullptr;
@@ -129,12 +129,12 @@ public:
         streams_.push_back(stream);
     }
 
-    /// Set the associated dynamics (for IDeviceSyncable auto-sync).
+    /// Set the associated update scheme (for IDeviceSyncable auto-sync).
     /// Called once during compile().  Caches the syncable pointer.
-    void set_dynamics(std::shared_ptr<core::IDynamics> dynamics) {
-        dynamics_ = std::move(dynamics);
+    void set_scheme(std::shared_ptr<core::IStepScheme> scheme) {
+        scheme_ = std::move(scheme);
         // Resolve IDeviceSyncable once (dynamic_cast only in compile(), not per step)
-        syncable_ = dynamic_cast<IDeviceSyncable*>(dynamics_.get());
+        syncable_ = dynamic_cast<IDeviceSyncable*>(scheme_.get());
     }
 
     /// Register a callback that re-uploads collision parameters to device memory.
@@ -175,7 +175,7 @@ public:
 private:
     std::vector<KernelLauncher> launchers_;
     std::vector<void*>          streams_;
-    std::shared_ptr<core::IDynamics> dynamics_;
+    std::shared_ptr<core::IStepScheme> scheme_;
     IDeviceSyncable* syncable_ = nullptr;  // cached, may be null
     std::function<void()> param_uploader_; // re-uploads DeviceDynamics params
     GpuDataFetchPolicy fetch_policy_;      // on-demand D2H state + callbacks

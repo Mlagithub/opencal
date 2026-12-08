@@ -1,0 +1,71 @@
+#pragma once
+// ============================================================================
+//  common.hpp — shared helpers for moment-space collision policies
+// ============================================================================
+//
+//  A moment collision policy sees only (rho, u, Pi) and fills the kernel's
+//  scratch: the relaxed Pi and the effective relaxation rate per node.  The
+//  rate computation is shared because every policy uses the same subgrid hook;
+//  `HasSgs` removes the branch entirely when no model is configured.
+
+#include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
+#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <utility>
+
+namespace opencal::dynamics::moment::detail {
+
+/// Effective relaxation rate per node.  `HasSgs` makes the subgrid branch
+/// disappear when no model is configured, so the molecular rate is used
+/// verbatim rather than one divided by its reciprocal.
+template <bool HasSgs, class Lattice, class View, class SgsModel>
+inline void fill_relaxation_rates(const View &cur,
+                                  core::span<const std::uint8_t> solid,
+                                  core::real_t omega, SgsModel &sgs,
+                                  core::real_t *omega_eff,
+                                  backend::BackendKind backend)
+{
+    using real_t = core::real_t;
+    constexpr int dim = Lattice::D;
+    using layout = opencal::representation::moment::MomentLayout<dim>;
+
+    auto run_range = [&](auto &&body) {
+        const core::Index count = cur.num_nodes();
+        backend::run_range(backend, 0, count, body);
+    };
+
+    if constexpr (HasSgs) {
+        const real_t tau0 = real_t(1) / omega;
+        const real_t cs2 = Lattice::cs_sq;
+
+        run_range([&](core::Index n) {
+            const real_t rho = cur.rho(n);
+            if (solid[n] || !(rho > real_t(0))) {
+                omega_eff[n] = omega;
+                return;
+            }
+
+            core::Tensor2<dim, real_t> Pi;
+            for (int a = 0; a < dim; ++a)
+                for (int b = 0; b < dim; ++b)
+                    Pi(a, b) = cur.pi(n, layout::pi_index(a, b));
+
+            const real_t factor = -real_t(1) / (real_t(2) * rho * cs2 * tau0);
+            const real_t nu_t = sgs.compute_nu_t(Pi * factor);
+
+            real_t tau_eff = tau0 + real_t(3) * nu_t;
+            tau_eff = std::clamp(tau_eff, real_t(0.5001), real_t(100));
+            omega_eff[n] = real_t(1) / tau_eff;
+        });
+    } else {
+        run_range([&](core::Index n) { omega_eff[n] = omega; });
+    }
+}
+
+} // namespace opencal::dynamics::moment::detail

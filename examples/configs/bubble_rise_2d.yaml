@@ -8,7 +8,7 @@
 #   Domain: 134 × 268 ≈ 35.9K nodes
 #
 # Density range and wall_psi are auto-detected from Materials section.
-# Force clipping is active (see pseudopotential_dynamics.hpp) for stability.
+# Force clipping is active (see shan_chen_force_sweep.hpp) for stability.
 
 Materials:
   dense: { density: 1.8 }

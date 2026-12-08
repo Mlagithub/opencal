@@ -2,23 +2,12 @@
 
 namespace opencal::observers {
 
-CuttingPlane::CuttingPlane(const domain::MacroView& macro,
-             core::Index interval,
-             const std::string& filepath,
-             int plane_axis, core::Index plane_pos)
-    : CsvTimeSeriesObserver(filepath, interval, build_columns(), false),
-      macro_(&macro),
-      plane_axis_(plane_axis), plane_pos_(plane_pos)
-{
-    build_indices();
-}
-
 void CuttingPlane::configure(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval, build_columns(), false);
 
-    if (!args.sim.distributions.empty() && args.sim.distributions[0].macro_view)
-        macro_ = &*args.sim.distributions[0].macro_view;
+    if (!args.sim.distributions.empty())
+        macro_ = args.sim.distributions[0].macro_field();
 
     plane_axis_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));

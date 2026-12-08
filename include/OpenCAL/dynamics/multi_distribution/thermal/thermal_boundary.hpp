@@ -1,9 +1,9 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/IBoundaryProcessor.hpp>
+#include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
@@ -27,7 +27,7 @@ namespace opencal::dynamics::thermal {
  * @tparam ThermalLattice  D2Q5 or D3Q7.
  */
 template <typename ThermalLattice>
-class ThermalDirichletBC : public core::IBoundaryProcessor {
+class ThermalDirichletBC : public opencal::boundaries::DistributionBoundaryCondition {
 public:
     /**
      * @param g_pdfs      Thermal distribution field.
@@ -37,8 +37,8 @@ public:
      * @param Nx,Ny,Nz     Grid dimensions.
      * @param T_wall       Wall temperature.
      */
-    ThermalDirichletBC(domain::PdfView<ThermalLattice>& g_pdfs,
-                       domain::ScalarView& temperature,
+    ThermalDirichletBC(opencal::representation::pdf::PdfView<ThermalLattice>& g_pdfs,
+                       opencal::representation::pdf::ScalarView& temperature,
                        const domain::FlagField& flag_field,
                        core::span<const core::Index> indices,
                        core::real_t T_wall)
@@ -48,8 +48,9 @@ public:
           T_wall_(T_wall)
     {}
 
-    void apply(int parity) override
-    {
+    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != core::StepStage::ApplyBoundary) return;
+        const int parity = context.parity;
         core::Vector<core::real_t, ThermalLattice::D> u_zero{};
         for (core::Index idx : indices_) {
             temperature_(idx) = T_wall_;
@@ -73,8 +74,8 @@ public:
     core::real_t T_wall() const { return T_wall_; }
 
 private:
-    domain::PdfView<ThermalLattice>& g_pdfs_;
-    domain::ScalarView& temperature_;
+    opencal::representation::pdf::PdfView<ThermalLattice>& g_pdfs_;
+    opencal::representation::pdf::ScalarView& temperature_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::real_t T_wall_;

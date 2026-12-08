@@ -21,10 +21,10 @@
 //  参考: MaterialTemperatureWallSweep (thermal_convection.hpp)。
 // ============================================================================
 
-#include <OpenCAL/core/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <vector>
@@ -34,6 +34,15 @@ namespace opencal::dynamics::phase_field {
 
 using core::real_t;
 using core::Index;
+
+/// Cold-path parameters a model declares for PhaseFieldWetting.
+struct PhaseFieldWettingParams {
+    real_t beta = 1;
+    real_t kappa = 0.01;
+    real_t phi_A = -1;
+    real_t phi_B = 1;
+    real_t theta_rad = 1.5707963267948966;
+};
 
 template <typename SL>  // SL = 序参数分布格子 (D2Q5 / D3Q7)
 class PhaseFieldWettingSweep : public core::ISweep {
@@ -46,8 +55,8 @@ public:
     /// @param phi_A, phi_B   序参数平衡值
     /// @param theta_eq       平衡接触角 (弧度)
     PhaseFieldWettingSweep(
-        domain::PdfView<SL>& g_pdfs,
-        const domain::ScalarView& order_parameter,
+        opencal::representation::pdf::PdfView<SL>& g_pdfs,
+        const opencal::representation::pdf::ScalarView& order_parameter,
         core::span<const core::Index> solid_nodes,
         const domain::FlagField& flag_field,
         core::real_t beta, core::real_t kappa,
@@ -59,8 +68,8 @@ public:
     void set_contact_angle(core::real_t theta_rad) { theta_eq_ = theta_rad; }
 
 private:
-    domain::PdfView<SL>& g_pdfs_;
-    const domain::ScalarView& phi_;
+    opencal::representation::pdf::PdfView<SL>& g_pdfs_;
+    const opencal::representation::pdf::ScalarView& phi_;
     std::vector<core::Index> solid_nodes_;
     const domain::FlagField* flag_field_;
     core::real_t beta_, kappa_;

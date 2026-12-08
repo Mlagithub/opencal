@@ -13,7 +13,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 
 namespace opencal::dynamics {
 
@@ -44,7 +44,7 @@ struct LiftToMomentSpace : BaseCollision {
         const core::real_t f_in[], core::Index idx,
         [[maybe_unused]] const ChannelStorage* channels,
         core::real_t& rho_r, core::real_t u[],
-        domain::MacroView& macro,
+        opencal::representation::pdf::MacroView& macro,
         const core::Vector<core::real_t, Lattice::D>& force) const
     {
         compute_and_write_macro_zcs<Lattice>(f_in, idx, rho_r, u, macro, force);

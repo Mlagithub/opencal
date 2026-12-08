@@ -31,7 +31,7 @@ $$ f_i^+ = \frac{f_i + f_{\bar{i}}}{2}, \quad f_i^- = \frac{f_i - f_{\bar{i}}}{2
 > **核心文件**：
 > - [collision_concepts.hpp](../../include/OpenCAL/dynamics/collision_concepts.hpp) — 编译期 CollisionOp 概念契约
 > - [composed_dynamics.hpp](../../include/OpenCAL/dynamics/composed_dynamics.hpp) — 碰撞内核调度装配器
-> - [bgk_collision.hpp](../../include/OpenCAL/dynamics/collision/bgk_collision.hpp) — 分布空间碰撞叶节点
+> - [bgk_collision.hpp](../../include/OpenCAL/dynamics/collision/pdf/bgk_collision.hpp) — 分布空间碰撞叶节点
 > - [lift_to_moment_space.hpp](../../include/OpenCAL/dynamics/combinator/lift_to_moment_space.hpp) — 投影/矩空间碰撞组合子
 > - [add_source.hpp](../../include/OpenCAL/dynamics/combinator/add_source.hpp) — 外力/源项注入组合子
 > - [add_sgs.hpp](../../include/OpenCAL/dynamics/combinator/add_sgs.hpp) — 亚格子涡粘度注入组合子

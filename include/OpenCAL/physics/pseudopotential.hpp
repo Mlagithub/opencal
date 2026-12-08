@@ -15,6 +15,8 @@
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/domain/block.hpp>
@@ -35,6 +37,13 @@ namespace opencal
         std::string_view name() const override { return "Pseudopotential"; }
         std::string_view description() const override { return "Pseudopotential multiphase flow"; }
         std::vector<int> supported_dimensions() const override { return {2, 3}; }
+
+        ModelDefinition definition() const override
+        {
+            return {"Pseudopotential",
+                    {{"fluid", BlockKind::Fluid, lattice_tag_of<Lattice>, {}, true, true,
+                      "BGK"}}};
+        }
 
         void configure(cfg::View full_config) override
         {
@@ -107,20 +116,20 @@ namespace opencal
 
         LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
-        std::vector<CouplingSpec> coupling_specs() const
+        std::vector<CouplingSpec> coupling_specs() const override
         {
             return {{"Pseudopotential", {0}, {0}, physics_config_}};
         }
 
-        void init_fields(
+        void initialize_fields(
             SimulationAssembly &sim,
+            const pipeline::BlockMap &blocks,
             const SimulationSpec &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
-            auto& d = sim.add_fluid_distribution("fluid", lattice_tag_of<Lattice>, true, true);
+            auto& d = *blocks.at("fluid");
             d.tau = static_cast<core::real_t>(tau_);
-            d.collision_type = "BGK";
             auto &pdfs = d.pdf_view<Lattice>();
             auto &macro = *d.macro_view;
             // Use PdfView dimensions — spec.grid is the immutable global domain

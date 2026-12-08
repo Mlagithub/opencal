@@ -1,7 +1,7 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/IObserver.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <cmath>
@@ -42,7 +42,7 @@ public:
     /// @param check_interval  Steps between energy evaluations
     /// @param window_size     Number of recent samples in the sliding window
     /// @param tolerance       σ/Ē threshold for convergence
-    StatisticsConvergenceMonitor(domain::MacroView macro,
+    StatisticsConvergenceMonitor(opencal::representation::pdf::MacroView macro,
                                  core::span<const core::Index> fluid_nodes,
                                  core::Index check_interval = 100,
                                  core::Index window_size = 10,
@@ -71,7 +71,7 @@ private:
     /// Compute the spatially-averaged kinetic energy over FLUID nodes.
     core::real_t compute_energy() const;
 
-    domain::MacroView macro_;
+    opencal::representation::pdf::MacroView macro_;
     std::vector<core::Index> fluid_nodes_;
     core::Index interval_;
     core::Index window_size_;

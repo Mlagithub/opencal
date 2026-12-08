@@ -1,14 +1,15 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/pipeline/observer_factory_registry.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/core/component_factory.hpp>
+#include <OpenCAL/core/registry.hpp>
+#include <optional>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -18,12 +19,6 @@ namespace opencal::observers {
 class CuttingPlane : public CsvTimeSeriesObserver {
 public:
     CuttingPlane() = default;
-
-    /// Legacy constructor — kept for backward compatibility.
-    CuttingPlane(const domain::MacroView& macro,
-                 core::Index interval,
-                 const std::string& filepath,
-                 int plane_axis, core::Index plane_pos);
 
     /// Two-phase init: extracts macro, plane_axis, plane_pos, interval, output_path.
     void configure(const pipeline::ObserverFactoryArgs& args) override;
@@ -43,7 +38,7 @@ private:
 
     void build_indices();
 
-    const domain::MacroView* macro_ = nullptr;
+    std::optional<domain::MacroFieldView> macro_;
     int plane_axis_ = 2;
     core::Index plane_pos_ = 0;
     std::vector<core::Index> plane_indices_;

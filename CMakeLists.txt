@@ -71,22 +71,28 @@ add_library(OpenCAL++ STATIC
     src/preprocessing/voxelizer.cpp
     src/preprocessing/preprocessing_pipeline.cpp
     src/preprocessing/indicator_factory.cpp
+    src/preprocessing/grid_from_zones.cpp
     src/io/exporter.cpp
     src/io/checkpoint.cpp
     src/io/crash_dump.cpp
     src/io/vtk_xml.cpp
     src/io/cli_args.cpp
     src/core/model_registry.cpp
-    src/preprocessing/grid_from_zones.cpp
-    src/pipeline/scheduler.cpp
+    src/pipeline/case_setup.cpp
+    src/pipeline/driver.cpp
     src/pipeline/simulation.cpp
+    src/pipeline/moment_case.cpp
+    src/pipeline/state_factory.cpp
+    src/pipeline/scheme_registry.cpp
     src/pipeline/interaction_registry.cpp
+    src/pipeline/model_sweep_builders.cpp
+    src/pipeline/convergence_monitor.cpp
+    src/pipeline/statistics_convergence_monitor.cpp
+    src/scheme/pdf_scheme.cpp
     src/dynamics/channel.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
     src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
     src/dynamics/multiphase/phase_field/wetting_boundary.cpp
-    src/pipeline/convergence_monitor.cpp
-    src/pipeline/statistics_convergence_monitor.cpp
     src/observers/observer_output.cpp
     src/observers/time_averaged_field.cpp
     src/observers/cutting_plane.cpp

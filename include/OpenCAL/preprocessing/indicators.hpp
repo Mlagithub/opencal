@@ -154,16 +154,21 @@ public:
 // =============================================================================
 
 /**
- * @brief Closed STL triangle mesh indicator using even-odd ray casting.
+ * @brief Closed triangle mesh indicator using BVH-accelerated even-odd ray casting.
+ *
+ * The BVH is built once at construction so node classification and link
+ * detection stay O(log M) per query instead of scanning every triangle.
  */
 class MeshIndicator : public IGeometryIndicator {
-    std::vector<Triangle> triangles;
 public:
-    MeshIndicator(const std::vector<Triangle>& tris) : triangles(tris) {}
+    explicit MeshIndicator(const std::vector<Triangle>& tris) : bvh_(tris) {}
 
     bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
-        return Voxelizer::is_inside(p, triangles);
+        return Voxelizer(bvh_).is_inside(p);
     }
+
+private:
+    BVH bvh_;
 };
 
 // =============================================================================

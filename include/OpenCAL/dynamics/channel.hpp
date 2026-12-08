@@ -25,7 +25,7 @@
 
 #include <OpenCAL/core/types.hpp>
 
-namespace opencal::domain {
+namespace opencal::representation::pdf {
     class MacroView;
 }
 
@@ -117,7 +117,7 @@ struct ChannelStorage {
 
     /// Register a cross-distribution MacroView reference.
     /// Returns the macro handle for use with macro_*_ptr(handle).
-    int bind_macro(const domain::MacroView* view);
+    int bind_macro(const opencal::representation::pdf::MacroView* view);
 
     // ═════════════════════════════════════════════════════════════════
     //  Hot-path accessors (OPENCAL_HOST_DEVICE, inline, zero overhead)

@@ -3,7 +3,7 @@
 //  gpu_boundary_registry.hpp — Device Boundary Registry
 // ============================================================================
 //
-//  Phase 2: Extends CPU's ComponentFactory pattern to GPU boundaries.
+//  Phase 2: Extends CPU's core::Registry pattern to GPU boundaries.
 //  Each GPU boundary kernel registers itself via the
 //  OPENCAL_REGISTER_GPU_BOUNDARY macro — no modification to existing
 //  dispatch code needed.

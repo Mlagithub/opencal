@@ -14,8 +14,8 @@
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/dynamics/collision/bgk_collision.hpp>
-#include <OpenCAL/dynamics/collision/regularized_collision.hpp>
+#include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
+#include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
 #include <OpenCAL/dynamics/transform/cumulant_transform.hpp>
 #include <OpenCAL/dynamics/transform/central_moment_transform.hpp>
 #include <OpenCAL/dynamics/force/guo_force.hpp>
@@ -166,13 +166,12 @@ void launch_gpu_collision(
     int                    parity,
     cudaStream_t           stream)
 {
-    // Phase 2: lookup in GpuCollisionRegistry (self-registered by per-model headers)
-    auto* entry = GpuCollisionRegistry::instance().find(
-        collision_type.c_str(), lattice_tag);
+    // Phase 2: lookup in the registry (self-registered by per-model headers)
+    auto entry = find_gpu_collision(collision_type.c_str(), lattice_tag);
 
     // Fallback: unsupported collision types use BGK
     if (!entry) {
-        entry = GpuCollisionRegistry::instance().find("BGK", lattice_tag);
+        entry = find_gpu_collision("BGK", lattice_tag);
     }
 
     if (entry) {

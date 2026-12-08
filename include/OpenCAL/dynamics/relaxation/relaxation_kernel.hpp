@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
@@ -62,8 +62,8 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
-    domain::PdfView<Lattice>& pdfs,
-    domain::MacroView& macro,
+    opencal::representation::pdf::PdfView<Lattice>& pdfs,
+    opencal::representation::pdf::MacroView& macro,
     core::Index idx,
     int parity,
     const RelaxOp& relax_op,
@@ -154,8 +154,8 @@ inline void gather_then_collapse(
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
-    domain::PdfView<Lattice>& pdfs,
-    domain::MacroView& macro,
+    opencal::representation::pdf::PdfView<Lattice>& pdfs,
+    opencal::representation::pdf::MacroView& macro,
     core::Index idx,
     int parity,
     const domain::NeighborOffsets<Lattice>& offsets,

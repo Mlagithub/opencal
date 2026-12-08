@@ -98,7 +98,7 @@ GpuCompiler::compile_distribution(Distribution& d,
         auto& asm_ = device_assemblies_[static_cast<std::size_t>(g)];
         cudaSetDevice(asm_.gpu_id);
 
-        auto d_pdf  = DeviceFieldStorage::from_host(*d.pdf_storage, asm_.gpu_id);
+        auto d_pdf  = DeviceFieldStorage::from_host(*d.pdf_storage(), asm_.gpu_id);
         auto d_macro = DeviceFieldStorage::from_host(*d.macro_storage, asm_.gpu_id);
         DeviceDistribution dd(std::move(d_pdf), std::move(d_macro));
         if (d.force_storage) {
@@ -110,7 +110,7 @@ GpuCompiler::compile_distribution(Distribution& d,
     // Pin host-side storages (GPU 0 only — all GPUs share host memory)
     {
         auto& asm0 = device_assemblies_[0];
-        asm0.pinned_guards.push_back(PinnedMemoryGuard::pin(*d.pdf_storage));
+        asm0.pinned_guards.push_back(PinnedMemoryGuard::pin(*d.pdf_storage()));
         asm0.pinned_guards.push_back(PinnedMemoryGuard::pin(*d.macro_storage));
         if (d.force_storage) {
             asm0.pinned_guards.push_back(PinnedMemoryGuard::pin(*d.force_storage));
@@ -137,8 +137,8 @@ GpuCompiler::compile_distribution(Distribution& d,
         // registration declares its GpuCollisionParamType at static-init time.
         {
             auto& coll_type = d.collision_type;
-            auto param_ty = GpuCollisionRegistry::instance()
-                .param_type(coll_type.c_str(), d.lattice_tag);
+            auto param_ty = gpu_collision_param_type(
+                coll_type.c_str(), d.lattice_tag);
 
             auto make_bgk = [&](bool with_body_force = true) {
                 DeviceBgkParams hp;
@@ -317,7 +317,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
                                    const SimulationSpec& s)
 {
     auto gpu_sweep = std::make_shared<GpuCollisionSweep>();
-    gpu_sweep->set_dynamics(d.dynamics);
+    gpu_sweep->set_scheme(d.scheme);
 
     // ── Param uploader (Phase 2: all collision types) ──
     {
@@ -356,8 +356,8 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
 
     // ── Phase E: Register per-GPU launchers ──
     core::Index N_total = static_cast<core::Index>(
-        d.pdf_storage->component_size() / d.q());
-    std::size_t sz_pdf   = d.pdf_storage->total_bytes();
+        d.pdf_storage()->component_size() / d.q());
+    std::size_t sz_pdf   = d.pdf_storage()->total_bytes();
     std::size_t sz_macro = d.macro_storage->total_bytes();
     std::size_t force_bytes_gpu = d.force_storage
         ? d.force_storage->total_bytes() : 0;
@@ -373,7 +373,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
                          d_err_mask = st.d_err_mask,
                          d_inner_idx = st.d_inner_idx,
                          d_flags = st.d_flags,
-                         h_pdf   = d.pdf_storage.get(),
+                         h_pdf   = d.pdf_storage().get(),
                          h_macro = d.macro_storage.get(),
                          h_force = d.force_storage ? d.force_storage.get() : nullptr,
                          lattice_tag, collision_type, N_inner = res.N_inner,
@@ -427,7 +427,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
             cudaStreamSynchronize(stream0);
         };
 
-        fp.fetch_pdf = [d_pdf = st0.d_pdf, h_pdf = d.pdf_storage.get(),
+        fp.fetch_pdf = [d_pdf = st0.d_pdf, h_pdf = d.pdf_storage().get(),
                          sz_pdf, stream0]() {
             cudaMemcpyAsync(const_cast<core::real_t*>(h_pdf->data()),
                             d_pdf, sz_pdf, cudaMemcpyDeviceToHost, stream0);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/core/interfaces/IObserver.hpp>
+#include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <fstream>

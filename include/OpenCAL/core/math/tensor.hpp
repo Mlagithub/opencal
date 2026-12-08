@@ -190,7 +190,6 @@ struct Tensor3 {
     static OPENCAL_HOST_DEVICE Tensor3 zero() { return {}; }
 };
 
-#undef OPENCAL_HOST_DEVICE
 #undef OPENCAL_TENSOR_ASSERT
 
 } // namespace opencal::core

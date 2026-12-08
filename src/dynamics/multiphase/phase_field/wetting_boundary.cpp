@@ -9,8 +9,8 @@ using core::Index;
 
 template <typename SL>
 PhaseFieldWettingSweep<SL>::PhaseFieldWettingSweep(
-    domain::PdfView<SL>& g_pdfs,
-    const domain::ScalarView& order_parameter,
+    opencal::representation::pdf::PdfView<SL>& g_pdfs,
+    const opencal::representation::pdf::ScalarView& order_parameter,
     core::span<const core::Index> solid_nodes,
     const domain::FlagField& flag_field,
     core::real_t beta, core::real_t kappa,

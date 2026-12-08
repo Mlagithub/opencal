@@ -3,13 +3,13 @@
 // ============================================================================
 
 #include <OpenCAL/dynamics/channel.hpp>
-#include <OpenCAL/domain/field_view.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 
 #include <stdexcept>
 
 namespace opencal::dynamics {
 
-int ChannelStorage::bind_macro(const domain::MacroView* view)
+int ChannelStorage::bind_macro(const opencal::representation::pdf::MacroView* view)
 {
     for (int h = 0; h < MAX_MACROS; ++h) {
         if (macros_rho_[h] == nullptr) {

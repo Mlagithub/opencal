@@ -25,7 +25,7 @@ $$ f_i^{neq}(\mathbf{x}_b, t) \approx f_i(\mathbf{x}_f, t) - f_i^{eq}(\mathbf{x}
 
 > **核心文件**：
 > - 标记阶段：[indicators.hpp](../../include/OpenCAL/preprocessing/indicators.hpp) 和 [grid_from_zones.cpp](../../src/preprocessing/grid_from_zones.cpp)
-> - 运行时：[boundaries](../../include/OpenCAL/boundaries/) 目录（如 [bounce_back.hpp](../../include/OpenCAL/boundaries/wall/bounce_back.hpp)）
+> - 运行时：[boundaries](../../include/OpenCAL/boundaries/) 目录（如 [bounce_back.hpp](../../include/OpenCAL/boundaries/pdf/wall/bounce_back.hpp)）
 > - 核心标记定义：[node_flags.hpp](../../include/OpenCAL/core/geometry_data/node_flags.hpp)
 
 ### 预处理：Zone 到 Grid Flag
@@ -49,7 +49,7 @@ enum class NodeFlag : uint8_t {
 在执行碰撞迁移时，调度器会根据 `IndexLists`（内部节点和外部边界节点的索引列表）进行多态派发，而并非在 GPU 核函数中写大量 `if-else`。
 
 ### 运行时的多态调度
-在处理 NEE 等复杂边界时，框架并不会改变主流体的 `IDynamics` 演化，而是将其抽象为一种 `ISweep`。
+在处理 NEE 等复杂边界时，框架并不会改变主流体的 `PullEngine` 演化，而是将其抽象为一种 `ISweep`。
 例如在 `VelocityInletNee` 中：
 ```cpp
 void execute() override {

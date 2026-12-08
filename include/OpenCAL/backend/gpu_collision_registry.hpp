@@ -16,10 +16,14 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <cuda_runtime.h>
 
+#include <cstddef>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace opencal::backend {
@@ -68,46 +72,38 @@ struct GpuCollisionEntry {
 };
 
 // ============================================================================
-//  GpuCollisionRegistry — Meyer's Singleton
+//  GpuCollisionRegistry — (name, lattice) -> launcher entry
 // ============================================================================
 
-class GpuCollisionRegistry {
-public:
-    static GpuCollisionRegistry& instance() {
-        static GpuCollisionRegistry reg;
-        return reg;
-    }
+using GpuCollisionKey = std::pair<std::string, LatticeTag>;
+using GpuCollisionRegistry =
+    core::Registry<GpuCollisionKey, std::optional<GpuCollisionEntry>>;
 
-    /// Register a GPU collision launcher for (name, lattice, param_type).
-    void regist(const char* name, LatticeTag lattice,
-                GpuCollisionLauncher launcher,
-                GpuCollisionParamType param_type) {
-        entries_.push_back({name, lattice, launcher, param_type});
-    }
+inline GpuCollisionRegistry& gpu_collision_registry()
+{
+    return GpuCollisionRegistry::instance();
+}
 
-    /// Find a specific (name, lattice) entry.  Returns nullptr if not found.
-    const GpuCollisionEntry* find(const char* name, LatticeTag lattice) const {
-        for (auto& e : entries_) {
-            if (e.lattice == lattice && std::string(e.name) == name)
-                return &e;
-        }
-        return nullptr;
-    }
+/// Find a specific (name, lattice) entry.  Empty when not registered.
+inline std::optional<GpuCollisionEntry>
+find_gpu_collision(const char* name, LatticeTag lattice)
+{
+    return gpu_collision_registry().try_create({std::string(name), lattice});
+}
 
-    /// Look up the parameter type for a collision model.  Falls back to Bgk.
-    GpuCollisionParamType param_type(const char* name, LatticeTag lattice) const {
-        if (auto* e = find(name, lattice))
-            return e->param_type;
-        return GpuCollisionParamType::Bgk;
-    }
+/// Look up the parameter type for a collision model.  Falls back to Bgk.
+inline GpuCollisionParamType gpu_collision_param_type(const char* name,
+                                                     LatticeTag lattice)
+{
+    auto entry = find_gpu_collision(name, lattice);
+    return entry ? entry->param_type : GpuCollisionParamType::Bgk;
+}
 
-    /// Number of registered entries.
-    std::size_t size() const { return entries_.size(); }
-
-private:
-    GpuCollisionRegistry() = default;
-    std::vector<GpuCollisionEntry> entries_;
-};
+/// Number of registered entries.
+inline std::size_t gpu_collision_count()
+{
+    return gpu_collision_registry().keys().size();
+}
 
 } // namespace opencal::backend
 
@@ -155,11 +151,13 @@ inline void launch_composed_collision_entry(const GpuCollisionLaunchArgs& args, 
 /// @param ParamType   GpuCollisionParamType enum (Bgk, Trt, Mrt, Cumulant)
 #define OPENCAL_REGISTER_GPU_COLLISION(Name, LatTag, Tag, Launcher, ParamType) \
     namespace { \
-        static const auto _gpu_col_##Tag = []{ \
-            opencal::backend::GpuCollisionRegistry::instance() \
-                .regist(Name, opencal::LatticeTag::LatTag, Launcher, \
-                        opencal::backend::GpuCollisionParamType::ParamType); \
-            return 0; \
+        static const bool _gpu_col_##Tag = []{ \
+            opencal::backend::gpu_collision_registry().regist_value( \
+                {std::string(Name), opencal::LatticeTag::LatTag}, \
+                opencal::backend::GpuCollisionEntry{ \
+                    Name, opencal::LatticeTag::LatTag, Launcher, \
+                    opencal::backend::GpuCollisionParamType::ParamType}); \
+            return true; \
         }(); \
     }
 

@@ -26,7 +26,15 @@ void MpiHaloExchange::init(
     domain_    = std::move(domain);
     sim_       = &sim;
     transport_ = std::move(transport);
-    pack_      = std::move(pack_strategy);
+
+    // Build one codec per distribution.  Codecs hold references into the
+    // distribution's views, whose storage is stable for the assembly
+    // lifetime, so they are built once and reused every step.
+    codecs_.clear();
+    codecs_.reserve(sim_->distributions.size());
+    for (auto& dist : sim_->distributions) {
+        codecs_.push_back(pack_strategy->make_codec(dist));
+    }
 
     // Pre-allocate one HaloBuffer per cross-rank halo direction.
     // Each buffer stores direct pointers back to its DirectionalHalo,
@@ -45,10 +53,10 @@ void MpiHaloExchange::init(
             core::Index n_send = static_cast<core::Index>(halo.send_nodes.size());
             core::Index n_recv = static_cast<core::Index>(halo.recv_nodes.size());
 
-            // Compute total elements per node across all distributions
+            // Total elements per node across all distributions.
             core::Index total_epn = 0;
-            for (auto& dist : sim_->distributions)
-                total_epn += pack_->elements_per_node(dist.q(), dist.d());
+            for (auto& codec : codecs_)
+                total_epn += codec->payload_size();
 
             // Symmetric tag: both sides agree on (lo, hi) block pair and
             // the Cartesian axis category of this velocity direction.
@@ -81,9 +89,7 @@ void MpiHaloExchange::init(
 
     initialized_ = true;
     OPENCAL_DEBUG("MpiHaloExchange: ", buffers_.size(), " halo buffers allocated "
-                  "(pack=", pack_->elements_per_node(
-                      sim.distributions[0].q(), sim.distributions[0].d()),
-                  " elem/node)");
+                  "(", codecs_.size(), " distribution codec(s))");
 }
 
 // ============================================================================
@@ -104,12 +110,15 @@ void MpiHaloExchange::begin(int parity)
         // Pointer arithmetic is guarded by send_buf size (checked in init).
         core::real_t* ptr = buf.send_buf.data();
         core::real_t* const buf_end = buf.send_buf.data() + buf.send_buf.size();
-        for (auto& dist : sim_->distributions) {
-            core::Index epn = pack_->elements_per_node(dist.q(), dist.d());
+        for (auto& codec : codecs_) {
+            core::Index epn = codec->payload_size();
             core::Index chunk = buf.halo->send_nodes.size() * epn;
             // Safety: guard against distribution-list changes since init()
             ASSERT_ENSURE(ptr + chunk <= buf_end, Overflow, "HaloExchange: send buffer overflow — distributions changed?");
-            pack_->pack(dist, buf.halo->send_nodes, ptr, parity);
+            codec->pack(core::span<const core::Index>(
+                            buf.halo->send_nodes.data(),
+                            buf.halo->send_nodes.size()),
+                        ptr, parity);
             ptr += chunk;
         }
 
@@ -141,11 +150,14 @@ void MpiHaloExchange::end()
 
         const core::real_t* ptr = buf.recv_buf.data();
         const core::real_t* const buf_end = buf.recv_buf.data() + buf.recv_buf.size();
-        for (auto& dist : sim_->distributions) {
-            core::Index epn = pack_->elements_per_node(dist.q(), dist.d());
+        for (auto& codec : codecs_) {
+            core::Index epn = codec->payload_size();
             core::Index chunk = buf.halo->recv_nodes.size() * epn;
             ASSERT_ENSURE(ptr + chunk <= buf_end, Overflow, "HaloExchange: recv buffer overflow — distributions changed?");
-            pack_->unpack(dist, buf.halo->recv_nodes, ptr, current_parity_);
+            codec->unpack(core::span<const core::Index>(
+                              buf.halo->recv_nodes.data(),
+                              buf.halo->recv_nodes.size()),
+                          ptr, current_parity_);
             ptr += chunk;
         }
     }

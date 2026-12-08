@@ -11,9 +11,9 @@ using core::Index;
 
 template <typename Lattice>
 PhaseFieldCoupling<Lattice>::PhaseFieldCoupling(
-    const domain::ScalarView& order_parameter,
+    const opencal::representation::pdf::ScalarView& order_parameter,
     domain::ForceView& pf_force,
-    domain::MacroView& fluid_macro,
+    opencal::representation::pdf::MacroView& fluid_macro,
     domain::ForceView& fluid_force,
     core::span<const core::Index> fluid_nodes,
     const ChemicalPotential<Lattice>& chem,

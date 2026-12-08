@@ -5,6 +5,27 @@ add_executable(opencal_tests
     test_block.cpp
     test_cavity_2d.cpp
     test_storage_precision.cpp
+    test_step_schedule.cpp
+    test_model_definition.cpp
+    test_moment_scheme.cpp
+    test_scheme_factory.cpp
+    test_moment_halo_pack.cpp
+    test_moment_io.cpp
+    test_boundary_condition_registry.cpp
+    test_moment_boundary_groups.cpp
+    test_halo_codec.cpp
+    test_checkpoint_codec.cpp
+    test_force_snapshot.cpp
+    test_link_patch_consistency.cpp
+    test_moment_collision.cpp
+    test_core_moment_state.cpp
+    test_cut_link_index.cpp
+    test_force_accumulator.cpp
+    test_moment_kernel.cpp
+    test_moment_boundaries.cpp
+    test_geometry_builder.cpp
+    test_pdf_collision_operator.cpp
+    test_boundary_condition.cpp
     communication/test_domain_decomposer.cpp
 )
 

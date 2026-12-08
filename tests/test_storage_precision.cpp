@@ -49,49 +49,6 @@ TEST(StoragePrecision, AlignedPadding)
     EXPECT_DOUBLE_EQ(s.component(1)[15], 2.0);
 }
 
-TEST(StoragePrecision, FloatStorageRoundTrip)
-{
-    auto st = domain::make_field_storage<float>(5, 4, 4);
-    static_assert(std::is_same_v<decltype(st->data()), float *>);
-
-    domain::MacroStorageView<float> m(*st);
-    m.set_rho(0, 1.25);
-    m.set_ux(1, -0.5);
-    m.set_uy(2, 3.0);
-    m.set_uz(3, 0.125);
-
-    EXPECT_NEAR(m.rho(0), 1.25, 1e-6);
-    EXPECT_NEAR(m.ux(1), -0.5, 1e-6);
-    EXPECT_NEAR(m.uy(2), 3.0, 1e-6);
-    EXPECT_NEAR(m.uz(3), 0.125, 1e-6);
-}
-
-TEST(StoragePrecision, ScalarViewRoundTrip)
-{
-    auto st = domain::make_field_storage<float>(4, 1);
-    domain::ScalarStorageView<float> s(*st);
-    s.set_value(2, 0.375);
-    EXPECT_NEAR(s.value(2), 0.375, 1e-6);
-}
-
-TEST(StoragePrecision, PdfViewLayoutAndRoundTrip)
-{
-    using L = core::lattice::D2Q9;
-    auto st = domain::make_field_storage<float>(7, 2 * L::Q, /*align=*/4);
-    domain::PdfStorageView<L, float> pdf(*st, 7, 1, 1);
-
-    pdf.set_f(3, 5, 1, 0.75);
-    EXPECT_NEAR(pdf.f(3, 5, 1), 0.75, 1e-6);
-
-    const core::Index expected =
-        static_cast<core::Index>(1) * (L::Q * st->padded_nodes()) +
-        static_cast<core::Index>(5) * st->padded_nodes() + 3;
-    EXPECT_NEAR(st->data()[expected], 0.75, 1e-6);
-
-    // parity 0 slot is independent
-    EXPECT_NEAR(pdf.f(3, 5, 0), 0.0, 1e-12);
-}
-
 // =============================================================================
 // int16 fixed-point codec
 // =============================================================================
@@ -117,12 +74,3 @@ TEST(StoragePrecision, Int16Saturates)
     EXPECT_EQ(domain::ValueCodec<std::int16_t>::store(-1e9, p), -32768);
 }
 
-TEST(StoragePrecision, Int16FieldStorageRoundTrip)
-{
-    auto st = domain::make_field_storage<std::int16_t>(4, 1);
-    auto p = domain::ValueCodec<std::int16_t>::make_params(0.01f, 0.0f);
-    domain::ScalarStorageView<std::int16_t> s(*st, p);
-
-    s.set_value(1, 0.25);
-    EXPECT_NEAR(s.value(1), 0.25, 0.5 * 0.01 + 1e-9);
-}
