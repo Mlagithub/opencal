@@ -7,19 +7,13 @@
 namespace opencal {
 
 /**
- * @brief Engine-independent part of a case: geometry grid, run controls and
- *        the initial-condition specification.
+ * @brief Engine-independent part of a case parsed directly into the spec.
  *
- * Everything here is derived from the YAML view without touching storage or
- * physics models, so both the PDF and the moment engines can consume it.
+ * The parser fills grid, execution controls and initial conditions on the
+ * SimulationSpec; there is no intermediate copy.
  */
-struct CaseSetup {
-    std::string name;
-    GridSpec grid;
-    ExecutionSpec execution;
-    ComponentSpec init{"Equilibrium", cfg::View{nullptr}};
-};
+std::vector<InitialConditionSpec> parse_initial_conditions(cfg::View root_view);
 
-CaseSetup build_case_setup(cfg::View root_view, const std::string& name);
+void apply_case_setup(SimulationSpec &spec, cfg::View root_view);
 
 } // namespace opencal

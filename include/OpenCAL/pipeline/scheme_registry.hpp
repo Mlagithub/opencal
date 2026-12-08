@@ -26,6 +26,7 @@
 namespace opencal {
 struct SimulationAssembly;
 struct SimulationSpec;
+struct CompileContext;
 class IPhysicsModel;
 
 namespace preprocessing {
@@ -49,9 +50,9 @@ const char *to_string(SchemeKind kind);
 bool is_combination_supported(core::RepresentationKind representation,
                               SchemeKind scheme);
 
-/// Everything a scheme builder needs.  `representation_state` is opaque to the
-/// registry: the assembler that calls create() owns it (the PDF builder, for
-/// example, receives the in-flight compile context).
+/// Everything a scheme builder needs.  `compile` is the typed in-flight
+/// compile state; representation builders that need it receive a non-null
+/// pointer from the assembler.
 struct SchemeBuildContext {
     SimulationSpec& spec;
     cfg::View root;
@@ -59,7 +60,7 @@ struct SchemeBuildContext {
     const preprocessing::PreprocessingResult& prep;
     SimulationAssembly& assembly;
     const std::string& output_dir;
-    void* representation_state = nullptr;
+    CompileContext* compile = nullptr;
 };
 
 struct SchemeBuildResult {

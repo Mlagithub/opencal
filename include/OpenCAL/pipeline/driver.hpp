@@ -23,6 +23,22 @@
 
 namespace opencal::pipeline {
 
+/// Why the step loop should stop.  The driver owns this decision so every
+/// representation terminates through the same contract.
+enum class StopReason
+{
+    None,
+    Diverged,
+    Converged
+};
+
+struct StepOutcome
+{
+    /// The scheme committed a step (and observers were notified).
+    bool advanced = false;
+    StopReason reason = StopReason::None;
+};
+
 class Driver {
 public:
     Driver() = default;
@@ -35,6 +51,15 @@ public:
         if (interval > 0)
             observer->set_interval(interval);
         observers_.push_back(std::move(observer));
+    }
+
+    /// Stop predicates evaluated after each step attempt.  Both are supplied
+    /// by the assembly, which owns the convergence monitor and divergence
+    /// policy; the driver only sequences them.
+    void set_stop_conditions(std::function<bool()> converged,
+                             std::function<bool()> diverged) {
+        converged_ = std::move(converged);
+        diverged_ = std::move(diverged);
     }
 
     /// Publish the committed initial state so interval observers record step 0
@@ -50,22 +75,15 @@ public:
         pre_observer_cb_ = std::move(cb);
     }
 
-    /// Executes one step of `scheme` and publishes the committed result.
-    ///
-    /// The driver only sees the IStepScheme contract: it executes the declared
-    /// schedule and, when the scheme's Swap rejected the step, stops without
-    /// observing it.
-    bool execute_step(core::IStepScheme& scheme);
+    /// Executes one step of `scheme`, publishes the committed result and
+    /// evaluates the stop conditions.
+    StepOutcome execute_step(core::IStepScheme& scheme);
 
     PerformanceRegistry& perf_registry() { return perf_registry_; }
     const PerformanceRegistry& perf_registry() const { return perf_registry_; }
 
     core::Index current_step() const { return step_; }
     int current_parity() const { return parity_; }
-    void set_step(core::Index step, int parity) {
-        step_ = step;
-        parity_ = parity;
-    }
 
 private:
     void notify_observers(core::Index step, int parity);
@@ -73,6 +91,8 @@ private:
     std::vector<std::shared_ptr<core::IObserver>> observers_;
     PerformanceRegistry perf_registry_;
     std::function<void()> pre_observer_cb_;
+    std::function<bool()> converged_;
+    std::function<bool()> diverged_;
     core::Index step_ = 0;
     int parity_ = 0;
 };

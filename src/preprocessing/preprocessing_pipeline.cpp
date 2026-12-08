@@ -36,9 +36,11 @@ PreprocessingResult PreprocessingPipeline::execute() {
 
     // Build IndexLists from the populated FlagField
     domain::IndexLists il;
+    std::vector<std::uint8_t> solid(num_nodes, std::uint8_t{0});
     for (core::Index i = 0; i < num_nodes; ++i) {
         core::NodeFlag nf = ff.get_flag(i);
         il.add_node(i, nf);
+        solid[i] = core::is_solid(nf) ? std::uint8_t{1} : std::uint8_t{0};
     }
 
     // Build ZoneDescriptor list
@@ -61,7 +63,8 @@ PreprocessingResult PreprocessingPipeline::execute() {
         });
     }
 
-    return {std::move(ff), std::move(il), std::move(descriptors), std::move(mat_ids)};
+    return {std::move(ff), std::move(il), std::move(descriptors),
+            std::move(mat_ids), std::move(solid)};
 }
 
 } // namespace opencal::preprocessing

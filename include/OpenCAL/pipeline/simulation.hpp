@@ -36,7 +36,6 @@
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
-#include <OpenCAL/preprocessing/zone_flag_mapping.hpp>
 
 #include <configweave/config.h>
 
@@ -56,15 +55,26 @@ namespace opencal
     using core::ParamValue;
 
     // ============================================================================
-    //  2. ComponentSpec — keeps (used for boundaries, observers)
+    //  2. Component specs — one type per pipeline component
     // ============================================================================
 
-    struct ComponentSpec
+    /// One observer declaration, parsed from `Execution.Observers`.
+    struct ObserverSpec
     {
         std::string type;
         cfg::View config{nullptr};
-        ComponentSpec() = default;
-        ComponentSpec(std::string t, cfg::View c = cfg::View{nullptr})
+        ObserverSpec() = default;
+        ObserverSpec(std::string t, cfg::View c = cfg::View{nullptr})
+            : type(std::move(t)), config(c) {}
+    };
+
+    /// One boundary declaration, parsed from `Zones[].boundary` / specs.
+    struct BoundarySpec
+    {
+        std::string type;
+        cfg::View config{nullptr};
+        BoundarySpec() = default;
+        BoundarySpec(std::string t, cfg::View c = cfg::View{nullptr})
             : type(std::move(t)), config(c) {}
     };
 
@@ -96,7 +106,8 @@ namespace opencal
             std::monostate,
             AbsoluteConvergence,
             TrendConvergence,
-            StatisticsConvergence> config;
+            StatisticsConvergence>
+            config;
     };
 
     enum class Backend : int
@@ -116,7 +127,7 @@ namespace opencal
         int64_t log_interval = 100;
         Backend backend = Backend::CpuSerial;
         ConvergenceSpec convergence;
-        std::vector<ComponentSpec> observers;
+        std::vector<ObserverSpec> observers;
         /// MPI: perform a global Allreduce(BOR) on the stability error mask
         /// every N steps.  1 = every step (safest), higher values reduce
         /// the synchronisation overhead at the cost of delayed cross-rank
@@ -130,6 +141,13 @@ namespace opencal
     //  5. SimulationSpec — de-templated
     // ============================================================================
 
+    struct InitialConditionSpec
+    {
+        std::string type = "ModelDefault";
+        cfg::View params{nullptr};
+        initialization::InitRegion region = initialization::InitRegion::All;
+    };
+
     struct SimulationSpec
     {
         std::string name;
@@ -137,19 +155,9 @@ namespace opencal
         ExecutionSpec execution;
         core::RepresentationKind representation = core::RepresentationKind::Pdf;
         std::string scheme = "Pull";
-        std::vector<ComponentSpec> boundaries;
-        ComponentSpec init{"Equilibrium", cfg::View{nullptr}};
-
-        using StepCallback = std::function<void(core::Index, domain::MacroFieldView &,
-                                                observers::ObserverOutput &)>;
-        StepCallback step_callback;
+        std::vector<BoundarySpec> boundaries;
+        std::vector<InitialConditionSpec> init_conditions;
     };
-
-    // ============================================================================
-    //  6. add_zones_to_pipeline — keeps existing implementation
-    // ============================================================================
-
-    void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp, cfg::View zones_view);
 
     // ============================================================================
     //  7. Simulation — de-templated unified API
@@ -166,24 +174,51 @@ namespace opencal
         const SimulationSpec &spec() const { return spec_; }
         const std::string &output_dir() const { return output_dir_; }
 
-        void add_observer(ComponentSpec obs)
+        void add_observer(ObserverSpec obs)
         {
             spec_.execution.observers.push_back(std::move(obs));
         }
-        void on_step(SimulationSpec::StepCallback cb)
-        {
-            spec_.step_callback = std::move(cb);
-        }
 
+        /// Compile once and publish the initial state.  Idempotent: calling
+        /// run() afterwards reuses the same assembly.
+        void initialize();
+
+        /// Advance exactly one step.  Returns false when a stop condition
+        /// fires (divergence / convergence) or the assembly is not ready.
+        bool step();
+
+        /// Advance until `target_step` committed steps have run, or a stop
+        /// condition fires.  This is the library entry point for staged runs
+        /// (checkpointing, in-process analysis, custom drivers).
+        bool run_to(core::Index target_step);
+
+        /// initialize() + advance until Execution.MaxSteps or a stop.
         void run();
+
+        /// Compiled state.  Valid after initialize(); intended for read-only
+        /// inspection (e.g. `visit_macro_field`).
+        SimulationAssembly &assembly()
+        {
+            ASSERT_ENSURE(assembly_.has_value(), InvalidArgument, "Simulation",
+                          "assembly() requires initialize()");
+            return *assembly_;
+        }
+        const SimulationAssembly &assembly() const
+        {
+            ASSERT_ENSURE(assembly_.has_value(), InvalidArgument, "Simulation",
+                          "assembly() requires initialize()");
+            return *assembly_;
+        }
 
     private:
         Simulation() = default; // private — only from_yaml constructs
-        SimulationAssembly compile();
+        void compile();
         SimulationSpec spec_;
         std::string output_dir_;
         std::optional<cfg::View> root_view_;
         std::unique_ptr<IPhysicsModel> model_;
+        std::optional<SimulationAssembly> assembly_;
+        core::Index step_ = 0;
 
         // Material scratch (populated in from_yaml, consumed in compile)
         std::vector<int16_t> _material_ids_;

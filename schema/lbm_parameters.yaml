@@ -488,18 +488,24 @@ InitialCondition:
   type: view
   required: false
   description: >
-    Initial condition specification.  If omitted, all fields default to
-    equilibrium at rest (rho = 1.0, u = 0).  Built-in types and their
-    parameters:
-      Equilibrium:       { rho: 1.0, ux: 0, uy: 0, uz: 0 }
+    Initial condition specification.  If omitted, ModelDefault applies and the
+    model keeps its own default state (IsothermalFlow: equilibrium at rest).
+    A node either describes one condition (`type` plus its parameters) or
+    lists several under `conditions:`; they are applied in order, so a later
+    condition overrides an earlier one on the nodes it writes.  Built-in types
+    and their parameters:
+      ModelDefault:      no-op, keep the model's default state
+      Equilibrium:       alias for Rest
+      Rest:              { rho: 1.0, ux: 0, uy: 0, uz: 0 }
+      UniformFlow:       { velocity: [ux, uy, uz], rho: 1.0,
+                           perturbation_amplitude: 0,
+                           perturbation_wavenumber: 0 }
       TaylorGreenVortex: { u0: 0.05 }
-    Custom types are registered via the core::Registry system.
+    `region` selects which nodes a condition may write: `all` (default) or
+    `fluid` (solid nodes keep the model default).  Custom types are
+    registered via the core::Registry system.
   default:
-    type: "Equilibrium"
-    rho: 1.0
-    ux: 0.0
-    uy: 0.0
-    uz: 0.0
+    type: "ModelDefault"
 
 # ============================================================================
 # Zones — geometry & boundary condition definitions

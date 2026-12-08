@@ -23,6 +23,7 @@
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/dynamics/pdf_collision_operator.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
@@ -47,7 +48,7 @@
 
 namespace opencal::scheme {
 
-class IPdfScheme : public core::IStepScheme {
+class IPdfScheme : public core::IPdfEngine {
 public:
     ~IPdfScheme() override = default;
 

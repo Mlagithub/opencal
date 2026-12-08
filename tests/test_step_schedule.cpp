@@ -65,9 +65,10 @@ TEST(StepSchedule, CanOverride) {
 }
 
 TEST(StepSchedule, DriverExecutesDeclaredOrder) {
-    // A driver must obtain the order from the scheme, not from a local list.
+    // The driver must obtain the order from the scheme, not from a local list.
     RecordingScheme scheme;
-    core::execute_scheduled_step(scheme, core::span<const core::Index>{}, 0);
+    pipeline::Driver driver;
+    driver.execute_step(scheme);
 
     EXPECT_EQ(scheme.seen.size(), 3u);
     if (scheme.seen.size() == 3u) {
@@ -81,14 +82,32 @@ TEST(StepSchedule, DriverMirrorsSchemeCounter) {
     RecordingScheme scheme;
     pipeline::Driver driver;
 
-    EXPECT_TRUE(driver.execute_step(scheme));
+    auto first = driver.execute_step(scheme);
+    EXPECT_TRUE(first.advanced);
+    EXPECT_EQ(first.reason, pipeline::StopReason::None);
     EXPECT_EQ(driver.current_step(), 1u);
     EXPECT_EQ(driver.current_parity(), 1);
 
     // A scheme that rejects the Swap must not publish a step.
     scheme.committed = false;
-    EXPECT_FALSE(driver.execute_step(scheme));
+    EXPECT_FALSE(driver.execute_step(scheme).advanced);
     EXPECT_EQ(driver.current_step(), 1u);
+}
+
+TEST(StepSchedule, DriverEvaluatesStopConditions) {
+    RecordingScheme scheme;
+    pipeline::Driver driver;
+
+    bool converged = false;
+    driver.set_stop_conditions([&] { return converged; },
+                               [] { return false; });
+
+    EXPECT_EQ(driver.execute_step(scheme).reason, pipeline::StopReason::None);
+
+    converged = true;
+    auto outcome = driver.execute_step(scheme);
+    EXPECT_TRUE(outcome.advanced);
+    EXPECT_EQ(outcome.reason, pipeline::StopReason::Converged);
 }
 
 TEST(StepSchedule, PdfSchemeIsAStepScheme) {

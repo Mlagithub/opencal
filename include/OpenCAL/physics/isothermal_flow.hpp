@@ -84,6 +84,49 @@ namespace opencal
             return {"IsothermalFlow", {block}};
         }
 
+        std::optional<TransportCoefficients> transport(
+            const SimulationSpec &spec) const override
+        {
+            const double dx = spec.grid.dx[0] > 0 ? spec.grid.dx[0] : 1.0;
+
+            double nu = 0.0;
+            if (nu_direct_)
+            {
+                // The distribution path takes Physics.Nu in lattice units; the
+                // moment path documents it in physical units and converts here.
+                nu = representation_ == core::RepresentationKind::Moment
+                         ? *nu_direct_ / (dx * dx)
+                         : *nu_direct_;
+            }
+            else
+            {
+                double L_lb = 0.0;
+                if (representation_ == core::RepresentationKind::Moment)
+                {
+                    // The moment path measures Re against the perturbation
+                    // wavelength N/(2*pi) in lattice units.
+                    constexpr double kPi = 3.14159265358979323846;
+                    L_lb = static_cast<double>(spec.grid.Nx) / (2.0 * kPi);
+                }
+                else if (L0_)
+                {
+                    L_lb = *L0_ / dx;
+                }
+                else
+                {
+                    if (!spec.grid.per_x) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nx));
+                    if (!spec.grid.per_y) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Ny));
+                    if constexpr (Lattice::D >= 3)
+                        if (!spec.grid.per_z) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nz));
+                }
+                ASSERT_ENSURE(L_lb > 0.0, ConfigValidationFailed, "Physics.L0",
+                              "all dimensions are periodic — specify Physics.L0");
+                nu = u_lbm_ * L_lb / Re_;
+            }
+
+            return TransportCoefficients{static_cast<core::real_t>(nu)};
+        }
+
         void initialize_fields(
             SimulationAssembly &sim,
             const pipeline::BlockMap &blocks,
@@ -97,25 +140,12 @@ namespace opencal
             if (representation_ == core::RepresentationKind::Moment)
                 return;
 
-            // Derive tau
-            double tau_val;
-            if (nu_direct_) {
-                tau_val = 3.0 * (*nu_direct_) + 0.5;
-            } else {
-                double L_lb;
-                if (L0_) L_lb = *L0_ / static_cast<double>(spec.grid.dx[0]);
-                else {
-                    L_lb = 0.0;
-                    if (!spec.grid.per_x) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nx));
-                    if (!spec.grid.per_y) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Ny));
-                    if constexpr (Lattice::D >= 3)
-                        if (!spec.grid.per_z) L_lb = std::max(L_lb, static_cast<double>(spec.grid.Nz));
-                    ASSERT_ENSURE(L_lb > 0.0, ConfigValidationFailed, "Physics.L0",
-                                  "all dimensions are periodic — specify Physics.L0");
-                }
-                double nu_lb = u_lbm_ * L_lb / Re_;
-                tau_val = 3.0 * nu_lb + 0.5;
-            }
+            // Derive tau through the model's transport accessor so the PDF and
+            // moment paths share one physics equation.
+            const auto coefficients = transport(spec);
+            ASSERT_ENSURE(coefficients.has_value(), ConfigValidationFailed,
+                          "Physics.Re", "IsothermalFlow: transport is undefined");
+            const double tau_val = static_cast<double>(coefficients->tau());
 
             std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
             auto& d = *blocks.at("fluid");

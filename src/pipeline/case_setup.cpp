@@ -6,15 +6,15 @@
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <optional>
 #include <variant>
 
 namespace opencal {
 
-CaseSetup build_case_setup(cfg::View root_view, const std::string& name)
+void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
 {
-    CaseSetup setup;
-    setup.name = name;
 
     int64_t resolution = core::get_val_or<int64_t>(root_view, "Domain.Resolution", 0);
     ASSERT_ENSURE(resolution >= 2, ConfigValidationFailed, "Domain.Resolution",
@@ -197,14 +197,56 @@ CaseSetup build_case_setup(cfg::View root_view, const std::string& name)
     // 5. Execution spec (includes Backend, Convergence, Observers)
     setup.execution = ExecutionSpec::from_view(root_view);
 
-    // 6. InitialCondition — stored as cfg::View for potential use
-    if (auto init_view = root_view.lookup("InitialCondition"))
+    // 6. InitialCondition — ordered list; default is ModelDefault (no-op).
+    setup.init_conditions = parse_initial_conditions(root_view);
+}
+
+std::vector<InitialConditionSpec> parse_initial_conditions(cfg::View root_view)
+{
+    std::vector<InitialConditionSpec> result;
+
+    auto parse_one = [](cfg::View view) {
+        InitialConditionSpec spec;
+        spec.type = core::get_val_or<std::string>(view, "type", "ModelDefault");
+        spec.params = view;
+
+        auto region =
+            core::get_val_or<std::string>(view, "region", "all");
+        std::transform(region.begin(), region.end(), region.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        spec.region = (region == "fluid")
+                          ? initialization::InitRegion::Fluid
+                          : initialization::InitRegion::All;
+        return spec;
+    };
+
+    auto init_view = root_view.subobj("InitialCondition");
+    if (!init_view)
     {
-        setup.init.type = core::get_val_or<std::string>(init_view.value(), "type", "Equilibrium");
-        setup.init.config = init_view.value();
+        result.push_back(InitialConditionSpec{});
+        return result;
     }
 
-    return setup;
+    auto conditions = init_view->subobj("conditions");
+    if (conditions)
+    {
+        auto array = conditions->array_view();
+        if (array && array->size() > 0)
+        {
+            for (size_t i = 0; i < array->size(); ++i)
+            {
+                auto item = conditions->at(i);
+                if (item)
+                    result.push_back(parse_one(item.value()));
+            }
+            if (result.empty())
+                result.push_back(InitialConditionSpec{});
+            return result;
+        }
+    }
+
+    result.push_back(parse_one(init_view.value()));
+    return result;
 }
 
 } // namespace opencal

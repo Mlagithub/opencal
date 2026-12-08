@@ -5,10 +5,10 @@
 //  Usage:
 //    opencal_cylinder__compare <pdf.yaml> <home.yaml> <reference.bin> [outdir]
 //
-//  Both OpenCAL configs run 100 steps; at step 99 (the state after the 100th
-//  update) the committed macroscopic field is captured.  The reference binary
-//  is produced by opencal_cylinder__reference and holds rho, ux, uy as float64
-//  with index = x + nx * y.
+//  Both OpenCAL configs run 100 steps; at driver step 100 (the state after the
+//  100th update) the committed macroscopic field is captured.  The reference
+//  binary is produced by opencal_cylinder__reference and holds rho, ux, uy as
+//  float64 with index = x + nx * y.
 //
 //  Solid nodes (the cylinder_ cylinder mask) are excluded from the statistics.
 
@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -140,21 +141,22 @@ bool run_case(const std::string& config, const std::string& name,
     params.load(config);
 
     auto sim = opencal::Simulation::from_yaml(params.view(), name, outdir);
-    sim.on_step([&](Index step, opencal::domain::MacroFieldView& macro,
-                    opencal::observers::ObserverOutput&) {
-        if (step != 99)
-            return;
-        const Index n = macro.num_nodes();
-        snap.rho.resize(n);
-        snap.ux.resize(n);
-        snap.uy.resize(n);
-        for (Index i = 0; i < n; ++i) {
-            snap.rho[i] = macro.rho(i);
-            snap.ux[i] = macro.ux(i);
-            snap.uy[i] = macro.uy(i);
-        }
-    });
-    sim.run();
+    sim.initialize();
+    if (!sim.run_to(100))
+        throw std::runtime_error("stopped before step 100");
+
+    sim.assembly().visit_macro_field(
+        [&](opencal::domain::MacroFieldView& macro) {
+            const Index n = macro.num_nodes();
+            snap.rho.resize(n);
+            snap.ux.resize(n);
+            snap.uy.resize(n);
+            for (Index i = 0; i < n; ++i) {
+                snap.rho[i] = macro.rho(i);
+                snap.ux[i] = macro.ux(i);
+                snap.uy[i] = macro.uy(i);
+            }
+        });
     return !snap.rho.empty();
 }
 

@@ -564,7 +564,7 @@ public:
     {
         (void)sim;
         auto& td = *blocks.at("phase_field");
-        auto* pdf = dynamic_cast<scheme::IPdfScheme*>(td.scheme.get());
+        auto* pdf = dynamic_cast<scheme::IPdfScheme*>(td.engine.get());
         if (!pdf) return;
         pdf->set_channels(&td.channels);
         pdf->set_advection_macro_handle(adv_handle_);

@@ -81,7 +81,9 @@ add_library(OpenCAL++ STATIC
     src/pipeline/case_setup.cpp
     src/pipeline/driver.cpp
     src/pipeline/simulation.cpp
-    src/pipeline/moment_case.cpp
+    src/pipeline/moment/moment_builder.cpp
+    src/pipeline/pdf/pdf_builder.cpp
+    src/pipeline/initialization.cpp
     src/pipeline/state_factory.cpp
     src/pipeline/scheme_registry.cpp
     src/pipeline/interaction_registry.cpp
@@ -94,6 +96,7 @@ add_library(OpenCAL++ STATIC
     src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
     src/dynamics/multiphase/phase_field/wetting_boundary.cpp
     src/observers/observer_output.cpp
+    src/observers/field_snapshot_observer.cpp
     src/observers/time_averaged_field.cpp
     src/observers/cutting_plane.cpp
     src/observers/kinetic_energy.cpp
@@ -103,6 +106,7 @@ add_library(OpenCAL++ STATIC
     src/observers/point_probe.cpp
     src/observers/line_probe.cpp
     src/observers/strouhal_number.cpp
+    src/observers/moment/observer_registry.cpp
     src/domain/domain_decomposer.cpp
     src/domain/grid_classifier.cpp
     src/domain/block_forest.cpp

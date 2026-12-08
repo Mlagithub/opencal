@@ -48,19 +48,4 @@ public:
     virtual std::uint64_t last_error_mask() const { return 0; }
 };
 
-/**
- * @brief Advances one step by executing the scheme's stages in declared order.
- *
- * This is the only place that turns a schedule into calls.  A driver therefore
- * depends on the interface alone, and a scheme changes its order by changing
- * data rather than by editing a loop.
- */
-inline void execute_scheduled_step(IStepScheme &scheme,
-                                   core::span<const core::Index> nodes,
-                                   int parity)
-{
-    for (StepStage stage : scheme.schedule().stages())
-        scheme.execute(stage, nodes, parity);
-}
-
 } // namespace opencal::core

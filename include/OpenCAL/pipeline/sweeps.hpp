@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
 #include <OpenCAL/core/step_schedule.hpp>
@@ -20,11 +21,11 @@ namespace opencal::pipeline {
 class DynamicsSweep : public core::ISweep {
 public:
     /// Span constructor (inner/outer split sweeps).
-    DynamicsSweep(core::IStepScheme& scheme, core::span<const core::Index> indices)
+    DynamicsSweep(core::IPdfEngine& scheme, core::span<const core::Index> indices)
         : scheme_(scheme), indices_(indices) {}
 
     /// Safe ownership constructor — IndexLists + NodeFlag.
-    DynamicsSweep(core::IStepScheme& scheme,
+    DynamicsSweep(core::IPdfEngine& scheme,
                   std::shared_ptr<const domain::IndexLists> index_lists,
                   core::NodeFlag flag)
         : scheme_(scheme), index_lists_(std::move(index_lists)), flag_(flag) {}

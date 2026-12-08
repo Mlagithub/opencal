@@ -4,22 +4,36 @@
 
 namespace opencal::pipeline {
 
-bool Driver::execute_step(core::IStepScheme& scheme)
+StepOutcome Driver::execute_step(core::IStepScheme& scheme)
 {
     const int parity = scheme.current_parity();
     {
         ScopedStepTimer step_timer(perf_registry_);
-        core::execute_scheduled_step(scheme, core::span<const core::Index>{},
-                                     parity);
+        // The driver is the only place that turns a schedule into calls: a
+        // step is exactly the scheme's declared stages, in order.
+        for (core::StepStage stage : scheme.schedule().stages())
+            scheme.execute(stage, core::span<const core::Index>{}, parity);
     }
 
-    if (!scheme.step_completed())
-        return false;
+    // A rejected Swap has no committed state to publish, but it can still be
+    // the step that detected divergence.
+    if (!scheme.step_completed()) {
+        if (diverged_ && diverged_())
+            return {false, StopReason::Diverged};
+        if (converged_ && converged_())
+            return {false, StopReason::Converged};
+        return {false, StopReason::None};
+    }
 
     step_ = scheme.step_index();
     parity_ = scheme.current_parity();
     notify_observers(step_, parity_);
-    return true;
+
+    if (diverged_ && diverged_())
+        return {true, StopReason::Diverged};
+    if (converged_ && converged_())
+        return {true, StopReason::Converged};
+    return {true, StopReason::None};
 }
 
 void Driver::notify_observers(core::Index step, int parity)

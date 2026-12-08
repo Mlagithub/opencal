@@ -1,4 +1,5 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
+#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/shan_chen_force_sweep.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
@@ -56,7 +57,7 @@ namespace opencal
             dispatch_by_lattice(d.lattice_tag, [&](auto lat)
                                 {
             using L = typename decltype(lat)::type;
-            if (!d.scheme) return;
+            if (!d.engine) return;
             if (!d.force_view) {
                 OPENCAL_ERROR("InteractionRegistry: Pseudopotential target has no force field");
                 ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
@@ -65,7 +66,7 @@ namespace opencal
             }
 
             auto& pdfs = d.pdf_view<L>();
-            auto* pdf_scheme = dynamic_cast<opencal::scheme::IPdfScheme*>(d.scheme.get());
+            auto* pdf_scheme = dynamic_cast<opencal::scheme::IPdfScheme*>(d.engine.get());
             if (!pdf_scheme) {
                 OPENCAL_ERROR("InteractionRegistry: Pseudopotential target is not a PDF scheme");
                 ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
@@ -85,7 +86,7 @@ namespace opencal
                     static_cast<core::real_t>(wall_psi),
                     static_cast<core::real_t>(gravity), 1,
                     core::span<const core::Index>(fluid.data(), fluid.size()));
-                sim.pdf_scheme->add_pre_collision_sweep(std::move(sweep));
+                as_pdf_scheme(sim)->add_pre_collision_sweep(std::move(sweep));
             } });
         }
     }
@@ -136,7 +137,7 @@ namespace opencal
                 static_cast<core::real_t>(g_beta),
                 static_cast<core::real_t>(T_ref),
                 gravity_dir);
-            sim.pdf_scheme->add_pre_collision_sweep(std::move(bf));
+            as_pdf_scheme(sim)->add_pre_collision_sweep(std::move(bf));
         }
     }
 
@@ -257,7 +258,7 @@ namespace opencal
                     sch.bind_vector_in<dynamics::channel::GradMu<D>>(grad_mu_comps);
                 }
 
-                sim.pdf_scheme->add_pre_collision_sweep(std::move(pf_coupling));
+                as_pdf_scheme(sim)->add_pre_collision_sweep(std::move(pf_coupling));
             });
         }
 

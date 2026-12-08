@@ -7,6 +7,7 @@
 //  the concrete sweep from the assembly and the spec payload.
 
 #include <OpenCAL/pipeline/model_sweep_registry.hpp>
+#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
 
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/domain/block.hpp>
@@ -201,13 +202,13 @@ void create_model_sweeps(SimulationAssembly& sim,
             continue;
         switch (spec.phase) {
         case SweepPhase::PreCollision:
-            sim.pdf_scheme->add_pre_collision_sweep(std::move(sweep), spec.kind);
+            as_pdf_scheme(sim)->add_pre_collision_sweep(std::move(sweep), spec.kind);
             break;
         case SweepPhase::Boundary:
-            sim.pdf_scheme->add_boundary_sweep(std::move(sweep), spec.kind);
+            as_pdf_scheme(sim)->add_boundary_sweep(std::move(sweep), spec.kind);
             break;
         case SweepPhase::PostCollision:
-            sim.pdf_scheme->add_post_collision_sweep(std::move(sweep), spec.kind);
+            as_pdf_scheme(sim)->add_post_collision_sweep(std::move(sweep), spec.kind);
             break;
         }
     }

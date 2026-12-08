@@ -16,7 +16,15 @@ LatticeTag detect_lattice(cfg::View root_view) {
         if (explicit_str == "D3Q27") return LatticeTag::D3Q27;
     }
 
-    // Priority 2: infer dimensionality from Zone AABB
+    // Priority 2: infer dimensionality from Domain.Size (3D when z > 0).
+    bool is_3d = false;
+    if (auto domain = root_view.subobj("Domain"))
+    {
+        const auto size = core::get_vec_or<core::real_t, 3>(*domain, "Size");
+        is_3d = size[2] > 0.0f;
+    }
+
+    // Priority 3: infer dimensionality from Zone AABB
     auto zones_obj = root_view.subobj("Zones");
     if (zones_obj) {
         auto zones_arr = zones_obj->array_view();
@@ -50,11 +58,22 @@ LatticeTag detect_lattice(cfg::View root_view) {
                 }
             }
             if (has_geometry && (vmax_z - vmin_z) > 1e-6f)
-                return LatticeTag::D3Q19;
+                is_3d = true;
         }
     }
 
-    // Priority 3: default 2D
+    if (is_3d)
+    {
+        // The moment representation advances D3Q27; the distribution path
+        // keeps its historical D3Q19 default.  The model's block lattice must
+        // match the lattice the scheme builder will use.
+        const std::string representation = core::get_val_or<std::string>(
+            root_view, "Physics.Representation", "Pdf");
+        return representation == "Moment" ? LatticeTag::D3Q27
+                                          : LatticeTag::D3Q19;
+    }
+
+    // Default 2D
     return LatticeTag::D2Q9;
 }
 

@@ -12,12 +12,14 @@
 //    - scheme (shared_ptr<IStepScheme>)
 
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/representation/pdf/state.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
@@ -31,7 +33,6 @@ namespace opencal::backend {
 #endif
 #include <OpenCAL/pipeline/grid_spec.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
-#include <OpenCAL/scheme/pdf_scheme.hpp>
 #include <OpenCAL/pipeline/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/simulation_timer.hpp>
@@ -164,8 +165,10 @@ namespace opencal
             /// Owning storage for scalar fields (kept alive for the lifetime of this distribution).
             std::vector<std::shared_ptr<domain::FieldStorage>> scalar_storages;
 
-            // ── Update scheme (collide-and-stream shell + collision operator) ──
-            std::shared_ptr<core::IStepScheme> scheme;
+            // ── Update engine (collide-and-stream shell + collision operator) ──
+            // Typed IPdfEngine: PDF sweeps and the GPU backend use update
+            // methods directly; the assembly-level PdfScheme stays IStepScheme.
+            std::shared_ptr<core::IPdfEngine> engine;
 
             // ── Extra data bus (per-node scalar/vector/macro for collision) ──
             dynamics::ChannelStorage channels;
@@ -262,6 +265,19 @@ namespace opencal
         }
 
         // =========================================================================
+        //  Capabilities — declared by the builder, validated by compile()
+        // =========================================================================
+
+        struct AssemblyCapabilities
+        {
+            core::RepresentationKind representation = core::RepresentationKind::Pdf;
+            bool mpi = false;
+            bool gpu = false;
+        };
+
+        AssemblyCapabilities capabilities;
+
+        // =========================================================================
         //  Distributions — all equal peers
         // =========================================================================
 
@@ -295,6 +311,57 @@ namespace opencal
             return nullptr;
         }
 
+        /// Representation-neutral access to the first block's macroscopic
+        /// state.  `fn` is invoked with a view that is only valid for the
+        /// duration of the call: a moment block builds it around the current
+        /// layer, so it must not outlive the callback.
+        template <class Fn>
+        bool visit_macro_field(Fn &&fn)
+        {
+            if (distributions.empty())
+                return false;
+
+            auto &d = distributions.front();
+            if (d.representation == core::RepresentationKind::Moment)
+            {
+                switch (d.d())
+                {
+                case 2:
+                {
+                    auto &st = d.moment_state<2>();
+                    representation::moment::MomentView<2> view(
+                        st.storage().current(),
+                        st.storage().macro_params(),
+                        st.storage().pi_params());
+                    domain::MacroFieldView macro(
+                        domain::AnyFieldView(view), nx, ny, nz);
+                    fn(macro);
+                    return true;
+                }
+                case 3:
+                {
+                    auto &st = d.moment_state<3>();
+                    representation::moment::MomentView<3> view(
+                        st.storage().current(),
+                        st.storage().macro_params(),
+                        st.storage().pi_params());
+                    domain::MacroFieldView macro(
+                        domain::AnyFieldView(view), nx, ny, nz);
+                    fn(macro);
+                    return true;
+                }
+                default:
+                    return false;
+                }
+            }
+
+            auto macro = d.macro_field();
+            if (!macro)
+                return false;
+            fn(*macro);
+            return true;
+        }
+
         // =========================================================================
         //  Grid context (set by pipeline before allocating distributions)
         // =========================================================================
@@ -315,10 +382,6 @@ namespace opencal
         /// The update scheme the driver executes.  Both representations set it;
         /// the driver never inspects which one it is.
         std::shared_ptr<core::IStepScheme> scheme;
-
-        /// Typed alias into `scheme` when the distribution path is active.
-        /// Null for moment schemes.
-        scheme::PdfScheme* pdf_scheme = nullptr;
 
         // Mixture velocity — allocated lazily when >= 2 has_macro_fields distributions
         std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
@@ -346,14 +409,31 @@ namespace opencal
             return conv_monitor_ && conv_monitor_->has_diverged();
         }
 
-        /// Optional state probe supplied by representations that do not run a
-        /// convergence monitor.  A non-finite value stops the run the same way
-        /// a monitor would.
-        std::function<bool()> divergence_probe;
+        /// Strategy that decides whether the assembly has diverged.  A
+        /// representation without a convergence monitor installs a policy
+        /// (for example a finite-state probe) so the run loop has one contract.
+        struct IDivergencePolicy
+        {
+            virtual ~IDivergencePolicy() = default;
+            virtual bool diverged() const = 0;
+        };
+
+        /// Convenience policy for builders that only have a predicate.
+        struct CallbackDivergencePolicy final : IDivergencePolicy
+        {
+            explicit CallbackDivergencePolicy(std::function<bool()> probe)
+                : probe_(std::move(probe)) {}
+            bool diverged() const override { return probe_ && probe_(); }
+        private:
+            std::function<bool()> probe_;
+        };
+
+        std::shared_ptr<IDivergencePolicy> divergence_policy;
 
         bool diverged() const
         {
-            return has_diverged() || (divergence_probe && divergence_probe());
+            return has_diverged() ||
+                   (divergence_policy && divergence_policy->diverged());
         }
 
         core::real_t residual() const

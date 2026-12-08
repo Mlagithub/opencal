@@ -61,6 +61,9 @@ struct PreprocessingResult {
     std::vector<ZoneDescriptor> zones;
     /// Per-node material index (-1 = default fluid)
     std::vector<int16_t> material_ids;
+    /// 1 = wall-like node, shared by every representation that needs the
+    /// solid side for cut links or mask-based initial conditions.
+    std::vector<std::uint8_t> solid;
 };
 
 // =============================================================================

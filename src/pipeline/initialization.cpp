@@ -1,0 +1,229 @@
+#include <OpenCAL/initialization/projector.hpp>
+
+#include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/initialization/conditions/model_default.hpp>
+#include <OpenCAL/initialization/conditions/rest.hpp>
+#include <OpenCAL/initialization/conditions/taylor_green_vortex.hpp>
+#include <OpenCAL/initialization/conditions/uniform_flow.hpp>
+#include <OpenCAL/initialization/initial_condition_registry.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
+
+#include <algorithm>
+#include <string>
+
+namespace opencal::initialization
+{
+
+InitialConditionRegistry &initial_condition_registry()
+{
+    return InitialConditionRegistry::instance();
+}
+
+namespace
+{
+
+template <class Lattice>
+void write_pdf_state(SimulationAssembly::Distribution &d,
+                     const InitialFieldSet &f)
+{
+    auto &pdfs = d.pdf_view<Lattice>();
+    ASSERT_ENSURE(pdfs.num_nodes() == f.n, InvalidArgument, "InitialFieldSet",
+                  "field set and PDF storage have different node counts");
+
+    if (d.has_macro_fields && d.macro_view)
+    {
+        auto &macro = *d.macro_view;
+        for (core::Index i = 0; i < f.n; ++i)
+        {
+            if (!f.written[i])
+                continue;
+            core::Vector<core::real_t, Lattice::D> u{};
+            for (int a = 0; a < Lattice::D; ++a)
+                u[a] = f.u[a][i];
+            macro.rho(i) = f.rho[i];
+            macro.template set_velocity<Lattice::D>(i, u);
+        }
+    }
+
+    core::real_t *const base = pdfs.data();
+    const core::Index QN = static_cast<core::Index>(Lattice::Q) * f.n;
+    for (core::Index i = 0; i < f.n; ++i)
+    {
+        if (!f.written[i])
+            continue;
+
+        core::Vector<core::real_t, Lattice::D> u{};
+        for (int a = 0; a < Lattice::D; ++a)
+            u[a] = f.u[a][i];
+
+        for (int q = 0; q < Lattice::Q; ++q)
+        {
+            const core::real_t feq =
+                dynamics::compute_feq<Lattice>(q, f.rho[i], u);
+            base[static_cast<core::Index>(q) * f.n + i] = feq;
+            base[QN + static_cast<core::Index>(q) * f.n + i] = feq;
+        }
+    }
+}
+
+template <int D>
+void write_moment_state(SimulationAssembly::Distribution &d,
+                        const InitialFieldSet &f)
+{
+    auto &st = d.moment_state<D>();
+    ASSERT_ENSURE(st.storage().num_nodes() == f.n, InvalidArgument,
+                  "InitialFieldSet",
+                  "field set and moment storage have different node counts");
+
+    auto write = [&](auto &state) {
+        representation::moment::MomentView<D> view{
+            state,
+            st.storage().macro_params(),
+            st.storage().pi_params()};
+        for (core::Index i = 0; i < f.n; ++i)
+        {
+            if (!f.written[i])
+                continue;
+            view.set_rho(i, f.rho[i]);
+            for (int a = 0; a < D; ++a)
+                view.set_u(i, a, f.u[a][i]);
+            for (int c = 0;
+                 c < representation::moment::MomentLayout<D>::n_pi; ++c)
+                view.set_pi(i, c, core::real_t(0));
+        }
+    };
+
+    write(st.storage().current());
+    write(st.storage().next());
+}
+
+} // namespace
+
+void project_initial_fields(SimulationAssembly &sim,
+                            const InitialFieldSet &fields,
+                            const ModelDefinition &definition)
+{
+    if (fields.n == 0)
+        return;
+
+    for (const auto &block : definition.blocks)
+    {
+        if (block.kind != BlockKind::Fluid)
+            continue;
+
+        auto *d = sim.find(block.name);
+        if (!d)
+            continue;
+
+        if (d->representation == core::RepresentationKind::Moment)
+        {
+            switch (d->d())
+            {
+            case 2:
+                write_moment_state<2>(*d, fields);
+                break;
+            case 3:
+                write_moment_state<3>(*d, fields);
+                break;
+            default:
+                ASSERT_ENSURE(false, InvalidArgument, "lattice",
+                              "initial condition projection needs a 2D or 3D "
+                              "moment block");
+            }
+        }
+        else
+        {
+            dispatch_by_lattice(d->lattice_tag, [&](auto lat) {
+                using Lattice = typename decltype(lat)::type;
+                write_pdf_state<Lattice>(*d, fields);
+            });
+        }
+    }
+}
+
+void apply_initial_conditions(SimulationAssembly &sim,
+                              const SimulationSpec &spec,
+                              const preprocessing::PreprocessingResult &prep,
+                              const domain::FlagField &flags,
+                              const ModelDefinition &definition)
+{
+    (void)prep;
+    const core::Index n = sim.nx * sim.ny * sim.nz;
+    if (n == 0 || spec.init_conditions.empty())
+        return;
+
+    InitialFieldSet fields;
+    fields.reset(n, /*write_all=*/0);
+
+    for (const auto &ic_spec : spec.init_conditions)
+    {
+        auto condition = initial_condition_registry().try_create(ic_spec.type);
+        if (!condition)
+        {
+            std::string known;
+            for (const auto &key : initial_condition_registry().keys())
+            {
+                if (!known.empty())
+                    known += ", ";
+                known.append(key.data(), key.size());
+            }
+            ASSERT_ENSURE(false, ConfigValidationFailed,
+                          "InitialCondition.type",
+                          "unknown initial condition '" + ic_spec.type +
+                              "'; known: " + known);
+        }
+
+        std::vector<std::uint8_t> mask;
+        const std::vector<std::uint8_t> *mask_ptr = nullptr;
+        if (ic_spec.region == InitRegion::Fluid)
+        {
+            mask.resize(n);
+            for (core::Index i = 0; i < n; ++i)
+            {
+                const auto flag = flags.get_flag(i);
+                mask[i] = core::is_solid(flag) ? 0 : 1;
+            }
+            mask_ptr = &mask;
+        }
+
+        InitContext ctx;
+        ctx.nx = sim.nx;
+        ctx.ny = sim.ny;
+        ctx.nz = sim.nz;
+        ctx.dim = sim.nz > 1 ? 3 : 2;
+        ctx.origin_x = spec.grid.dx[0] > 0.0
+                           ? spec.grid.domain_min[0] / spec.grid.dx[0]
+                           : 0.0;
+        ctx.origin_y = spec.grid.dx[1] > 0.0
+                           ? spec.grid.domain_min[1] / spec.grid.dx[1]
+                           : 0.0;
+        ctx.origin_z = spec.grid.dx[2] > 0.0
+                           ? spec.grid.domain_min[2] / spec.grid.dx[2]
+                           : 0.0;
+        ctx.mask = mask_ptr;
+        ctx.params = ic_spec.params;
+
+        condition->apply(ctx, fields);
+    }
+
+    project_initial_fields(sim, fields, definition);
+}
+
+} // namespace opencal::initialization
+
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::ModelDefault,
+                                   "ModelDefault", ic_default);
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
+                                   "Equilibrium", ic_equilibrium);
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
+                                   "Rest", ic_rest);
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::UniformFlow,
+                                   "UniformFlow", ic_uniform_flow);
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::TaylorGreenVortex,
+                                   "TaylorGreenVortex", ic_tgv);

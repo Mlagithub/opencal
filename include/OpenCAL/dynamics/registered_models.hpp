@@ -265,14 +265,14 @@ const auto& scalar_collision_registry()
 // ── Scheme factories ───────────────────────────────────────────────────
 
 /// Build the pull scheme around the fluid collision named by `collision_type`.
-inline std::unique_ptr<core::IStepScheme> create_fluid_scheme(
+inline std::unique_ptr<core::IPdfEngine> create_fluid_scheme(
     LatticeTag tag,
     const std::string& collision_type,
     std::any& pdf_any,
     opencal::representation::pdf::MacroView& macro,
     core::real_t omega)
 {
-    std::unique_ptr<core::IStepScheme> result;
+    std::unique_ptr<core::IPdfEngine> result;
     opencal::dispatch_by_lattice(tag, [&](auto lat) {
         using L = typename decltype(lat)::type;
         auto& pdf = std::any_cast<opencal::representation::pdf::PdfView<L>&>(
@@ -285,7 +285,7 @@ inline std::unique_ptr<core::IStepScheme> create_fluid_scheme(
 }
 
 /// Build the pull scheme around the scalar collision named by `collision_type`.
-inline std::unique_ptr<core::IStepScheme> create_scalar_scheme(
+inline std::unique_ptr<core::IPdfEngine> create_scalar_scheme(
     LatticeTag tag,
     const std::string& collision_type,
     std::any& pdf_any,
@@ -294,7 +294,7 @@ inline std::unique_ptr<core::IStepScheme> create_scalar_scheme(
     const opencal::representation::pdf::MacroView& fluid_macro,
     core::real_t omega)
 {
-    std::unique_ptr<core::IStepScheme> result;
+    std::unique_ptr<core::IPdfEngine> result;
     opencal::dispatch_by_lattice(tag, [&](auto lat) {
         using L = typename decltype(lat)::type;
         auto& pdf = std::any_cast<opencal::representation::pdf::PdfView<L>&>(

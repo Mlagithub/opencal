@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <cstdint>
@@ -59,7 +60,8 @@ TEST(MomentScheme, AdvancesParityAndRejectsNonFiniteSwap) {
     EXPECT_EQ(scheme.current_parity(), 0);
     EXPECT_TRUE(scheme.step_completed());
 
-    core::execute_scheduled_step(scheme, core::span<const core::Index>{}, 0);
+    pipeline::Driver driver;
+    driver.execute_step(scheme);
     EXPECT_TRUE(scheme.step_completed());
     EXPECT_EQ(scheme.step_index(), 1u);
     EXPECT_EQ(scheme.current_parity(), 1);

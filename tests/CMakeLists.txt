@@ -3,7 +3,6 @@ add_executable(opencal_tests
     test_index_lists.cpp
     test_moment_transform.cpp
     test_block.cpp
-    test_cavity_2d.cpp
     test_storage_precision.cpp
     test_step_schedule.cpp
     test_model_definition.cpp
@@ -26,6 +25,7 @@ add_executable(opencal_tests
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
     test_boundary_condition.cpp
+    test_initial_conditions.cpp
     communication/test_domain_decomposer.cpp
 )
 

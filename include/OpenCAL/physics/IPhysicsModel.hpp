@@ -21,6 +21,7 @@
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/grid_spec.hpp>
@@ -28,6 +29,7 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,6 +46,21 @@ namespace opencal
         struct ZoneDescriptor;
         class DistanceField;
     }
+
+    /// Lattice-unit transport coefficients derived from the model's Physics
+    /// parameters.  Representation builders consume this instead of re-parsing
+    /// Physics.Re / Physics.Nu / Physics.LatticeVelocity themselves.
+    struct TransportCoefficients
+    {
+        /// Kinematic viscosity in lattice units.
+        core::real_t nu = 0;
+        /// Relaxation time tau = 3 nu + 1/2.
+        core::real_t tau() const
+        {
+            return core::real_t(3) * nu + core::real_t(0.5);
+        }
+        core::real_t omega() const { return core::real_t(1) / tau(); }
+    };
 
     // ============================================================================
     //  IPhysicsModel — physical model abstraction (cold-path only)
@@ -76,6 +93,15 @@ namespace opencal
         /// Cold-path storage declaration; allocation happens in the state factory.
         virtual ModelDefinition definition() const = 0;
 
+        /// Lattice-unit transport coefficients for this spec.  Returning
+        /// nullopt means the model does not expose them; a representation
+        /// builder that needs them rejects such a model explicitly.
+        virtual std::optional<TransportCoefficients> transport(
+            const SimulationSpec & /*spec*/) const
+        {
+            return std::nullopt;
+        }
+
         /// Inter-distribution couplings the model needs.  The pipeline applies
         /// them through interaction_registry(); the model never registers sweeps.
         virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
@@ -94,6 +120,23 @@ namespace opencal
             const SimulationSpec &spec,
             const std::vector<preprocessing::ZoneDescriptor> &zones,
             const preprocessing::DistanceField *sdf = nullptr) const = 0;
+
+        /// Representation-neutral default initial state.
+        /// The pipeline resets `fields` to the uniform rest state before
+        /// calling this, then projects the result into PDF or moment storage.
+        /// Models with non-uniform defaults override this hook; models whose
+        /// default is representation-specific keep it in initialize_fields().
+        virtual void initialize_default_state(
+            const SimulationSpec & /*spec*/,
+            initialization::InitialFieldSet &fields) const
+        {
+            for (core::Index i = 0; i < fields.n; ++i)
+            {
+                fields.rho[i] = core::RHO_0;
+                for (auto &component : fields.u)
+                    component[i] = core::real_t(0);
+            }
+        }
 
         /// Configure schemes the pipeline created from definition().
         virtual void configure_schemes(

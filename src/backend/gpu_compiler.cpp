@@ -317,7 +317,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
                                    const SimulationSpec& s)
 {
     auto gpu_sweep = std::make_shared<GpuCollisionSweep>();
-    gpu_sweep->set_scheme(d.scheme);
+    gpu_sweep->set_scheme(d.engine);
 
     // ── Param uploader (Phase 2: all collision types) ──
     {
