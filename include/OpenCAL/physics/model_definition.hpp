@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/core/representation_kind.hpp>
+#include <OpenCAL/core/enums.hpp>
 
 #include <any>
 #include <cstdint>
@@ -9,14 +9,6 @@
 #include <vector>
 
 namespace opencal {
-
-/**
- * @brief Kind of storage a model block needs.
- */
-enum class BlockKind : std::uint8_t {
-    Fluid,
-    Scalar
-};
 
 /**
  * @brief One storage block a model asks the state factory to create.
@@ -36,7 +28,7 @@ struct BlockDefinition {
     /// Storage representation for this block.  It is orthogonal to the block
     /// kind: a fluid block can be stored as a distribution or as moments
     /// without changing the equation the model declares.
-    core::RepresentationKind representation = core::RepresentationKind::Pdf;
+    RepresentationKind representation = RepresentationKind::Pdf;
 };
 
 /**

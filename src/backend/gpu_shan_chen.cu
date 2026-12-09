@@ -47,7 +47,7 @@ __global__ void launch_sc_pre_collision_kernel(
     // Step 1: Compute ψ for this node
     core::real_t rho = d_rho[idx];
     core::real_t psi_x;
-    if (d_flag != nullptr && d_flag[idx] != static_cast<uint8_t>(core::NodeFlag::FLUID)) {
+    if (d_flag != nullptr && d_flag[idx] != static_cast<uint8_t>(NodeFlag::FLUID)) {
         psi_x = wall_psi;
     } else {
         psi_x = rho * (1.0 - expf(-rho));  // ShanChenEOS inline
@@ -68,7 +68,7 @@ __global__ void launch_sc_pre_collision_kernel(
     __syncthreads();
 
     // Step 3: Compute interaction force (only for FLUID nodes)
-    if (d_flag == nullptr || d_flag[idx] == static_cast<uint8_t>(core::NodeFlag::FLUID)) {
+    if (d_flag == nullptr || d_flag[idx] == static_cast<uint8_t>(NodeFlag::FLUID)) {
         if (psi_x <= 0) {
             d_force[0 * N + idx] = 0;
             d_force[1 * N + idx] = 0;

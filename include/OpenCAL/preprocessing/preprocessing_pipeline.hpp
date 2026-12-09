@@ -30,7 +30,7 @@ namespace opencal::preprocessing {
  */
 struct ZoneDescriptor {
     std::string name;                        ///< Human-readable zone name
-    core::NodeFlag flag_type;               ///< NodeFlag assigned to this zone
+    NodeFlag flag_type;               ///< NodeFlag assigned to this zone
     std::string boundary_kind;              ///< "BounceBack" | "VelocityInlet" | "ZeroGradientOutlet" | ...
     core::Vector<core::real_t, 3> velocity{};      ///< Target velocity (for velocity inlet / moving wall)
     core::real_t density = 1.0;             ///< Target density (for pressure BC)
@@ -128,7 +128,7 @@ public:
     PreprocessingPipeline& add_zone(
         const std::string& name,
         std::shared_ptr<IGeometryIndicator> indicator,
-        core::NodeFlag flag_type,
+        NodeFlag flag_type,
         const std::string& boundary_kind,
         core::Vector<core::real_t, 3> velocity = {0, 0, 0},
         core::real_t density = 1.0,
@@ -163,7 +163,7 @@ private:
     struct ZoneSpec {
         std::string name;
         std::shared_ptr<IGeometryIndicator> indicator;
-        core::NodeFlag flag_type;
+        NodeFlag flag_type;
         std::string boundary_kind;
         core::Vector<core::real_t, 3> velocity;
         core::real_t density;

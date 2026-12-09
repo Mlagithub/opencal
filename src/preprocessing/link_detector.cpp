@@ -14,7 +14,7 @@ std::vector<CutLink> LinkDetector<Lattice>::detect() {
     std::vector<CutLink> links;
 
     for (core::Index idx = 0; idx < ff_.num_nodes(); ++idx) {
-        if (ff_.get_flag(idx) != core::NodeFlag::SOLID_CURVED) continue;
+        if (ff_.get_flag(idx) != NodeFlag::SOLID_CURVED) continue;
 
         for (int i = 0; i < Lattice::Q; ++i) {
             // Check neighbor in direction i (from solid TOWARD fluid)
@@ -49,7 +49,7 @@ std::vector<CutLink> LinkDetector<Lattice>::detect() {
                 }
             }
             if (!in_bounds) continue;
-            if (ff_.get_flag(neighbor) != core::NodeFlag::FLUID) continue;
+            if (ff_.get_flag(neighbor) != NodeFlag::FLUID) continue;
 
             // Cut-link found: wall at idx, fluid at neighbor, direction i
             CutLink link;

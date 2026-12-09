@@ -36,7 +36,7 @@ template <int D, class MacroT, class PiT>
 struct MomentCollisionContext {
     core::real_t *pi_post = nullptr;   ///< num_nodes * MomentLayout::n_pi
     core::real_t *omega_eff = nullptr; ///< one relaxed rate per node
-    backend::BackendKind backend = backend::BackendKind::CpuSerial;
+    BackendKind backend = BackendKind::CpuSerial;
 };
 
 /// Adapter from a moment collision policy to the generic collision interface.

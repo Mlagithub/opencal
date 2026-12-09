@@ -13,7 +13,7 @@
 
 #include <OpenCAL/boundaries/boundary_spec.hpp>
 #include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/core/representation_kind.hpp>
+#include <OpenCAL/core/enums.hpp>
 
 #include <optional>
 #include <stdexcept>
@@ -26,7 +26,7 @@
 namespace opencal::boundaries {
 
 struct BoundaryKey {
-    core::RepresentationKind representation;
+    RepresentationKind representation;
     std::string scheme;
     std::string name;
 
@@ -48,7 +48,7 @@ inline BoundaryRegistry& boundary_registry()
 /// Adds one entry, rejecting a duplicate key (useful for tests and for
 /// callers that build a private catalogue).
 inline void add_boundary(BoundaryRegistry& registry,
-                         core::RepresentationKind representation,
+                         RepresentationKind representation,
                          std::string_view scheme, std::string_view name,
                          BoundaryRole role)
 {
@@ -60,7 +60,7 @@ inline void add_boundary(BoundaryRegistry& registry,
 }
 
 inline std::optional<BoundaryRole>
-boundary_role(core::RepresentationKind representation, std::string_view scheme,
+boundary_role(RepresentationKind representation, std::string_view scheme,
               std::string_view name)
 {
     return boundary_registry().try_create(
@@ -68,7 +68,7 @@ boundary_role(core::RepresentationKind representation, std::string_view scheme,
 }
 
 inline std::vector<std::string>
-boundary_names(core::RepresentationKind representation, std::string_view scheme)
+boundary_names(RepresentationKind representation, std::string_view scheme)
 {
     std::vector<std::string> result;
     for (const auto& key : boundary_registry().keys()) {
@@ -79,7 +79,7 @@ boundary_names(core::RepresentationKind representation, std::string_view scheme)
 }
 
 /// Throws when a configuration names a condition the pair cannot build.
-inline void validate_boundary_name(core::RepresentationKind representation,
+inline void validate_boundary_name(RepresentationKind representation,
                                    std::string_view scheme,
                                    std::string_view name)
 {
@@ -94,70 +94,70 @@ namespace detail {
 
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "BounceBack"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "BounceBack"}),
     BoundaryRole::Wall, bc_pdf_bounce_back);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "CurvedWall"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "CurvedWall"}),
     BoundaryRole::Wall, bc_pdf_curved_wall);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "MovingWall"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "MovingWall"}),
     BoundaryRole::Wall, bc_pdf_moving_wall);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "VelocityInlet"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "VelocityInlet"}),
     BoundaryRole::Inlet, bc_pdf_velocity_inlet);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "ZeroGradientOutlet"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "ZeroGradientOutlet"}),
     BoundaryRole::Outlet, bc_pdf_zero_gradient_outlet);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "ConvectiveOutflow"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "ConvectiveOutflow"}),
     BoundaryRole::Outlet, bc_pdf_convective_outflow);
 #ifdef OPENCAL_ENABLE_CUDA
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "VelocityInlet_NEE"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "VelocityInlet_NEE"}),
     BoundaryRole::Inlet, bc_pdf_velocity_inlet_nee);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "Pressure_AntiBB"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "Pressure_AntiBB"}),
     BoundaryRole::Pressure, bc_pdf_pressure_anti_bb);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Pdf, "Pull", "Periodic"}),
+    (BoundaryKey{RepresentationKind::Pdf, "Pull", "Periodic"}),
     BoundaryRole::Periodic, bc_pdf_periodic);
 #endif
 
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "BounceBack"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "BounceBack"}),
     BoundaryRole::Wall, bc_home_bounce_back);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "MovingWall"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "MovingWall"}),
     BoundaryRole::Wall, bc_home_moving_wall);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "VelocityInlet"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "VelocityInlet"}),
     BoundaryRole::Inlet, bc_home_velocity_inlet);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "ZeroGradientOutlet"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "ZeroGradientOutlet"}),
     BoundaryRole::Outlet, bc_home_zero_gradient_outlet);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "ConvectiveOutlet"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "ConvectiveOutlet"}),
     BoundaryRole::Outlet, bc_home_convective_outlet);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "Symmetry"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "Symmetry"}),
     BoundaryRole::Symmetry, bc_home_symmetry);
 OPENCAL_REGISTER_VALUE(
     boundary_registry(),
-    (BoundaryKey{core::RepresentationKind::Moment, "Home", "Periodic"}),
+    (BoundaryKey{RepresentationKind::Moment, "Home", "Periodic"}),
     BoundaryRole::Periodic, bc_home_periodic);
 
 } // namespace detail

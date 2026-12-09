@@ -69,7 +69,7 @@ namespace opencal::preprocessing
         core::Index nx, core::Index ny, core::Index nz,
         const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
         const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        core::NodeFlag flag = core::NodeFlag::SOLID_CURVED)
+        NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         domain::FlagField flags(nx * ny * nz);
 
@@ -103,7 +103,7 @@ namespace opencal::preprocessing
         core::Index nx, core::Index ny, core::Index nz,
         const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
         const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        core::NodeFlag flag = core::NodeFlag::SOLID_CURVED)
+        NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         BVH bvh(triangles);
         Voxelizer voxelizer(bvh);
@@ -144,7 +144,7 @@ namespace opencal::preprocessing
         core::Index nx, core::Index ny, core::Index nz,
         const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
         const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        core::NodeFlag flag = core::NodeFlag::SOLID_CURVED)
+        NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         const auto stl = STLParser::parse_binary(filename);
         return build_geometry_from_mesh<Lattice>(stl.triangles, nx, ny, nz,

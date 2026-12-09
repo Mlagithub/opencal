@@ -8,7 +8,7 @@
 //  halo_exchange.hpp.
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <configweave/config.h>
 
 #include <array>

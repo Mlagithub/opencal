@@ -83,7 +83,7 @@ TEST(MomentCollision, ReachesTheGenericCollisionInterface) {
     std::vector<double> pi_post(6 * opencal::representation::moment::MomentLayout<2>::n_pi, 1.0);
     std::vector<double> omega_eff(6, 1.0);
     const Context context{pi_post.data(), omega_eff.data(),
-                          backend::BackendKind::CpuSerial};
+                          BackendKind::CpuSerial};
 
     base.relax(view, core::span<const core::Index>{}, context);
 
@@ -117,7 +117,7 @@ TEST(MomentCollision, CumulantKeepsEquilibriumAndStaysInBounds) {
     std::vector<double> pi_post(n * opencal::representation::moment::MomentLayout<3>::n_pi, 123.0);
     std::vector<double> omega_eff(n, 0.0);
     op.prepare(view, pi_post.data(), omega_eff.data(),
-               backend::BackendKind::CpuSerial);
+               BackendKind::CpuSerial);
 
     for (core::Index i = 0; i < n; ++i) {
         EXPECT_DOUBLE_EQ(omega_eff[i], 1.5);

@@ -36,7 +36,7 @@ public:
     ~TimeAveragedField() override { finalize(); }
 
     /// Two-phase init: extracts macro, start_step, interval, output_path from args.
-    void configure(const pipeline::ObserverFactoryArgs& args) override;
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
     void finalize() const;
 

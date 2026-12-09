@@ -31,11 +31,10 @@ namespace opencal::backend {
     struct DeviceAssembly;
 }
 #endif
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
-#include <OpenCAL/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
-#include <OpenCAL/pipeline/simulation_timer.hpp>
+#include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
@@ -55,6 +54,10 @@ namespace opencal::backend {
 namespace opencal
 {
 
+    namespace observers {
+        class IObservationServices;
+    }
+
     // ============================================================================
     //  SimulationAssembly — the compiled, runnable result
     // ============================================================================
@@ -71,7 +74,7 @@ namespace opencal
             std::string name;
             LatticeTag lattice_tag;
             /// Storage representation this block was allocated for.
-            core::RepresentationKind representation = core::RepresentationKind::Pdf;
+            RepresentationKind representation = RepresentationKind::Pdf;
 
             // ── Capabilities ──────────────────────────────────────────────
             bool has_macro_fields;
@@ -204,13 +207,13 @@ namespace opencal
         }
 
         Distribution& add_state(
-            core::RepresentationKind kind,
+            RepresentationKind kind,
             const std::string& name, LatticeTag lattice,
             bool has_force, bool has_macro)
         {
-            if (kind == core::RepresentationKind::Moment)
+            if (kind == RepresentationKind::Moment)
                 return add_moment_distribution(name, lattice);
-            ASSERT_ENSURE(kind == core::RepresentationKind::Pdf,
+            ASSERT_ENSURE(kind == RepresentationKind::Pdf,
                           InvalidArgument, "representation",
                           "add_state: unsupported representation");
             return add_fluid_distribution(name, lattice, has_force, has_macro);
@@ -226,7 +229,7 @@ namespace opencal
             auto& d = distributions.emplace_back();
             d.name = name;
             d.lattice_tag = lattice;
-            d.representation = core::RepresentationKind::Moment;
+            d.representation = RepresentationKind::Moment;
             d.has_macro_fields = true;
             d.has_force_field = false;
 
@@ -270,7 +273,7 @@ namespace opencal
 
         struct AssemblyCapabilities
         {
-            core::RepresentationKind representation = core::RepresentationKind::Pdf;
+            RepresentationKind representation = RepresentationKind::Pdf;
             bool mpi = false;
             bool gpu = false;
         };
@@ -284,7 +287,7 @@ namespace opencal
         std::vector<Distribution> distributions;
 
         // ── GPU device assemblies (one per GPU, each owns device-side fields) ──
-        // Populated during compile() when Backend::Cuda is selected.
+        // Populated during compile() when BackendKind::Cuda is selected.
         // Each DeviceAssembly holds DeviceDistributions that mirror the host
         // Distribution vector above.
 #ifdef OPENCAL_ENABLE_CUDA
@@ -322,7 +325,7 @@ namespace opencal
                 return false;
 
             auto &d = distributions.front();
-            if (d.representation == core::RepresentationKind::Moment)
+            if (d.representation == RepresentationKind::Moment)
             {
                 switch (d.d())
                 {
@@ -383,6 +386,11 @@ namespace opencal
         /// the driver never inspects which one it is.
         std::shared_ptr<core::IStepScheme> scheme;
 
+        /// Representation capabilities consumed by observers.  Declared after
+        /// `scheme` so it is destroyed first: moment services borrow the engine
+        /// owned by the scheme.
+        std::shared_ptr<observers::IObservationServices> observation_services;
+
         // Mixture velocity — allocated lazily when >= 2 has_macro_fields distributions
         std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
         std::optional<opencal::representation::pdf::MacroView> mixture_velocity;
@@ -390,63 +398,6 @@ namespace opencal
         // Material system
         std::vector<int16_t> material_ids;
         MaterialTable material_table;
-
-        // Timer, convergence
-        pipeline::SimulationTimer timer;
-        std::shared_ptr<pipeline::ConvergenceMonitor> conv_monitor_;
-        std::shared_ptr<pipeline::StatisticsConvergenceMonitor> stats_conv_monitor_;
-
-        // ── Convenience queries ───────────────────────────────────────────
-
-        bool has_converged() const
-        {
-            return (conv_monitor_ && conv_monitor_->has_converged()) ||
-                   (stats_conv_monitor_ && stats_conv_monitor_->has_converged());
-        }
-
-        bool has_diverged() const
-        {
-            return conv_monitor_ && conv_monitor_->has_diverged();
-        }
-
-        /// Strategy that decides whether the assembly has diverged.  A
-        /// representation without a convergence monitor installs a policy
-        /// (for example a finite-state probe) so the run loop has one contract.
-        struct IDivergencePolicy
-        {
-            virtual ~IDivergencePolicy() = default;
-            virtual bool diverged() const = 0;
-        };
-
-        /// Convenience policy for builders that only have a predicate.
-        struct CallbackDivergencePolicy final : IDivergencePolicy
-        {
-            explicit CallbackDivergencePolicy(std::function<bool()> probe)
-                : probe_(std::move(probe)) {}
-            bool diverged() const override { return probe_ && probe_(); }
-        private:
-            std::function<bool()> probe_;
-        };
-
-        std::shared_ptr<IDivergencePolicy> divergence_policy;
-
-        bool diverged() const
-        {
-            return has_diverged() ||
-                   (divergence_policy && divergence_policy->diverged());
-        }
-
-        core::real_t residual() const
-        {
-            return conv_monitor_ ? conv_monitor_->residual() : core::real_t(-1.0);
-        }
-
-        core::real_t stats_relative_std() const
-        {
-            return stats_conv_monitor_
-                       ? stats_conv_monitor_->relative_std()
-                       : core::real_t(-1.0);
-        }
 
         // ── MPI Parallel I/O Metadata ──
         bool use_mpi = false;

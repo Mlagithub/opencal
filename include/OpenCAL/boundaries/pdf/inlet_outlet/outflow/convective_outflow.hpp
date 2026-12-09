@@ -66,8 +66,8 @@ public:
           ref_vel_(zd.velocity)
     {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         // Find the interior-pointing direction
         int interior_dir = -1;
@@ -97,7 +97,7 @@ public:
         for (core::Index idx : indices_) {
             auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
                 idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
-            if (!opt_adj || flag_field_.get_flag(*opt_adj) != core::NodeFlag::FLUID) {
+            if (!opt_adj || flag_field_.get_flag(*opt_adj) != NodeFlag::FLUID) {
                 continue;
             }
             core::Index adj = *opt_adj;

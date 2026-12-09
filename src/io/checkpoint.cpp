@@ -236,9 +236,9 @@ PdfCheckpointCodec<Lattice>::PdfCheckpointCodec(
 }
 
 template <typename Lattice>
-core::RepresentationKind PdfCheckpointCodec<Lattice>::representation() const
+RepresentationKind PdfCheckpointCodec<Lattice>::representation() const
 {
-    return core::RepresentationKind::Pdf;
+    return RepresentationKind::Pdf;
 }
 
 template <typename Lattice>
@@ -375,7 +375,7 @@ void PdfCheckpointCodec<Lattice>::read(std::istream &in)
     {
         uint8_t f = 0;
         in.read(reinterpret_cast<char *>(&f), 1);
-        flag_field_.set_flag(i, static_cast<core::NodeFlag>(f));
+        flag_field_.set_flag(i, static_cast<NodeFlag>(f));
     }
 
     if (has_temp && temperature_)

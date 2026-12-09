@@ -13,7 +13,7 @@
 namespace opencal::scheme {
 
 void PdfScheme::run_sweeps(const std::vector<LabeledSweep>& sweeps,
-                           pipeline::PhaseId phase,
+                           PhaseId phase,
                            int parity,
                            core::Index step)
 {
@@ -24,13 +24,13 @@ void PdfScheme::run_sweeps(const std::vector<LabeledSweep>& sweeps,
     }
 }
 
-void PdfScheme::execute(core::StepStage stage,
+void PdfScheme::execute(StepStage stage,
                         core::span<const core::Index> /*nodes*/,
                         int parity)
 {
     const core::Index step = time_step_.step();
     switch (stage) {
-    case core::StepStage::Reconstruct:
+    case StepStage::Reconstruct:
         // A step starts committed; Swap is the only stage that can withdraw it.
         last_step_committed_ = true;
         // Clear per-component force fields before any sweep can accumulate.
@@ -40,23 +40,23 @@ void PdfScheme::execute(core::StepStage stage,
             std::fill_n(ff.fz_data(), ff.num_nodes(), 0.0);
         }
         // Pre-collision hooks rebuild per-node inputs for the update.
-        run_sweeps(pre_collision_sweeps_, pipeline::PhaseId::A, parity, step);
+        run_sweeps(pre_collision_sweeps_, PhaseId::A, parity, step);
         break;
-    case core::StepStage::ExchangeHalo:
+    case StepStage::ExchangeHalo:
         if (halo_begin_) halo_begin_(parity);
         if (halo_end_) halo_end_();
         break;
-    case core::StepStage::ApplyBoundary:
-        run_sweeps(boundary_sweeps_, pipeline::PhaseId::B1, parity, step);
+    case StepStage::ApplyBoundary:
+        run_sweeps(boundary_sweeps_, PhaseId::B1, parity, step);
         break;
-    case core::StepStage::Update:
-        run_sweeps(inner_collision_sweeps_, pipeline::PhaseId::B2, parity, step);
-        run_sweeps(outer_collision_sweeps_, pipeline::PhaseId::B3, parity, step);
+    case StepStage::Update:
+        run_sweeps(inner_collision_sweeps_, PhaseId::B2, parity, step);
+        run_sweeps(outer_collision_sweeps_, PhaseId::B3, parity, step);
         break;
-    case core::StepStage::EvaluateMoments:
-        run_sweeps(post_collision_sweeps_, pipeline::PhaseId::C, parity, step);
+    case StepStage::EvaluateMoments:
+        run_sweeps(post_collision_sweeps_, PhaseId::C, parity, step);
         break;
-    case core::StepStage::Swap:
+    case StepStage::Swap:
         // Commit point: the step advances only when it is stable, so a
         // rejected step never publishes a half-written state.
         last_step_committed_ = stability_ok();

@@ -31,8 +31,8 @@ public:
           dir_y_((zd.wall_axis == 1) ? zd.wall_dir : 0),
           dir_z_((zd.wall_axis == 2) ? zd.wall_dir : 0) {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             core::Index x, y, z = 0;

@@ -8,6 +8,7 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 namespace opencal
 {

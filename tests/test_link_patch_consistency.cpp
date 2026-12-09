@@ -53,7 +53,7 @@ TEST(LinkDetection, SurfaceLinksAgreeWithPatchDonors) {
     constexpr core::Index nx = 5, ny = 5;
     domain::FlagField flags(nx * ny);
     const core::Index center = 2 * nx + 2;
-    flags.set_flag(center, core::NodeFlag::SOLID_CURVED);
+    flags.set_flag(center, NodeFlag::SOLID_CURVED);
 
     // Radius 0.6 puts the surface between the centre and its 4 neighbours,
     // so each link has q = 0.6 and a unit normal.
@@ -69,7 +69,7 @@ TEST(LinkDetection, SurfaceLinksAgreeWithPatchDonors) {
         EXPECT_TRUE(link.wall_idx == center);
         EXPECT_TRUE(link.fluid_idx < flags.num_nodes());
         EXPECT_TRUE(link.fluid_idx != link.wall_idx);
-        EXPECT_TRUE(flags.get_flag(link.fluid_idx) == core::NodeFlag::FLUID);
+        EXPECT_TRUE(flags.get_flag(link.fluid_idx) == NodeFlag::FLUID);
         EXPECT_TRUE(link.q > 0.0 && link.q <= 1.0);
 
         const double nlen = std::sqrt(link.normal[0] * link.normal[0] +

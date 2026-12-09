@@ -34,8 +34,8 @@ public:
           source_map_(std::move(source_map))
     {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         for (size_t k = 0; k < indices_.size(); ++k) {
             for (int i = 0; i < Lattice::Q; ++i) {

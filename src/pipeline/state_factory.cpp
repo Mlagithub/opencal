@@ -26,7 +26,7 @@ BlockMap StateFactory::create(SimulationAssembly& sim,
 
         switch (block.kind) {
         case BlockKind::Fluid: {
-            if (block.representation == core::RepresentationKind::Moment) {
+            if (block.representation == RepresentationKind::Moment) {
                 auto& d = sim.add_moment_distribution(block.name, block.lattice);
                 if (!block.dynamics.empty()) {
                     d.collision_type = block.dynamics;

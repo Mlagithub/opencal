@@ -7,6 +7,7 @@
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 #include <omp.h>
 #include <stdexcept>

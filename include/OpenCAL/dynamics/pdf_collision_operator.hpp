@@ -24,7 +24,7 @@ namespace opencal::dynamics {
 template <typename Lattice>
 struct PdfCollisionContext {
     int parity = 0;
-    backend::BackendKind backend = backend::BackendKind::CpuSerial;
+    BackendKind backend = BackendKind::CpuSerial;
     core::Vector<core::real_t, 3> body_force{};
     const domain::ForceView* force_field = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets = nullptr;

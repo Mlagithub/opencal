@@ -4,6 +4,14 @@
 namespace opencal::observers {
 
 std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*parity*/) const {
+    // Prefer the representation-native quantity when it exists; otherwise
+    // integrate the common macro view.
+    if (moment_ != nullptr)
+        return {static_cast<core::real_t>(moment_->kinetic_energy())};
+
+    if (!macro_)
+        return {core::real_t{0}};
+
     core::real_t ek = 0.0;
 
     for (core::Index i = 0; i < macro_->num_nodes(); ++i) {

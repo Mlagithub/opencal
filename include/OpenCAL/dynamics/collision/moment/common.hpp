@@ -29,7 +29,7 @@ inline void fill_relaxation_rates(const View &cur,
                                   core::span<const std::uint8_t> solid,
                                   core::real_t omega, SgsModel &sgs,
                                   core::real_t *omega_eff,
-                                  backend::BackendKind backend)
+                                  BackendKind backend)
 {
     using real_t = core::real_t;
     constexpr int dim = Lattice::D;

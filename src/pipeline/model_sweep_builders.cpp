@@ -74,7 +74,7 @@ public:
                             g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
                     if (opt_neighbor &&
                         flag_field_->get_flag(*opt_neighbor) ==
-                            core::NodeFlag::FLUID) {
+                            NodeFlag::FLUID) {
                         g_pdfs_.f(idx, q, next_parity) =
                             g_pdfs_.f(*opt_neighbor, ThermalLattice::opp[q],
                                       next_parity);
@@ -100,8 +100,8 @@ std::shared_ptr<core::ISweep> build_temperature_wall(
         return nullptr;
 
     std::vector<core::Index> wall_nodes;
-    for (auto flag : {core::NodeFlag::SOLID_BOUNCE_BACK,
-                      core::NodeFlag::SOLID_CURVED}) {
+    for (auto flag : {NodeFlag::SOLID_BOUNCE_BACK,
+                      NodeFlag::SOLID_CURVED}) {
         auto indices = sim.index_lists->get_nodes(flag);
         wall_nodes.insert(wall_nodes.end(), indices.begin(), indices.end());
     }
@@ -142,8 +142,8 @@ std::shared_ptr<core::ISweep> build_phasefield_wetting(
         return nullptr;
 
     std::vector<core::Index> solid_nodes;
-    for (auto flag : {core::NodeFlag::SOLID_BOUNCE_BACK,
-                      core::NodeFlag::SOLID_CURVED}) {
+    for (auto flag : {NodeFlag::SOLID_BOUNCE_BACK,
+                      NodeFlag::SOLID_CURVED}) {
         auto indices = sim.index_lists->get_nodes(flag);
         solid_nodes.insert(solid_nodes.end(), indices.begin(), indices.end());
     }

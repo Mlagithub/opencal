@@ -24,35 +24,13 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/block.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 
 #include <memory>
 #include <vector>
 #include <cstdint>
 
 namespace opencal::domain {
-
-// ============================================================================
-//  PointClass — what kind of grid point is this?
-// ============================================================================
-
-enum class PointClass : uint8_t {
-    /// Owned by this rank — participates in collision.
-    InteriorPhysical = 0,
-
-    /// Physical periodic ghost layer — data copied from the opposite
-    /// physical boundary by ghost sync (Phase G).  Not in IndexLists;
-    /// flagged FLUID so boundary kernels accept it as a fluid neighbour.
-    PeriodicGhost    = 1,
-
-    /// MPI communication ghost layer — data received from a neighbour rank
-    /// via halo_end.  Not in IndexLists.
-    MpiHaloCell      = 2,
-
-    /// Outside the global domain (corner padding in MPI decompositions,
-    /// or outside a non-periodic boundary).  Flagged SOLID_BOUNCE_BACK.
-    OutOfDomain      = 3,
-};
 
 /// True for node classes whose neighbours are not locally computable.
 inline bool is_non_local(PointClass pc) {
@@ -149,7 +127,7 @@ public:
                 auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
                     idx, q, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
                     pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
-                if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == core::NodeFlag::FLUID) {
+                if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == NodeFlag::FLUID) {
                     pdfs_.f(idx, q, next_parity) = pdfs_.f(*opt_neighbor, Lattice::opp[q], next_parity);
                 }
             }

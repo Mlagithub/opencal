@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <OpenCAL/interfaces/IStepScheme.hpp>
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
@@ -12,20 +11,20 @@ namespace {
 
 struct RecordingScheme : core::IStepScheme {
     core::StepSchedule schedule_{
-        core::StepStage::Reconstruct,
-        core::StepStage::Update,
-        core::StepStage::Swap};
-    std::vector<core::StepStage> seen;
+        StepStage::Reconstruct,
+        StepStage::Update,
+        StepStage::Swap};
+    std::vector<StepStage> seen;
     core::Index index = 0;
     int parity = 0;
     bool committed = true;
 
     const core::StepSchedule& schedule() const override { return schedule_; }
-    void execute(core::StepStage stage,
+    void execute(StepStage stage,
                  core::span<const core::Index> /*nodes*/,
                  int /*p*/) override {
         seen.push_back(stage);
-        if (stage == core::StepStage::Swap) {
+        if (stage == StepStage::Swap) {
             ++index;
             parity = 1 - parity;
         }
@@ -42,25 +41,25 @@ TEST(StepSchedule, PdfSchemeDefaultOrder) {
 
     EXPECT_EQ(stages.size(), 6u);
     if (stages.size() == 6u) {
-        EXPECT_EQ(stages[0], core::StepStage::Reconstruct);
-        EXPECT_EQ(stages[1], core::StepStage::ExchangeHalo);
-        EXPECT_EQ(stages[2], core::StepStage::ApplyBoundary);
-        EXPECT_EQ(stages[3], core::StepStage::Update);
-        EXPECT_EQ(stages[4], core::StepStage::EvaluateMoments);
-        EXPECT_EQ(stages[5], core::StepStage::Swap);
+        EXPECT_EQ(stages[0], StepStage::Reconstruct);
+        EXPECT_EQ(stages[1], StepStage::ExchangeHalo);
+        EXPECT_EQ(stages[2], StepStage::ApplyBoundary);
+        EXPECT_EQ(stages[3], StepStage::Update);
+        EXPECT_EQ(stages[4], StepStage::EvaluateMoments);
+        EXPECT_EQ(stages[5], StepStage::Swap);
     }
 }
 
 TEST(StepSchedule, CanOverride) {
     pipeline::PerformanceRegistry registry;
     scheme::PdfScheme pdf(registry);
-    pdf.set_schedule({core::StepStage::Update, core::StepStage::Swap});
+    pdf.set_schedule({StepStage::Update, StepStage::Swap});
 
     const auto stages = pdf.schedule().stages();
     EXPECT_EQ(stages.size(), 2u);
     if (stages.size() == 2u) {
-        EXPECT_EQ(stages[0], core::StepStage::Update);
-        EXPECT_EQ(stages[1], core::StepStage::Swap);
+        EXPECT_EQ(stages[0], StepStage::Update);
+        EXPECT_EQ(stages[1], StepStage::Swap);
     }
 }
 
@@ -72,9 +71,9 @@ TEST(StepSchedule, DriverExecutesDeclaredOrder) {
 
     EXPECT_EQ(scheme.seen.size(), 3u);
     if (scheme.seen.size() == 3u) {
-        EXPECT_EQ(scheme.seen[0], core::StepStage::Reconstruct);
-        EXPECT_EQ(scheme.seen[1], core::StepStage::Update);
-        EXPECT_EQ(scheme.seen[2], core::StepStage::Swap);
+        EXPECT_EQ(scheme.seen[0], StepStage::Reconstruct);
+        EXPECT_EQ(scheme.seen[1], StepStage::Update);
+        EXPECT_EQ(scheme.seen[2], StepStage::Swap);
     }
 }
 
@@ -84,7 +83,7 @@ TEST(StepSchedule, DriverMirrorsSchemeCounter) {
 
     auto first = driver.execute_step(scheme);
     EXPECT_TRUE(first.advanced);
-    EXPECT_EQ(first.reason, pipeline::StopReason::None);
+    EXPECT_EQ(first.reason, StopReason::None);
     EXPECT_EQ(driver.current_step(), 1u);
     EXPECT_EQ(driver.current_parity(), 1);
 
@@ -102,12 +101,12 @@ TEST(StepSchedule, DriverEvaluatesStopConditions) {
     driver.set_stop_conditions([&] { return converged; },
                                [] { return false; });
 
-    EXPECT_EQ(driver.execute_step(scheme).reason, pipeline::StopReason::None);
+    EXPECT_EQ(driver.execute_step(scheme).reason, StopReason::None);
 
     converged = true;
     auto outcome = driver.execute_step(scheme);
     EXPECT_TRUE(outcome.advanced);
-    EXPECT_EQ(outcome.reason, pipeline::StopReason::Converged);
+    EXPECT_EQ(outcome.reason, StopReason::Converged);
 }
 
 TEST(StepSchedule, PdfSchemeIsAStepScheme) {

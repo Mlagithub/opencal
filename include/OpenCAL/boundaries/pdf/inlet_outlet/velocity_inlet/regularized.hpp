@@ -27,8 +27,8 @@ public:
         // TODO: Phase 5+ implementation
     }
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& /*context*/) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& /*context*/) override {
+        if (stage != StepStage::ApplyBoundary) return;
         // TODO: implement regularized velocity inlet
     }
 };

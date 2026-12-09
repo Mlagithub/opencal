@@ -1,6 +1,5 @@
 #pragma once
 
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/core/types.hpp>
 
 namespace opencal::core {

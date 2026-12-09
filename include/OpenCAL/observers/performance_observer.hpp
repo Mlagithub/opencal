@@ -1,10 +1,9 @@
 #pragma once
 
-#include <OpenCAL/interfaces/IObserver.hpp>
-#include <OpenCAL/observers/observer_config.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>         // for SimulationSpec full definition
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -27,7 +26,7 @@ namespace opencal::observers {
  *
  * The registry is reset after each sample so the next interval starts fresh.
  */
-class PerformanceObserver : public core::IObserver {
+class PerformanceObserver : public ObserverBase {
 public:
     PerformanceObserver() = default;
 
@@ -43,10 +42,10 @@ public:
         session_start_ = std::chrono::steady_clock::now();
     }
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         csv_path_ = args.output_path;
-        num_nodes_ = args.spec.grid.num_nodes();
+        num_nodes_ = args.run_config.grid.num_nodes();
         // Access the driver's registry via direct reference (avoiding the
         // assembly member keeps observer construction independent of layout).
         reg_ = &args.driver.perf_registry();
@@ -73,15 +72,15 @@ public:
 
         const double total_us = wall_s * 1e6;
 
-        auto phase_us = [&](pipeline::PhaseId id) -> double {
+        auto phase_us = [&](PhaseId id) -> double {
             return static_cast<double>(reg_->phase(id).total_ns) * 1e-3;
         };
 
-        const double pa  = phase_us(pipeline::PhaseId::A);
-        const double pb1 = phase_us(pipeline::PhaseId::B1);
-        const double pb2 = phase_us(pipeline::PhaseId::B2);
-        const double pb3 = phase_us(pipeline::PhaseId::B3);
-        const double pc  = phase_us(pipeline::PhaseId::C);
+        const double pa  = phase_us(PhaseId::A);
+        const double pb1 = phase_us(PhaseId::B1);
+        const double pb2 = phase_us(PhaseId::B2);
+        const double pb3 = phase_us(PhaseId::B3);
+        const double pc  = phase_us(PhaseId::C);
 
         auto pct = [&](double us) -> double {
             return (total_us > 0.0) ? (us / total_us * 100.0) : 0.0;

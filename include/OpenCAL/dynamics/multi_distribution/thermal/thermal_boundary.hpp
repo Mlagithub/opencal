@@ -48,8 +48,8 @@ public:
           T_wall_(T_wall)
     {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         core::Vector<core::real_t, ThermalLattice::D> u_zero{};
         for (core::Index idx : indices_) {
@@ -59,7 +59,7 @@ public:
                     idx, i,
                     g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
                     g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
-                if (opt_fluid && flag_field_.get_flag(*opt_fluid) == core::NodeFlag::FLUID) {
+                if (opt_fluid && flag_field_.get_flag(*opt_fluid) == NodeFlag::FLUID) {
                     int opp = ThermalLattice::opp[i];
                     core::real_t g_opp = g_pdfs_.f(*opt_fluid, opp, parity);
                     g_pdfs_.f(idx, i, parity) = -g_opp + 2.0 * ThermalLattice::w[i] * T_wall_;

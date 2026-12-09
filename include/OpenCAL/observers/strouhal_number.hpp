@@ -29,7 +29,7 @@ public:
           window_size_(window_size)
     {}
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval, {"StrouhalNumber"});
         ref_len_ = static_cast<core::real_t>(

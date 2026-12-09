@@ -133,8 +133,8 @@ TEST(GeometryBuilder, StlMatchesAnalyticBoxGeometry) {
 
     EXPECT_EQ(stl_geom.flags.num_nodes(), box_geom.flags.num_nodes());
     for (opencal::core::Index n = 0; n < stl_geom.flags.num_nodes(); ++n) {
-        EXPECT_EQ(stl_geom.flags.get_flag(n) != opencal::core::NodeFlag::FLUID,
-                  box_geom.flags.get_flag(n) != opencal::core::NodeFlag::FLUID)
+        EXPECT_EQ(stl_geom.flags.get_flag(n) != opencal::NodeFlag::FLUID,
+                  box_geom.flags.get_flag(n) != opencal::NodeFlag::FLUID)
             << "node " << n;
     }
     EXPECT_EQ(stl_geom.cut_links.size(), box_geom.cut_links.size());

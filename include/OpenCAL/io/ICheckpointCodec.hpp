@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/core/representation_kind.hpp>
+#include <OpenCAL/core/enums.hpp>
 
 #include <iosfwd>
 
@@ -22,7 +22,7 @@ class ICheckpointCodec {
 public:
     virtual ~ICheckpointCodec() = default;
 
-    virtual core::RepresentationKind representation() const = 0;
+    virtual RepresentationKind representation() const = 0;
 
     /// Write header and payload of the bound state to `out`.
     virtual void write(std::ostream& out) const = 0;

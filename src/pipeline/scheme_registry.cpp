@@ -30,20 +30,20 @@ SchemeRegistry& scheme_registry()
     return SchemeRegistry::instance();
 }
 
-bool is_combination_supported(core::RepresentationKind representation,
+bool is_combination_supported(RepresentationKind representation,
                               SchemeKind scheme)
 {
     return scheme_registry().contains({representation, scheme});
 }
 
-SchemeBuildResult create_scheme(core::RepresentationKind representation,
-                                SchemeKind scheme,
-                                SchemeBuildContext& ctx)
+std::shared_ptr<core::IStepScheme> create_scheme(
+    RepresentationKind representation, SchemeKind scheme,
+    SchemeBuildContext& ctx)
 {
     if (!is_combination_supported(representation, scheme)) {
         throw std::invalid_argument(
             std::string("SchemeRegistry: no builder for representation ") +
-            (representation == core::RepresentationKind::Pdf ? "Pdf" : "Moment") +
+            (representation == RepresentationKind::Pdf ? "Pdf" : "Moment") +
             " / scheme " + to_string(scheme));
     }
     return scheme_registry().create({representation, scheme}, ctx);
@@ -53,12 +53,12 @@ namespace {
 
 OPENCAL_REGISTER_BUILDER(
     scheme_registry(),
-    (SchemeKey{core::RepresentationKind::Pdf, SchemeKind::Pull}),
+    (SchemeKey{RepresentationKind::Pdf, SchemeKind::Pull}),
     build_pdf_scheme, pdf_pull);
 
 OPENCAL_REGISTER_BUILDER(
     scheme_registry(),
-    (SchemeKey{core::RepresentationKind::Moment, SchemeKind::Home}),
+    (SchemeKey{RepresentationKind::Moment, SchemeKind::Home}),
     build_moment_scheme, moment_home);
 
 } // namespace

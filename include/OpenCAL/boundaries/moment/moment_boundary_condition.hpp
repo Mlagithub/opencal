@@ -2,7 +2,6 @@
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <memory>
@@ -40,15 +39,15 @@ public:
     const char *name() const { return boundary_->name(); }
     boundary_t &boundary() { return *boundary_; }
 
-    void apply(core::StepStage stage,
+    void apply(StepStage stage,
                core::span<const core::Index> /*nodes*/,
                const context_t &context) override {
         context_t local = context;
         switch (stage) {
-        case core::StepStage::Reconstruct:
+        case StepStage::Reconstruct:
             boundary_->pre_stream(local);
             break;
-        case core::StepStage::ApplyBoundary:
+        case StepStage::ApplyBoundary:
             boundary_->post_stream(local);
             break;
         default:

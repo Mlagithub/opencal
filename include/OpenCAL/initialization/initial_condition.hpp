@@ -21,8 +21,6 @@
 namespace opencal::initialization
 {
 
-enum class InitRegion { All, Fluid };
-
 struct InitContext
 {
     core::Index nx = 0, ny = 0, nz = 1;

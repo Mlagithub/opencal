@@ -15,6 +15,7 @@
 #include <OpenCAL/representation/moment/view.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 namespace opencal::initialization
@@ -27,6 +28,67 @@ InitialConditionRegistry &initial_condition_registry()
 
 namespace
 {
+
+/// One resolved `InitialCondition` entry.  Kept local to this TU: the initial
+/// condition is the component that owns its parameters, so no public mirror
+/// type is needed.
+struct ParsedCondition
+{
+    std::string type = "ModelDefault";
+    cfg::View params{nullptr};
+    InitRegion region = InitRegion::All;
+};
+
+/// Parse `InitialCondition` (single object or `conditions` list) from the
+/// YAML root.  A missing section resolves to the model default (a no-op).
+std::vector<ParsedCondition> parse_initial_conditions(cfg::View root)
+{
+    std::vector<ParsedCondition> result;
+
+    auto parse_one = [](cfg::View view) {
+        ParsedCondition condition;
+        condition.type =
+            core::get_val_or<std::string>(view, "type", "ModelDefault");
+        condition.params = view;
+
+        auto region = core::get_val_or<std::string>(view, "region", "all");
+        std::transform(region.begin(), region.end(), region.begin(),
+                       [](unsigned char c) {
+                           return static_cast<char>(std::tolower(c));
+                       });
+        condition.region = (region == "fluid") ? InitRegion::Fluid
+                                               : InitRegion::All;
+        return condition;
+    };
+
+    auto init_view = root.subobj("InitialCondition");
+    if (!init_view)
+    {
+        result.push_back(ParsedCondition{});
+        return result;
+    }
+
+    auto conditions = init_view->subobj("conditions");
+    if (conditions)
+    {
+        auto array = conditions->array_view();
+        if (array && array->size() > 0)
+        {
+            for (std::size_t i = 0; i < array->size(); ++i)
+            {
+                auto item = conditions->at(i);
+                if (item)
+                    result.push_back(parse_one(item.value()));
+            }
+            if (result.empty())
+                result.push_back(ParsedCondition{});
+            return result;
+        }
+    }
+
+    result.push_back(parse_one(init_view.value()));
+    return result;
+}
 
 template <class Lattice>
 void write_pdf_state(SimulationAssembly::Distribution &d,
@@ -121,7 +183,7 @@ void project_initial_fields(SimulationAssembly &sim,
         if (!d)
             continue;
 
-        if (d->representation == core::RepresentationKind::Moment)
+        if (d->representation == RepresentationKind::Moment)
         {
             switch (d->d())
             {
@@ -148,20 +210,24 @@ void project_initial_fields(SimulationAssembly &sim,
 }
 
 void apply_initial_conditions(SimulationAssembly &sim,
-                              const SimulationSpec &spec,
+                              const Config &config,
                               const preprocessing::PreprocessingResult &prep,
                               const domain::FlagField &flags,
                               const ModelDefinition &definition)
 {
     (void)prep;
     const core::Index n = sim.nx * sim.ny * sim.nz;
-    if (n == 0 || spec.init_conditions.empty())
+    if (n == 0)
+        return;
+
+    const auto parsed = parse_initial_conditions(config.root);
+    if (parsed.empty())
         return;
 
     InitialFieldSet fields;
     fields.reset(n, /*write_all=*/0);
 
-    for (const auto &ic_spec : spec.init_conditions)
+    for (const auto &ic_spec : parsed)
     {
         auto condition = initial_condition_registry().try_create(ic_spec.type);
         if (!condition)
@@ -197,14 +263,14 @@ void apply_initial_conditions(SimulationAssembly &sim,
         ctx.ny = sim.ny;
         ctx.nz = sim.nz;
         ctx.dim = sim.nz > 1 ? 3 : 2;
-        ctx.origin_x = spec.grid.dx[0] > 0.0
-                           ? spec.grid.domain_min[0] / spec.grid.dx[0]
+        ctx.origin_x = config.grid.dx[0] > 0.0
+                           ? config.grid.domain_min[0] / config.grid.dx[0]
                            : 0.0;
-        ctx.origin_y = spec.grid.dx[1] > 0.0
-                           ? spec.grid.domain_min[1] / spec.grid.dx[1]
+        ctx.origin_y = config.grid.dx[1] > 0.0
+                           ? config.grid.domain_min[1] / config.grid.dx[1]
                            : 0.0;
-        ctx.origin_z = spec.grid.dx[2] > 0.0
-                           ? spec.grid.domain_min[2] / spec.grid.dx[2]
+        ctx.origin_z = config.grid.dx[2] > 0.0
+                           ? config.grid.domain_min[2] / config.grid.dx[2]
                            : 0.0;
         ctx.mask = mask_ptr;
         ctx.params = ic_spec.params;

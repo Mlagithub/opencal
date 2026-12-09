@@ -18,16 +18,16 @@ public:
     FlagField() : flags_(), size_(0) {}
 
     explicit FlagField(core::Index s)
-        : flags_(s, static_cast<uint8_t>(core::NodeFlag::FLUID)), size_(s) {}
+        : flags_(s, static_cast<uint8_t>(NodeFlag::FLUID)), size_(s) {}
 
     /// Set the NodeFlag for a node.
-    void set_flag(core::Index idx, core::NodeFlag flag) {
+    void set_flag(core::Index idx, NodeFlag flag) {
         flags_[idx] = static_cast<uint8_t>(flag);
     }
 
     /// Get the NodeFlag for a node.
-    core::NodeFlag get_flag(core::Index idx) const {
-        return static_cast<core::NodeFlag>(flags_[idx]);
+    NodeFlag get_flag(core::Index idx) const {
+        return static_cast<NodeFlag>(flags_[idx]);
     }
 
     /// Raw uint8_t access (for backward compatibility with code that

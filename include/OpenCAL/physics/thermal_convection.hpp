@@ -73,7 +73,7 @@ namespace opencal
         void initialize_fields(
             SimulationAssembly &sim,
             const pipeline::BlockMap &blocks,
-            const SimulationSpec &spec,
+            const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {

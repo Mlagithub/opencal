@@ -2,7 +2,7 @@
 
 namespace opencal::observers {
 
-void CuttingPlane::configure(const pipeline::ObserverFactoryArgs& args)
+void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval, build_columns(), false);
 

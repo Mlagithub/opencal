@@ -1,16 +1,14 @@
 #pragma once
 
-#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/math/vector.hpp>
-#include <cmath>
+
 #include <fstream>
 #include <string>
 #include <vector>
-#include <limits>
 
-namespace opencal::pipeline {
+namespace opencal::observers {
 
 /**
  * @brief Periodic Observer that checks steady-state convergence of the
@@ -35,7 +33,7 @@ namespace opencal::pipeline {
  * Storage: maintains a flat std::vector<real_t> of size dim * num_nodes
  * for the previous velocity snapshot.
  */
-class ConvergenceMonitor : public core::IObserver {
+class ConvergenceMonitor : public ObserverBase {
 public:
     enum class Mode { Absolute, Trend };
 
@@ -48,8 +46,8 @@ public:
                        int dim,
                        core::Index interval = 100,
                        core::real_t tolerance = 1e-6)
-        : macro_(macro), dim_(dim),
-          interval_(interval), tolerance_(tolerance)
+        : ObserverBase(interval), macro_(macro), dim_(dim),
+          tolerance_(tolerance)
     {
         prev_u_.resize(static_cast<size_t>(dim_) * macro_.num_nodes(), 0.0);
         // Initialize snapshot to current velocity field to avoid false
@@ -72,9 +70,6 @@ public:
 
     /// The absolute max velocity difference from the last check (for diagnostics).
     core::real_t last_raw_diff() const { return last_raw_diff_; }
-
-    /// Interval at which convergence is checked.
-    core::Index interval() const { return interval_; }
 
     // ---- Mode configuration ----
 
@@ -107,7 +102,6 @@ private:
 
     opencal::representation::pdf::MacroView macro_;
     int dim_;
-    core::Index interval_;
     core::real_t tolerance_;
 
     mutable std::vector<core::real_t> prev_u_;   // dim * num_nodes, flat
@@ -129,4 +123,4 @@ private:
     mutable std::ofstream csv_file_;
 };
 
-} // namespace opencal::pipeline
+} // namespace opencal::observers

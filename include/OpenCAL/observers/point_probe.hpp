@@ -22,7 +22,7 @@ class PointProbe : public CsvTimeSeriesObserver {
 public:
     PointProbe() = default;
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(
             std::string(args.output_path),

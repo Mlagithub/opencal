@@ -90,7 +90,7 @@ void Voxelizer::voxelize(
     core::Index Nx, core::Index Ny, core::Index Nz,
     const core::Vector<core::real_t, 3>& domain_min,
     const core::Vector<core::real_t, 3>& dx,
-    core::NodeFlag solid_flag)
+    NodeFlag solid_flag)
 {
     #ifdef _OPENMP
     #if _OPENMP >= 200805

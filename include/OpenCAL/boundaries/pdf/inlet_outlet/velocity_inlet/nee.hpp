@@ -69,8 +69,8 @@ public:
             u_target_[d] = static_cast<core::real_t>(zd.velocity[d]);
     }
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         // Precompute the "gather" direction to reach the adjacent interior node.
         // From the inlet node, the interior is one step in wall_dir along wall_axis.
@@ -105,7 +105,7 @@ public:
             if (!opt_adj) continue;
 
             core::Index adj = *opt_adj;
-            if (flag_field_.get_flag(adj) != core::NodeFlag::FLUID) continue;
+            if (flag_field_.get_flag(adj) != NodeFlag::FLUID) continue;
 
             // Read density from adjacent node (velocity is enforced)
             core::real_t rho_adj = macro_.rho(adj);

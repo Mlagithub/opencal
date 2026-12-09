@@ -22,12 +22,12 @@ namespace {
 struct CountingCondition final : core::IBoundaryCondition<core::BoundaryContext> {
     int calls = 0;
     int parity = -1;
-    core::StepStage last = core::StepStage::Update;
+    StepStage last = StepStage::Update;
 
-    void apply(core::StepStage stage,
+    void apply(StepStage stage,
                core::span<const core::Index> /*nodes*/,
                const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary)
+        if (stage != StepStage::ApplyBoundary)
             return;
         ++calls;
         parity = context.parity;
@@ -44,18 +44,18 @@ TEST(BoundaryCondition, DistributionSweepUsesGenericCondition) {
 
     EXPECT_EQ(raw->calls, 1);
     EXPECT_EQ(raw->parity, 1);
-    EXPECT_EQ(raw->last, core::StepStage::ApplyBoundary);
+    EXPECT_EQ(raw->last, StepStage::ApplyBoundary);
 }
 
 TEST(BoundaryCondition, DistributionConditionOnlyFiresOnApplyStage) {
     CountingCondition condition;
 
-    condition.apply(core::StepStage::Reconstruct,
+    condition.apply(StepStage::Reconstruct,
                     core::span<const core::Index>{},
                     core::BoundaryContext{1});
     EXPECT_EQ(condition.calls, 0);
 
-    condition.apply(core::StepStage::ApplyBoundary,
+    condition.apply(StepStage::ApplyBoundary,
                     core::span<const core::Index>{},
                     core::BoundaryContext{1});
     EXPECT_EQ(condition.calls, 1);
@@ -80,7 +80,7 @@ TEST(BoundaryCondition, ZeroGradientOutletStepsInward) {
     std::vector<core::Index> indices{wall};
     boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(
         pdfs, indices, /*dir_x=*/1, 0, 0);
-    bc.apply(core::StepStage::ApplyBoundary, {},
+    bc.apply(StepStage::ApplyBoundary, {},
              core::BoundaryContext{0});
 
     for (int i = 0; i < L::Q; ++i)
@@ -119,11 +119,11 @@ TEST(BoundaryCondition, MomentConditionMapsStagesToHooks) {
     Adapter condition(std::move(raw));
     Base& base = condition;
 
-    base.apply(core::StepStage::Reconstruct,
+    base.apply(StepStage::Reconstruct,
                core::span<const core::Index>{}, context);
-    base.apply(core::StepStage::ApplyBoundary,
+    base.apply(StepStage::ApplyBoundary,
                core::span<const core::Index>{}, context);
-    base.apply(core::StepStage::Update,
+    base.apply(StepStage::Update,
                core::span<const core::Index>{}, context);
 
     EXPECT_EQ(counter->pre, 1);

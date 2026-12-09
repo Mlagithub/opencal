@@ -3,7 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <array>
 #include <cassert>
 #include <optional>
@@ -530,7 +530,7 @@ inline core::Index BlockDomain::count_fluid_nodes(
         for (core::Index iy = iy0; iy < iy1; ++iy)
             for (core::Index ix = ix0; ix < ix1; ++ix) {
                 core::Index idx = coord_to_index_static(ix, iy, iz, block.nx(), block.ny());
-                if (flag_field->get_flag(idx) == core::NodeFlag::FLUID)
+                if (flag_field->get_flag(idx) == NodeFlag::FLUID)
                     ++count;
             }
     return count;

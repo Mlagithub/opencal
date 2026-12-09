@@ -1,19 +1,18 @@
 #pragma once
 
-#include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/core/config.hpp>
 
-#include <string>
+#include <configweave/config.h>
 
 namespace opencal {
 
 /**
- * @brief Engine-independent part of a case parsed directly into the spec.
+ * @brief Parse the engine-independent part of a case into the thin Config.
  *
- * The parser fills grid, execution controls and initial conditions on the
- * SimulationSpec; there is no intermediate copy.
+ * Fills grid, execution controls and backend.  Components that own their own
+ * parameters (initial conditions, observers, boundaries, physics) read them
+ * from `Config::root` later, so nothing is mirrored here.
  */
-std::vector<InitialConditionSpec> parse_initial_conditions(cfg::View root_view);
-
-void apply_case_setup(SimulationSpec &spec, cfg::View root_view);
+void apply_case_setup(Config &config, cfg::View root_view);
 
 } // namespace opencal

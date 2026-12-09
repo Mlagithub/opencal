@@ -7,7 +7,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
@@ -29,7 +29,6 @@ namespace opencal
 {
 
 struct SimulationAssembly;
-struct SimulationSpec;
 class IPhysicsModel;
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -46,10 +45,10 @@ struct GpuBoundaryDispatch {
 #endif
 
 struct CompileContext {
-    // Core references (from Simulation members)
-    SimulationSpec &spec;
+    // Thin common configuration (typed values + the raw YAML root view)
+    const Config &spec;
     IPhysicsModel &model;
-    std::optional<cfg::View> &root_view;
+    cfg::View root;
 
     // Preprocessing result (optional — FlagField has no default ctor)
     std::optional<preprocessing::PreprocessingResult> prep;
@@ -72,13 +71,14 @@ struct CompileContext {
 
     // GridClassifier outputs (consumed by later compilation phases)
     std::vector<core::Index> ghost_sync_map;
-    std::vector<domain::PointClass> point_classes;
+    std::vector<PointClass> point_classes;
 
     std::vector<core::Index> mpi_physical_boundaries;
 
-    // Material data (consumed from Simulation members)
-    std::vector<int16_t> &material_ids;
-    MaterialTable &material_table;
+    // Material data owned by the compile transaction, moved into the assembly
+    // when compilation finishes.
+    std::vector<int16_t> material_ids;
+    MaterialTable material_table;
 
     // The assembly being built (reference to compile() local — avoids
     // dangling pointer when MpiHaloExchange stores &sim)

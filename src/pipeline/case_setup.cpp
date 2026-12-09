@@ -3,17 +3,19 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
 #include <variant>
 
 namespace opencal {
 
-void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
+void apply_case_setup(Config &config, cfg::View root_view)
 {
 
     int64_t resolution = core::get_val_or<int64_t>(root_view, "Domain.Resolution", 0);
@@ -123,12 +125,12 @@ void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
             ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Physics.L0",
                           "All dimensions are periodic or no zones found — specify Physics.L0");
 
-            setup.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
+            config.grid = preprocessing::compute_grid(*zones_obj, resolution, L0_phys);
         }
     }
 
     // Explicit domain extent for zone-less (e.g. fully periodic) cases
-    if (setup.grid.num_nodes() == 0)
+    if (config.grid.num_nodes() == 0)
     {
         auto size = core::get_vec_or<core::real_t, 3>(
             root_view, "Domain.Size", core::Vector<core::real_t, 3>{});
@@ -138,8 +140,8 @@ void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
                           "Domain.Size requires Physics.L0");
             core::real_t dx_val =
                 static_cast<core::real_t>(L0_phys / static_cast<double>(resolution));
-            setup.grid.dx = {dx_val, dx_val, dx_val};
-            setup.grid.domain_min = {0, 0, 0};
+            config.grid.dx = {dx_val, dx_val, dx_val};
+            config.grid.domain_min = {0, 0, 0};
             auto cells = [dx_val](core::real_t len) {
                 if (len <= 0)
                     return core::Index(1);
@@ -147,12 +149,12 @@ void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
                     1, static_cast<core::Index>(
                            std::llround(static_cast<double>(len / dx_val))));
             };
-            setup.grid.Nx = cells(size[0]);
-            setup.grid.Ny = cells(size[1]);
-            setup.grid.Nz = cells(size[2]);
+            config.grid.Nx = cells(size[0]);
+            config.grid.Ny = cells(size[1]);
+            config.grid.Nz = cells(size[2]);
             OPENCAL_INFO("compute_grid: Domain.Size=[", size[0], ", ", size[1], ", ",
-                         size[2], "] → ", setup.grid.Nx, "x", setup.grid.Ny,
-                         "x", setup.grid.Nz);
+                         size[2], "] → ", config.grid.Nx, "x", config.grid.Ny,
+                         "x", config.grid.Nz);
         }
     }
 
@@ -172,7 +174,7 @@ void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
                 {
                     if (*flag)
                     {
-                        setup.grid.per_y = true;
+                        config.grid.per_y = true;
                         OPENCAL_WARN("Domain.Periodic: 'y' is read as a YAML "
                                      "boolean; treating it as the y axis "
                                      "(prefer 'y-axis')");
@@ -183,70 +185,106 @@ void apply_case_setup(SimulationSpec &setup, cfg::View root_view)
                 if (ax == nullptr)
                     continue;
                 if (*ax == "x" || *ax == "X" || *ax == "x-axis" || *ax == "xaxis")
-                    setup.grid.per_x = true;
+                    config.grid.per_x = true;
                 if (*ax == "y" || *ax == "Y" || *ax == "y-axis" || *ax == "yaxis")
-                    setup.grid.per_y = true;
+                    config.grid.per_y = true;
                 if (*ax == "z" || *ax == "Z" || *ax == "z-axis" || *ax == "zaxis")
-                    setup.grid.per_z = true;
+                    config.grid.per_z = true;
             }
         }
     }
 
-    // 4. Derive physics (models compute tau etc. internally in init_fields)
+    // 4. Execution controls — the typed part of the thin common config.
+    //    Component-specific parameters (observers, boundaries, initial
+    //    conditions, physics) stay in `config.root` for the owning component.
+    config.max_steps = core::get_val_or<int64_t>(
+        root_view, "Execution.MaxSteps", config.max_steps);
+    config.log_interval = core::get_val_or<int64_t>(
+        root_view, "Execution.LogInterval", config.log_interval);
+    config.stability_check_interval = core::get_val_or<int64_t>(
+        root_view, "Execution.Communication.StabilityCheckInterval",
+        config.stability_check_interval);
 
-    // 5. Execution spec (includes Backend, Convergence, Observers)
-    setup.execution = ExecutionSpec::from_view(root_view);
+    {
+        const auto backend = core::get_val_or<std::string>(
+            root_view, "Execution.Backend", "CpuSerial");
+        if (backend == "CpuOmp")
+            config.backend = BackendKind::CpuOmp;
+        else if (backend == "Cuda")
+            config.backend = BackendKind::Cuda;
+        else
+            config.backend = BackendKind::CpuSerial;
+    }
 
-    // 6. InitialCondition — ordered list; default is ModelDefault (no-op).
-    setup.init_conditions = parse_initial_conditions(root_view);
+    if (auto cv = root_view.lookup("Execution.Convergence"))
+    {
+        const auto &value = cv.value();
+        if (!core::get_val_or<bool>(value, "Enabled", true))
+        {
+            config.convergence.config = std::monostate{};
+        }
+        else
+        {
+            config.convergence.interval = static_cast<core::Index>(
+                core::get_val_or<int64_t>(value, "Interval", 100));
+
+            const auto mode =
+                core::get_val_or<std::string>(value, "Mode", "Absolute");
+            if (mode == "Statistics")
+            {
+                config.convergence.config = StatisticsConvergence{
+                    static_cast<core::Index>(
+                        core::get_val_or<int64_t>(value, "WindowSize", 20)),
+                    core::get_val_or<core::real_t>(value, "Tolerance",
+                                                   core::real_t(1e-5))};
+            }
+            else if (mode == "Trend")
+            {
+                config.convergence.config = TrendConvergence{
+                    core::get_val_or<core::real_t>(value, "Factor",
+                                                   core::real_t(0.1)),
+                    static_cast<core::Index>(
+                        core::get_val_or<int64_t>(value, "Warmup", 200))};
+            }
+            else
+            {
+                config.convergence.config = AbsoluteConvergence{
+                    core::get_val_or<core::real_t>(value, "Tolerance",
+                                                   core::real_t(1e-6))};
+            }
+        }
+    }
 }
 
-std::vector<InitialConditionSpec> parse_initial_conditions(cfg::View root_view)
+Config Config::from_yaml(cfg::View root_view, const std::string &name)
 {
-    std::vector<InitialConditionSpec> result;
+    Config config;
+    config.name = name;
+    config.root = root_view;
 
-    auto parse_one = [](cfg::View view) {
-        InitialConditionSpec spec;
-        spec.type = core::get_val_or<std::string>(view, "type", "ModelDefault");
-        spec.params = view;
+    const auto representation_name = core::get_val_or<std::string>(
+        root_view, "Physics.Representation", "Pdf");
+    ASSERT_ENSURE(representation_name == "Pdf" || representation_name == "Moment",
+                  ConfigValidationFailed, "Physics.Representation",
+                  "Unknown representation: " + representation_name);
+    config.representation = representation_name == "Moment"
+                                ? RepresentationKind::Moment
+                                : RepresentationKind::Pdf;
 
-        auto region =
-            core::get_val_or<std::string>(view, "region", "all");
-        std::transform(region.begin(), region.end(), region.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-        spec.region = (region == "fluid")
-                          ? initialization::InitRegion::Fluid
-                          : initialization::InitRegion::All;
-        return spec;
-    };
-
-    auto init_view = root_view.subobj("InitialCondition");
-    if (!init_view)
+    const auto scheme_name = core::get_val_or<std::string>(
+        root_view, "Physics.Scheme", "Pull");
+    try
     {
-        result.push_back(InitialConditionSpec{});
-        return result;
+        config.scheme = pipeline::scheme_kind_from_string(scheme_name);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Scheme",
+                      error.what());
     }
 
-    auto conditions = init_view->subobj("conditions");
-    if (conditions)
-    {
-        auto array = conditions->array_view();
-        if (array && array->size() > 0)
-        {
-            for (size_t i = 0; i < array->size(); ++i)
-            {
-                auto item = conditions->at(i);
-                if (item)
-                    result.push_back(parse_one(item.value()));
-            }
-            if (result.empty())
-                result.push_back(InitialConditionSpec{});
-            return result;
-        }
-    }
-
-    result.push_back(parse_one(init_view.value()));
-    return result;
+    apply_case_setup(config, root_view);
+    return config;
 }
 
 } // namespace opencal

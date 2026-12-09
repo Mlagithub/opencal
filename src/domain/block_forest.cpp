@@ -6,7 +6,7 @@
 //  preventing conflicts with gtest internals on MSVC.
 
 #include <OpenCAL/domain/block_forest.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 
 namespace opencal::domain {
 

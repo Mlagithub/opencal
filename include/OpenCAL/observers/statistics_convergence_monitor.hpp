@@ -1,16 +1,15 @@
 #pragma once
 
-#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <cmath>
+
 #include <deque>
 #include <fstream>
-#include <numeric>
 #include <string>
 
-namespace opencal::pipeline {
+namespace opencal::observers {
 
 /**
  * @brief Convergence monitor based on statistical stationarity of
@@ -35,7 +34,7 @@ namespace opencal::pipeline {
  * Only FLUID nodes (via IndexLists) contribute to the energy sum
  * for physical correctness.
  */
-class StatisticsConvergenceMonitor : public core::IObserver {
+class StatisticsConvergenceMonitor : public ObserverBase {
 public:
     /// @param macro      MacroView (non-owning)
     /// @param fluid_nodes Span of fluid node indices (from IndexLists)
@@ -47,9 +46,9 @@ public:
                                  core::Index check_interval = 100,
                                  core::Index window_size = 10,
                                  core::real_t tolerance = 1e-5)
-        : macro_(macro), fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end()),
-          interval_(check_interval), window_size_(window_size),
-          tolerance_(tolerance)
+        : ObserverBase(check_interval), macro_(macro),
+          fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end()),
+          window_size_(window_size), tolerance_(tolerance)
     {}
 
     bool should_execute(core::Index step) const override {
@@ -63,7 +62,6 @@ public:
     bool has_converged() const { return converged_; }
     core::real_t relative_std() const { return rel_std_; }
     core::real_t mean_energy() const { return mean_energy_; }
-    core::Index interval() const { return interval_; }
 
     void enable_csv_output(const std::string& path) { csv_file_.open(path); }
 
@@ -73,7 +71,6 @@ private:
 
     opencal::representation::pdf::MacroView macro_;
     std::vector<core::Index> fluid_nodes_;
-    core::Index interval_;
     core::Index window_size_;
     core::real_t tolerance_;
 
@@ -85,4 +82,4 @@ private:
     mutable std::ofstream csv_file_;
 };
 
-} // namespace opencal::pipeline
+} // namespace opencal::observers

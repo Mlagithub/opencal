@@ -3,6 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
+// Core enums (RepresentationKind, BackendKind, StepStage, SgsVariant, ...) are
+// part of the shared vocabulary of every stage and are dependency-free.
+#include <OpenCAL/core/enums.hpp>
+
 // ── CUDA host/device annotation macro ──
 #ifdef __CUDACC__
 #define OPENCAL_HOST_DEVICE __host__ __device__
@@ -26,10 +30,6 @@ using real_t = double;
 
 // Distinguishes compute precision from storage element type where both appear.
 using compute_t = real_t;
-
-// Element type physically stored in a field buffer.
-// F64/F32 are plain floating point; I16 is a quantized (codec-based) layout.
-enum class StorageKind : std::uint8_t { F64 = 0, F32 = 1, I16 = 2 };
 
 // 1D flattened index for accessing grids and fields
 using Index = std::size_t;

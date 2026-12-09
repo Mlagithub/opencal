@@ -24,7 +24,7 @@ namespace opencal::domain {
 class IndexLists {
 public:
   static constexpr size_t NUM_FLAGS =
-      static_cast<size_t>(core::NodeFlag::COUNT);
+      static_cast<size_t>(NodeFlag::COUNT);
 
   IndexLists() {
     for (auto &list : lists_by_flag_) {
@@ -43,7 +43,7 @@ public:
    * both FLUID and adjacent to a boundary).  Callers should add it
    * to each relevant list.
    */
-  void add_node(core::Index idx, core::NodeFlag flag) {
+  void add_node(core::Index idx, NodeFlag flag) {
     auto id = static_cast<size_t>(flag);
     ASSERT_INDEX_IN(id, NUM_FLAGS);
     lists_by_flag_[id].push_back(idx);
@@ -54,7 +54,7 @@ public:
   // =========================================================================
 
   /// Get the list of all nodes with the given flag.
-  core::span<const core::Index> get_nodes(core::NodeFlag flag) const {
+  core::span<const core::Index> get_nodes(NodeFlag flag) const {
     auto id = static_cast<size_t>(flag);
     ASSERT_INDEX_IN(id, NUM_FLAGS);
     const auto& vec = lists_by_flag_[id];
@@ -63,22 +63,22 @@ public:
 
   /// Convenience: all FLUID nodes (inner + outer).
   core::span<const core::Index> fluid() const {
-    return get_nodes(core::NodeFlag::FLUID);
+    return get_nodes(NodeFlag::FLUID);
   }
 
   /// Convenience: all solid bounce-back nodes.
   core::span<const core::Index> solid_bounce_back() const {
-    return get_nodes(core::NodeFlag::SOLID_BOUNCE_BACK);
+    return get_nodes(NodeFlag::SOLID_BOUNCE_BACK);
   }
 
   /// Convenience: velocity inlet nodes.
   core::span<const core::Index> inlet_velocity() const {
-    return get_nodes(core::NodeFlag::INLET_VELOCITY);
+    return get_nodes(NodeFlag::INLET_VELOCITY);
   }
 
   /// Convenience: outlet nodes.
   core::span<const core::Index> outlet() const {
-    return get_nodes(core::NodeFlag::OUTLET);
+    return get_nodes(NodeFlag::OUTLET);
   }
 
   // =========================================================================

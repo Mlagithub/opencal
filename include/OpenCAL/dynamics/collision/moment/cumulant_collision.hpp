@@ -35,7 +35,7 @@ struct CumulantCollision
     void prepare(const view_t &cur,
                  real_t *pi_post,
                  real_t *omega_eff,
-                 backend::BackendKind backend) const
+                 BackendKind backend) const
     {
         detail::fill_relaxation_rates<HasSgs, Lattice>(
             cur, solid_, omega_, sgs_, omega_eff, backend);

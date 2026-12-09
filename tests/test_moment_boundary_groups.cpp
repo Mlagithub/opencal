@@ -9,7 +9,7 @@ namespace opencal {
 namespace {
 
 using Registry = boundaries::moment::BoundaryRegistry<2, double, double>;
-using boundaries::moment::BoundaryKind;
+using opencal::BoundaryKind;
 
 TEST(MomentBoundaryGroups, WallGroup) {
     Registry registry;

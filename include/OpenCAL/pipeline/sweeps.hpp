@@ -4,7 +4,6 @@
 #include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <memory>
 
@@ -27,12 +26,12 @@ public:
     /// Safe ownership constructor — IndexLists + NodeFlag.
     DynamicsSweep(core::IPdfEngine& scheme,
                   std::shared_ptr<const domain::IndexLists> index_lists,
-                  core::NodeFlag flag)
+                  NodeFlag flag)
         : scheme_(scheme), index_lists_(std::move(index_lists)), flag_(flag) {}
 
     void execute(int current_parity, core::Index /*step*/) override {
         auto idxs = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
-        scheme_.execute(core::StepStage::Update, idxs, current_parity);
+        scheme_.execute(StepStage::Update, idxs, current_parity);
     }
 
     uint64_t last_error_mask() const override { return scheme_.last_error_mask(); }
@@ -41,7 +40,7 @@ protected:
     core::IStepScheme& scheme_;
     core::span<const core::Index> indices_{};
     std::shared_ptr<const domain::IndexLists> index_lists_;
-    core::NodeFlag flag_{};
+    NodeFlag flag_{};
 };
 
 /**
@@ -61,7 +60,7 @@ public:
     void execute(int current_parity, core::Index /*step*/) override {
         if (!condition_)
             return;
-        condition_->apply(core::StepStage::ApplyBoundary,
+        condition_->apply(StepStage::ApplyBoundary,
                           core::span<const core::Index>{},
                           core::BoundaryContext{current_parity});
     }

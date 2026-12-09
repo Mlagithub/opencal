@@ -29,8 +29,8 @@ public:
         // TODO: Phase 9 or later milestone
     }
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& /*context*/) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& /*context*/) override {
+        if (stage != StepStage::ApplyBoundary) return;
         // TODO: implement IBM force spreading
     }
 };

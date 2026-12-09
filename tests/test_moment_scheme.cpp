@@ -44,13 +44,13 @@ TEST(MomentScheme, Schedule) {
     const auto stages = scheme.schedule().stages();
     EXPECT_EQ(stages.size(), 7u);
     if (stages.size() == 7u) {
-        EXPECT_EQ(stages[0], core::StepStage::Reconstruct);
-        EXPECT_EQ(stages[1], core::StepStage::Collide);
-        EXPECT_EQ(stages[2], core::StepStage::ExchangeHalo);
-        EXPECT_EQ(stages[3], core::StepStage::Stream);
-        EXPECT_EQ(stages[4], core::StepStage::ApplyBoundary);
-        EXPECT_EQ(stages[5], core::StepStage::EvaluateMoments);
-        EXPECT_EQ(stages[6], core::StepStage::Swap);
+        EXPECT_EQ(stages[0], StepStage::Reconstruct);
+        EXPECT_EQ(stages[1], StepStage::Collide);
+        EXPECT_EQ(stages[2], StepStage::ExchangeHalo);
+        EXPECT_EQ(stages[3], StepStage::Stream);
+        EXPECT_EQ(stages[4], StepStage::ApplyBoundary);
+        EXPECT_EQ(stages[5], StepStage::EvaluateMoments);
+        EXPECT_EQ(stages[6], StepStage::Swap);
     }
 }
 
@@ -68,10 +68,10 @@ TEST(MomentScheme, AdvancesParityAndRejectsNonFiniteSwap) {
 
     // Corrupt next layer before Swap and confirm the step is rejected without
     // advancing step_index() or flipping the buffer parity.
-    scheme.execute(core::StepStage::Reconstruct, core::span<const core::Index>{}, 1);
+    scheme.execute(StepStage::Reconstruct, core::span<const core::Index>{}, 1);
     scheme.engine().next_view().set_rho(
         0, std::numeric_limits<core::real_t>::quiet_NaN());
-    scheme.execute(core::StepStage::Swap, core::span<const core::Index>{}, 1);
+    scheme.execute(StepStage::Swap, core::span<const core::Index>{}, 1);
 
     EXPECT_FALSE(scheme.step_completed());
     EXPECT_EQ(scheme.step_index(), 1u);

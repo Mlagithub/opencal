@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <fstream>
@@ -27,16 +27,16 @@ namespace opencal::observers {
  * configure_csv() from their configure() override to complete
  * initialisation.
  */
-class CsvTimeSeriesObserver : public core::IObserver {
+class CsvTimeSeriesObserver : public ObserverBase {
 public:
     /// Default constructor — defers file initialisation to configure_csv().
-    CsvTimeSeriesObserver() = default;
+    CsvTimeSeriesObserver() : ObserverBase(100) {}
 
     /// Legacy constructor — opens the file immediately.
     CsvTimeSeriesObserver(const std::string& filepath, core::Index interval,
                           const std::vector<std::string>& columns,
                           bool is_global_reduced = true)
-        : interval_(interval), is_global_reduced_(is_global_reduced)
+        : ObserverBase(interval), is_global_reduced_(is_global_reduced)
     {
         init_file(filepath, columns);
     }
@@ -95,7 +95,6 @@ protected:
         return path.substr(0, dot) + "_r" + std::to_string(mpi.rank()) + path.substr(dot);
     }
 
-    core::Index interval_ = 100;
     bool is_global_reduced_ = true;
     mutable std::ofstream out_;
 

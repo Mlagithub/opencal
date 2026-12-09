@@ -11,17 +11,21 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
         ScopedStepTimer step_timer(perf_registry_);
         // The driver is the only place that turns a schedule into calls: a
         // step is exactly the scheme's declared stages, in order.
-        for (core::StepStage stage : scheme.schedule().stages())
+        for (StepStage stage : scheme.schedule().stages())
             scheme.execute(stage, core::span<const core::Index>{}, parity);
     }
 
     // A rejected Swap has no committed state to publish, but it can still be
     // the step that detected divergence.
     if (!scheme.step_completed()) {
-        if (diverged_ && diverged_())
+        if (termination_.diverged()) {
+            OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
             return {false, StopReason::Diverged};
-        if (converged_ && converged_())
+        }
+        if (termination_.converged()) {
+            OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
             return {false, StopReason::Converged};
+        }
         return {false, StopReason::None};
     }
 
@@ -29,10 +33,14 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
     parity_ = scheme.current_parity();
     notify_observers(step_, parity_);
 
-    if (diverged_ && diverged_())
+    if (termination_.diverged()) {
+        OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
         return {true, StopReason::Diverged};
-    if (converged_ && converged_())
+    }
+    if (termination_.converged()) {
+        OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
         return {true, StopReason::Converged};
+    }
     return {true, StopReason::None};
 }
 

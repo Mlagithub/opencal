@@ -37,8 +37,8 @@ public:
           indices_(indices.begin(), indices.end()),
           rho_target_(rho_target) {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             // Read interior velocity (we use it to compute f_eq for unknown directions)

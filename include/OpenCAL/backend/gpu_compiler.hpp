@@ -27,7 +27,7 @@
 namespace opencal {
 
 // fwd
-struct SimulationSpec;
+struct Config;
 struct Distribution;
 
 namespace backend {
@@ -53,7 +53,7 @@ struct GpuDistState {
 class GpuCompiler {
 public:
     /// Construct and create DeviceAssemblies + CUDA streams for each GPU.
-    GpuCompiler(SimulationSpec& spec,
+    GpuCompiler(const Config& spec,
                 const domain::IndexLists& index_lists,
                 int gpu_count);
 
@@ -100,7 +100,7 @@ public:
         LatticeTag lattice_tag,
         const std::string& collision_type,
         Distribution& d,
-        const SimulationSpec& s);
+        const Config& s);
 
     /// Build a GpuBoundarySweep from compiled boundary resources.
     std::shared_ptr<GpuBoundarySweep> build_boundary_sweep(
@@ -112,7 +112,7 @@ public:
     std::shared_ptr<uint8_t> d_flags_guard() { return d_flags_guard_; }
 
 private:
-    SimulationSpec& spec_;
+    const Config& spec_;
     const domain::IndexLists& index_lists_;
     int gpu_count_;
     std::vector<DeviceAssembly> device_assemblies_;

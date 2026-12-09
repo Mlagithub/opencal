@@ -76,9 +76,9 @@ TEST(PdfCollisionOperator, SchemeUsesInjectedOperator) {
     EXPECT_FALSE(pull.step_completed());
 
     raw->mask = 0u;
-    pull.execute(core::StepStage::Update, batch, 0);
+    pull.execute(StepStage::Update, batch, 0);
     EXPECT_TRUE(pull.step_completed());
-    EXPECT_THROW(pull.execute(core::StepStage::Reconstruct, batch, 0),
+    EXPECT_THROW(pull.execute(StepStage::Reconstruct, batch, 0),
                  std::invalid_argument);
 }
 

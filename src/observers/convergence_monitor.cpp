@@ -1,8 +1,8 @@
-#include <OpenCAL/pipeline/convergence_monitor.hpp>
+#include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 
-namespace opencal::pipeline {
+namespace opencal::observers {
 
 void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
     if (step % interval_ != 0) return;
@@ -106,4 +106,4 @@ void ConvergenceMonitor::snapshot_velocity(core::real_t* buf) const {
     }
 }
 
-} // namespace opencal::pipeline
+} // namespace opencal::observers

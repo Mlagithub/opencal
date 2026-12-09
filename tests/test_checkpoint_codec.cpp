@@ -37,8 +37,8 @@ void fill(Fixture& f) {
         f.macro.ux(i) = 0.01 * i;
         f.macro.uy(i) = -0.02 * i;
         f.macro.uz(i) = 0.03 * i;
-        f.flags.set_flag(i, (i % 2 == 0) ? core::NodeFlag::FLUID
-                                         : core::NodeFlag::SOLID_BOUNCE_BACK);
+        f.flags.set_flag(i, (i % 2 == 0) ? NodeFlag::FLUID
+                                         : NodeFlag::SOLID_BOUNCE_BACK);
     }
     for (int s = 0; s < 5; ++s) f.time_step.advance();
 }
@@ -52,7 +52,7 @@ void clear(Fixture& f) {
         f.macro.ux(i) = 0.0;
         f.macro.uy(i) = 0.0;
         f.macro.uz(i) = 0.0;
-        f.flags.set_flag(i, core::NodeFlag::FLUID);
+        f.flags.set_flag(i, NodeFlag::FLUID);
     }
     f.time_step = pipeline::TimeStepManager{};
 }
@@ -90,8 +90,8 @@ TEST(CheckpointCodec, PdfRoundTrip) {
         EXPECT_DOUBLE_EQ(target.macro.uy(i), -0.02 * i);
         EXPECT_DOUBLE_EQ(target.macro.uz(i), 0.03 * i);
         EXPECT_EQ(target.flags.get_flag(i),
-                  (i % 2 == 0) ? core::NodeFlag::FLUID
-                               : core::NodeFlag::SOLID_BOUNCE_BACK);
+                  (i % 2 == 0) ? NodeFlag::FLUID
+                               : NodeFlag::SOLID_BOUNCE_BACK);
     }
     EXPECT_EQ(target.time_step.step(), 5u);
     EXPECT_EQ(target.time_step.parity(), 1);

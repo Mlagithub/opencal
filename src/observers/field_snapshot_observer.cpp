@@ -5,7 +5,7 @@
 
 namespace opencal::observers {
 
-void FieldSnapshotObserver::configure(const pipeline::ObserverFactoryArgs& args) {
+void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& args) {
     sim_ = &args.sim;
 }
 

@@ -38,18 +38,6 @@
 
 namespace opencal::boundaries::moment
 {
-
-    enum class BoundaryKind
-    {
-        VelocityInlet,
-        ZeroGradientOutlet,
-        ConvectiveOutlet,
-        Symmetry,
-        Periodic,
-        BounceBack,
-        MovingWall,
-    };
-
     inline const char *to_string(BoundaryKind kind)
     {
         switch (kind)

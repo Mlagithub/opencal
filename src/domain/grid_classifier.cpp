@@ -89,7 +89,7 @@ GridClassifier::Result GridClassifier::classify_points(
         if (!in_global && !in_physical) {
             result.point_classes[mem_idx] = PointClass::OutOfDomain;
             result.num_out_of_domain++;
-            result.flag_field.set_flag(mem_idx, core::NodeFlag::SOLID_BOUNCE_BACK);
+            result.flag_field.set_flag(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
             continue;
         }
 
@@ -133,7 +133,7 @@ GridClassifier::Result GridClassifier::classify_points(
             if (owned_by_me && all_valid) {
                 result.point_classes[mem_idx] = PointClass::PeriodicGhost;
                 result.num_periodic_ghosts++;
-                result.flag_field.set_flag(mem_idx, core::NodeFlag::FLUID);
+                result.flag_field.set_flag(mem_idx, NodeFlag::FLUID);
 
                 core::Index src_mem = BlockDomain::coord_to_index_static(
                     static_cast<core::Index>(wrapped_px),
@@ -145,7 +145,7 @@ GridClassifier::Result GridClassifier::classify_points(
             } else {
                 result.point_classes[mem_idx] = PointClass::OutOfDomain;
                 result.num_out_of_domain++;
-                result.flag_field.set_flag(mem_idx, core::NodeFlag::SOLID_BOUNCE_BACK);
+                result.flag_field.set_flag(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
             }
             continue;
         }
@@ -163,8 +163,8 @@ GridClassifier::Result GridClassifier::classify_points(
             // MPI padding node — add to IndexLists as SOLID_BOUNCE_BACK
             result.point_classes[mem_idx] = PointClass::OutOfDomain;
             result.num_out_of_domain++;
-            result.flag_field.set_flag(mem_idx, core::NodeFlag::SOLID_BOUNCE_BACK);
-            result.index_lists.add_node(mem_idx, core::NodeFlag::SOLID_BOUNCE_BACK);
+            result.flag_field.set_flag(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
+            result.index_lists.add_node(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
         } else if (in_mpi_halo) {
             result.point_classes[mem_idx] = PointClass::MpiHaloCell;
             result.num_mpi_halos++;
@@ -173,9 +173,9 @@ GridClassifier::Result GridClassifier::classify_points(
                 static_cast<core::Index>(py),
                 static_cast<core::Index>(pz),
                 static_cast<core::Index>(Nx), static_cast<core::Index>(Ny));
-            core::NodeFlag flag = physical_flags.get_flag(phys_idx);
+            NodeFlag flag = physical_flags.get_flag(phys_idx);
             result.flag_field.set_flag(mem_idx, flag);
-            if (flag != core::NodeFlag::FLUID) {
+            if (flag != NodeFlag::FLUID) {
                 result.index_lists.add_node(mem_idx, flag);
             }
         } else {
@@ -185,7 +185,7 @@ GridClassifier::Result GridClassifier::classify_points(
                 static_cast<core::Index>(py),
                 static_cast<core::Index>(pz),
                 static_cast<core::Index>(Nx), static_cast<core::Index>(Ny));
-            core::NodeFlag flag = physical_flags.get_flag(phys_idx);
+            NodeFlag flag = physical_flags.get_flag(phys_idx);
             result.flag_field.set_flag(mem_idx, flag);
             result.index_lists.add_node(mem_idx, flag);
         }

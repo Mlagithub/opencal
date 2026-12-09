@@ -4,8 +4,8 @@
 //
 //  This file owns only the moment lowering: it binds the shared moment
 //  storage to the HOME engine, applies the moment-specific boundaries, and
-//  returns the scheme plus its observers.  Storage allocation, default and
-//  explicit initial conditions live in the common compile phases.
+//  appends its observers to the run's ObservationPlan.  Storage allocation,
+//  default and explicit initial conditions live in the common compile phases.
 
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/boundaries/boundary_condition_registry.hpp>
@@ -17,15 +17,19 @@
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/observers/moment/observer_registry.hpp>
-#include <OpenCAL/observers/moment/sampling.hpp>
+#include <OpenCAL/observers/moment_observation_services.hpp>
+#include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation_plan.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/cut_link_plan.hpp>
 #include <OpenCAL/preprocessing/link_detector.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
+
+#include "../observer_compiler.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,10 +52,10 @@ namespace
 /// Build the moment scheme for one concrete lattice.
 template <class Lattice>
 std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
-    const SimulationSpec &spec, cfg::View root, const IPhysicsModel &model,
+    const Config &spec, cfg::View root, const IPhysicsModel &model,
     const preprocessing::PreprocessingResult &prep,
     SimulationAssembly &assembly, const std::string &output_dir,
-    std::vector<std::shared_ptr<core::IObserver>> &observers)
+    pipeline::ObservationPlan &observations)
 {
     using Simulation =
         scheme::HOMEEngine<Lattice, core::real_t, core::real_t>;
@@ -82,7 +86,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         std::all_of(definition.blocks.begin(), definition.blocks.end(),
                     [](const BlockDefinition &block) {
                         return block.representation ==
-                               core::RepresentationKind::Moment;
+                               RepresentationKind::Moment;
                     }),
         ConfigValidationFailed, "Physics.Representation",
         "model '" + std::string(model.name()) +
@@ -120,15 +124,15 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     auto simulation = std::make_unique<Simulation>(
         grid, solid, links, moment_state.shared_storage(), omega);
     Simulation *sim = simulation.get();
-    switch (spec.execution.backend)
+    switch (spec.backend)
     {
-    case Backend::CpuSerial:
-        sim->set_backend(backend::BackendKind::CpuSerial);
+    case BackendKind::CpuSerial:
+        sim->set_backend(BackendKind::CpuSerial);
         break;
-    case Backend::CpuOmp:
-        sim->set_backend(backend::BackendKind::CpuOmp);
+    case BackendKind::CpuOmp:
+        sim->set_backend(BackendKind::CpuOmp);
         break;
-    case Backend::Cuda:
+    case BackendKind::Cuda:
         ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.Backend",
                       "the Moment representation has no Cuda kernel; choose "
                       "CpuSerial or CpuOmp");
@@ -173,7 +177,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
             continue;
 
         boundaries::validate_boundary_name(
-            core::RepresentationKind::Moment, "Home", zd.boundary_kind);
+            RepresentationKind::Moment, "Home", zd.boundary_kind);
 
         if (zd.boundary_kind == "BounceBack" || zd.boundary_kind == "MovingWall")
             continue; // handled by cut links / the wall stage
@@ -203,17 +207,15 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     // A representation without a convergence monitor still has to stop on a
     // non-finite state.  The policy is the same contract the run loop uses for
     // every representation.
-    assembly.divergence_policy =
-        std::make_shared<SimulationAssembly::CallbackDivergencePolicy>(
-            [sim]() {
-                auto view = sim->current_view();
-                if (!std::isfinite(view.rho(0)))
-                    return true;
-                for (int d = 0; d < dim; ++d)
-                    if (!std::isfinite(view.u(0, d)))
-                        return true;
-                return false;
-            });
+    observations.set_divergence_probe([sim]() {
+        auto view = sim->current_view();
+        if (!std::isfinite(view.rho(0)))
+            return true;
+        for (int d = 0; d < dim; ++d)
+            if (!std::isfinite(view.u(0, d)))
+                return true;
+        return false;
+    });
 
     // Model default: uniform rest.  Explicit InitialCondition entries are
     // projected afterwards into the shared moment storage.
@@ -229,39 +231,18 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     initialization::apply_initial_conditions(assembly, spec, prep,
                                              prep.flag_field, definition);
 
-    // Observation goes through the moment observer registry: the builder only
-    // supplies sampling closures, never FFT or CSV code.
-    for (const auto &obs : spec.execution.observers)
-    {
-        const core::Index interval = static_cast<core::Index>(
-            core::get_val_or<int64_t>(obs.config, "interval",
-                                      spec.execution.log_interval));
-        const std::string path =
-            output_dir + "/" +
-            core::get_val_or<std::string>(obs.config, "output_path",
-                                          obs.type + ".csv");
+    // Expose engine-native capabilities to the representation-agnostic
+    // observer compiler.  The engine is moved into MomentScheme below; this
+    // adapter only borrows it and is destroyed before the scheme.
+    assembly.observation_services =
+        std::make_shared<
+            observers::moment::MomentObservationServices<Lattice>>(
+            *sim, nodes, dim, nx, ny, nz);
 
-        observers::moment::MomentObserverArgs args;
-        args.interval = interval;
-        args.output_path = path;
-        args.kinetic_energy = [sim, nodes, dim] {
-            return observers::moment::kinetic_energy(*sim, nodes, dim);
-        };
-        args.write_spectrum = [sim, nx, ny, nz, dim](std::ostream &out,
-                                                    core::Index step) {
-            observers::moment::write_spectrum(sim->current_view(), nx, ny, nz,
-                                             dim, step, out);
-        };
-
-        auto observer =
-            observers::moment::moment_observer_registry().try_create(obs.type,
-                                                                     args);
-        if (observer)
-            observers.push_back(std::move(observer));
-        else
-            OPENCAL_WARN("Moment: observer '", obs.type,
-                         "' is not available for this representation");
-    }
+    // Observation goes through the shared compiler: generic scheduling keys
+    // are parsed once, observers self-configure from their own view.
+    pipeline::compile_configured_observers(spec, root, assembly, prep,
+                                           output_dir, observations);
 
     OPENCAL_INFO("Moment engine: ", static_cast<long long>(nx), "x",
                  static_cast<long long>(ny), "x", static_cast<long long>(nz),
@@ -284,18 +265,17 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
 namespace pipeline
 {
 
-SchemeBuildResult build_moment_scheme(SchemeBuildContext &ctx)
+std::shared_ptr<core::IStepScheme> build_moment_scheme(SchemeBuildContext &ctx)
 {
-    ctx.assembly.capabilities = {core::RepresentationKind::Moment, false,
+    ctx.assembly.capabilities = {RepresentationKind::Moment, false,
                                  false};
-    const SimulationSpec &spec = ctx.spec;
+    const Config &spec = ctx.spec;
     cfg::View root = ctx.root;
     const IPhysicsModel &model = ctx.model;
     const preprocessing::PreprocessingResult &prep = ctx.prep;
     SimulationAssembly &assembly = ctx.assembly;
     const std::string &output_dir = ctx.output_dir;
-
-    SchemeBuildResult build;
+    ObservationPlan &observations = ctx.observations;
 
     const int dim = spec.grid.Nz <= 1 ? 2 : 3;
     LatticeTag tag = dim == 2 ? LatticeTag::D2Q9 : LatticeTag::D3Q27;
@@ -322,22 +302,19 @@ SchemeBuildResult build_moment_scheme(SchemeBuildContext &ctx)
     switch (tag)
     {
     case LatticeTag::D2Q9:
-        build.scheme = assemble_moment_scheme<core::lattice::D2Q9>(
-            spec, root, model, prep, assembly, output_dir, build.observers);
-        break;
+        return assemble_moment_scheme<core::lattice::D2Q9>(
+            spec, root, model, prep, assembly, output_dir, observations);
     case LatticeTag::D3Q19:
-        build.scheme = assemble_moment_scheme<core::lattice::D3Q19>(
-            spec, root, model, prep, assembly, output_dir, build.observers);
-        break;
+        return assemble_moment_scheme<core::lattice::D3Q19>(
+            spec, root, model, prep, assembly, output_dir, observations);
     case LatticeTag::D3Q27:
-        build.scheme = assemble_moment_scheme<core::lattice::D3Q27>(
-            spec, root, model, prep, assembly, output_dir, build.observers);
-        break;
+        return assemble_moment_scheme<core::lattice::D3Q27>(
+            spec, root, model, prep, assembly, output_dir, observations);
     default:
         ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Lattice",
                       "unsupported lattice for the Moment representation");
     }
-    return build;
+    return nullptr;
 }
 
 } // namespace pipeline

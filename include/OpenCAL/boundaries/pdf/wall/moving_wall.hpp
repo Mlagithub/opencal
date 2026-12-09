@@ -55,8 +55,8 @@ public:
             wall_u_[d] = static_cast<core::real_t>(zd.velocity[d]);
     }
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
@@ -66,7 +66,7 @@ public:
                 if (!opt_neighbor) continue;
 
                 // Only process FLUID neighbors (not other wall nodes)
-                if (flag_field_.get_flag(*opt_neighbor) != core::NodeFlag::FLUID)
+                if (flag_field_.get_flag(*opt_neighbor) != NodeFlag::FLUID)
                     continue;
 
                 core::Index fluid_idx = *opt_neighbor;

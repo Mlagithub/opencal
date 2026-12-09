@@ -46,19 +46,7 @@ struct GpuCollisionLaunchArgs {
 
 using GpuCollisionLauncher = void (*)(const GpuCollisionLaunchArgs&, cudaStream_t);
 
-// ============================================================================
-//  GpuCollisionParamType — device parameter POD category
-// ============================================================================
-//  Each collision model maps to one of these device parameter types.
-//  gpu_compiler.cpp uses this (instead of a fragile string chain) to construct
-//  and upload the correct parameter POD for the GPU kernel.
 
-enum class GpuCollisionParamType : int {
-    Bgk,           // DeviceBgkParams  (BGK, Regularized, Smagorinsky, Wale, CentralMoment)
-    Trt,           // DeviceTrtParams
-    Mrt,           // DeviceMrtParams
-    Cumulant,      // DeviceCumulantParams
-};
 
 // ============================================================================
 //  GpuCollisionEntry

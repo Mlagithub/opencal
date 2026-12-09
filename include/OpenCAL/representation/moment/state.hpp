@@ -31,9 +31,9 @@ public:
     explicit MomentStateView(std::shared_ptr<const view_t> view)
         : view_(std::move(view)), field_(domain::AnyFieldView(*view_)) {}
 
-    core::RepresentationKind representation() const override
+    RepresentationKind representation() const override
     {
-        return core::RepresentationKind::Moment;
+        return RepresentationKind::Moment;
     }
 
     core::Index num_nodes() const override { return view_->num_nodes(); }

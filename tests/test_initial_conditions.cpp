@@ -274,7 +274,7 @@ TEST(InitialConditionProjectorTest, PdfAndMomentRecoverTheSameMacroState)
                               {}, false, true, ""};
     BlockDefinition moment_block{"moment", BlockKind::Fluid, LatticeTag::D2Q9,
                                  {}, false, true, ""};
-    moment_block.representation = core::RepresentationKind::Moment;
+    moment_block.representation = RepresentationKind::Moment;
     const ModelDefinition definition{"ic_test", {pdf_block, moment_block}};
 
     pipeline::StateFactory::create(sim, definition);

@@ -20,10 +20,11 @@
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
 
@@ -92,8 +93,8 @@ namespace opencal::scheme {
                          core::real_t omega,
                          domain::ForceReference<dim> reference = {},
                          SgsModel sgs = {},
-                         backend::BackendKind backend =
-                             backend::BackendKind::CpuSerial)
+                         BackendKind backend =
+                             BackendKind::CpuSerial)
             : HOMEEngine(
                   grid, solid, links,
                   std::make_shared<storage_t>(grid.num_nodes()), omega,
@@ -108,8 +109,8 @@ namespace opencal::scheme {
                          core::real_t omega,
                          domain::ForceReference<dim> reference = {},
                          SgsModel sgs = {},
-                         backend::BackendKind backend =
-                             backend::BackendKind::CpuSerial)
+                         BackendKind backend =
+                             BackendKind::CpuSerial)
             : grid_spec_(spec_from_grid(grid)), backend_(backend), omega_(omega),
               force_(reference)
         {
@@ -130,8 +131,8 @@ namespace opencal::scheme {
                          std::unique_ptr<halo_t> halo,
                          core::real_t omega,
                          domain::ForceReference<dim> reference = {},
-                         backend::BackendKind backend =
-                             backend::BackendKind::CpuSerial)
+                         BackendKind backend =
+                             BackendKind::CpuSerial)
             : grid_spec_(grid_spec), blocks_(std::move(blocks)),
               halo_(std::move(halo)), backend_(backend), omega_(omega),
               force_(reference)
@@ -154,7 +155,7 @@ namespace opencal::scheme {
 
         // ── configuration ───────────────────────────────────────────────────
 
-        void add_boundary(boundaries::moment::BoundaryKind kind,
+        void add_boundary(BoundaryKind kind,
                           const boundaries::moment::BoundarySpec &spec)
         {
             add_boundary(0, kind, spec);
@@ -167,7 +168,7 @@ namespace opencal::scheme {
         }
 
         void add_boundary(int block,
-                          boundaries::moment::BoundaryKind kind,
+                          BoundaryKind kind,
                           const boundaries::moment::BoundarySpec &spec)
         {
             block_at(block).add_boundary(kind, spec);
@@ -193,7 +194,7 @@ namespace opencal::scheme {
                 auto nxt = block->next_view();
                 context_t context{cur, nxt, core::real_t(1), block->omega, step_};
                 for (auto &boundary : block->boundaries)
-                    boundary->apply(core::StepStage::Reconstruct,
+                    boundary->apply(StepStage::Reconstruct,
                                     core::span<const core::Index>{}, context);
                 block->kernel->stage_i_collide(cur, backend_);
             }
@@ -218,7 +219,7 @@ namespace opencal::scheme {
 
                 context_t context{cur, nxt, core::real_t(1), block->omega, step_};
                 for (auto &boundary : block->boundaries)
-                    boundary->apply(core::StepStage::ApplyBoundary,
+                    boundary->apply(StepStage::ApplyBoundary,
                                     core::span<const core::Index>{}, context);
             }
             collect_force();
@@ -249,8 +250,8 @@ namespace opencal::scheme {
 
         /// Runtime switch of the node-local execution policy.  The time loop,
         /// the MPI strategy and the kernel never name a concrete policy.
-        void set_backend(backend::BackendKind kind) { backend_ = kind; }
-        backend::BackendKind backend() const { return backend_; }
+        void set_backend(BackendKind kind) { backend_ = kind; }
+        BackendKind backend() const { return backend_; }
 
         /// Uniform body force forwarded to every block kernel.
         void set_body_force(const std::array<core::real_t, dim> &force)
@@ -476,7 +477,7 @@ namespace opencal::scheme {
         GridSpec grid_spec_;
         std::vector<std::unique_ptr<block_t>> blocks_;
         std::unique_ptr<halo_t> halo_;
-        backend::BackendKind backend_ = backend::BackendKind::CpuSerial;
+        BackendKind backend_ = BackendKind::CpuSerial;
         host_sync_fn host_sync_;
         core::real_t omega_;
         accumulator_t force_;
@@ -509,13 +510,13 @@ public:
 
     static const core::StepSchedule &default_schedule() {
         static const core::StepSchedule schedule{
-            core::StepStage::Reconstruct,
-            core::StepStage::Collide,
-            core::StepStage::ExchangeHalo,
-            core::StepStage::Stream,
-            core::StepStage::ApplyBoundary,
-            core::StepStage::EvaluateMoments,
-            core::StepStage::Swap};
+            StepStage::Reconstruct,
+            StepStage::Collide,
+            StepStage::ExchangeHalo,
+            StepStage::Stream,
+            StepStage::ApplyBoundary,
+            StepStage::EvaluateMoments,
+            StepStage::Swap};
         return schedule;
     }
 
@@ -532,12 +533,12 @@ public:
         return engine_->storage().current_index();
     }
 
-    void execute(core::StepStage stage,
+    void execute(StepStage stage,
                  core::span<const core::Index> nodes,
                  int parity) override
     {
         switch (stage) {
-        case core::StepStage::Reconstruct:
+        case StepStage::Reconstruct:
             // Reset commit state at step entry; only a finite Swap commits.
             last_step_committed_ = true;
             // CPU backend fusion: Reconstruct + Collide share one full-grid
@@ -545,25 +546,25 @@ public:
             engine_->begin_step();
             engine_->collide_emit_pass();
             break;
-        case core::StepStage::Collide:
+        case StepStage::Collide:
             // Folded into Reconstruct by the CPU backend.
             break;
-        case core::StepStage::ExchangeHalo:
+        case StepStage::ExchangeHalo:
             engine_->exchange_stage();
             break;
-        case core::StepStage::Stream:
+        case StepStage::Stream:
             // CPU backend fusion: Stream + ApplyBoundary + EvaluateMoments
             // share one full-grid pass (gather + sparse wall + post-stream
             // boundaries + force reduction).
             engine_->stream_commit_pass();
             break;
-        case core::StepStage::ApplyBoundary:
+        case StepStage::ApplyBoundary:
             // Folded into Stream by the CPU backend.
             break;
-        case core::StepStage::EvaluateMoments:
+        case StepStage::EvaluateMoments:
             // Folded into Stream by the CPU backend.
             break;
-        case core::StepStage::Swap:
+        case StepStage::Swap:
             // Verify the produced buffer before flipping current() so a
             // diverged step is never published to observers.
             last_step_committed_ = next_state_finite();
@@ -571,8 +572,8 @@ public:
                 engine_->swap_stage();
             }
             break;
-        case core::StepStage::Update:
-            for (core::StepStage s : schedule_.stages()) {
+        case StepStage::Update:
+            for (StepStage s : schedule_.stages()) {
                 execute(s, nodes, parity);
             }
             break;

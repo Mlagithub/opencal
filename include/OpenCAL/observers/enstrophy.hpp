@@ -24,7 +24,7 @@ class Enstrophy : public CsvTimeSeriesObserver {
 public:
     Enstrophy() = default;
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval, {"Enstrophy"});
         if (!args.sim.distributions.empty())

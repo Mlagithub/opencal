@@ -24,32 +24,27 @@ namespace opencal::core {
  *
  * ## Two-phase initialization
  *
- * Observers are constructed via `core::Registry` (default
- * constructor) and then configured by calling `configure(args)`.  Each
- * subclass overrides `configure()` to extract the parameters it needs
- * from the bundled `ObserverFactoryArgs` struct.  This eliminates the
- * per-observer config struct hierarchy and the corresponding if-else
- * chain in `compile_observers()`.
+ * Observers are constructed via `core::Registry` (default constructor) and
+ * then configured by calling `configure(args)`.  Concrete observers derive
+ * from `observers::ObserverBase`, which owns the generic scheduling state
+ * (interval, output path) and forwards `configure()` to
+ * `configure_impl()` so each subclass only extracts its private parameters.
  */
 class IObserver {
-protected:
-    Index interval_ = 1;
-
 public:
     virtual ~IObserver() = default;
 
     /// Get the execution interval.
-    virtual Index interval() const { return interval_; }
+    virtual Index interval() const = 0;
 
     /// Set the execution interval.
-    virtual void set_interval(Index inv) { interval_ = inv; }
+    virtual void set_interval(Index inv) = 0;
 
     /// Determine if the observer should execute at the given step.
-    /// Default implementation: executes if step is a multiple of interval().
-    /// Subclasses can override this for arbitrary condition-based execution.
-    virtual bool should_execute(Index step) const {
-        return interval_ > 0 && (step % interval_ == 0);
-    }
+    /// The default implementation in ObserverBase executes when `step` is a
+    /// multiple of `interval()`; subclasses can override for arbitrary
+    /// condition-based execution.
+    virtual bool should_execute(Index step) const = 0;
 
     /**
      * @brief Execute the observation logic.
@@ -63,7 +58,9 @@ public:
     /// Two-phase initialization: called after default construction to
     /// supply compilation-context parameters (interval, output_path,
     /// macro/pdfs pointers, grid dimensions, etc.).
-    /// Default no-op — subclasses override to extract what they need.
+    /// Default no-op — concrete observers derive from ObserverBase, whose
+    /// final implementation parses the generic keys and calls
+    /// `configure_impl()`.
     virtual void configure(const pipeline::ObserverFactoryArgs& /*args*/) {}
 
     /// Return true if this observer needs host-side macro fields (rho, u)

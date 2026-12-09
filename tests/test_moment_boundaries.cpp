@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace mb = opencal::boundaries::moment;
+using opencal::BoundaryKind;
 namespace core = opencal::core;
 namespace kernel = opencal::dynamics::relaxation;
 using opencal::core::Index;
@@ -53,7 +54,7 @@ namespace
         return Ctx2{View2(s.current()), View2(s.next()), 1.0, OMEGA, 0};
     }
 
-    mb::BoundarySpec spec(mb::BoundaryKind kind)
+    mb::BoundarySpec spec(BoundaryKind kind)
     {
         mb::BoundarySpec s;
         s.kind = kind;
@@ -67,17 +68,17 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
     Reg2 reg;
     mb::register_builtin_boundaries(reg);
 
-    const std::array<mb::BoundaryKind, 7> kinds{
-        mb::BoundaryKind::VelocityInlet,
-        mb::BoundaryKind::ZeroGradientOutlet,
-        mb::BoundaryKind::ConvectiveOutlet,
-        mb::BoundaryKind::Symmetry,
-        mb::BoundaryKind::Periodic,
-        mb::BoundaryKind::BounceBack,
-        mb::BoundaryKind::MovingWall,
+    const std::array<BoundaryKind, 7> kinds{
+        BoundaryKind::VelocityInlet,
+        BoundaryKind::ZeroGradientOutlet,
+        BoundaryKind::ConvectiveOutlet,
+        BoundaryKind::Symmetry,
+        BoundaryKind::Periodic,
+        BoundaryKind::BounceBack,
+        BoundaryKind::MovingWall,
     };
 
-    for (mb::BoundaryKind kind : kinds)
+    for (BoundaryKind kind : kinds)
     {
         ASSERT_TRUE(reg.contains(kind));
         auto boundary = reg.create(kind, spec(kind));
@@ -85,13 +86,13 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
         EXPECT_STREQ(boundary->name(), mb::to_string(kind));
     }
 
-    EXPECT_THROW(reg.create("NotAKind", spec(mb::BoundaryKind::Periodic)),
+    EXPECT_THROW(reg.create("NotAKind", spec(BoundaryKind::Periodic)),
                  std::invalid_argument);
 
     Reg2 empty;
-    EXPECT_FALSE(empty.contains(mb::BoundaryKind::VelocityInlet));
-    EXPECT_THROW(empty.create(mb::BoundaryKind::VelocityInlet,
-                              spec(mb::BoundaryKind::VelocityInlet)),
+    EXPECT_FALSE(empty.contains(BoundaryKind::VelocityInlet));
+    EXPECT_THROW(empty.create(BoundaryKind::VelocityInlet,
+                              spec(BoundaryKind::VelocityInlet)),
                  std::runtime_error);
 }
 
@@ -99,8 +100,8 @@ TEST(MomentBoundaries, RegistryWorksInThreeDimensions)
 {
     mb::BoundaryRegistry<3, double, double> reg;
     mb::register_builtin_boundaries(reg);
-    auto boundary = reg.create(mb::BoundaryKind::BounceBack,
-                               spec(mb::BoundaryKind::BounceBack));
+    auto boundary = reg.create(BoundaryKind::BounceBack,
+                               spec(BoundaryKind::BounceBack));
     EXPECT_NE(boundary, nullptr);
     EXPECT_STREQ(boundary->name(), "BounceBack");
 }
@@ -114,12 +115,12 @@ TEST(MomentBoundaries, VelocityInletWritesPrescribedState)
     fill(storage, 9.0, 9.0, 9.0, 9.0);
 
     const Index node = 3 * NX + 2;
-    mb::BoundarySpec s = spec(mb::BoundaryKind::VelocityInlet);
+    mb::BoundarySpec s = spec(BoundaryKind::VelocityInlet);
     s.rho = 1.2;
     s.velocity = {0.3, -0.2, 0.0};
     s.patch.push_back({node, 0, false});
 
-    auto boundary = reg.create(mb::BoundaryKind::VelocityInlet, s);
+    auto boundary = reg.create(BoundaryKind::VelocityInlet, s);
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
@@ -150,10 +151,10 @@ TEST(MomentBoundaries, ZeroGradientCopiesDonor)
     nxt.set_pi(donor, 1, 0.02);
     nxt.set_pi(donor, 2, 0.03);
 
-    mb::BoundarySpec s = spec(mb::BoundaryKind::ZeroGradientOutlet);
+    mb::BoundarySpec s = spec(BoundaryKind::ZeroGradientOutlet);
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(mb::BoundaryKind::ZeroGradientOutlet, s);
+    auto boundary = reg.create(BoundaryKind::ZeroGradientOutlet, s);
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
@@ -182,11 +183,11 @@ TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
     nxt.set_u(donor, 1, 0.2);
     nxt.set_pi(donor, 0, 0.4);
 
-    mb::BoundarySpec s = spec(mb::BoundaryKind::ConvectiveOutlet);
+    mb::BoundarySpec s = spec(BoundaryKind::ConvectiveOutlet);
     s.coefficient = 1.0;
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(mb::BoundaryKind::ConvectiveOutlet, s);
+    auto boundary = reg.create(BoundaryKind::ConvectiveOutlet, s);
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
@@ -215,11 +216,11 @@ TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
     nxt.set_pi(donor, 1, 0.05); // xy
     nxt.set_pi(donor, 2, 0.3); // yy
 
-    mb::BoundarySpec s = spec(mb::BoundaryKind::Symmetry);
+    mb::BoundarySpec s = spec(BoundaryKind::Symmetry);
     s.axis = 0;
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(mb::BoundaryKind::Symmetry, s);
+    auto boundary = reg.create(BoundaryKind::Symmetry, s);
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
@@ -252,8 +253,8 @@ TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
         }
     }
 
-    for (mb::BoundaryKind kind :
-         {mb::BoundaryKind::Periodic, mb::BoundaryKind::BounceBack})
+    for (BoundaryKind kind :
+         {BoundaryKind::Periodic, BoundaryKind::BounceBack})
     {
         auto boundary = reg.create(kind, spec(kind));
         auto ctx = context(storage);

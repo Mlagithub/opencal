@@ -23,8 +23,8 @@ public:
     PdfStateView(domain::AnyFieldView view, core::Index num_nodes, int num_components)
         : view_(view), num_nodes_(num_nodes), num_components_(num_components) {}
 
-    core::RepresentationKind representation() const override {
-        return core::RepresentationKind::Pdf;
+    RepresentationKind representation() const override {
+        return RepresentationKind::Pdf;
     }
 
     core::Index num_nodes() const override { return num_nodes_; }

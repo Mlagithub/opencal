@@ -113,8 +113,8 @@ namespace opencal::dynamics::relaxation
         /// Cache the relaxed Pi and the relaxation rate for every node.
         /// `executor` is a runtime policy; nullptr runs inline.
         void stage_i_collide(const view_t &cur,
-                             backend::BackendKind backend =
-                                 backend::BackendKind::CpuSerial)
+                             BackendKind backend =
+                                 BackendKind::CpuSerial)
         {
             using context_t = dynamics::MomentCollisionContext<dim, MacroT, PiT>;
             const context_t context{pi_post_.data(), omega_eff_.data(),
@@ -156,8 +156,8 @@ namespace opencal::dynamics::relaxation
         /// construction; the cut-link wall pass adds them.
         void stage_ii_gather(const view_t &cur, view_t &nxt,
                              core::span<const core::Index> nodes,
-                             backend::BackendKind backend =
-                                 backend::BackendKind::CpuSerial) const
+                             BackendKind backend =
+                                 BackendKind::CpuSerial) const
         {
             auto body = [&](core::Index idx) {
                 if (solid_[idx] || !owns_node(idx))

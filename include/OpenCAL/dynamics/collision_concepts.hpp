@@ -25,26 +25,6 @@ namespace opencal::representation::pdf {
 
 namespace opencal::dynamics {
 
-// ============================================================================
-//  编译期能力标志
-// ============================================================================
-
-enum class SgsVariant : int {
-    None        = 0,
-    Smagorinsky = 1,
-    Wale        = 2,
-};
-
-enum class ForceVariant : int {
-    None              = 0,
-    Guo               = 1,
-    Edm               = 2,
-    VelocityShift     = 3,
-    Zcs               = 4,
-    // --- 标量源项 ---
-    ChemicalPotential = 10,
-};
-
 // is_scalar_source trait: 检查 SourceScheme 是否为标量源项
 template <typename T, typename = void>
 struct is_scalar_source : std::false_type {};
@@ -55,11 +35,6 @@ struct is_scalar_source<T, std::void_t<decltype(T::is_scalar)>>
 
 template <typename T>
 inline constexpr bool is_scalar_source_v = is_scalar_source<T>::value;
-
-enum class ForceMode {
-    VelocityShift,
-    SourceTerm,
-};
 
 // ============================================================================
 //  CollisionOp 概念文档

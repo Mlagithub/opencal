@@ -9,7 +9,7 @@ PreprocessingResult PreprocessingPipeline::execute() {
     domain::FlagField ff(num_nodes);
     std::vector<int16_t> mat_ids(num_nodes, -1);  // -1 = no material assigned
     for (core::Index i = 0; i < num_nodes; ++i) {
-        ff.set_flag(i, core::NodeFlag::FLUID);
+        ff.set_flag(i, NodeFlag::FLUID);
     }
 
     // Voxelize: apply each zone in order (later zones override)
@@ -38,7 +38,7 @@ PreprocessingResult PreprocessingPipeline::execute() {
     domain::IndexLists il;
     std::vector<std::uint8_t> solid(num_nodes, std::uint8_t{0});
     for (core::Index i = 0; i < num_nodes; ++i) {
-        core::NodeFlag nf = ff.get_flag(i);
+        NodeFlag nf = ff.get_flag(i);
         il.add_node(i, nf);
         solid[i] = core::is_solid(nf) ? std::uint8_t{1} : std::uint8_t{0};
     }

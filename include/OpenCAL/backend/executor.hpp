@@ -14,6 +14,7 @@
 //  provided at the stage level.
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 
@@ -24,14 +25,6 @@
 
 namespace opencal::backend
 {
-
-    /// Runtime backend choice.  The value is read once per stage, never per node.
-    enum class BackendKind
-    {
-        CpuSerial,
-        CpuOmp,
-        Cuda,
-    };
 
     template <class Callable>
     inline void run_range(BackendKind kind, core::Index begin, core::Index end,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
 
@@ -7,7 +8,6 @@ namespace opencal
 {
 
 struct SimulationAssembly;
-struct SimulationSpec;
 
 namespace domain { class FlagField; }
 namespace preprocessing { struct PreprocessingResult; }
@@ -22,10 +22,12 @@ void project_initial_fields(SimulationAssembly &sim,
                             const InitialFieldSet &fields,
                             const ModelDefinition &definition);
 
-/// Resolve `spec.init_conditions`, fill an InitialFieldSet, and project it.
+/// Read `InitialCondition` from `config.root`, fill an InitialFieldSet and
+/// project it.  The initial conditions own their parameter parsing, so the
+/// thin Config only has to carry the root view and the grid.
 /// `flags` is local in serial / MPI-PDF and global for the moment path.
 void apply_initial_conditions(SimulationAssembly &sim,
-                              const SimulationSpec &spec,
+                              const Config &config,
                               const preprocessing::PreprocessingResult &prep,
                               const domain::FlagField &flags,
                               const ModelDefinition &definition);

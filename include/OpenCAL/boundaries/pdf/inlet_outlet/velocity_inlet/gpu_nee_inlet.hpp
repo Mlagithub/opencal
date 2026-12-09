@@ -39,7 +39,7 @@ __global__ void launch_nee_inlet_kernel(
     // Find adjacent interior fluid node via pre-computed offset
     core::Index adj = idx + p->interior_offset;
     if (adj >= N_total) return;
-    if (d_flags[adj] != static_cast<uint8_t>(core::NodeFlag::FLUID)) return;
+    if (d_flags[adj] != static_cast<uint8_t>(NodeFlag::FLUID)) return;
 
     // Read neighbor's macroscopic state
     core::real_t rho_adj = d_macro[static_cast<std::size_t>(adj)];

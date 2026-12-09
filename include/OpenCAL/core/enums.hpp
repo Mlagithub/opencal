@@ -1,0 +1,227 @@
+#pragma once
+
+#include <cstdint>
+
+namespace opencal
+{
+
+    /**
+     * @brief Identifies the per-node state layout used by a scheme.
+     *
+     * The value is resolved on the cold path: it selects storage allocation,
+     * halo packing, and checkpoint layout before any node is processed.
+     */
+    enum class RepresentationKind : std::uint8_t
+    {
+        Pdf,
+        Moment
+    };
+
+    /// Runtime backend choice.  The value is read once per stage, never per node.
+    enum class BackendKind
+    {
+        CpuSerial,
+        CpuOmp,
+        Cuda,
+    };
+
+    // ============================================================================
+    //  GpuCollisionParamType — device parameter POD category
+    // ============================================================================
+    //  Each collision model maps to one of these device parameter types.
+    //  gpu_compiler.cpp uses this (instead of a fragile string chain) to construct
+    //  and upload the correct parameter POD for the GPU kernel.
+
+    enum class GpuCollisionParamType : int
+    {
+        Bgk,      // DeviceBgkParams  (BGK, Regularized, Smagorinsky, Wale, CentralMoment)
+        Trt,      // DeviceTrtParams
+        Mrt,      // DeviceMrtParams
+        Cumulant, // DeviceCumulantParams
+    };
+
+    /// Physical role of a boundary condition, independent of its implementation.
+    enum class BoundaryRole
+    {
+        Wall,
+        Inlet,
+        Outlet,
+        Symmetry,
+        Periodic,
+        Pressure,
+        ImmersedBoundary,
+        Other
+    };
+
+    enum class BoundaryKind
+    {
+        VelocityInlet,
+        ZeroGradientOutlet,
+        ConvectiveOutlet,
+        Symmetry,
+        Periodic,
+        BounceBack,
+        MovingWall,
+    };
+
+    /**
+     * @brief Logical operations of one update step.
+     *
+     * Names describe the operation rather than the storage layout, so the same
+     * vocabulary applies to different representations. A backend may fuse
+     * adjacent stages or omit optional ones when lowering the schedule.
+     */
+    enum class StepStage : std::uint8_t
+    {
+        Reconstruct,
+        Collide,
+        ExchangeHalo,
+        Stream,
+        ApplyBoundary,
+        EvaluateMoments,
+        Swap,
+        /// Fused collide-and-stream update used when a scheme cannot separate them.
+        Update
+    };
+
+    // Element type physically stored in a field buffer.
+    // F64/F32 are plain floating point; I16 is a quantized (codec-based) layout.
+    enum class StorageKind : std::uint8_t
+    {
+        F64 = 0,
+        F32 = 1,
+        I16 = 2
+    };
+
+    /**
+     * @brief Represents the physical nature of a lattice node.
+     *
+     * Used during preprocessing and iteration. In the performance-critical hot
+     * path, nodes are iterated via IndexLists rather than branching on NodeFlag.
+     *
+     * The enum values are deliberately contiguous starting from 0 so that
+     * NodeFlag::COUNT can be used as a compile-time array size constant.
+     * New types MUST be added before COUNT.
+     */
+    enum class NodeFlag : uint8_t
+    {
+        // --- Fluid ---
+        FLUID = 0, ///< Bulk fluid node
+
+        // --- Wall boundaries ---
+        SOLID_BOUNCE_BACK = 1, ///< Solid node (no-slip, standard half-way bounce-back)
+        MOVING_WALL = 2,       ///< Moving no-slip wall (momentum-augmented bounce-back)
+        SOLID_CURVED = 3,      ///< Curved solid boundary (requires SurfaceData: q, normal)
+
+        // --- Inlet / Outlet ---
+        INLET_VELOCITY = 4, ///< Velocity inlet (Dirichlet on u, density extrapolated)
+        INLET_PRESSURE = 5, ///< Pressure inlet/outlet (Dirichlet on ρ, velocity extrapolated)
+        OUTLET = 6,         ///< Outflow boundary (Neumann / zero-gradient)
+
+        // --- Symmetry / Periodic ---
+        SYMMETRY = 7, ///< Free-slip / symmetry plane (specular reflection)
+        PERIODIC = 8, ///< Periodic boundary (modulo indexing)
+
+        // --- Sentinel ---
+        /// Must be the last enumerator; defines the number of distinct flag types.
+        COUNT
+    };
+
+    // ============================================================================
+    //  PointClass — what kind of grid point is this?
+    // ============================================================================
+
+    enum class PointClass : uint8_t
+    {
+        /// Owned by this rank — participates in collision.
+        InteriorPhysical = 0,
+
+        /// Physical periodic ghost layer — data copied from the opposite
+        /// physical boundary by ghost sync (Phase G).  Not in IndexLists;
+        /// flagged FLUID so boundary kernels accept it as a fluid neighbour.
+        PeriodicGhost = 1,
+
+        /// MPI communication ghost layer — data received from a neighbour rank
+        /// via halo_end.  Not in IndexLists.
+        MpiHaloCell = 2,
+
+        /// Outside the global domain (corner padding in MPI decompositions,
+        /// or outside a non-periodic boundary).  Flagged SOLID_BOUNCE_BACK.
+        OutOfDomain = 3,
+    };
+
+    // ============================================================================
+    //  编译期能力标志
+    // ============================================================================
+
+    enum class SgsVariant : int
+    {
+        None = 0,
+        Smagorinsky = 1,
+        Wale = 2,
+    };
+
+    enum class ForceVariant : int
+    {
+        None = 0,
+        Guo = 1,
+        Edm = 2,
+        VelocityShift = 3,
+        Zcs = 4,
+        // --- 标量源项 ---
+        ChemicalPotential = 10,
+    };
+
+    enum class ForceMode
+    {
+        VelocityShift,
+        SourceTerm,
+    };
+
+    enum class InitRegion
+    {
+        All,
+        Fluid
+    };
+
+    /**
+     * @brief Kind of storage a model block needs.
+     */
+    enum class BlockKind : std::uint8_t
+    {
+        Fluid,
+        Scalar
+    };
+
+    /// Why the step loop should stop.  The driver owns this decision so every
+    /// representation terminates through the same contract.
+    enum class StopReason
+    {
+        None,
+        Diverged,
+        Converged
+    };
+
+    // =============================================================================
+    // Phase identifiers (always available)
+    // =============================================================================
+
+    enum class PhaseId : int
+    {
+        A = 0,  // Pre-collision
+        B1 = 1, // Boundaries
+        B2 = 2, // Inner collision
+        B3 = 3, // Outer collision
+        C = 4,  // Post-collision
+        COUNT = 5
+    };
+
+    /// Update schemes a case can request.  The value names the algorithm, not the
+    /// storage representation: a scheme is only valid with a compatible one.
+    enum class SchemeKind
+    {
+        Pull,
+        Home
+    };
+
+} // namespace opencal

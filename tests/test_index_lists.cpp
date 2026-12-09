@@ -4,36 +4,36 @@
 using namespace opencal;
 
 TEST(IndexListsTest, NodeFlagCount) {
-    EXPECT_EQ(static_cast<size_t>(core::NodeFlag::COUNT), 9);
+    EXPECT_EQ(static_cast<size_t>(NodeFlag::COUNT), 9);
     EXPECT_EQ(domain::IndexLists::NUM_FLAGS, 9);
 }
 
 TEST(IndexListsTest, AddAndRetrieve) {
     domain::IndexLists lists;
-    lists.add_node(0, core::NodeFlag::FLUID);
-    lists.add_node(1, core::NodeFlag::SOLID_BOUNCE_BACK);
-    lists.add_node(2, core::NodeFlag::FLUID);
+    lists.add_node(0, NodeFlag::FLUID);
+    lists.add_node(1, NodeFlag::SOLID_BOUNCE_BACK);
+    lists.add_node(2, NodeFlag::FLUID);
 
-    auto fluid = lists.get_nodes(core::NodeFlag::FLUID);
+    auto fluid = lists.get_nodes(NodeFlag::FLUID);
     EXPECT_EQ(fluid.size(), 2);
     EXPECT_EQ(fluid[0], 0);
     EXPECT_EQ(fluid[1], 2);
 
-    auto solid = lists.get_nodes(core::NodeFlag::SOLID_BOUNCE_BACK);
+    auto solid = lists.get_nodes(NodeFlag::SOLID_BOUNCE_BACK);
     EXPECT_EQ(solid.size(), 1);
     EXPECT_EQ(solid[0], 1);
 
     // Unused flag should return empty
-    auto sym = lists.get_nodes(core::NodeFlag::SYMMETRY);
+    auto sym = lists.get_nodes(NodeFlag::SYMMETRY);
     EXPECT_TRUE(sym.empty());
 }
 
 TEST(IndexListsTest, ConvenienceAccessors) {
     domain::IndexLists lists;
-    lists.add_node(10, core::NodeFlag::FLUID);
-    lists.add_node(20, core::NodeFlag::SOLID_BOUNCE_BACK);
-    lists.add_node(30, core::NodeFlag::INLET_VELOCITY);
-    lists.add_node(40, core::NodeFlag::OUTLET);
+    lists.add_node(10, NodeFlag::FLUID);
+    lists.add_node(20, NodeFlag::SOLID_BOUNCE_BACK);
+    lists.add_node(30, NodeFlag::INLET_VELOCITY);
+    lists.add_node(40, NodeFlag::OUTLET);
 
     EXPECT_EQ(lists.fluid().size(), 1);
     EXPECT_EQ(lists.solid_bounce_back().size(), 1);
@@ -48,7 +48,7 @@ TEST(IndexListsTest, InnerOuterSplit2D) {
 
     domain::IndexLists lists;
     for (core::Index idx = 0; idx < 25; ++idx) {
-        lists.add_node(idx, core::NodeFlag::FLUID);
+        lists.add_node(idx, NodeFlag::FLUID);
     }
 
     std::vector<core::Index> inner, outer;
@@ -68,8 +68,8 @@ TEST(IndexListsTest, InnerOuterSplit2D) {
 
 TEST(IndexListsTest, Clear) {
     domain::IndexLists lists;
-    lists.add_node(0, core::NodeFlag::FLUID);
-    lists.add_node(1, core::NodeFlag::SOLID_BOUNCE_BACK);
+    lists.add_node(0, NodeFlag::FLUID);
+    lists.add_node(1, NodeFlag::SOLID_BOUNCE_BACK);
     lists.set_inner_outer({0}, {1});  // replaces removed build_inner_outer_lattice
 
     lists.clear();
@@ -82,8 +82,8 @@ TEST(IndexListsTest, Clear) {
 TEST(IndexListsTest, NodeAddedToMultipleFlags) {
     // A corner node might be both FLUID and adjacent to a boundary
     domain::IndexLists lists;
-    lists.add_node(5, core::NodeFlag::FLUID);
-    lists.add_node(5, core::NodeFlag::INLET_VELOCITY);
+    lists.add_node(5, NodeFlag::FLUID);
+    lists.add_node(5, NodeFlag::INLET_VELOCITY);
 
     EXPECT_EQ(lists.fluid().size(), 1);
     EXPECT_EQ(lists.inlet_velocity().size(), 1);

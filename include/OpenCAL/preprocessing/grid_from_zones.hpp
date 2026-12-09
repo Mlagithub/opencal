@@ -9,7 +9,7 @@
 //
 //  Resolution-driven:  Dx = L0 / Resolution, then N = round(extent / Dx) + 1.
 
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <configweave/config.h>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>

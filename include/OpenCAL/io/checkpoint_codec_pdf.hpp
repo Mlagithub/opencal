@@ -44,7 +44,7 @@ public:
                        domain::ForceView* force_field = nullptr,
                        BlockInfo block = {});
 
-    core::RepresentationKind representation() const override;
+    RepresentationKind representation() const override;
 
     void write(std::ostream& out) const override;
     void read(std::istream& in) override;

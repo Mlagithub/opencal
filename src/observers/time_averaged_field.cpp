@@ -3,7 +3,7 @@
 
 namespace opencal::observers {
 
-void TimeAveragedField::configure(const pipeline::ObserverFactoryArgs& args)
+void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval,
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},

@@ -7,9 +7,7 @@
 namespace opencal {
 namespace {
 
-using core::RepresentationKind;
 using boundaries::BoundaryRegistry;
-using boundaries::BoundaryRole;
 
 TEST(BoundaryConditionRegistry, DefaultRegistry) {
     EXPECT_EQ(boundaries::boundary_role(RepresentationKind::Pdf, "Pull",

@@ -22,17 +22,6 @@
 
 namespace opencal::boundaries {
 
-/// Physical role of a boundary condition, independent of its implementation.
-enum class BoundaryRole {
-    Wall,
-    Inlet,
-    Outlet,
-    Symmetry,
-    Periodic,
-    Pressure,
-    ImmersedBoundary,
-    Other
-};
 
 /// One node of a patch.  A gradient type condition reads its value from
 /// `donor`; conditions that prescribe an absolute value ignore it.

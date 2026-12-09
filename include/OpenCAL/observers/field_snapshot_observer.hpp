@@ -8,7 +8,7 @@
 //  only drives steps and observers stay the single observation channel.
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/interfaces/IObserver.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 
 #include <string>
@@ -24,7 +24,7 @@ struct ObserverFactoryArgs;
 
 namespace opencal::observers {
 
-class FieldSnapshotObserver : public core::IObserver {
+class FieldSnapshotObserver : public ObserverBase {
 public:
     FieldSnapshotObserver(core::Index interval, std::string output_dir)
         : out_(std::move(output_dir)) {
@@ -32,7 +32,7 @@ public:
         out_.register_vti("field");
     }
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override;
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
     /// Snapshot k is the state after k + 1 updates.  The driver publishes the
     /// committed step count, so k = step - 1; step 0 is the initial state.

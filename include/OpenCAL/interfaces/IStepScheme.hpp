@@ -1,11 +1,46 @@
 #pragma once
 
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/enums.hpp>
 
 #include <cstdint>
-
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <vector>
 namespace opencal::core {
+
+/**
+ * @brief Ordered stages a scheme needs to advance one step.
+ *
+ * The schedule is data rather than a hard-coded call sequence: fusion and
+ * optional stages differ by backend and by scheme, while the dependency
+ * order stays visible in one place.
+ */
+class StepSchedule {
+public:
+    StepSchedule() = default;
+    StepSchedule(std::initializer_list<StepStage> stages) : stages_(stages) {}
+
+    void add(StepStage stage) { stages_.push_back(stage); }
+
+    core::span<const StepStage> stages() const {
+        return core::span<const StepStage>(stages_.data(), stages_.size());
+    }
+
+    bool empty() const { return stages_.empty(); }
+    std::size_t size() const { return stages_.size(); }
+
+    bool contains(StepStage stage) const {
+        for (StepStage s : stages_) {
+            if (s == stage) return true;
+        }
+        return false;
+    }
+
+private:
+    std::vector<StepStage> stages_;
+};
 
 /**
  * @brief Executes the stages declared by a scheme's schedule.

@@ -10,19 +10,6 @@
 
 namespace opencal::pipeline {
 
-// =============================================================================
-// Phase identifiers (always available)
-// =============================================================================
-
-enum class PhaseId : int {
-    A  = 0,  // Pre-collision
-    B1 = 1,  // Boundaries
-    B2 = 2,  // Inner collision
-    B3 = 3,  // Outer collision
-    C  = 4,  // Post-collision
-    COUNT = 5
-};
-
 constexpr size_t kNumPhases = static_cast<size_t>(PhaseId::COUNT);
 
 // =============================================================================

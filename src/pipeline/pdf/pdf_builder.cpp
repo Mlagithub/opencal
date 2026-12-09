@@ -8,6 +8,7 @@
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/pipeline/pdf_scheme_access.hpp>
+#include "../observer_compiler.hpp"
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
@@ -28,14 +29,16 @@
 #include <OpenCAL/boundaries/boundary_condition_registry.hpp>
 #include <OpenCAL/pipeline/case_setup.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
+#include <OpenCAL/pipeline/observation_plan.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
-#include <OpenCAL/pipeline/convergence_monitor.hpp>
-#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
+#include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/pipeline/model_sweep_registry.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
@@ -66,20 +69,18 @@ static void compile_classify_and_build(CompileContext& ctx);
 static void compile_gpu_setup(CompileContext& ctx);
 static void compile_collision_sweeps(CompileContext& ctx);
 static void compile_boundaries(CompileContext& ctx);
-static void compile_observers(
-    CompileContext& ctx,
-    std::vector<std::shared_ptr<core::IObserver>>& observers);
 static void compile_convergence(
     CompileContext& ctx,
-    std::vector<std::shared_ptr<core::IObserver>>& observers);
+    pipeline::ObservationPlan& observations);
 static void compile_mpi_halo(CompileContext& ctx);
 static void compile_diagnostics(const CompileContext& ctx);
 
-pipeline::SchemeBuildResult assemble_pdf_scheme(CompileContext& ctx)
+std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
+    CompileContext& ctx, pipeline::ObservationPlan& observations)
 {
     auto& sim = ctx.sim;
-    sim.capabilities = {core::RepresentationKind::Pdf, ctx.use_mpi,
-                        ctx.spec.execution.backend == Backend::Cuda};
+    sim.capabilities = {RepresentationKind::Pdf, ctx.use_mpi,
+                        ctx.spec.backend == BackendKind::Cuda};
 
     auto pdf = std::make_shared<scheme::PdfScheme>(
         sim.driver->perf_registry());
@@ -87,7 +88,7 @@ pipeline::SchemeBuildResult assemble_pdf_scheme(CompileContext& ctx)
 
     pdf->set_mpi_enabled(ctx.use_mpi);
     pdf->set_stability_check_interval(
-        static_cast<core::Index>(ctx.spec.execution.stability_check_interval));
+        static_cast<core::Index>(ctx.spec.stability_check_interval));
     compile_pdf_force_fields(ctx);
     compile_classify_and_build(ctx);  // Must run after storage_and_init:
                                      // needs sim.distributions for build_inner_outer
@@ -113,13 +114,12 @@ pipeline::SchemeBuildResult assemble_pdf_scheme(CompileContext& ctx)
     // appended to the phase named in each spec.
     pipeline::create_model_sweeps(sim, ctx.model.sweep_specs());
 
-    pipeline::SchemeBuildResult result;
-    result.scheme = pdf;
-    compile_observers(ctx, result.observers);
-    compile_convergence(ctx, result.observers);
+    pipeline::compile_configured_observers(ctx.spec, ctx.root, sim, *ctx.prep,
+                                           "", observations);
+    compile_convergence(ctx, observations);
     compile_mpi_halo(ctx);
     compile_diagnostics(ctx);
-    return result;
+    return pdf;
 }
 static void compile_classify_and_build(CompileContext& ctx)
 {
@@ -169,7 +169,7 @@ static void compile_classify_and_build(CompileContext& ctx)
     if (ctx.use_mpi) {
         ctx.mpi_physical_boundaries.clear();
         for (core::Index idx = 0; idx < ctx.num_nodes; ++idx) {
-            if (ctx.point_classes[idx] == domain::PointClass::OutOfDomain) {
+            if (ctx.point_classes[idx] == PointClass::OutOfDomain) {
                 ctx.mpi_physical_boundaries.push_back(idx);
             }
         }
@@ -225,7 +225,7 @@ scheme_body_force(const SimulationAssembly::Distribution& d)
 static std::shared_ptr<void> make_collision_params_device(
     const std::string& coll_type,
     SimulationAssembly::Distribution& d,
-    const SimulationSpec& s)
+    const Config& s)
 {
     // ── BGK / Regularized / Smagorinsky / Wale / CentralMoment ──────
     if (coll_type == "BGK" || coll_type == "Regularized"
@@ -293,7 +293,7 @@ static std::shared_ptr<void> make_collision_params_device(
 static void reupload_collision_params(
     const std::string& coll_type,
     SimulationAssembly::Distribution& d,
-    const SimulationSpec& s,
+    const Config& s,
     LatticeTag lattice_tag,
     void* d_params)
 {
@@ -357,7 +357,7 @@ static void compile_gpu_setup(CompileContext& ctx)
     auto& idx_lists = *sim.index_lists;
 
     // ── Upload NeighborOffsets to __constant__ memory ──
-    if (s.execution.backend >= Backend::Cuda)
+    if (s.backend >= BackendKind::Cuda)
     {
         cudaError_t init_err = cudaSetDevice(0);
         if (init_err != cudaSuccess) {
@@ -386,12 +386,12 @@ static void compile_gpu_setup(CompileContext& ctx)
         }
     }
 
-    // ═══ GPU collision sweeps (Backend::Cuda) ═══
+    // ═══ GPU collision sweeps (BackendKind::Cuda) ═══
     ctx.gpu_boundary_sweeps.clear();
     ctx.gpu_boundary_dispatches.clear();
     ctx.gpu_collision_sweeps.clear();
 
-    if (s.execution.backend == Backend::Cuda)
+    if (s.backend == BackendKind::Cuda)
     {
         int gpu_count = 1;
         {
@@ -711,9 +711,9 @@ static void compile_collision_sweeps(CompileContext& ctx)
 
     auto make_sweep = [&](core::IPdfEngine &step, auto span) -> std::shared_ptr<core::ISweep>
     {
-        auto kind = backend::BackendKind::CpuSerial;
-        if (s.execution.backend == Backend::CpuOmp)
-            kind = backend::BackendKind::CpuOmp;
+        auto kind = BackendKind::CpuSerial;
+        if (s.backend == BackendKind::CpuOmp)
+            kind = BackendKind::CpuOmp;
         if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(&step))
             pdf->set_backend(kind);
         return std::make_shared<pipeline::DynamicsSweep>(step, span);
@@ -766,7 +766,7 @@ static void compile_collision_sweeps(CompileContext& ctx)
             continue;
 
 #ifdef OPENCAL_ENABLE_CUDA
-        bool const use_gpu = (s.execution.backend == Backend::Cuda);
+        bool const use_gpu = (s.backend == BackendKind::Cuda);
 #else
         bool const use_gpu = false;
 #endif
@@ -819,7 +819,8 @@ static void compile_boundaries(CompileContext& ctx)
         if (zd.boundary_kind.empty())
             continue;
 
-        boundaries::validate_boundary_name(s.representation, s.scheme,
+        boundaries::validate_boundary_name(s.representation,
+                                           pipeline::to_string(s.scheme),
                                            zd.boundary_kind);
 
         auto indices = idx_lists.get_nodes(zd.flag_type);
@@ -829,7 +830,7 @@ static void compile_boundaries(CompileContext& ctx)
         auto vec = std::vector<core::Index>(indices.begin(), indices.end());
 
 #ifdef OPENCAL_ENABLE_CUDA
-        bool use_gpu_boundaries = (s.execution.backend == Backend::Cuda);
+        bool use_gpu_boundaries = (s.backend == BackendKind::Cuda);
 
         if (use_gpu_boundaries) {
             auto lattice_tag = sim.distributions[0].lattice_tag;
@@ -1032,145 +1033,50 @@ static void compile_boundaries(CompileContext& ctx)
 
 // ═══ 11. Observers ═══
 
-static void compile_observers(
-    CompileContext& ctx,
-    std::vector<std::shared_ptr<core::IObserver>>& observers)
-{
-    auto& s = ctx.spec;
-    auto& sim = ctx.sim;
-    auto& idx_lists = *sim.index_lists;
-
-    for (const auto &obs_spec : s.execution.observers)
-    {
-        auto& cfg = obs_spec.config;
-        core::Index interval = static_cast<core::Index>(
-            core::get_val_or<int64_t>(cfg, "interval", int64_t(100)));
-        std::string out_path = core::get_val_or<std::string>(cfg, "output_path", obs_spec.type + ".csv");
-
-        std::shared_ptr<core::IObserver> obs;
-        {
-            using ObserverRegistry =
-                core::Registry<std::string,
-                               std::unique_ptr<core::IObserver>>;
-            auto uniq = ObserverRegistry::instance().try_create(
-                obs_spec.type);
-            if (uniq) {
-                pipeline::ObserverFactoryArgs fargs{
-                    cfg, interval, out_path,
-                    sim, s, *ctx.prep, idx_lists,
-                    *sim.driver
-                };
-                uniq->configure(fargs);
-                obs = std::shared_ptr<core::IObserver>(std::move(uniq));
-            }
-        }
-
-        if (!obs && (obs_spec.type == "ForceCoefficients"
-                  || obs_spec.type == "MomentumExchangeForce"
-                  || obs_spec.type == "MomentumExchange"))
-        {
-            if (sim.distributions.empty())
-            {
-                OPENCAL_WARN("Observer '", obs_spec.type, "' requires a distribution — skipping.");
-                continue;
-            }
-
-            pipeline::ObserverFactoryArgs fargs{
-                cfg, interval, out_path,
-                sim, s, *ctx.prep, idx_lists,
-                *sim.driver
-            };
-
-            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
-            {
-                using L = typename decltype(lat)::type;
-                if (obs_spec.type == "ForceCoefficients")
-                    obs = std::make_shared<observers::ForceCoefficients<L>>();
-                else
-                    obs = std::make_shared<observers::MomentumExchangeForce<L>>();
-                obs->configure(fargs);
-            });
-
-            if (obs) {
-                OPENCAL_INFO("Observer '", obs_spec.type, "': configured via two-phase init");
-            }
-        }
-        else if (!obs)
-        {
-            core::ObserverConfig c;
-            c.interval = interval;
-            c.output_path = out_path;
-            using ConfiguredObserverRegistry = core::Registry<
-                std::string, std::unique_ptr<core::IObserver>,
-                const core::ObserverConfig&>;
-            obs = ConfiguredObserverRegistry::instance().try_create(
-                obs_spec.type, c);
-        }
-
-        if (obs) {
-            OPENCAL_DEBUG("Observer '", obs_spec.type, "' registered at interval=", interval);
-            obs->set_interval(interval);
-            observers.push_back(std::move(obs));
-        } else {
-            OPENCAL_WARN("Observer type '", obs_spec.type,
-                         "' not found in core::Registry — observer will NOT run. "
-                         "Check that the observer is registered before compile().");
-        }
-    }
-}
-
 // ═══ 12. Convergence ═══
 
 static void compile_convergence(
     CompileContext& ctx,
-    std::vector<std::shared_ptr<core::IObserver>>& observers)
+    pipeline::ObservationPlan& observations)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    if (std::holds_alternative<std::monostate>(s.execution.convergence.config)) return;
+    if (std::holds_alternative<std::monostate>(s.convergence.config)) return;
     if (sim.distributions.empty() || !sim.distributions[0].macro_view) return;
 
-    std::shared_ptr<core::IObserver> obs;
-    core::Index interval = s.execution.convergence.interval;
+    core::Index interval = s.convergence.interval;
+    if (interval == 0) interval = 100;
 
     std::visit(overloaded{
         [&](const std::monostate&) {
             // convergence disabled
         },
         [&](const AbsoluteConvergence& config) {
-            auto cm = std::make_shared<pipeline::ConvergenceMonitor>(
+            auto cm = std::make_shared<observers::ConvergenceMonitor>(
                 *sim.distributions[0].macro_view, sim.distributions[0].d(),
                 interval, config.tolerance);
             cm->set_warmup_steps(200);
-            obs = cm;
-            sim.conv_monitor_ = cm;
+            observations.add_convergence_monitor(cm, interval);
         },
         [&](const TrendConvergence& config) {
-            auto cm = std::make_shared<pipeline::ConvergenceMonitor>(
+            auto cm = std::make_shared<observers::ConvergenceMonitor>(
                 *sim.distributions[0].macro_view, sim.distributions[0].d(),
-                interval, 1e-6);
+                interval, core::real_t(1e-6));
             cm->enable_trend_mode(config.factor, 3, config.warmup);
-            obs = cm;
-            sim.conv_monitor_ = cm;
+            observations.add_convergence_monitor(cm, interval);
         },
         [&](const StatisticsConvergence& config) {
-            auto fluid_span = ctx.sim.index_lists->fluid();
-            if (!fluid_span.empty()) {
-                auto sm = std::make_shared<pipeline::StatisticsConvergenceMonitor>(
-                    *sim.distributions[0].macro_view,
-                    core::span<const core::Index>(fluid_span.data(), fluid_span.size()),
-                    interval, config.window_size, config.tolerance);
-                obs = sm;
-                sim.stats_conv_monitor_ = sm;
-            }
+            if (!sim.index_lists) return;
+            auto fluid_span = sim.index_lists->fluid();
+            if (fluid_span.empty()) return;
+            auto sm = std::make_shared<observers::StatisticsConvergenceMonitor>(
+                *sim.distributions[0].macro_view,
+                core::span<const core::Index>(fluid_span.data(), fluid_span.size()),
+                interval, config.window_size, config.tolerance);
+            observations.add_statistics_monitor(sm, interval);
         }
-    }, s.execution.convergence.config);
-
-    if (obs) {
-        obs->set_interval(interval);
-        observers.push_back(std::move(obs));
-    }
+    }, s.convergence.config);
 }
 
 // ═══ 13. MPI Halo exchange ═══
@@ -1180,7 +1086,7 @@ static void compile_mpi_halo(CompileContext& ctx)
 #ifdef OPENCAL_ENABLE_MPI
     if (ctx.use_mpi && !ctx.local_domain.blocks.empty()) {
         auto transport = communication::create_transport(ctx.local_domain.blocks);
-        auto pack_mode = core::get_val_or<std::string>(*ctx.root_view,
+        auto pack_mode = core::get_val_or<std::string>(ctx.root,
             "Execution.Communication.PdfMode", std::string("FullPdf"));
         auto pack_strat = communication::create_pack_strategy(pack_mode);
 
@@ -1227,12 +1133,12 @@ static void compile_diagnostics(const CompileContext& ctx)
 
 namespace pipeline {
 
-SchemeBuildResult build_pdf_scheme(SchemeBuildContext& ctx)
+std::shared_ptr<core::IStepScheme> build_pdf_scheme(SchemeBuildContext& ctx)
 {
     auto* state = ctx.compile;
     ASSERT_ENSURE(state != nullptr, InvalidArgument, "SchemeBuildContext",
                   "PDF builder requires the in-flight compile context");
-    return assemble_pdf_scheme(*state);
+    return assemble_pdf_scheme(*state, ctx.observations);
 }
 
 } // namespace pipeline

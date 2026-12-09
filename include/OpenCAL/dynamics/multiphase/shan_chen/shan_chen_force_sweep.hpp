@@ -63,7 +63,7 @@ public:
         // Solid nodes get wall_psi, which controls wetting.
         psi_.resize(N);
         for (core::Index idx = 0; idx < N; ++idx) {
-            if (flag_field_.get_flag(idx) == core::NodeFlag::FLUID) {
+            if (flag_field_.get_flag(idx) == NodeFlag::FLUID) {
                 psi_[idx] = compute_psi(macro_.rho(idx));
             } else {
                 psi_[idx] = wall_psi_;

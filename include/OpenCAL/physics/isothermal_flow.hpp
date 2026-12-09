@@ -55,8 +55,8 @@ namespace opencal
             const std::string representation =
                 core::get_val_or<std::string>(pv, "Representation", "Pdf");
             representation_ = representation == "Moment"
-                                  ? core::RepresentationKind::Moment
-                                  : core::RepresentationKind::Pdf;
+                                  ? RepresentationKind::Moment
+                                  : RepresentationKind::Pdf;
             sgs_type_ = core::get_opt<std::string>(pv, "Sgs");
             if (sgs_type_ && *sgs_type_ != "None") {
                 if (*sgs_type_ == "Smagorinsky") {
@@ -85,7 +85,7 @@ namespace opencal
         }
 
         std::optional<TransportCoefficients> transport(
-            const SimulationSpec &spec) const override
+            const Config &spec) const override
         {
             const double dx = spec.grid.dx[0] > 0 ? spec.grid.dx[0] : 1.0;
 
@@ -94,14 +94,14 @@ namespace opencal
             {
                 // The distribution path takes Physics.Nu in lattice units; the
                 // moment path documents it in physical units and converts here.
-                nu = representation_ == core::RepresentationKind::Moment
+                nu = representation_ == RepresentationKind::Moment
                          ? *nu_direct_ / (dx * dx)
                          : *nu_direct_;
             }
             else
             {
                 double L_lb = 0.0;
-                if (representation_ == core::RepresentationKind::Moment)
+                if (representation_ == RepresentationKind::Moment)
                 {
                     // The moment path measures Re against the perturbation
                     // wavelength N/(2*pi) in lattice units.
@@ -130,14 +130,14 @@ namespace opencal
         void initialize_fields(
             SimulationAssembly &sim,
             const pipeline::BlockMap &blocks,
-            const SimulationSpec &spec,
+            const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
             // A moment block is allocated and advanced by the moment runner;
             // the PDF initialisation below would address storage that does not
             // exist for this representation.
-            if (representation_ == core::RepresentationKind::Moment)
+            if (representation_ == RepresentationKind::Moment)
                 return;
 
             // Derive tau through the model's transport accessor so the PDF and
@@ -173,7 +173,7 @@ namespace opencal
         std::optional<double> nu_direct_, L0_;
         std::optional<core::Vector<core::real_t, 3>> body_force_;
         std::string dynamics_type_ = "BGK";
-        core::RepresentationKind representation_ = core::RepresentationKind::Pdf;
+        RepresentationKind representation_ = RepresentationKind::Pdf;
         std::optional<std::string> sgs_type_;
         std::optional<double> sgs_cs_;   // Smagorinsky constant (from YAML)
         std::optional<double> sgs_cw_;   // WALE constant (from YAML)

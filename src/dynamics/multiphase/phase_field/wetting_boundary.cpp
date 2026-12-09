@@ -51,7 +51,7 @@ void PhaseFieldWettingSweep<SL>::execute(int current_parity, core::Index /*step*
                 idx, q, nx_, ny_, nz_, per_x_, per_y_, per_z_);
 
             if (opt_neighbor && flag_field_->get_flag(*opt_neighbor)
-                    == ::opencal::core::NodeFlag::FLUID) {
+                    == ::opencal::NodeFlag::FLUID) {
                 ::opencal::core::real_t phi_target = phi_wall + wetting_strength * f_phi;
                 int opp_q = SL::opp[q];
                 const ::opencal::core::real_t g_opp = g_pdfs_.f(idx, opp_q, current_parity);

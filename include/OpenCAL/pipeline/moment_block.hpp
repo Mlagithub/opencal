@@ -50,7 +50,7 @@ namespace opencal::pipeline
         using boundary_condition_t =
             core::IBoundaryCondition<boundary_context_t>;
         using registry_t = boundaries::moment::BoundaryRegistry<dim, MacroT, PiT>;
-        using BoundaryKind = boundaries::moment::BoundaryKind;
+        using BoundaryKind = ::opencal::BoundaryKind;
         using BoundarySpec = boundaries::moment::BoundarySpec;
 
         MomentBlock(domain::BlockDomain domain, grid_t grid_in,

@@ -28,7 +28,7 @@ namespace opencal::backend {
 //  Constructor — Phase A: Create DeviceAssemblies
 // ============================================================================
 
-GpuCompiler::GpuCompiler(SimulationSpec& spec,
+GpuCompiler::GpuCompiler(const Config& spec,
                          const domain::IndexLists& index_lists,
                          int gpu_count)
     : spec_(spec)
@@ -314,7 +314,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
                                    LatticeTag lattice_tag,
                                    const std::string& collision_type,
                                    Distribution& d,
-                                   const SimulationSpec& s)
+                                   const Config& s)
 {
     auto gpu_sweep = std::make_shared<GpuCollisionSweep>();
     gpu_sweep->set_scheme(d.engine);

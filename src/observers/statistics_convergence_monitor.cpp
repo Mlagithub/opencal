@@ -1,8 +1,8 @@
-#include <OpenCAL/pipeline/statistics_convergence_monitor.hpp>
+#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 
-namespace opencal::pipeline {
+namespace opencal::observers {
 
 core::real_t StatisticsConvergenceMonitor::compute_energy() const {
     core::real_t sum = 0.0;
@@ -118,4 +118,4 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
     converged_ = (rel_std < tolerance_);
 }
 
-} // namespace opencal::pipeline
+} // namespace opencal::observers

@@ -45,7 +45,7 @@ __global__ void launch_bounce_back_kernel(
         core::Index goff = d_gather_offset<Lattice>(i);
         core::Index nei = idx - goff;  // +c_i direction for boundary lookup
         if (nei >= N_total) continue;  // unsigned: nei < 0 is always false
-        if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
+        if (d_flag[nei] != static_cast<uint8_t>(NodeFlag::FLUID)) continue;
         std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
         core::real_t f_opp = d_pdfs[base
                                   + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
@@ -130,7 +130,7 @@ __global__ void launch_moving_wall_kernel(
         core::Index goff = d_gather_offset<Lattice>(i);
         core::Index nei = idx - goff;
         if (nei >= N_total) continue;
-        if (d_flag[nei] != static_cast<uint8_t>(core::NodeFlag::FLUID)) continue;
+        if (d_flag[nei] != static_cast<uint8_t>(NodeFlag::FLUID)) continue;
 
         int opp = Lattice::opp_at(i);
         std::size_t nei_sz = static_cast<std::size_t>(nei);

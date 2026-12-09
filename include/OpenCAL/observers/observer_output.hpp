@@ -125,4 +125,10 @@ private:
     std::map<std::string, Channel> channels_;
 };
 
+/// Write the end-of-run manifest for the primary macro block, when present.
+/// Keeps output bookkeeping out of the Simulation facade.
+void write_run_manifest(const SimulationAssembly& sim,
+                        const std::string& output_dir,
+                        const std::string& channel = "field");
+
 } // namespace opencal::observers

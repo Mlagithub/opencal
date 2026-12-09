@@ -24,7 +24,7 @@
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/grid_spec.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
@@ -39,7 +39,7 @@ namespace opencal
 
     // Forward declarations
     struct SimulationAssembly;
-    struct SimulationSpec;
+    struct Config;
 
     namespace preprocessing
     {
@@ -97,7 +97,7 @@ namespace opencal
         /// nullopt means the model does not expose them; a representation
         /// builder that needs them rejects such a model explicitly.
         virtual std::optional<TransportCoefficients> transport(
-            const SimulationSpec & /*spec*/) const
+            const Config & /*spec*/) const
         {
             return std::nullopt;
         }
@@ -117,7 +117,7 @@ namespace opencal
         virtual void initialize_fields(
             SimulationAssembly &sim,
             const pipeline::BlockMap &blocks,
-            const SimulationSpec &spec,
+            const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> &zones,
             const preprocessing::DistanceField *sdf = nullptr) const = 0;
 
@@ -127,7 +127,7 @@ namespace opencal
         /// Models with non-uniform defaults override this hook; models whose
         /// default is representation-specific keep it in initialize_fields().
         virtual void initialize_default_state(
-            const SimulationSpec & /*spec*/,
+            const Config & /*spec*/,
             initialization::InitialFieldSet &fields) const
         {
             for (core::Index i = 0; i < fields.n; ++i)

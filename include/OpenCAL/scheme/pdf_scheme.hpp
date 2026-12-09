@@ -15,8 +15,8 @@
 //  an implementation detail of the distribution update.
 
 #include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/core/step_schedule.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/force_field.hpp>
@@ -71,7 +71,7 @@ public:
     virtual void set_source_mobility(core::real_t /*mobility*/) {}
 
     /// Node-local execution policy used by the collision batch.
-    virtual void set_backend(backend::BackendKind /*kind*/) {}
+    virtual void set_backend(BackendKind /*kind*/) {}
 };
 
 /**
@@ -102,7 +102,7 @@ public:
     }
     const core::StepSchedule& schedule() const override { return schedule_; }
 
-    void execute(core::StepStage stage,
+    void execute(StepStage stage,
                  core::span<const core::Index> nodes,
                  int parity) override;
 
@@ -185,7 +185,7 @@ public:
 
 private:
     void run_sweeps(const std::vector<LabeledSweep>& sweeps,
-                    pipeline::PhaseId phase,
+                    PhaseId phase,
                     int parity,
                     core::Index step);
 
@@ -209,12 +209,12 @@ private:
     pipeline::TimeStepManager time_step_;
 
     core::StepSchedule schedule_{
-        core::StepStage::Reconstruct,
-        core::StepStage::ExchangeHalo,
-        core::StepStage::ApplyBoundary,
-        core::StepStage::Update,
-        core::StepStage::EvaluateMoments,
-        core::StepStage::Swap};
+        StepStage::Reconstruct,
+        StepStage::ExchangeHalo,
+        StepStage::ApplyBoundary,
+        StepStage::Update,
+        StepStage::EvaluateMoments,
+        StepStage::Swap};
 
     std::function<void(int)> halo_begin_;
     std::function<void()> halo_end_;
@@ -262,14 +262,14 @@ public:
     // ── IStepScheme ─────────────────────────────────────────────────────
 
     const core::StepSchedule& schedule() const override {
-        static const core::StepSchedule schedule{core::StepStage::Update};
+        static const core::StepSchedule schedule{StepStage::Update};
         return schedule;
     }
 
-    void execute(core::StepStage stage,
+    void execute(StepStage stage,
                  core::span<const core::Index> nodes,
                  int parity) override {
-        if (stage != core::StepStage::Update) {
+        if (stage != StepStage::Update) {
             throw std::invalid_argument(
                 "PullEngine executes only the Update stage");
         }
@@ -340,8 +340,8 @@ public:
     void set_offsets(const domain::NeighborOffsets<Lattice>* off) {
         offsets_ = off;
     }
-    void set_backend(backend::BackendKind kind) override { backend_ = kind; }
-    backend::BackendKind backend() const { return backend_; }
+    void set_backend(BackendKind kind) override { backend_ = kind; }
+    BackendKind backend() const { return backend_; }
     opencal::representation::pdf::PdfView<Lattice>& pdfs() { return pdfs_; }
     const domain::ForceView* force_field() const { return force_field_; }
 
@@ -378,7 +378,7 @@ private:
     const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
     const dynamics::ChannelStorage* channels_ = nullptr;
-    backend::BackendKind backend_ = backend::BackendKind::CpuSerial;
+    BackendKind backend_ = BackendKind::CpuSerial;
     std::uint64_t err_mask_ = 0;
 };
 

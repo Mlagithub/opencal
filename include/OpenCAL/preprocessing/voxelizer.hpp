@@ -55,7 +55,7 @@ public:
         core::Index Nx, core::Index Ny, core::Index Nz,
         const core::Vector<core::real_t, 3>& domain_min,
         const core::Vector<core::real_t, 3>& dx,
-        core::NodeFlag solid_flag = core::NodeFlag::SOLID_BOUNCE_BACK);
+        NodeFlag solid_flag = NodeFlag::SOLID_BOUNCE_BACK);
 
     // =========================================================================
     // Legacy: vector<bool> fallback (backward compat, no BVH)

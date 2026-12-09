@@ -10,7 +10,7 @@
 
 namespace opencal {
 
-// Forward declaration — full definition in pipeline/grid_spec.hpp
+// Forward declaration — full definition in core/config.hpp
 struct GridSpec;
 
 namespace domain {

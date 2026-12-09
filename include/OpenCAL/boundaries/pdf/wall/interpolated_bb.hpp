@@ -43,8 +43,8 @@ public:
         : pdfs_(pdfs), links_(cut_links)
     {}
 
-    void apply(core::StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
-        if (stage != core::StepStage::ApplyBoundary) return;
+    void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
+        if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         for (const auto& [wall_idx, links] : links_) {
             for (const auto& lk : links) {

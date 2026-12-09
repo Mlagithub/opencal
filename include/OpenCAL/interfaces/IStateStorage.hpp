@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/core/representation_kind.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 

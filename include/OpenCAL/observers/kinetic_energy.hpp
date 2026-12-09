@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/constants.hpp>
@@ -22,17 +23,26 @@ class KineticEnergy : public CsvTimeSeriesObserver {
 public:
     KineticEnergy() = default;
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
-        configure_csv(std::string(args.output_path), args.interval, {"KineticEnergy"});
-        if (!args.sim.distributions.empty())
+        configure_csv(std::string(args.output_path), args.interval,
+                      {"KineticEnergy"});
+        moment_ = args.services.moment();
+        if (moment_ == nullptr && !args.sim.distributions.empty())
             macro_ = args.sim.distributions[0].macro_field();
+    }
+
+    bool supports(const IObservationServices& services) const override
+    {
+        return services.moment() != nullptr || services.macro().has_value();
     }
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
+    /// Native moment capability, preferred when available.
+    const IMomentServices* moment_ = nullptr;
     std::optional<domain::MacroFieldView> macro_;
 };
 

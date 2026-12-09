@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
@@ -19,6 +20,7 @@ namespace core = opencal::core;
 namespace io = opencal::io::moment;
 namespace pipeline = opencal::pipeline;
 namespace representation = opencal::representation;
+using opencal::RepresentationKind;
 using opencal::core::Index;
 using opencal::domain::ForceAccumulator;
 using opencal::domain::ForceReference;
@@ -295,7 +297,7 @@ TEST(MomentIo, StateStorageAdapterMirrorsPdfState)
 
     auto adapter = state.state_view();
     const core::IStateStorage &base = adapter;
-    EXPECT_EQ(base.representation(), core::RepresentationKind::Moment);
+    EXPECT_EQ(base.representation(), RepresentationKind::Moment);
     EXPECT_EQ(base.num_nodes(), 6u);
     EXPECT_EQ(base.num_components(), 6); // rho, ux, uy, pi_xx, pi_xy, pi_yy
 
@@ -336,7 +338,7 @@ TEST(MomentIo, SimulationExposesMomentStateStorage)
     Simulation simulation(grid, solid, links, 1.9);
 
     auto state = simulation.moment_state();
-    EXPECT_EQ(state.representation(), core::RepresentationKind::Moment);
+    EXPECT_EQ(state.representation(), RepresentationKind::Moment);
     EXPECT_EQ(state.num_nodes(), 4u);
     EXPECT_EQ(state.num_components(), 6);
 }

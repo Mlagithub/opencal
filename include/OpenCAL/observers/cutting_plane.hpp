@@ -21,7 +21,7 @@ public:
     CuttingPlane() = default;
 
     /// Two-phase init: extracts macro, plane_axis, plane_pos, interval, output_path.
-    void configure(const pipeline::ObserverFactoryArgs& args) override;
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
     void write_snapshot(const std::string& filepath,
                         core::Index /*step*/, int /*parity*/) const;

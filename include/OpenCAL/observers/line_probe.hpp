@@ -21,7 +21,7 @@ class LineProbe : public CsvTimeSeriesObserver {
 public:
     LineProbe() = default;
 
-    void configure(const pipeline::ObserverFactoryArgs& args) override
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         // line_nodes_ must be populated externally before configure() is called
         configure_csv(std::string(args.output_path), args.interval,
