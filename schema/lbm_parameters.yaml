@@ -96,12 +96,6 @@ Physics:
     default: "Pdf"
     enum: ["Pdf", "Moment"]
     description: Per-node state representation. Moment supports periodic single-block cases today.
-  Scheme:
-    type: string
-    required: false
-    default: "Pull"
-    enum: ["Pull", "Home"]
-    description: Update scheme. Home is reserved for moment state.
   ReconstructionOrder:
     type: int64
     required: false

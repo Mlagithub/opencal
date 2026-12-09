@@ -1,14 +1,13 @@
-﻿#include <OpenCAL/backend/cpu_omp.hpp>
+#include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/pipeline/pdf_scheme_access.hpp>
-#include "../observer_compiler.hpp"
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
@@ -21,23 +20,18 @@
 #include <OpenCAL/communication/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
-#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
-#include <OpenCAL/boundaries/boundary_condition_registry.hpp>
-#include <OpenCAL/pipeline/case_setup.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
-#include <OpenCAL/pipeline/observation_plan.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/pipeline/model_sweep_registry.hpp>
+#include <OpenCAL/pipeline/scalar_boundary_builder.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -71,16 +65,14 @@ static void compile_collision_sweeps(CompileContext& ctx);
 static void compile_boundaries(CompileContext& ctx);
 static void compile_convergence(
     CompileContext& ctx,
-    pipeline::ObservationPlan& observations);
+    pipeline::Observation& observations);
 static void compile_mpi_halo(CompileContext& ctx);
 static void compile_diagnostics(const CompileContext& ctx);
 
 std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
-    CompileContext& ctx, pipeline::ObservationPlan& observations)
+    CompileContext& ctx, pipeline::Observation& observations)
 {
     auto& sim = ctx.sim;
-    sim.capabilities = {RepresentationKind::Pdf, ctx.use_mpi,
-                        ctx.spec.backend == BackendKind::Cuda};
 
     auto pdf = std::make_shared<scheme::PdfScheme>(
         sim.driver->perf_registry());
@@ -110,12 +102,11 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     }
 
     compile_boundaries(ctx);
-    // Model-declared sweeps are built by their cold-path registry and
-    // appended to the phase named in each spec.
-    pipeline::create_model_sweeps(sim, ctx.model.sweep_specs());
+    // Model-declared scalar boundaries are typed values; this builder owns
+    // their construction and installs them in the post-collision stage.
+    pipeline::ScalarBoundaryBuilder(sim).add_all(ctx.model.scalar_boundaries());
 
-    pipeline::compile_configured_observers(ctx.spec, ctx.root, sim, *ctx.prep,
-                                           "", observations);
+    observations.compile(ctx.spec, ctx.root, sim, *ctx.prep, "");
     compile_convergence(ctx, observations);
     compile_mpi_halo(ctx);
     compile_diagnostics(ctx);
@@ -819,10 +810,6 @@ static void compile_boundaries(CompileContext& ctx)
         if (zd.boundary_kind.empty())
             continue;
 
-        boundaries::validate_boundary_name(s.representation,
-                                           pipeline::to_string(s.scheme),
-                                           zd.boundary_kind);
-
         auto indices = idx_lists.get_nodes(zd.flag_type);
         if (indices.empty())
             continue;
@@ -985,9 +972,12 @@ static void compile_boundaries(CompileContext& ctx)
                         *sim.flag_field,
                         core::span<const core::Index>(vec.data(), vec.size()),
                         zd, ctx.Nx, ctx.Ny, ctx.Nz);
-                    if (bc)
-                        as_pdf_scheme(sim)->add_boundary_sweep(
-                            std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+                    ASSERT_ENSURE(
+                        bc != nullptr, ConfigValidationFailed, "Zones.boundary",
+                        "unsupported boundary condition '" + zd.boundary_kind +
+                            "' for the Pdf representation");
+                    as_pdf_scheme(sim)->add_boundary_sweep(
+                        std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
                 });
             }
         } else
@@ -1010,9 +1000,12 @@ static void compile_boundaries(CompileContext& ctx)
                 zd.boundary_kind, pdfs, macro, *sim.flag_field,
                 core::span<const core::Index>(vec.data(), vec.size()),
                 zd, ctx.Nx, ctx.Ny, ctx.Nz);
-            if (bc)
-                as_pdf_scheme(sim)->add_boundary_sweep(
-                    std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+            ASSERT_ENSURE(
+                bc != nullptr, ConfigValidationFailed, "Zones.boundary",
+                "unsupported boundary condition '" + zd.boundary_kind +
+                    "' for the Pdf representation");
+            as_pdf_scheme(sim)->add_boundary_sweep(
+                std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
             });
         }
     }
@@ -1037,7 +1030,7 @@ static void compile_boundaries(CompileContext& ctx)
 
 static void compile_convergence(
     CompileContext& ctx,
-    pipeline::ObservationPlan& observations)
+    pipeline::Observation& observations)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
@@ -1057,14 +1050,16 @@ static void compile_convergence(
                 *sim.distributions[0].macro_view, sim.distributions[0].d(),
                 interval, config.tolerance);
             cm->set_warmup_steps(200);
-            observations.add_convergence_monitor(cm, interval);
+            observations.add(cm, interval);
+            sim.driver->set_convergence_monitor(cm);
         },
         [&](const TrendConvergence& config) {
             auto cm = std::make_shared<observers::ConvergenceMonitor>(
                 *sim.distributions[0].macro_view, sim.distributions[0].d(),
                 interval, core::real_t(1e-6));
             cm->enable_trend_mode(config.factor, 3, config.warmup);
-            observations.add_convergence_monitor(cm, interval);
+            observations.add(cm, interval);
+            sim.driver->set_convergence_monitor(cm);
         },
         [&](const StatisticsConvergence& config) {
             if (!sim.index_lists) return;
@@ -1074,7 +1069,8 @@ static void compile_convergence(
                 *sim.distributions[0].macro_view,
                 core::span<const core::Index>(fluid_span.data(), fluid_span.size()),
                 interval, config.window_size, config.tolerance);
-            observations.add_statistics_monitor(sm, interval);
+            observations.add(sm, interval);
+            sim.driver->set_statistics_monitor(sm);
         }
     }, s.convergence.config);
 }
@@ -1133,7 +1129,7 @@ static void compile_diagnostics(const CompileContext& ctx)
 
 namespace pipeline {
 
-std::shared_ptr<core::IStepScheme> build_pdf_scheme(SchemeBuildContext& ctx)
+std::shared_ptr<core::IStepScheme> SchemeRegistry::build_pdf(SchemeBuildContext& ctx)
 {
     auto* state = ctx.compile;
     ASSERT_ENSURE(state != nullptr, InvalidArgument, "SchemeBuildContext",

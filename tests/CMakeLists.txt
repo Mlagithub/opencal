@@ -10,7 +10,6 @@ add_executable(opencal_tests
     test_scheme_factory.cpp
     test_moment_halo_pack.cpp
     test_moment_io.cpp
-    test_boundary_condition_registry.cpp
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_checkpoint_codec.cpp

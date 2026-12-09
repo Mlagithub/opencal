@@ -33,8 +33,6 @@ namespace opencal::backend {
 #endif
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
-#include <OpenCAL/observers/convergence_monitor.hpp>
-#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
@@ -44,6 +42,7 @@ namespace opencal::backend {
 #include <functional>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <configweave/config.h>
 #include <string>
@@ -89,8 +88,6 @@ namespace opencal
             core::real_t omega() const { return 1.0 / tau; }
             core::real_t rho_init = 1.0;
             std::string collision_type = "BGK";  // for pipeline default dynamics creation
-
-
 
             // ── PDF state: one owning StateStorage (buffer + typed view) ──
             // The storage is created through PdfStateStorage so the buffer
@@ -140,19 +137,25 @@ namespace opencal
                                               macro_view->nz());
             }
 
-            // ── Moment state (only set when representation == Moment) ────
-            // The concrete storage is dimension- and precision-typed, so it is
-            // type-erased here and recovered by a caller that knows the block's
-            // lattice dimension.
-            std::any moment_state_any;
+            // ── Moment state (only engaged when representation == Moment) ──
+            // The concrete storage is dimension-typed, so the alternatives are
+            // kept in a variant: callers that know the block's dimension get a
+            // compile-time-checked lookup instead of an any_cast.
+            using MomentStorage = std::variant<
+                std::monostate,
+                opencal::representation::moment::MomentStateStorage<2>,
+                opencal::representation::moment::MomentStateStorage<3>>;
+            MomentStorage moment_storage;
 
             template <int D, class MacroT = core::real_t,
                       class PiT = core::real_t>
             opencal::representation::moment::MomentStateStorage<D, MacroT, PiT> &moment_state()
             {
-                return std::any_cast<
-                    opencal::representation::moment::MomentStateStorage<D, MacroT, PiT> &>(
-                    moment_state_any);
+                static_assert(D == 2 || D == 3,
+                              "moment storage only supports 2D or 3D");
+                return std::get<
+                    opencal::representation::moment::MomentStateStorage<D, MacroT, PiT>>(
+                    moment_storage);
             }
 
             // ── Macro fields (direct storage, not templated) ─────────────
@@ -236,14 +239,14 @@ namespace opencal
             switch (lattice_d(lattice))
             {
             case 2:
-                d.moment_state_any =
-                    opencal::representation::moment::MomentStateStorage<2>(
-                        num_nodes);
+                d.moment_storage.emplace<
+                    opencal::representation::moment::MomentStateStorage<2>>(
+                    num_nodes);
                 break;
             case 3:
-                d.moment_state_any =
-                    opencal::representation::moment::MomentStateStorage<3>(
-                        num_nodes);
+                d.moment_storage.emplace<
+                    opencal::representation::moment::MomentStateStorage<3>>(
+                    num_nodes);
                 break;
             default:
                 ASSERT_ENSURE(false, InvalidArgument, "lattice",
@@ -266,19 +269,6 @@ namespace opencal
             }
             return d;
         }
-
-        // =========================================================================
-        //  Capabilities — declared by the builder, validated by compile()
-        // =========================================================================
-
-        struct AssemblyCapabilities
-        {
-            RepresentationKind representation = RepresentationKind::Pdf;
-            bool mpi = false;
-            bool gpu = false;
-        };
-
-        AssemblyCapabilities capabilities;
 
         // =========================================================================
         //  Distributions — all equal peers
@@ -312,57 +302,6 @@ namespace opencal
                 if (d.name == name)
                     return &d;
             return nullptr;
-        }
-
-        /// Representation-neutral access to the first block's macroscopic
-        /// state.  `fn` is invoked with a view that is only valid for the
-        /// duration of the call: a moment block builds it around the current
-        /// layer, so it must not outlive the callback.
-        template <class Fn>
-        bool visit_macro_field(Fn &&fn)
-        {
-            if (distributions.empty())
-                return false;
-
-            auto &d = distributions.front();
-            if (d.representation == RepresentationKind::Moment)
-            {
-                switch (d.d())
-                {
-                case 2:
-                {
-                    auto &st = d.moment_state<2>();
-                    representation::moment::MomentView<2> view(
-                        st.storage().current(),
-                        st.storage().macro_params(),
-                        st.storage().pi_params());
-                    domain::MacroFieldView macro(
-                        domain::AnyFieldView(view), nx, ny, nz);
-                    fn(macro);
-                    return true;
-                }
-                case 3:
-                {
-                    auto &st = d.moment_state<3>();
-                    representation::moment::MomentView<3> view(
-                        st.storage().current(),
-                        st.storage().macro_params(),
-                        st.storage().pi_params());
-                    domain::MacroFieldView macro(
-                        domain::AnyFieldView(view), nx, ny, nz);
-                    fn(macro);
-                    return true;
-                }
-                default:
-                    return false;
-                }
-            }
-
-            auto macro = d.macro_field();
-            if (!macro)
-                return false;
-            fn(*macro);
-            return true;
         }
 
         // =========================================================================

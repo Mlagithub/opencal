@@ -20,7 +20,7 @@ $$ \text{Phase A (Pre-collision)} \rightarrow \text{Halo Exchange} \rightarrow \
 ## 💻 代码映射 (Code Mapping)
 
 > **核心文件**：
-> - [simulation.cpp](../../src/pipeline/simulation.cpp) — `from_yaml()` / `compile()` / `run()`
+> - [simulation.cpp](../../src/pipeline/simulation.cpp) — `init()` / `step()` / `run_to()` / `run()`
 > - [scheduler.cpp](../../src/pipeline/scheduler.cpp) — `execute_step()` 三阶段调度
 > - [sweeps.hpp](../../include/OpenCAL/pipeline/sweeps.hpp) — 5 种 Sweep 适配器
 > - [relaxation_kernel.hpp](../../include/OpenCAL/dynamics/relaxation/relaxation_kernel.hpp) — Gather-then-Collapse 内核
@@ -35,8 +35,8 @@ flowchart TB
         direction TB
         A1["main()"] --> A2["CliArgs 解析"]
         A2 --> A3["ParamWeave::load()<br/>YAML + Schema 校验"]
-        A3 --> A4["Simulation::from_yaml()<br/>🎯 去模板化入口"]
-        A4 --> A5["ModelRegistry::create()<br/>detect_lattice → configure"]
+        A3 --> A4["Simulation::init()<br/>🎯 解析 + 编译入口"]
+        A4 --> A5["create_model()<br/>detect_lattice → configure"]
         A5 --> A6["compute_grid()<br/>L0 检测 + 分辨率驱动"]
         A6 --> A7["derive_physics()<br/>Re → τ = 3ν+0.5"]
         A7 --> A8["Simulation::compile()"]
@@ -65,29 +65,29 @@ flowchart TB
 
 ---
 
-### 7.2 初始化管线：`from_yaml` → `compile`
+### 7.2 初始化管线：`init` → `compile`
 
 ```mermaid
 sequenceDiagram
     actor User
     participant Main as main.cpp
     participant Sim as Simulation
-    participant MR as ModelRegistry
+    participant MR as core::Registry
     participant Model as IPhysicsModel
     participant PP as PreprocessingPipeline
     participant LF as LatticeFactory
     participant SF as StateFactory
     participant CF as core::Registry
     participant IR as apply_interactions
-    participant MSR as create_model_sweeps
+    participant SBB as ScalarBoundaryBuilder
 
     User->>Main: ./opencal --config cavity_2d.yaml
     Main->>Main: CliArgs 解析
     Main->>Main: ParamWeave::load(yaml) + schema 校验
 
-    Main->>Sim: from_yaml(view, "cavity", "output/")
+    Main->>Sim: init(view, "cavity", "output/")
     
-    Sim->>MR: create("IsothermalFlow", config)
+    Sim->>MR: create_model("IsothermalFlow", config)
     MR->>MR: detect_lattice(config) → D2Q9
     MR->>Model: new IsothermalFlowModel<D2Q9>
     Model->>Model: configure(full_config)
@@ -127,8 +127,8 @@ sequenceDiagram
 
     Sim->>IR: apply(assembly, model->coupling_specs())
     Note over IR: Pseudopotential → 绑定 ForceView + 注册 ShanChenForceSweep<br/>Boussinesq → 注册浮力 Sweep
-    Sim->>MSR: create_model_sweeps(model->sweep_specs())
-    Note over MSR: MaterialTemperatureWall / PhaseFieldWetting 由注册表构建
+    Sim->>SBB: add_all(model->scalar_boundaries())
+    Note over SBB: MaterialTemperatureWall / PhaseFieldWetting 由类型化 spec 构建
 
     loop 对每个 Zone
         Sim->>CF: create(boundary_kind, pdfs, macro, flag, indices, …)
@@ -322,7 +322,7 @@ graph LR
 
 - `PdfView<L>` 的 SoA 布局意味着分量 `q` 的所有 `N` 个节点是连续存储的。当 GPU warp 处理相邻节点时，对同一分量 `f[q]` 的访问是**合并访问（coalesced access）**。
 - `MacroView`、`ForceView`、`ScalarView` 不依赖格子模板参数——直接存储，无需 `std::any` 类型擦除。
-- `PdfView<L>` 是**唯一**需要通过 `std::any` + `LatticeTag` 守卫进行类型擦除的场类型，且擦除仅在冷路径（`initialize_fields`、`interaction_registry()`）中发生。
+- `PdfView<L>` 是**唯一**需要通过 `std::any` + `LatticeTag` 守卫进行类型擦除的场类型，且擦除仅在冷路径（`initialize_fields`、`apply_interactions`）中发生。
 
 ---
 

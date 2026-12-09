@@ -1,7 +1,7 @@
 #pragma once
 
 #include <OpenCAL/observers/observer_base.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/registry.hpp>

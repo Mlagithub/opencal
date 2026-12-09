@@ -18,7 +18,6 @@
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential_source.hpp>
@@ -195,17 +194,17 @@ public:
         return {{"PhaseField", {1}, {0}, physics_config_}};
     }
 
-    std::vector<SweepSpec> sweep_specs() const override
+    std::vector<ScalarBoundarySpec> scalar_boundaries() const override
     {
-        dynamics::phase_field::PhaseFieldWettingParams params;
-        params.beta = static_cast<core::real_t>(beta_);
-        params.kappa = static_cast<core::real_t>(kappa_);
-        params.phi_A = static_cast<core::real_t>(phi_A_);
-        params.phi_B = static_cast<core::real_t>(phi_B_);
-        params.theta_rad = static_cast<core::real_t>(
+        PhaseFieldWettingSpec spec;
+        spec.block = "phase_field";
+        spec.beta = static_cast<core::real_t>(beta_);
+        spec.kappa = static_cast<core::real_t>(kappa_);
+        spec.phi_A = static_cast<core::real_t>(phi_A_);
+        spec.phi_B = static_cast<core::real_t>(phi_B_);
+        spec.theta_rad = static_cast<core::real_t>(
             theta_eq_deg_ * 3.14159265358979323846 / 180.0);
-        return {{"PhaseFieldWetting", SweepPhase::PostCollision,
-                 "phase_field", std::move(params)}};
+        return {spec};
     }
 
     void initialize_fields(
@@ -618,13 +617,22 @@ private:
 // ===================================================================
 //  Self-registration — 2D and 3D
 // ===================================================================
-static const ModelRegistrar<PhaseFieldModel<core::lattice::D2Q9, core::lattice::D2Q9>>
-    _reg_pf_d2q9_d2q9{"PhaseField", LatticeTag::D2Q9};
+OPENCAL_REGISTER_BUILDER(
+    ModelRegistry::instance(),
+    (ModelKey{"PhaseField", LatticeTag::D2Q9}),
+    (make_model<PhaseFieldModel<core::lattice::D2Q9, core::lattice::D2Q9>>),
+    pf_d2q9_d2q9);
 
-static const ModelRegistrar<PhaseFieldModel<core::lattice::D3Q19, core::lattice::D3Q19>>
-    _reg_pf_d3q19_d3q19{"PhaseField", LatticeTag::D3Q19};
+OPENCAL_REGISTER_BUILDER(
+    ModelRegistry::instance(),
+    (ModelKey{"PhaseField", LatticeTag::D3Q19}),
+    (make_model<PhaseFieldModel<core::lattice::D3Q19, core::lattice::D3Q19>>),
+    pf_d3q19_d3q19);
 
-static const ModelRegistrar<PhaseFieldModel<core::lattice::D3Q27, core::lattice::D3Q27>>
-    _reg_pf_d3q27_d3q27{"PhaseField", LatticeTag::D3Q27};
+OPENCAL_REGISTER_BUILDER(
+    ModelRegistry::instance(),
+    (ModelKey{"PhaseField", LatticeTag::D3Q27}),
+    (make_model<PhaseFieldModel<core::lattice::D3Q27, core::lattice::D3Q27>>),
+    pf_d3q27_d3q27);
 
 } // namespace opencal

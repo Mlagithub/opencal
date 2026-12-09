@@ -22,9 +22,24 @@ using InteractionHandler =
 
 using InteractionRegistry = core::Registry<std::string, InteractionHandler>;
 
-InteractionRegistry& interaction_registry();
-
 void apply_interactions(SimulationAssembly& sim,
                         const std::vector<CouplingSpec>& couplings);
+
+/// Built-in coupling handlers, defined in interaction_registry.cpp.  They are
+/// registered from this header, so any translation unit that includes it also
+/// links the handlers and populates the registry.
+void register_pseudopotential(SimulationAssembly& sim, const CouplingSpec& spec);
+void register_boussinesq(SimulationAssembly& sim, const CouplingSpec& spec);
+void register_phasefield(SimulationAssembly& sim, const CouplingSpec& spec);
+
+OPENCAL_REGISTER_VALUE(
+    InteractionRegistry::instance(), std::string("Pseudopotential"),
+    InteractionHandler{&register_pseudopotential}, interaction_pseudopotential);
+OPENCAL_REGISTER_VALUE(
+    InteractionRegistry::instance(), std::string("Boussinesq"),
+    InteractionHandler{&register_boussinesq}, interaction_boussinesq);
+OPENCAL_REGISTER_VALUE(
+    InteractionRegistry::instance(), std::string("PhaseField"),
+    InteractionHandler{&register_phasefield}, interaction_phasefield);
 
 } // namespace opencal

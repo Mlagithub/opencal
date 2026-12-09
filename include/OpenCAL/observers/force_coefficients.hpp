@@ -4,7 +4,7 @@
 #include <OpenCAL/observers/force_snapshot.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <optional>

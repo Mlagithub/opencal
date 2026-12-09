@@ -1,7 +1,7 @@
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 
 namespace opencal::observers {
 

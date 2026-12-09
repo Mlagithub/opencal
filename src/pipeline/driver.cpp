@@ -18,11 +18,11 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
     // A rejected Swap has no committed state to publish, but it can still be
     // the step that detected divergence.
     if (!scheme.step_completed()) {
-        if (termination_.diverged()) {
+        if (diverged()) {
             OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
             return {false, StopReason::Diverged};
         }
-        if (termination_.converged()) {
+        if (converged()) {
             OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
             return {false, StopReason::Converged};
         }
@@ -33,11 +33,11 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
     parity_ = scheme.current_parity();
     notify_observers(step_, parity_);
 
-    if (termination_.diverged()) {
+    if (diverged()) {
         OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
         return {true, StopReason::Diverged};
     }
-    if (termination_.converged()) {
+    if (converged()) {
         OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
         return {true, StopReason::Converged};
     }

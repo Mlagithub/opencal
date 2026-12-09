@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/initialization/initial_condition.hpp>
+#include <OpenCAL/initialization/initial_condition_registry.hpp>
 
 namespace opencal::initialization
 {
@@ -14,3 +15,6 @@ public:
 };
 
 } // namespace opencal::initialization
+
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::ModelDefault,
+                                   "ModelDefault", ic_model_default);

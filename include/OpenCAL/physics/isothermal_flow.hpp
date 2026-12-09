@@ -8,7 +8,6 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
@@ -180,11 +179,17 @@ namespace opencal
     };
 
     // ── Self-registration ────────────────────────────────────────────────
-    static const ModelRegistrar<IsothermalFlowModel<core::lattice::D2Q9>>
-        _reg_iso_d2q9{"IsothermalFlow", LatticeTag::D2Q9};
-    static const ModelRegistrar<IsothermalFlowModel<core::lattice::D3Q19>>
-        _reg_iso_d3q19{"IsothermalFlow", LatticeTag::D3Q19};
-    static const ModelRegistrar<IsothermalFlowModel<core::lattice::D3Q27>>
-        _reg_iso_d3q27{"IsothermalFlow", LatticeTag::D3Q27};
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"IsothermalFlow", LatticeTag::D2Q9}),
+        (make_model<IsothermalFlowModel<core::lattice::D2Q9>>), iso_d2q9);
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"IsothermalFlow", LatticeTag::D3Q19}),
+        (make_model<IsothermalFlowModel<core::lattice::D3Q19>>), iso_d3q19);
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"IsothermalFlow", LatticeTag::D3Q27}),
+        (make_model<IsothermalFlowModel<core::lattice::D3Q27>>), iso_d3q27);
 
 } // namespace opencal

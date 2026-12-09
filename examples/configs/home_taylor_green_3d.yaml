@@ -12,7 +12,6 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Representation: "Moment"
-  Scheme: "Home"
   ReconstructionOrder: 3
   Dynamics: "CentralMoment"
   Re: 2000.0

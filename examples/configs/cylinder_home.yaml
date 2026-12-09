@@ -17,7 +17,6 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Representation: "Moment"
-  Scheme: "Home"
   ReconstructionOrder: 2
   Dynamics: "BGK"
   Nu: 2.6666666666666665e-05

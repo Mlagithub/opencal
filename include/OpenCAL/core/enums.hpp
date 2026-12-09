@@ -216,12 +216,4 @@ namespace opencal
         COUNT = 5
     };
 
-    /// Update schemes a case can request.  The value names the algorithm, not the
-    /// storage representation: a scheme is only valid with a compatible one.
-    enum class SchemeKind
-    {
-        Pull,
-        Home
-    };
-
 } // namespace opencal

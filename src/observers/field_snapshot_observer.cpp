@@ -1,6 +1,6 @@
 #include <OpenCAL/observers/field_snapshot_observer.hpp>
 
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 namespace opencal::observers {

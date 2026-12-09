@@ -20,11 +20,22 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace opencal::core {
+
+/// A composite key made of several parts.  `std::tuple` already provides the
+/// lexicographic ordering `Registry` needs, so registries never have to define
+/// their own key struct + `operator<`:
+///
+///   using ModelKey = core::Key<std::string, LatticeTag>;
+///   using ModelRegistry =
+///       core::Registry<ModelKey, std::unique_ptr<IPhysicsModel>, cfg::View>;
+template <class... Parts>
+using Key = std::tuple<Parts...>;
 
 template <class Key, class Value, class... Args>
 class Registry {

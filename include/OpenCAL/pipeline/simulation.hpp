@@ -4,7 +4,7 @@
 // ============================================================================
 //
 //  Usage:
-//    auto sim = Simulation::from_yaml(params.view(), "cavity");
+//    auto sim = Simulation::init(params.view(), "cavity");
 //    sim.run();
 //
 
@@ -13,7 +13,6 @@
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/math/vector.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/timer.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -48,16 +47,16 @@ namespace opencal
     class Simulation
     {
     public:
-        static Simulation from_yaml(cfg::View root_view,
-                                    const std::string &name,
-                                    const std::string &output_dir = ".");
+        /// Parse the case, validate the representation/scheme combination and
+        /// compile it.  Creating a Simulation has side effects: it creates the
+        /// output directory, initialises the logger, runs preprocessing and
+        /// allocates storage.
+        static Simulation init(cfg::View root_view,
+                               const std::string &name,
+                               const std::string &output_dir = ".");
 
         const Config &config() const { return config_; }
         const std::string &output_dir() const { return output_dir_; }
-
-        /// Compile once and publish the initial state.  Idempotent: calling
-        /// run() afterwards reuses the same assembly.
-        void initialize();
 
         /// Advance exactly one step.  Returns false when a stop condition
         /// fires (divergence / convergence) or the assembly is not ready.
@@ -71,23 +70,22 @@ namespace opencal
         /// initialize() + advance until Execution.MaxSteps or a stop.
         void run();
 
-        /// Compiled state.  Valid after initialize(); intended for read-only
-        /// inspection (e.g. `visit_macro_field`).
+        /// Compiled state.  Intended for read-only inspection.
         SimulationAssembly &assembly()
         {
             ASSERT_ENSURE(assembly_ != nullptr, InvalidArgument, "Simulation",
-                          "assembly() requires initialize()");
+                          "assembly() on a moved-from Simulation");
             return *assembly_;
         }
         const SimulationAssembly &assembly() const
         {
             ASSERT_ENSURE(assembly_ != nullptr, InvalidArgument, "Simulation",
-                          "assembly() requires initialize()");
+                          "assembly() on a moved-from Simulation");
             return *assembly_;
         }
 
     private:
-        Simulation() = default; // private — only from_yaml constructs
+        Simulation() = default; // private — only init() constructs
         void compile();
 
         /**

@@ -20,7 +20,7 @@ int main(int argc, char* argv[]) {
         std::filesystem::path p(config_path);
         std::string case_name = p.stem().string();
 
-        auto sim = Simulation::from_yaml(params.view(), case_name, args.output_dir());
+        auto sim = Simulation::init(params.view(), case_name, args.output_dir());
         sim.run();
         return 0;
     } catch (const std::exception& e) {

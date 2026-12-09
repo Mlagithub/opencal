@@ -77,10 +77,9 @@ add_library(OpenCAL++ STATIC
     src/io/crash_dump.cpp
     src/io/vtk_xml.cpp
     src/io/cli_args.cpp
-    src/core/model_registry.cpp
-    src/pipeline/case_setup.cpp
+    src/core/config.cpp
     src/pipeline/compile_case.cpp
-    src/pipeline/observer_compiler.cpp
+    src/pipeline/observation.cpp
     src/pipeline/driver.cpp
     src/pipeline/simulation.cpp
     src/pipeline/moment/moment_builder.cpp
@@ -89,7 +88,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/state_factory.cpp
     src/pipeline/scheme_registry.cpp
     src/pipeline/interaction_registry.cpp
-    src/pipeline/model_sweep_builders.cpp
+    src/pipeline/scalar_boundary_builder.cpp
     src/scheme/pdf_scheme.cpp
     src/dynamics/channel.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp

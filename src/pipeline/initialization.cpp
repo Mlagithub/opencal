@@ -21,11 +21,6 @@
 namespace opencal::initialization
 {
 
-InitialConditionRegistry &initial_condition_registry()
-{
-    return InitialConditionRegistry::instance();
-}
-
 namespace
 {
 
@@ -229,11 +224,11 @@ void apply_initial_conditions(SimulationAssembly &sim,
 
     for (const auto &ic_spec : parsed)
     {
-        auto condition = initial_condition_registry().try_create(ic_spec.type);
+        auto condition = InitialConditionRegistry::instance().try_create(ic_spec.type);
         if (!condition)
         {
             std::string known;
-            for (const auto &key : initial_condition_registry().keys())
+            for (const auto &key : InitialConditionRegistry::instance().keys())
             {
                 if (!known.empty())
                     known += ", ";
@@ -282,14 +277,3 @@ void apply_initial_conditions(SimulationAssembly &sim,
 }
 
 } // namespace opencal::initialization
-
-OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::ModelDefault,
-                                   "ModelDefault", ic_default);
-OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
-                                   "Equilibrium", ic_equilibrium);
-OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
-                                   "Rest", ic_rest);
-OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::UniformFlow,
-                                   "UniformFlow", ic_uniform_flow);
-OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::TaylorGreenVortex,
-                                   "TaylorGreenVortex", ic_tgv);

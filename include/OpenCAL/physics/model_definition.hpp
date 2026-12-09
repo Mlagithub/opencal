@@ -2,10 +2,10 @@
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/types.hpp>
 
-#include <any>
-#include <cstdint>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace opencal {
@@ -43,28 +43,30 @@ struct ModelDefinition {
 };
 
 /**
- * @brief Which scheduler phase a model-declared sweep belongs to.
+ * @brief Boundary condition on an auxiliary (non-fluid) block.
+ *
+ * Models declare these as typed values; the pipeline owns the construction and
+ * applies them in the boundary stage of the block's update path.  Unlike a
+ * generic sweep, a scalar boundary has fixed physical meaning, so there is no
+ * string kind and no untyped payload.
  */
-enum class SweepPhase : std::uint8_t {
-    PreCollision,
-    Boundary,
-    PostCollision
+struct MaterialTemperatureWallSpec {
+    /// Distribution block holding the temperature field.
+    std::string block;
 };
 
-/**
- * @brief Declarative description of a sweep the model needs.
- *
- * The model supplies the kind and a cold-path payload; the pipeline builds the
- * concrete sweep through model_sweep_registry() and registers it in the declared
- * phase.  The model never touches the scheduler.
- */
-struct SweepSpec {
-    std::string kind;
-    SweepPhase phase = SweepPhase::PostCollision;
-    /// Storage block the sweep operates on (empty = pipeline default).
+struct PhaseFieldWettingSpec {
+    /// Distribution block holding the order parameter.
     std::string block;
-    /// Kind-specific parameters; builders cast to their own struct.
-    std::any payload;
+    core::real_t beta = 0;
+    core::real_t kappa = 0;
+    core::real_t phi_A = 0;
+    core::real_t phi_B = 1;
+    /// Equilibrium contact angle in radians.
+    core::real_t theta_rad = 0;
 };
+
+using ScalarBoundarySpec =
+    std::variant<MaterialTemperatureWallSpec, PhaseFieldWettingSpec>;
 
 } // namespace opencal

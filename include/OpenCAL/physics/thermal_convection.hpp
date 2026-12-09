@@ -12,7 +12,6 @@
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
@@ -64,10 +63,9 @@ namespace opencal
             return {{"Boussinesq", {1}, {0}, physics_config_}};
         }
 
-        std::vector<SweepSpec> sweep_specs() const override
+        std::vector<ScalarBoundarySpec> scalar_boundaries() const override
         {
-            return {{"MaterialTemperatureWall", SweepPhase::PostCollision,
-                     "temperature", {}}};
+            return {MaterialTemperatureWallSpec{"temperature"}};
         }
 
         void initialize_fields(
@@ -177,7 +175,7 @@ namespace opencal
             }
         }
 
-        // ── MaterialTemperatureWallSweep is built by model_sweep_registry() ───
+        // ── MaterialTemperatureWallSweep is built by the sweep registry ───────
 
     private:
         cfg::View physics_config_{nullptr};
@@ -188,7 +186,11 @@ namespace opencal
     };
 
     // ── Self-registration ────────────────────────────────────────────────
-    static const ModelRegistrar<ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>>
-        _reg_tc_d2q9_d2q5{"ThermalConvection", LatticeTag::D2Q9};
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"ThermalConvection", LatticeTag::D2Q9}),
+        (make_model<
+            ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>>),
+        tc_d2q9_d2q5);
 
 } // namespace opencal

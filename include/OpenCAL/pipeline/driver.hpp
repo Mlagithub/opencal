@@ -14,8 +14,9 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
-#include <OpenCAL/pipeline/termination.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -49,27 +50,26 @@ public:
     /// adapter for callers that only have callbacks.
     void set_stop_conditions(std::function<bool()> converged,
                              std::function<bool()> diverged) {
-        termination_.set_predicates(std::move(converged), std::move(diverged));
+        converged_predicate_ = std::move(converged);
+        diverged_predicate_ = std::move(diverged);
     }
 
     /// Installs a plain divergence predicate (used by representations that
     /// have no convergence monitor).
     void set_divergence_probe(std::function<bool()> probe) {
-        termination_.set_divergence_probe(std::move(probe));
+        divergence_probe_ = std::move(probe);
     }
 
     /// Registers the convergence monitors the termination decision reads.
     /// The monitors also run as periodic observers.
     void set_convergence_monitor(
         std::shared_ptr<observers::ConvergenceMonitor> monitor) {
-        termination_.set_convergence_monitor(std::move(monitor));
+        convergence_ = std::move(monitor);
     }
     void set_statistics_monitor(
         std::shared_ptr<observers::StatisticsConvergenceMonitor> monitor) {
-        termination_.set_statistics_monitor(std::move(monitor));
+        statistics_ = std::move(monitor);
     }
-
-    const TerminationStrategy& termination() const { return termination_; }
 
     /// Publish the committed initial state so interval observers record step 0
     /// exactly once before the first step runs.
@@ -95,13 +95,33 @@ public:
     core::Index current_step() const { return step_; }
     int current_parity() const { return parity_; }
 
-    bool has_converged() const { return termination_.converged(); }
-    bool has_diverged() const { return termination_.diverged(); }
+    bool has_converged() const { return converged(); }
+    bool has_diverged() const { return diverged(); }
 
 private:
     void notify_observers(core::Index step, int parity);
 
-    TerminationStrategy termination_;
+    /// The single converged/diverged decision.  A representation without a
+    /// convergence monitor installs a plain divergence probe.
+    bool converged() const
+    {
+        return (convergence_ && convergence_->has_converged()) ||
+               (statistics_ && statistics_->has_converged()) ||
+               (converged_predicate_ && converged_predicate_());
+    }
+
+    bool diverged() const
+    {
+        return (convergence_ && convergence_->has_diverged()) ||
+               (divergence_probe_ && divergence_probe_()) ||
+               (diverged_predicate_ && diverged_predicate_());
+    }
+
+    std::shared_ptr<observers::ConvergenceMonitor> convergence_;
+    std::shared_ptr<observers::StatisticsConvergenceMonitor> statistics_;
+    std::function<bool()> divergence_probe_;
+    std::function<bool()> converged_predicate_;
+    std::function<bool()> diverged_predicate_;
 
     std::vector<std::shared_ptr<core::IObserver>> observers_;
     PerformanceRegistry perf_registry_;

@@ -134,29 +134,71 @@ void print_stats(const char* label, const Stats& s, int nx)
                 s.max_i % nx, s.max_i / nx);
 }
 
+/// Copy the first block's macroscopic field into `snap` for either
+/// representation.  A moment block has no stored macro view, so its view is
+/// built from the current layer here; the view only lives for this call, hence
+/// the per-node copy.
+bool snapshot_macro(opencal::SimulationAssembly& sim, Snapshot& snap)
+{
+    if (sim.distributions.empty())
+        return false;
+
+    auto& d = sim.distributions.front();
+    auto copy = [&](const opencal::domain::MacroFieldView& macro) {
+        const Index n = macro.num_nodes();
+        snap.rho.resize(n);
+        snap.ux.resize(n);
+        snap.uy.resize(n);
+        for (Index i = 0; i < n; ++i) {
+            snap.rho[i] = macro.rho(i);
+            snap.ux[i] = macro.ux(i);
+            snap.uy[i] = macro.uy(i);
+        }
+    };
+
+    if (d.representation == opencal::RepresentationKind::Moment) {
+        switch (d.d()) {
+        case 2: {
+            auto& st = d.moment_state<2>();
+            opencal::representation::moment::MomentView<2> view(
+                st.storage().current(), st.storage().macro_params(),
+                st.storage().pi_params());
+            copy(opencal::domain::MacroFieldView(
+                opencal::domain::AnyFieldView(view), sim.nx, sim.ny, sim.nz));
+            return true;
+        }
+        case 3: {
+            auto& st = d.moment_state<3>();
+            opencal::representation::moment::MomentView<3> view(
+                st.storage().current(), st.storage().macro_params(),
+                st.storage().pi_params());
+            copy(opencal::domain::MacroFieldView(
+                opencal::domain::AnyFieldView(view), sim.nx, sim.ny, sim.nz));
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    auto macro = d.macro_field();
+    if (!macro)
+        return false;
+    copy(*macro);
+    return true;
+}
+
 bool run_case(const std::string& config, const std::string& name,
               const std::string& outdir, Snapshot& snap)
 {
     paramweave::Parameter params;
     params.load(config);
 
-    auto sim = opencal::Simulation::from_yaml(params.view(), name, outdir);
-    sim.initialize();
+    auto sim = opencal::Simulation::init(params.view(), name, outdir);
     if (!sim.run_to(100))
         throw std::runtime_error("stopped before step 100");
 
-    sim.assembly().visit_macro_field(
-        [&](opencal::domain::MacroFieldView& macro) {
-            const Index n = macro.num_nodes();
-            snap.rho.resize(n);
-            snap.ux.resize(n);
-            snap.uy.resize(n);
-            for (Index i = 0; i < n; ++i) {
-                snap.rho[i] = macro.rho(i);
-                snap.ux[i] = macro.ux(i);
-                snap.uy[i] = macro.uy(i);
-            }
-        });
+    snapshot_macro(sim.assembly(), snap);
     return !snap.rho.empty();
 }
 

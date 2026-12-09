@@ -21,7 +21,6 @@
 #include "core/lattice_defs.hpp"
 
 // Core — model registry (runtime physics model factory)
-#include "core/model_registry.hpp"
 
 // Domain — shared storage primitives, grid topology, index lists
 #include "domain/field_storage.hpp"
@@ -93,7 +92,6 @@
 #include "boundaries/pdf/inlet_outlet/velocity_inlet/regularized.hpp"
 #include "boundaries/pdf/inlet_outlet/pressure_bc/nee.hpp"
 #include "boundaries/boundary_spec.hpp"
-#include "boundaries/boundary_condition_registry.hpp"
 #include "boundaries/zone_boundary.hpp"
 #include "boundaries/moment/moment_boundary_condition.hpp"
 #include "boundaries/pdf/ibm/ibm_lbm.hpp"
@@ -103,7 +101,6 @@
 #include "pipeline/driver.hpp"
 #include "pipeline/sweeps.hpp"
 #include "pipeline/distribution_spec.hpp"
-#include "pipeline/case_setup.hpp"
 #include "pipeline/simulation_assembly.hpp"
 #include "pipeline/state_factory.hpp"
 #include "pipeline/scheme_registry.hpp"

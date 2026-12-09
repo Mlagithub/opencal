@@ -14,7 +14,6 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Representation: "Pdf"
-  Scheme: "Pull"
   Dynamics: "Regularized"
   Re: 150.0
   L0: 1.0

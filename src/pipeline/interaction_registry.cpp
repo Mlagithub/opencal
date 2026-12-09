@@ -13,17 +13,12 @@
 namespace opencal
 {
 
-    InteractionRegistry &interaction_registry()
-    {
-        return InteractionRegistry::instance();
-    }
-
     void apply_interactions(SimulationAssembly &sim,
                             const std::vector<CouplingSpec> &couplings)
     {
         for (auto &c : couplings)
         {
-            auto handler = interaction_registry().try_create(c.type);
+            auto handler = InteractionRegistry::instance().try_create(c.type);
             if (!handler)
             {
                 OPENCAL_ERROR("InteractionRegistry: unknown coupling type '", c.type, "'");
@@ -266,17 +261,5 @@ namespace opencal
         OPENCAL_INFO("InteractionRegistry: PhaseField coupling registered (β=", beta,
                      ", κ=", kappa, ", ρ_A=", rho_A, ", ρ_B=", rho_B, ")");
     }
-
-    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("Pseudopotential"),
-                           InteractionHandler{&register_pseudopotential},
-                           pseudopotential);
-
-    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("Boussinesq"),
-                           InteractionHandler{&register_boussinesq},
-                           boussinesq);
-
-    OPENCAL_REGISTER_VALUE(interaction_registry(), std::string("PhaseField"),
-                           InteractionHandler{&register_phasefield},
-                           phasefield);
 
 } // namespace opencal

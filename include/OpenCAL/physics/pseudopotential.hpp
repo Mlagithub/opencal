@@ -18,7 +18,6 @@
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
@@ -229,11 +228,17 @@ namespace opencal
     };
 
     // ── Self-registration ────────────────────────────────────────────────
-    static const ModelRegistrar<PseudopotentialModel<core::lattice::D2Q9>>
-        _reg_pp_d2q9{"Pseudopotential", LatticeTag::D2Q9};
-    static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q19>>
-        _reg_pp_d3q19{"Pseudopotential", LatticeTag::D3Q19};
-    static const ModelRegistrar<PseudopotentialModel<core::lattice::D3Q27>>
-        _reg_pp_d3q27{"Pseudopotential", LatticeTag::D3Q27};
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"Pseudopotential", LatticeTag::D2Q9}),
+        (make_model<PseudopotentialModel<core::lattice::D2Q9>>), pp_d2q9);
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"Pseudopotential", LatticeTag::D3Q19}),
+        (make_model<PseudopotentialModel<core::lattice::D3Q19>>), pp_d3q19);
+    OPENCAL_REGISTER_BUILDER(
+        ModelRegistry::instance(),
+        (ModelKey{"Pseudopotential", LatticeTag::D3Q27}),
+        (make_model<PseudopotentialModel<core::lattice::D3Q27>>), pp_d3q27);
 
 } // namespace opencal

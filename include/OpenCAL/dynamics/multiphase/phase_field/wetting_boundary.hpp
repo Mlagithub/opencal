@@ -35,15 +35,6 @@ namespace opencal::dynamics::phase_field {
 using core::real_t;
 using core::Index;
 
-/// Cold-path parameters a model declares for PhaseFieldWetting.
-struct PhaseFieldWettingParams {
-    real_t beta = 1;
-    real_t kappa = 0.01;
-    real_t phi_A = -1;
-    real_t phi_B = 1;
-    real_t theta_rad = 1.5707963267948966;
-};
-
 template <typename SL>  // SL = 序参数分布格子 (D2Q5 / D3Q7)
 class PhaseFieldWettingSweep : public core::ISweep {
 public:

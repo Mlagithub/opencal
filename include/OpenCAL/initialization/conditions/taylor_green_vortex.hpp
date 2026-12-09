@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
+#include <OpenCAL/initialization/initial_condition_registry.hpp>
 
 #include <cmath>
 
@@ -59,3 +60,6 @@ public:
 };
 
 } // namespace opencal::initialization
+
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::TaylorGreenVortex,
+                                   "TaylorGreenVortex", ic_taylor_green_vortex);

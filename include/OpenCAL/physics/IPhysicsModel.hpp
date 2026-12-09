@@ -10,7 +10,7 @@
 //    name() / description() / supported_dimensions()  → metadata
 //    configure(view)                                   → YAML → parameters
 //    definition()                                      → storage declaration
-//    coupling_specs() / sweep_specs()                  → declared needs
+//    coupling_specs() / scalar_boundaries()            → declared needs
 //    initialize_fields(assembly, blocks, spec, zones)   → initial values only
 //    configure_schemes(assembly, blocks)                → cold-path scheme config
 //    physics_config()                                  → cfg::View for pipeline
@@ -20,6 +20,7 @@
 //  configure already-created objects.
 
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
@@ -29,9 +30,11 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <configweave/config.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace opencal
@@ -103,11 +106,15 @@ namespace opencal
         }
 
         /// Inter-distribution couplings the model needs.  The pipeline applies
-        /// them through interaction_registry(); the model never registers sweeps.
+        /// them through the interaction registry; the model never touches the
+        /// scheduler.
         virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
 
-        /// Model-owned sweeps expressed declaratively.
-        virtual std::vector<SweepSpec> sweep_specs() const { return {}; }
+        /// Typed boundary conditions on auxiliary blocks.
+        virtual std::vector<ScalarBoundarySpec> scalar_boundaries() const
+        {
+            return {};
+        }
 
         // ── Initialization & assembly ─────────────────────────────────────
 
@@ -146,5 +153,27 @@ namespace opencal
             (void)blocks;
         }
     };
+
+    // ============================================================================
+    //  Model registry — one generic core::Registry, keyed by name + lattice
+    // ============================================================================
+
+    /// One entry per (model name, supported lattice) pair.
+    using ModelKey = core::Key<std::string, LatticeTag>;
+
+    using ModelRegistry =
+        core::Registry<ModelKey, std::unique_ptr<IPhysicsModel>, cfg::View>;
+
+    /// Builds a model: default-construct, then let it read the configuration.
+    /// Models have no constructor arguments, so core::Registrar (which forwards
+    /// constructor arguments) does not apply; registrations use
+    /// OPENCAL_REGISTER_BUILDER with this function instead.
+    template <typename ImplType>
+    std::unique_ptr<IPhysicsModel> make_model(cfg::View config)
+    {
+        auto model = std::make_unique<ImplType>();
+        model->configure(config);
+        return model;
+    }
 
 } // namespace opencal

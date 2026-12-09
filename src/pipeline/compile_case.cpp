@@ -11,7 +11,6 @@
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/core/model_registry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/initialization/projector.hpp>
@@ -35,16 +34,12 @@
 #include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
-#include <OpenCAL/boundaries/boundary_condition_registry.hpp>
-#include <OpenCAL/pipeline/case_setup.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
-#include <OpenCAL/pipeline/observation_plan.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/pipeline/model_sweep_registry.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -579,14 +574,6 @@ namespace opencal
         compile_preprocessing(ctx);
         compile_materials(ctx);
 
-        // Backend/representation matrix is validated once, before any storage
-        // or decomposition work happens.
-        if (config.backend == BackendKind::Cuda &&
-            config.representation != RepresentationKind::Pdf)
-        {
-            ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.Backend",
-                          "CUDA is only available for the PDF representation");
-        }
 #ifdef OPENCAL_ENABLE_MPI
         if (config.representation != RepresentationKind::Pdf &&
             communication::MpiGuard::instance().enabled())
@@ -606,10 +593,11 @@ namespace opencal
         // the registry returns.
         sim.driver = std::make_unique<pipeline::Driver>();
 
-        // Every observer — user, representation, convergence, infrastructure —
-        // lands in one plan; install() is the only place that touches the
-        // driver's observation/termination state.
-        pipeline::ObservationPlan observations;
+        // Every observer — user, representation, infrastructure — lands in one
+        // collection; install() is the only place that touches the driver's
+        // observer list.  Termination inputs are registered by their builders
+        // directly on the driver.
+        pipeline::Observation observations;
 
         pipeline::SchemeBuildContext build_ctx{
             .spec = config,
@@ -620,8 +608,7 @@ namespace opencal
             .output_dir = output_dir,
             .compile = &ctx,
             .observations = observations};
-        sim.scheme = pipeline::create_scheme(
-            config.representation, config.scheme, build_ctx);
+        sim.scheme = pipeline::SchemeRegistry::instance().create(build_ctx);
 
         // Infrastructure observers are part of the compiled pipeline, not the
         // user-facing spec: the field snapshot follows LogInterval.

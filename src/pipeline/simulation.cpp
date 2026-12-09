@@ -5,39 +5,194 @@
 //  Compilation lives in compile_case.cpp.  This file deliberately contains no
 //  preprocessing, MPI, storage or scheme-building code.
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
-#include <OpenCAL/core/model_registry.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
+#include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 
 #include "compile_case.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <tuple>
 
 namespace opencal
 {
 
-    Simulation Simulation::from_yaml(cfg::View root_view,
-                                     const std::string &name,
-                                     const std::string &output_dir)
+    namespace
+    {
+        /// Infers the lattice from YAML: explicit Physics.Lattice first, then
+        /// the Domain/Zones geometry (3D → D3Q19/D3Q27, 2D → D2Q9).
+        LatticeTag detect_lattice(cfg::View root_view)
+        {
+            auto explicit_str = core::get_val_or<std::string>(
+                root_view, "Physics.Lattice", std::string{});
+            if (!explicit_str.empty())
+            {
+                if (explicit_str == "D2Q5")
+                    return LatticeTag::D2Q5;
+                if (explicit_str == "D2Q9")
+                    return LatticeTag::D2Q9;
+                if (explicit_str == "D3Q7")
+                    return LatticeTag::D3Q7;
+                if (explicit_str == "D3Q19")
+                    return LatticeTag::D3Q19;
+                if (explicit_str == "D3Q27")
+                    return LatticeTag::D3Q27;
+            }
+
+            bool is_3d = false;
+            if (auto domain = root_view.subobj("Domain"))
+            {
+                const auto size =
+                    core::get_vec_or<core::real_t, 3>(*domain, "Size");
+                is_3d = size[2] > 0.0f;
+            }
+
+            auto zones_obj = root_view.subobj("Zones");
+            if (zones_obj)
+            {
+                auto zones_arr = zones_obj->array_view();
+                if (zones_arr && zones_arr->size() > 0)
+                {
+                    core::real_t vmin_z = 1e30f, vmax_z = -1e30f;
+                    bool has_geometry = false;
+                    for (size_t i = 0; i < zones_arr->size(); ++i)
+                    {
+                        auto zv = zones_obj->at(i);
+                        if (!zv)
+                            continue;
+                        auto geom = zv->subobj("geometry");
+                        if (!geom)
+                            continue;
+                        auto gt =
+                            core::get_opt<std::string>(geom.value(), "type");
+                        if (!gt || *gt == "Plane")
+                            continue;
+
+                        has_geometry = true;
+                        if (*gt == "Box")
+                        {
+                            auto lo = core::get_vec_or<core::real_t, 3>(
+                                geom.value(), "min");
+                            auto hi = core::get_vec_or<core::real_t, 3>(
+                                geom.value(), "max");
+                            vmin_z = std::min(vmin_z, lo[2]);
+                            vmax_z = std::max(vmax_z, hi[2]);
+                        }
+                        else if (*gt == "Sphere")
+                        {
+                            auto c = core::get_vec_or<core::real_t, 3>(
+                                geom.value(), "center");
+                            core::real_t r = core::get_val_or<core::real_t>(
+                                geom.value(), "radius", 0.0f);
+                            vmin_z = std::min(vmin_z, c[2] - r);
+                            vmax_z = std::max(vmax_z, c[2] + r);
+                        }
+                        else if (*gt == "Cylinder")
+                        {
+                            auto c = core::get_vec_or<core::real_t, 3>(
+                                geom.value(), "center");
+                            core::real_t h = core::get_val_or<core::real_t>(
+                                geom.value(), "height", 0.0f);
+                            vmin_z = std::min(vmin_z, c[2] - h * 0.5f);
+                            vmax_z = std::max(vmax_z, c[2] + h * 0.5f);
+                        }
+                    }
+                    if (has_geometry && (vmax_z - vmin_z) > 1e-6f)
+                        is_3d = true;
+                }
+            }
+
+            if (is_3d)
+            {
+                // The moment representation advances D3Q27; the distribution
+                // path keeps its historical D3Q19 default.
+                const std::string representation =
+                    core::get_val_or<std::string>(
+                        root_view, "Physics.Representation", "Pdf");
+                return representation == "Moment" ? LatticeTag::D3Q27
+                                                  : LatticeTag::D3Q19;
+            }
+
+            return LatticeTag::D2Q9;
+        }
+
+        /// Creates the model selected by Physics.Model; the lattice is inferred
+        /// from the case.  Unregistered pairs fail with a configuration error.
+        std::unique_ptr<IPhysicsModel>
+        create_model(const std::string &model_name, cfg::View full_config)
+        {
+            const LatticeTag tag = detect_lattice(full_config);
+            auto model = ModelRegistry::instance().try_create(
+                ModelKey{model_name, tag}, full_config);
+            if (model)
+                return model;
+
+            // Distinguish "unknown model" from "model does not support this
+            // lattice" for the configuration error.  Only the failure path
+            // scans the keys.
+            const auto keys = ModelRegistry::instance().keys();
+            const bool name_known =
+                std::any_of(keys.begin(), keys.end(),
+                            [&](const ModelKey &key) {
+                                return std::get<0>(key) == model_name;
+                            });
+            if (!name_known)
+            {
+                OPENCAL_ERROR("ModelRegistry: Model '", model_name,
+                              "' not found.");
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Model",
+                              "Model not found in registry");
+                return nullptr;
+            }
+
+            OPENCAL_ERROR("ModelRegistry: Model '", model_name,
+                          "' does not support the requested lattice type.");
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Lattice",
+                          "Lattice type not supported by model");
+            return nullptr;
+        }
+    } // namespace
+
+    Simulation Simulation::init(cfg::View root_view,
+                                const std::string &name,
+                                const std::string &output_dir)
     {
         // Thin common config: typed values every stage shares, plus the
         // raw root view that components read their own parameters from.
-        Config config = Config::from_yaml(root_view, name);
+        Config config = Config::setup(root_view, name);
 
-        ASSERT_ENSURE(pipeline::is_combination_supported(config.representation,
-                                                         config.scheme),
-                      ConfigValidationFailed,
-                      "Physics.Representation/Physics.Scheme",
-                      "Representation and scheme are incompatible");
+        ASSERT_ENSURE(
+            pipeline::SchemeRegistry::instance().contains(config.representation),
+            ConfigValidationFailed, "Physics.Representation",
+            "No scheme builder for the selected representation");
 
         Simulation sim;
         sim.config_ = std::move(config);
         sim.output_dir_ = output_dir;
+
+        namespace fs = std::filesystem;
+        fs::create_directories(sim.output_dir_);
+        init_lbm_logger(sim.output_dir_ + "/" + sim.config_.name + ".log");
+        OPENCAL_INFO("=== Case: ", sim.config_.name, " ===");
+
+        sim.compile();
+
+        // Publish the committed initial state so interval observers record
+        // step 0 exactly once.
+        auto &assembly = *sim.assembly_;
+        if (assembly.scheme)
+            assembly.driver->observe_initial(assembly.scheme->step_index(),
+                                             assembly.scheme->current_parity());
+
+        sim.timer_.start();
         return sim;
     }
 
@@ -50,7 +205,7 @@ namespace opencal
 
         const std::string model_name = core::get_val_or<std::string>(
             config_.root, "Physics.Model", "IsothermalFlow");
-        auto model = ModelRegistry::instance().create(model_name, config_.root);
+        auto model = create_model(model_name, config_.root);
         ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
                       "Unknown model: " + model_name);
         OPENCAL_INFO("Physics model: ", model->name());
@@ -62,8 +217,8 @@ namespace opencal
     {
         double wall_s = timer_.elapsed_seconds();
         double mlups = (wall_s > 0.0)
-            ? static_cast<double>(num_nodes) * static_cast<double>(steps) * 1e-6 / wall_s
-            : 0.0;
+                           ? static_cast<double>(num_nodes) * static_cast<double>(steps) * 1e-6 / wall_s
+                           : 0.0;
 
         std::ostringstream oss;
         oss << std::fixed << std::setprecision(2) << wall_s << "s"
@@ -71,38 +226,6 @@ namespace opencal
             << ", steps: " << static_cast<long long>(steps);
 
         OPENCAL_INFO("=== Simulation finished: ", oss.str(), " ===");
-    }
-
-    void Simulation::initialize()
-    {
-        if (assembly_)
-            return;
-
-        namespace fs = std::filesystem;
-        fs::create_directories(output_dir_);
-        init_lbm_logger(output_dir_ + "/" + config_.name + ".log");
-        OPENCAL_INFO("=== Case: ", config_.name, " ===");
-
-        try
-        {
-            compile();
-        }
-        catch (...)
-        {
-            assembly_.reset();
-            throw;
-        }
-
-        auto &sim = *assembly_;
-
-        // Termination predicates are owned by the driver (the single place
-        // that decides converged/diverged).  Publish the committed initial
-        // state so interval observers record step 0 exactly once.
-        if (sim.scheme)
-            sim.driver->observe_initial(sim.scheme->step_index(),
-                                        sim.scheme->current_parity());
-
-        timer_.start();
     }
 
     bool Simulation::step()
@@ -124,8 +247,6 @@ namespace opencal
 
     bool Simulation::run_to(core::Index target_step)
     {
-        initialize();
-
         auto &sim = *assembly_;
         while (sim.driver->current_step() < target_step)
         {
@@ -137,8 +258,6 @@ namespace opencal
 
     void Simulation::run()
     {
-        initialize();
-
         auto &sim = *assembly_;
         const core::Index max_steps =
             static_cast<core::Index>(config_.max_steps);

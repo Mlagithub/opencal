@@ -1,4 +1,4 @@
-#include "observer_compiler.hpp"
+#include <OpenCAL/pipeline/observation.hpp>
 
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -11,17 +11,46 @@
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
-#include <OpenCAL/pipeline/observation_plan.hpp>
 #include <OpenCAL/pipeline/pdf_scheme_access.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
+#include <cstddef>
 #include <memory>
 
 namespace opencal::pipeline {
 
 namespace {
+
+/// One `Execution.Observers` entry.  Observers read their own parameters from
+/// `config`, so no per-observer mirror type is needed.
+struct ObserverEntry {
+    std::string type;
+    cfg::View config{nullptr};
+};
+
+std::vector<ObserverEntry> parse_observers(cfg::View root)
+{
+    std::vector<ObserverEntry> entries;
+    auto list = root.lookup("Execution.Observers");
+    if (!list)
+        return entries;
+    auto array = list->array_view();
+    if (!array)
+        return entries;
+    for (std::size_t i = 0; i < array->size(); ++i)
+    {
+        auto item = list->at(i);
+        if (!item)
+            continue;
+        ObserverEntry entry;
+        entry.type = core::get_val_or<std::string>(item.value(), "type",
+                                                   std::string{});
+        if (entry.type.empty())
+            continue;
+        entry.config = item.value();
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
 
 std::string resolve_output_path(const std::string& output_dir,
                                 const std::string& configured,
@@ -52,13 +81,12 @@ observers::IObservationServices& ensure_services(SimulationAssembly& sim)
 
 } // namespace
 
-void compile_configured_observers(
+void Observation::compile(
     const Config& config,
     cfg::View root,
     SimulationAssembly& sim,
     const preprocessing::PreprocessingResult& prep,
-    const std::string& output_dir,
-    ObservationPlan& observations)
+    const std::string& output_dir)
 {
     using ObserverRegistry =
         core::Registry<std::string, std::unique_ptr<core::IObserver>>;
@@ -126,7 +154,7 @@ void compile_configured_observers(
         {
             OPENCAL_DEBUG("Observer '", entry.type,
                           "' registered at interval=", interval);
-            observations.add(std::move(observer), interval);
+            add(std::move(observer));
         }
         else
         {

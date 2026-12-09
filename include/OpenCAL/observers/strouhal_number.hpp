@@ -2,7 +2,7 @@
 
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <vector>
 #include <string>

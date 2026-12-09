@@ -1,66 +1,41 @@
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 
+#include <OpenCAL/core/config.hpp>
+
 #include <stdexcept>
 #include <string>
 
 namespace opencal::pipeline {
 
-SchemeKind scheme_kind_from_string(std::string_view name)
+SchemeRegistry& SchemeRegistry::instance()
 {
-    if (name == "Pull")
-        return SchemeKind::Pull;
-    if (name == "Home")
-        return SchemeKind::Home;
-    throw std::invalid_argument("unknown scheme: " + std::string(name));
+    static SchemeRegistry registry;
+    return registry;
 }
 
-const char *to_string(SchemeKind kind)
+SchemeRegistry::SchemeRegistry()
 {
-    switch (kind) {
-    case SchemeKind::Pull:
-        return "Pull";
-    case SchemeKind::Home:
-        return "Home";
-    }
-    return "Unknown";
+    builders_[RepresentationKind::Pdf] = &SchemeRegistry::build_pdf;
+    builders_[RepresentationKind::Moment] = &SchemeRegistry::build_moment;
 }
 
-SchemeRegistry& scheme_registry()
+bool SchemeRegistry::contains(RepresentationKind representation) const
 {
-    return SchemeRegistry::instance();
+    return builders_.find(representation) != builders_.end();
 }
 
-bool is_combination_supported(RepresentationKind representation,
-                              SchemeKind scheme)
+std::shared_ptr<core::IStepScheme>
+SchemeRegistry::create(SchemeBuildContext& ctx) const
 {
-    return scheme_registry().contains({representation, scheme});
-}
-
-std::shared_ptr<core::IStepScheme> create_scheme(
-    RepresentationKind representation, SchemeKind scheme,
-    SchemeBuildContext& ctx)
-{
-    if (!is_combination_supported(representation, scheme)) {
+    const auto it = builders_.find(ctx.spec.representation);
+    if (it == builders_.end())
+    {
         throw std::invalid_argument(
             std::string("SchemeRegistry: no builder for representation ") +
-            (representation == RepresentationKind::Pdf ? "Pdf" : "Moment") +
-            " / scheme " + to_string(scheme));
+            (ctx.spec.representation == RepresentationKind::Pdf ? "Pdf"
+                                                                : "Moment"));
     }
-    return scheme_registry().create({representation, scheme}, ctx);
+    return it->second(ctx);
 }
-
-namespace {
-
-OPENCAL_REGISTER_BUILDER(
-    scheme_registry(),
-    (SchemeKey{RepresentationKind::Pdf, SchemeKind::Pull}),
-    build_pdf_scheme, pdf_pull);
-
-OPENCAL_REGISTER_BUILDER(
-    scheme_registry(),
-    (SchemeKey{RepresentationKind::Moment, SchemeKind::Home}),
-    build_moment_scheme, moment_home);
-
-} // namespace
 
 } // namespace opencal::pipeline

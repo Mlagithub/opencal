@@ -76,7 +76,7 @@ private:
 
 TEST(InitialConditionRegistryTest, BuiltinsAreRegistered)
 {
-    auto &registry = initial_condition_registry();
+    auto &registry = opencal::initialization::InitialConditionRegistry::instance();
     for (const char *name : {"ModelDefault", "Equilibrium", "Rest",
                              "UniformFlow", "TaylorGreenVortex"})
         EXPECT_TRUE(registry.contains(std::string(name))) << name;

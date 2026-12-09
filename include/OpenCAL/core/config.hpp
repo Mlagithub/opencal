@@ -83,9 +83,9 @@ namespace opencal
             config;
     };
 
-    struct Config {
+    struct Config
+    {
         std::string name;
-        SchemeKind scheme = SchemeKind::Pull;
         BackendKind backend = BackendKind::CpuSerial;
         RepresentationKind representation = RepresentationKind::Pdf;
         GridSpec grid;
@@ -102,7 +102,7 @@ namespace opencal
         /// divergence detection.
         int64_t stability_check_interval = 1;
 
-        static Config from_yaml(cfg::View root, const std::string& name);
+        static Config setup(cfg::View root, const std::string &name);
     };
 
 } // namespace opencal

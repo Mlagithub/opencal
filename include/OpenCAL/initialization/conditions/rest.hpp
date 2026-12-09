@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
+#include <OpenCAL/initialization/initial_condition_registry.hpp>
 
 namespace opencal::initialization
 {
@@ -33,3 +34,8 @@ public:
 };
 
 } // namespace opencal::initialization
+
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
+                                   "Equilibrium", ic_equilibrium);
+OPENCAL_REGISTER_INITIAL_CONDITION(opencal::initialization::Rest,
+                                   "Rest", ic_rest);

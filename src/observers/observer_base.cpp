@@ -1,7 +1,7 @@
 #include <OpenCAL/observers/observer_base.hpp>
 
 #include <OpenCAL/observers/observation_services.hpp>
-#include <OpenCAL/pipeline/observer_factory_args.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 
 namespace opencal::observers {
 
