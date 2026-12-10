@@ -216,6 +216,13 @@ namespace opencal
                 config.backend = BackendKind::CpuSerial;
         }
 
+        // Thread count is only meaningful for the OpenMP backend; a negative
+        // value falls back to the runtime default.
+        config.threads = static_cast<int>(
+            core::get_val_or<int64_t>(root_view, "Execution.Threads", 0));
+        if (config.threads < 0)
+            config.threads = 0;
+
         if (auto cv = root_view.lookup("Execution.Convergence"))
         {
             const auto &value = cv.value();

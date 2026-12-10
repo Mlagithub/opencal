@@ -566,6 +566,15 @@ namespace opencal
             .output_dir = output_dir,
             .sim = sim};
 
+        // Runtime thread selection must precede the first parallel region
+        // (preprocessing already uses OpenMP).
+        if (config.backend == BackendKind::CpuOmp)
+        {
+            backend::CpuOmp::set_threads(config.threads);
+            OPENCAL_INFO("OpenMP threads: ", backend::CpuOmp::max_threads(),
+                         config.threads > 0 ? "" : " (auto)");
+        }
+
         // Grid, zones and node classification are shared by every
         // representation, so preprocessing always runs first.
         compile_preprocessing(ctx);

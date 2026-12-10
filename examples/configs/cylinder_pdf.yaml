@@ -14,7 +14,7 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Representation: "Pdf"
-  Dynamics: "Regularized"
+  Dynamics: "BGK"
   Re: 150.0
   L0: 1.0
   LatticeVelocity: 0.08
@@ -26,17 +26,24 @@ InitialCondition:
   perturbation_wavenumber: 0.1
 
 Execution:
-  MaxSteps: 200
+  MaxSteps: 500
   Convergence:
     Enabled: true
-    Tolerance: 1e-6 
-    Interval: 50
+    Interval: 1000
   Backend: "CpuSerial"
+  Threads: 10
   Observers: 
     - type: "FieldSnapshot"
-      interval: 100
+      interval: 10000
+    - type: "ForceCoefficients"
+      interval: 10000
+      output_path: "forces.csv"
+      ref_velocity: 0.08
+      ref_area: 20.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
     - type: "PerformanceObserver"
-      interval: 100
+      interval: 10000
       output_path: "perf.csv"
 
 Zones:

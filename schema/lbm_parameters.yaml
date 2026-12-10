@@ -339,6 +339,15 @@ Execution:
     default: "CpuSerial"
     enum: ["CpuSerial", "CpuOmp", "Cuda", "GpuHip"]
     description: Parallel execution backend
+  Threads:
+    type: int64
+    required: false
+    default: 0
+    min: 0
+    description: >
+      OpenMP thread count for the CpuOmp backend.
+      0 = OpenMP default (OMP_NUM_THREADS or every available core).
+      Ignored by other backends.
   # ── Convergence monitoring ──
   Convergence:
     Enabled:

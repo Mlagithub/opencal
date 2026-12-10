@@ -87,6 +87,9 @@ namespace opencal
     {
         std::string name;
         BackendKind backend = BackendKind::CpuSerial;
+        /// OpenMP thread count for CpuOmp.  0 = OpenMP default
+        /// (OMP_NUM_THREADS or every available core).  Ignored elsewhere.
+        int threads = 0;
         RepresentationKind representation = RepresentationKind::Pdf;
         GridSpec grid;
         ConvergenceSpec convergence;

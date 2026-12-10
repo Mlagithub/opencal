@@ -2,6 +2,10 @@
 
 #include <OpenCAL/core/types.hpp>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace opencal::backend {
 
 /**
@@ -11,6 +15,29 @@ namespace opencal::backend {
  */
 class CpuOmp {
 public:
+    /**
+     * @brief Selects the thread count for subsequent parallel regions.
+     *
+     * @param threads Positive value fixes the pool size; 0 keeps the OpenMP
+     *                default (OMP_NUM_THREADS or every available core).
+     */
+    static void set_threads(int threads) {
+#ifdef _OPENMP
+        if (threads > 0)
+            omp_set_num_threads(threads);
+#else
+        (void)threads;
+#endif
+    }
+
+    /// Thread count the next parallel region will use.
+    static int max_threads() {
+#ifdef _OPENMP
+        return omp_get_max_threads();
+#else
+        return 1;
+#endif
+    }
     /**
      * @brief Executes a callable over a list of indices in parallel.
      */
