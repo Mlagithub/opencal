@@ -30,6 +30,7 @@ namespace opencal
 
 struct SimulationAssembly;
 class IPhysicsModel;
+class ISweepHost;
 
 #ifdef OPENCAL_ENABLE_CUDA
 namespace
@@ -49,6 +50,8 @@ struct CompileContext {
     const Config &spec;
     IPhysicsModel &model;
     cfg::View root;
+    /// Case output directory (cold path: observer file naming).
+    std::string output_dir;
 
     // Preprocessing result (optional — FlagField has no default ctor)
     std::optional<preprocessing::PreprocessingResult> prep;
@@ -87,6 +90,10 @@ struct CompileContext {
     // Blocks allocated from the model definition; retained for cold-path
     // scheme configuration.
     pipeline::BlockMap model_blocks;
+
+    // Sweep assembly surface of the scheme, set once the scheme exists.
+    // Compile phases register phase sweeps through it instead of downcasting.
+    ISweepHost* sweep_host = nullptr;
 
 #ifdef OPENCAL_ENABLE_CUDA
     // GPU state shared between compile_gpu_setup() and compile_boundaries()

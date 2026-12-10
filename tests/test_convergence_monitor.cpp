@@ -1,0 +1,175 @@
+#include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/observers/statistics_convergence_monitor.hpp>
+#include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/core/types.hpp>
+
+#include <gtest/gtest.h>
+
+#include <optional>
+#include <vector>
+
+namespace {
+
+using opencal::core::Index;
+using opencal::core::real_t;
+using opencal::domain::AnyFieldView;
+using opencal::domain::MacroFieldView;
+using opencal::domain::VecGroupInfo;
+using opencal::observers::ConvergenceMonitor;
+using opencal::observers::StatisticsConvergenceMonitor;
+
+/// Minimal field exposing the components MacroFieldView needs.
+struct TestField {
+    std::vector<real_t> rho{1.0, 1.0, 1.0};
+    std::vector<real_t> ux{0.0, 0.0, 0.0};
+    std::vector<real_t> uy{0.0, 0.0, 0.0};
+    std::vector<real_t> uz{0.0, 0.0, 0.0};
+
+    Index num_nodes() const { return static_cast<Index>(rho.size()); }
+
+    static int num_components() { return 4; }
+
+    const real_t* component_data(int c) const {
+        switch (c) {
+        case 0: return rho.data();
+        case 1: return ux.data();
+        case 2: return uy.data();
+        default: return uz.data();
+        }
+    }
+
+    static const char* component_name(int c) {
+        static const char* names[] = {"rho", "ux", "uy", "uz"};
+        return names[c];
+    }
+
+    static int num_vec_groups() { return 1; }
+
+    VecGroupInfo vec_group(int) const {
+        return VecGroupInfo{"Velocity", 1, 2, 3};
+    }
+};
+
+MacroFieldView view_of(const TestField& field) {
+    return MacroFieldView(AnyFieldView(field), field.num_nodes(), 1, 1);
+}
+
+TEST(ConvergenceMonitor, RelativeL2AndLinfOfVelocityChange) {
+    TestField field;
+    ConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+
+    field.ux[0] = 1.0;
+    monitor.process(2, 1);
+
+    field.ux[0] = 1.1;
+    monitor.process(4, 0);
+
+    // sqrt((0.1)^2 / (1.1)^2) and 0.1/1.1
+    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, 1e-12);
+    EXPECT_NEAR(monitor.residual_linf(), 0.1 / 1.1, 1e-12);
+    EXPECT_NEAR(monitor.last_raw_diff(), 0.1, 1e-12);
+    EXPECT_FALSE(monitor.has_converged());
+}
+
+TEST(ConvergenceMonitor, OnlySampledFluidNodesContribute) {
+    TestField field;
+    const std::vector<Index> fluid{1};
+    ConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        /*interval=*/2, /*tolerance=*/1e-3,
+        opencal::core::span<const Index>(fluid.data(), fluid.size()));
+    monitor.set_warmup_steps(0);
+
+    field.ux[1] = 1.0;
+    monitor.process(2, 1);
+
+    field.ux[0] = 100.0; // not sampled
+    field.ux[1] = 1.2;
+    monitor.process(4, 0);
+
+    EXPECT_NEAR(monitor.residual(), 0.2 / 1.2, 1e-12);
+}
+
+TEST(ConvergenceMonitor, AbsoluteModeConvergesOnSmallChange) {
+    TestField field;
+    ConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+
+    field.ux[0] = 1.0;
+    monitor.process(2, 1);
+    monitor.process(4, 0); // unchanged field
+
+    EXPECT_NEAR(monitor.residual(), 0.0, 1e-15);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
+TEST(StatisticsConvergenceMonitor, ConstantEnergyConverges) {
+    TestField field;
+    field.ux[0] = 1.0;
+    field.ux[1] = 1.0;
+    field.ux[2] = 1.0;
+
+    StatisticsConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        {}, /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5);
+
+    monitor.process(152, 1);
+    monitor.process(154, 0);
+
+    EXPECT_NEAR(monitor.relative_std(), 0.0, 1e-14);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
+TEST(StatisticsConvergenceMonitor, NoVerdictDuringWarmup) {
+    TestField field;
+    field.ux[0] = 1.0;
+    field.ux[1] = 1.0;
+    field.ux[2] = 1.0;
+
+    StatisticsConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        {}, /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5,
+        /*warmup_steps=*/200);
+
+    monitor.process(150, 0);
+    monitor.process(152, 0);
+
+    // Window is full and σ/E is zero, but the transient gate holds the verdict.
+    EXPECT_NEAR(monitor.relative_std(), 0.0, 1e-14);
+    EXPECT_FALSE(monitor.has_converged());
+
+    monitor.process(202, 0);
+    monitor.process(204, 0);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
+TEST(ConvergenceMonitor, WarmupReportsResidualWithoutVerdict) {
+    TestField field;
+    ConvergenceMonitor monitor(
+        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(10);
+
+    field.ux[0] = 1.0;
+    monitor.process(2, 1);
+
+    field.ux[0] = 1.1;
+    monitor.process(4, 0); // inside warmup: sampled, but no verdict
+
+    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, 1e-12);
+    EXPECT_FALSE(monitor.has_converged());
+
+    field.ux[0] = 1.1; // unchanged since the previous sample
+    monitor.process(12, 0); // past warmup
+
+    EXPECT_NEAR(monitor.residual(), 0.0, 1e-15);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
+} // namespace

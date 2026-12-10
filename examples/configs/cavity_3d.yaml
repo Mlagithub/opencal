@@ -26,9 +26,11 @@ Zones:
     wall_axis: 1
 
 Execution:
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 100
   Backend: Cuda
   MaxSteps: 2000
-  LogInterval: 100
   Convergence:
     Mode: Statistics
     Tolerance: 1e-5

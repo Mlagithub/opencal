@@ -79,7 +79,7 @@ sequenceDiagram
     participant SF as StateFactory
     participant CF as core::Registry
     participant IR as apply_interactions
-    participant SBB as ScalarBoundaryBuilder
+    participant SBB as ModelBoundaryBuilder
 
     User->>Main: ./opencal --config cavity_2d.yaml
     Main->>Main: CliArgs 解析
@@ -122,7 +122,7 @@ sequenceDiagram
         Sim->>LF: create_fluid_scheme(tag, "BGK", pdf_any, macro, ω)
         LF->>LF: pdf_collision_registry().create("BGK", macro, ω) → PdfCollisionOperator
         LF-->>Sim: PullEngine<L>（持有类型擦除的碰撞算子）
-        Sim->>Sim: scheduler->add_inner_collision(sweep)
+        Sim->>Sim: sweep_host->add_sweep(SweepPhase::InnerCollision, sweep)
     end
 
     Sim->>IR: apply(assembly, model->coupling_specs())
@@ -133,7 +133,7 @@ sequenceDiagram
     loop 对每个 Zone
         Sim->>CF: create(boundary_kind, pdfs, macro, flag, indices, …)
         CF-->>Sim: BounceBack<L> / ZouHeVelocityInlet<L>
-        Sim->>Sim: scheduler->add_boundary_sweep(sweep)
+        Sim->>Sim: sweep_host->add_sweep(SweepPhase::Boundary, sweep)
     end
 
     Sim->>CF: create("KineticEnergy", config) → Observer

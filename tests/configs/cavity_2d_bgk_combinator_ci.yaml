@@ -9,8 +9,10 @@ Physics:
   Dynamics: "BGK"
 
 Execution:
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 100
   MaxSteps: 500
-  LogInterval: 100
   Convergence:
     Enabled: false
   Backend: "CpuSerial"

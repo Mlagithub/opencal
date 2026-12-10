@@ -16,6 +16,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <ostream>
@@ -32,6 +33,10 @@ public:
 
     /// Append one shell-averaged spectrum block.
     virtual void write_spectrum(std::ostream& out, core::Index step) const = 0;
+
+    /// Total wall force over every zone, already reduced across ranks.
+    /// Components beyond the lattice dimension are zero.
+    virtual std::array<core::real_t, 3> wall_force() const = 0;
 };
 
 /// Capabilities every observer may query.

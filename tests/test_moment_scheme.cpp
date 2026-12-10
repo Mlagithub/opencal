@@ -5,8 +5,10 @@
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace opencal {
@@ -39,7 +41,8 @@ TEST(MomentScheme, Schedule) {
 
     auto simulation = std::make_unique<scheme::HOMEEngine<Lattice>>(
         grid, solid, links, core::real_t(1));
-    scheme::MomentScheme<Lattice> scheme(std::move(simulation));
+    pipeline::PerformanceRegistry perf;
+    scheme::MomentScheme<Lattice> scheme(std::move(simulation), perf);
 
     const auto stages = scheme.schedule().stages();
     EXPECT_EQ(stages.size(), 7u);
@@ -55,7 +58,8 @@ TEST(MomentScheme, Schedule) {
 }
 
 TEST(MomentScheme, AdvancesParityAndRejectsNonFiniteSwap) {
-    scheme::MomentScheme<Lattice> scheme(make_periodic_sim());
+    pipeline::PerformanceRegistry perf;
+    scheme::MomentScheme<Lattice> scheme(make_periodic_sim(), perf);
     EXPECT_EQ(scheme.step_index(), 0u);
     EXPECT_EQ(scheme.current_parity(), 0);
     EXPECT_TRUE(scheme.step_completed());
@@ -76,6 +80,78 @@ TEST(MomentScheme, AdvancesParityAndRejectsNonFiniteSwap) {
     EXPECT_FALSE(scheme.step_completed());
     EXPECT_EQ(scheme.step_index(), 1u);
     EXPECT_EQ(scheme.current_parity(), 1);
+}
+
+namespace {
+
+/// Sweep that records when it runs; optionally observes engine state.
+struct RecordingSweep final : core::ISweep {
+    std::string label;
+    std::vector<std::string>* order = nullptr;
+    std::function<void()> on_execute;
+
+    void execute(int /*parity*/, core::Index /*step*/) override {
+        if (order)
+            order->push_back(label);
+        if (on_execute)
+            on_execute();
+    }
+};
+
+} // namespace
+
+TEST(MomentScheme, SweepHostMapsWrappedPhasesInOrder) {
+    auto sim = make_periodic_sim();
+    pipeline::PerformanceRegistry perf;
+    // A non-equilibrium Pi makes the fused collision pass observable, so the
+    // test can prove the core update ran between the pre and boundary buckets.
+    for (auto view : {sim->current_view(), sim->next_view()}) {
+        for (core::Index n = 0; n < 16; ++n)
+            for (int c = 0; c < 3; ++c)
+                view.set_pi(n, c, 0.1);
+    }
+    scheme::MomentScheme<Lattice> scheme(std::move(sim), perf);
+
+    std::vector<std::string> order;
+    core::real_t pre_pi = 0;
+    core::real_t boundary_pi = 0;
+
+    auto pre = std::make_shared<RecordingSweep>();
+    pre->label = "pre";
+    pre->order = &order;
+    pre->on_execute = [&] { pre_pi = scheme.engine().next_view().pi(0, 0); };
+
+    auto boundary = std::make_shared<RecordingSweep>();
+    boundary->label = "boundary";
+    boundary->order = &order;
+    boundary->on_execute = [&] {
+        boundary_pi = scheme.engine().next_view().pi(0, 0);
+    };
+
+    auto post = std::make_shared<RecordingSweep>();
+    post->label = "post";
+    post->order = &order;
+
+    EXPECT_TRUE(scheme.add_sweep(SweepPhase::PreCollision, pre, "pre"));
+    EXPECT_TRUE(scheme.add_sweep(SweepPhase::Boundary, boundary, "boundary"));
+    EXPECT_TRUE(scheme.add_sweep(SweepPhase::PostCollision, post, "post"));
+
+    // The fused core stages are not open for assembly.
+    EXPECT_FALSE(scheme.add_sweep(SweepPhase::InnerCollision,
+                                  std::make_shared<RecordingSweep>()));
+    EXPECT_FALSE(scheme.add_sweep(SweepPhase::OuterCollision,
+                                  std::make_shared<RecordingSweep>()));
+    EXPECT_FALSE(scheme.add_sweep(SweepPhase::PreCollision, nullptr));
+
+    pipeline::Driver driver;
+    driver.execute_step(scheme);
+
+    const std::vector<std::string> expected{"pre", "boundary", "post"};
+    EXPECT_EQ(order, expected);
+
+    // Collision/gather rewrote the next layer between the first two buckets.
+    EXPECT_NE(pre_pi, boundary_pi);
+    EXPECT_EQ(scheme.step_index(), 1u);
 }
 
 } // namespace

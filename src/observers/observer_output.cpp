@@ -47,11 +47,12 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         const domain::MacroFieldView& macro,
                         core::Index step,
                         double dx, double dy, double dz,
-                        const std::vector<domain::AnyFieldView>& fields)
+                        const std::vector<domain::AnyFieldView>& fields,
+                        int index_width)
 {
     std::ostringstream fname;
     fname << output_dir_ << "/" << channel << "_step_"
-          << std::setw(8) << std::setfill('0') << step;
+          << std::setw(index_width) << std::setfill('0') << step;
     // MPI: append rank suffix so ranks don't overwrite each other
     auto& mpi = communication::MpiGuard::instance();
     if (mpi.enabled())
@@ -112,7 +113,8 @@ void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         const SimulationAssembly& sim,
                         core::Index step,
-                        double dx, double dy, double dz)
+                        double dx, double dy, double dz,
+                        int index_width)
 {
     auto macro = sim.distributions.empty()
                      ? std::nullopt
@@ -142,7 +144,7 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     // Construct local vti filename
     std::ostringstream fname;
     fname << output_dir_ << "/" << channel << "_step_"
-          << std::setw(8) << std::setfill('0') << step;
+          << std::setw(index_width) << std::setfill('0') << step;
 
     auto& mpi = communication::MpiGuard::instance();
     if (sim.use_mpi && mpi.enabled()) {
@@ -188,7 +190,7 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     if (sim.use_mpi && mpi.enabled() && mpi.rank() == 0) {
         std::ostringstream pvti_name;
         pvti_name << output_dir_ << "/" << channel << "_step_"
-                  << std::setw(8) << std::setfill('0') << step << ".pvti";
+                  << std::setw(index_width) << std::setfill('0') << step << ".pvti";
 
         auto bd0 = sim.mpi_blocks[0].block;
         int hx_domain = bd0.halo_x();
@@ -225,7 +227,7 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         for (const auto& block : sim.mpi_blocks) {
             std::ostringstream piece_name;
             piece_name << channel << "_step_"
-                       << std::setw(8) << std::setfill('0') << step
+                       << std::setw(index_width) << std::setfill('0') << step
                        << "_" << block.owner_rank << ".vti";
 
             auto b = block.block.global_bounds();

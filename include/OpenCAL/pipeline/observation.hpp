@@ -39,6 +39,9 @@ struct ObserverFactoryArgs {
     cfg::View             config;
     core::Index           interval;
     std::string           output_path;
+    /// Root output directory.  Observers that own several files (snapshots)
+    /// build their own output manager from it.
+    std::string           output_dir;
     SimulationAssembly&   sim;
     const Config&         run_config;
     const preprocessing::PreprocessingResult& prep;

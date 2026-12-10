@@ -45,7 +45,10 @@ namespace opencal
                           "ThermalConvection: Physics.Ra is required and must be > 0");
 
             OPENCAL_INFO("ThermalConvection: Ra=", Ra_, " Pr=", Pr_, " ThermalDynamics=", thermal_dynamics_type_);
-            physics_config_ = pv;
+            coupling_g_beta_ = core::get_val_or<double>(pv, "g_beta", 0.0);
+            coupling_T_ref_ = core::get_val_or<double>(pv, "T_ref", 0.5);
+            coupling_gravity_dir_ = static_cast<int>(
+                core::get_val_or<int64_t>(pv, "gravity_dir", int64_t(1)));
         }
 
         LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
@@ -60,7 +63,9 @@ namespace opencal
 
         std::vector<CouplingSpec> coupling_specs() const override
         {
-            return {{"Boussinesq", {1}, {0}, physics_config_}};
+            return {BoussinesqCoupling{1, 0, coupling_g_beta_,
+                                       coupling_T_ref_,
+                                       coupling_gravity_dir_}};
         }
 
         std::vector<ScalarBoundarySpec> scalar_boundaries() const override
@@ -178,11 +183,14 @@ namespace opencal
         // ── MaterialTemperatureWallSweep is built by the sweep registry ───────
 
     private:
-        cfg::View physics_config_{nullptr};
         double Ra_ = 0, Pr_ = 0.71;
         std::string thermal_dynamics_type_ = "ThermalBGK";
         mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;
         mutable double g_beta_ = 0, T_ref_ = 0.5;
+        // Coupling inputs are parsed once at the model boundary.
+        double coupling_g_beta_ = 0.0;
+        double coupling_T_ref_ = 0.5;
+        int coupling_gravity_dir_ = 1;
     };
 
     // ── Self-registration ────────────────────────────────────────────────

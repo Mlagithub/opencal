@@ -95,7 +95,6 @@ namespace opencal
         /// it instead of a mirrored struct.
         cfg::View root{nullptr};
         int64_t max_steps = 10000;
-        int64_t log_interval = 100;
         /// MPI: perform a global Allreduce(BOR) on the stability error mask
         /// every N steps.  1 = every step (safest), higher values reduce
         /// the synchronisation overhead at the cost of delayed cross-rank

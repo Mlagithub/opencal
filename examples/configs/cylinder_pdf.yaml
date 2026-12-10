@@ -26,12 +26,15 @@ InitialCondition:
   perturbation_wavenumber: 0.1
 
 Execution:
-  MaxSteps: 100
-  LogInterval: 99
+  MaxSteps: 200
   Convergence:
-    Enabled: false
+    Enabled: true
+    Tolerance: 1e-6 
+    Interval: 50
   Backend: "CpuSerial"
   Observers: 
+    - type: "FieldSnapshot"
+      interval: 100
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"

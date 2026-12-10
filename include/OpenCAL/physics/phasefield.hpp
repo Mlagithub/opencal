@@ -180,7 +180,6 @@ public:
                     }
                 }
             }
-            physics_config_ = pv;
         }
     }
 
@@ -191,7 +190,22 @@ public:
 
     std::vector<CouplingSpec> coupling_specs() const override
     {
-        return {{"PhaseField", {1}, {0}, physics_config_}};
+        PhaseFieldCoupling spec;
+        spec.source = 1;
+        spec.target = 0;
+        spec.beta = beta_;
+        spec.kappa = kappa_;
+        spec.phi_A = phi_A_;
+        spec.phi_B = phi_B_;
+        spec.rho_A = rho_A_;
+        spec.rho_B = rho_B_;
+        spec.gravity = {static_cast<core::real_t>(gravity_[0]),
+                        static_cast<core::real_t>(gravity_[1]),
+                        static_cast<core::real_t>(gravity_[2])};
+        spec.mobility = M_;
+        spec.consistent_flux = consistent_flux_;
+        spec.equation = equation_;
+        return {spec};
     }
 
     std::vector<ScalarBoundarySpec> scalar_boundaries() const override
@@ -572,7 +586,6 @@ public:
 
 
 private:
-    cfg::View physics_config_{nullptr};
     // ===================================================================
     //  标量格子平衡态 (根据格子速度集适配)
     // ===================================================================

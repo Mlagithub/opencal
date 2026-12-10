@@ -1,10 +1,11 @@
 #pragma once
 
-#include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/IStabilitySweep.hpp>
 #include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <cstdint>
 #include <memory>
 
 namespace opencal::pipeline {
@@ -17,7 +18,7 @@ namespace opencal::pipeline {
  *   (dynamics, shared_ptr<IndexLists>, NodeFlag) — safe ownership; span
  *     resolved at execute() time from the IndexLists container.
  */
-class DynamicsSweep : public core::ISweep {
+class DynamicsSweep : public core::IStabilitySweep {
 public:
     /// Span constructor (inner/outer split sweeps).
     DynamicsSweep(core::IPdfEngine& scheme, core::span<const core::Index> indices)
@@ -34,7 +35,7 @@ public:
         scheme_.execute(StepStage::Update, idxs, current_parity);
     }
 
-    uint64_t last_error_mask() const override { return scheme_.last_error_mask(); }
+    std::uint64_t last_error_mask() const override { return scheme_.last_error_mask(); }
 
 protected:
     core::IStepScheme& scheme_;

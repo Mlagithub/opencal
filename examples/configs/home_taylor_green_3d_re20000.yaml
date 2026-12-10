@@ -25,9 +25,10 @@ InitialCondition:
 
 Execution:
   MaxSteps: 2500
-  LogInterval: 250
   Backend: "CpuOmp"
   Observers:
+    - type: "FieldSnapshot"
+      interval: 250
     - type: "KineticEnergy"
       interval: 250
       output_path: "kinetic_energy.csv"

@@ -14,6 +14,8 @@
 //  moment engine is an implementation detail of the moment stages.
 
 #include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
 #include <OpenCAL/boundaries/moment/boundary.hpp>
@@ -26,6 +28,7 @@
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
+#include <OpenCAL/pipeline/performance_timer.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
 
 #include <algorithm>
@@ -155,24 +158,8 @@ namespace opencal::scheme {
 
         // ── configuration ───────────────────────────────────────────────────
 
-        void add_boundary(BoundaryKind kind,
-                          const boundaries::moment::BoundarySpec &spec)
-        {
-            add_boundary(0, kind, spec);
-        }
-
-        void add_boundary(const std::string &name,
-                          const boundaries::moment::BoundarySpec &spec)
-        {
-            add_boundary(0, boundaries::moment::parse_kind(name), spec);
-        }
-
-        void add_boundary(int block,
-                          BoundaryKind kind,
-                          const boundaries::moment::BoundarySpec &spec)
-        {
-            block_at(block).add_boundary(kind, spec);
-        }
+        // Boundary construction and registration live on MomentScheme: the
+        // sweeps and the scheme must share one boundary instance per patch.
 
         // ── stage operations ────────────────────────────────────────────────
 
@@ -183,27 +170,22 @@ namespace opencal::scheme {
             reset_force();
         }
 
-        /// First fused full-grid pass: pre-stream boundary edits and the
-        /// node-local collision/emit step.  The logical Reconstruct + Collide
-        /// stages are folded here so the CPU backend touches the grid once.
+        /// First fused full-grid pass: the node-local collision/emit step.
+        /// The logical Reconstruct + Collide stages are folded here so the CPU
+        /// backend touches the grid once.  Pre-stream boundaries are sweeps run
+        /// by the scheme before this pass.
         void collide_emit_pass()
         {
             for (auto &block : blocks_)
             {
                 auto cur = block->current_view();
-                auto nxt = block->next_view();
-                context_t context{cur, nxt, core::real_t(1), block->omega, step_};
-                for (auto &boundary : block->boundaries)
-                    boundary->apply(StepStage::Reconstruct,
-                                    core::span<const core::Index>{}, context);
                 block->kernel->stage_i_collide(cur, backend_);
             }
         }
 
-        /// Second fused full-grid pass: gather from fluid neighbours, apply the
-        /// sparse cut-link wall correction and post-stream boundaries, then
-        /// reduce the wall force.  Logical Stream + ApplyBoundary +
-        /// EvaluateMoments are folded here.
+        /// Second fused full-grid pass: gather from fluid neighbours and apply
+        /// the sparse cut-link wall correction.  Logical Stream is folded here;
+        /// post-stream boundaries are sweeps run by the scheme afterwards.
         void stream_commit_pass()
         {
             for (auto &block : blocks_)
@@ -216,12 +198,13 @@ namespace opencal::scheme {
                 boundaries::moment::apply_cut_link_wall(
                     *block->kernel, cur, nxt, block->links, block->solid,
                     block->zone_wall_velocity, block->wall_force);
-
-                context_t context{cur, nxt, core::real_t(1), block->omega, step_};
-                for (auto &boundary : block->boundaries)
-                    boundary->apply(StepStage::ApplyBoundary,
-                                    core::span<const core::Index>{}, context);
             }
+        }
+
+        /// Reduces wall-force contributions into the accumulator.  Runs after
+        /// the post-stream boundary stage, the last producer of wall data.
+        void commit_force()
+        {
             collect_force();
         }
 
@@ -484,6 +467,88 @@ namespace opencal::scheme {
         std::uint64_t step_ = 0;
     };
 
+namespace detail {
+
+/// Rebuild the per-step boundary context from the block's current layers.
+/// Views are layer-bound, so the context never outlives one execute() call.
+template <typename Block>
+typename Block::boundary_context_t make_moment_boundary_context(
+    Block &block, core::Index step)
+{
+    return typename Block::boundary_context_t{
+        block.current_view(), block.next_view(), core::real_t(1), block.omega,
+        static_cast<std::uint64_t>(step)};
+}
+
+} // namespace detail
+
+/**
+ * @brief Moment boundary contribution at the pre-stream stage.
+ *
+ * Holds the block plus the shared condition instance the scheme registered for
+ * both stages, so a stateful boundary sees the same object before collision
+ * and after gather.
+ */
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentPreStreamBoundarySweep final : public core::ISweep {
+public:
+    using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
+    using condition_t = typename block_t::boundary_condition_t;
+
+    MomentPreStreamBoundarySweep(block_t &block,
+                                 std::shared_ptr<condition_t> boundary)
+        : block_(block), boundary_(std::move(boundary))
+    {
+        if (!boundary_)
+            throw std::invalid_argument(
+                "MomentPreStreamBoundarySweep: boundary must not be null");
+    }
+
+    void execute(int /*parity*/, core::Index step) override
+    {
+        auto context = detail::make_moment_boundary_context(block_, step);
+        boundary_->apply(StepStage::Reconstruct,
+                         core::span<const core::Index>{}, context);
+    }
+
+private:
+    block_t &block_;
+    std::shared_ptr<condition_t> boundary_;
+};
+
+/**
+ * @brief Moment boundary contribution at the post-stream stage.
+ *
+ * Runs after gather and the sparse cut-link wall correction, before the wall
+ * force is reduced.
+ */
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentPostStreamBoundarySweep final : public core::ISweep {
+public:
+    using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
+    using condition_t = typename block_t::boundary_condition_t;
+
+    MomentPostStreamBoundarySweep(block_t &block,
+                                  std::shared_ptr<condition_t> boundary)
+        : block_(block), boundary_(std::move(boundary))
+    {
+        if (!boundary_)
+            throw std::invalid_argument(
+                "MomentPostStreamBoundarySweep: boundary must not be null");
+    }
+
+    void execute(int /*parity*/, core::Index step) override
+    {
+        auto context = detail::make_moment_boundary_context(block_, step);
+        boundary_->apply(StepStage::ApplyBoundary,
+                         core::span<const core::Index>{}, context);
+    }
+
+private:
+    block_t &block_;
+    std::shared_ptr<condition_t> boundary_;
+};
+
 /**
  * @brief Moment update expressed as the logical stage schedule.
  *
@@ -494,18 +559,100 @@ namespace opencal::scheme {
 template <typename Lattice = core::lattice::D2Q9,
           class MacroT = core::real_t, class PiT = core::real_t,
           class SgsModel = opencal::dynamics::relaxation::NoSgs>
-class MomentScheme final : public core::IStepScheme {
+class MomentScheme final : public core::IStepScheme, public ISweepHost {
 public:
     using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
 
-    explicit MomentScheme(std::unique_ptr<engine_t> engine)
+    MomentScheme(std::unique_ptr<engine_t> engine,
+                 pipeline::PerformanceRegistry &perf)
         : engine_(std::move(engine)),
+          perf_registry_(perf),
           schedule_(default_schedule())
     {
         if (!engine_) {
             throw std::invalid_argument(
                 "MomentScheme: engine must not be null");
         }
+    }
+
+    // ── sweep assembly ──────────────────────────────────────────────────
+
+    /// A sweep plus a label and its pre-resolved timing index.
+    struct NamedSweep {
+        std::shared_ptr<core::ISweep> sweep;
+        std::string label;
+        std::size_t perf_id = pipeline::PerformanceRegistry::kNoSweep;
+    };
+
+    /// Moment supports the three wrapper phases.  Core collision and streaming
+    /// stay fused, so InnerCollision/OuterCollision are refused for
+    /// registration; their buckets only carry the fused passes' timing.
+    bool add_sweep(SweepPhase phase,
+                   std::shared_ptr<core::ISweep> sweep,
+                   std::string label = {}) override
+    {
+        if (!sweep)
+            return false;
+
+        std::vector<NamedSweep> *bucket = nullptr;
+        switch (phase) {
+        case SweepPhase::PreCollision:
+            bucket = &pre_collision_sweeps_;
+            break;
+        case SweepPhase::Boundary:
+            bucket = &boundary_sweeps_;
+            break;
+        case SweepPhase::PostCollision:
+            bucket = &post_collision_sweeps_;
+            break;
+        default:
+            return false;
+        }
+
+        const std::size_t perf_id = perf_registry_.ensure_sweep(label);
+        bucket->push_back({std::move(sweep), std::move(label), perf_id});
+        return true;
+    }
+
+    // ── boundary registration ────────────────────────────────────────────
+
+    void add_boundary(BoundaryKind kind,
+                      const boundaries::moment::BoundarySpec &spec)
+    {
+        add_boundary(0, kind, spec);
+    }
+
+    void add_boundary(const std::string &name,
+                      const boundaries::moment::BoundarySpec &spec)
+    {
+        add_boundary(0, boundaries::moment::parse_kind(name), spec);
+    }
+
+    /// Build one boundary instance and register the two sweeps that share it:
+    /// pre-stream in PreCollision, post-stream in Boundary.
+    void add_boundary(int block_index, BoundaryKind kind,
+                      const boundaries::moment::BoundarySpec &spec)
+    {
+        auto &block = engine_->block(block_index);
+        auto condition = block.add_boundary(kind, spec);
+
+        const std::string label = boundaries::moment::to_string(kind);
+        // PreCollision and Boundary are always supported by this scheme, so a
+        // false return would mean the phase table drifted: treat it as an
+        // internal error instead of silently dropping a boundary stage.
+        const bool pre_ok = add_sweep(
+            SweepPhase::PreCollision,
+            std::make_shared<MomentPreStreamBoundarySweep<
+                Lattice, MacroT, PiT, SgsModel>>(block, condition),
+            label);
+        const bool post_ok = add_sweep(
+            SweepPhase::Boundary,
+            std::make_shared<MomentPostStreamBoundarySweep<
+                Lattice, MacroT, PiT, SgsModel>>(block, condition),
+            label + ":post");
+        if (!pre_ok || !post_ok)
+            throw std::logic_error(
+                "MomentScheme: boundary sweep phase registration failed");
     }
 
     static const core::StepSchedule &default_schedule() {
@@ -541,10 +688,17 @@ public:
         case StepStage::Reconstruct:
             // Reset commit state at step entry; only a finite Swap commits.
             last_step_committed_ = true;
-            // CPU backend fusion: Reconstruct + Collide share one full-grid
-            // pass (pre-stream boundaries + node-local collision/emit).
+            // Step entry order matches the pre-sweep engine: reset the force
+            // accumulators, then run pre-collision sweeps (pre-stream
+            // boundaries), then the fused collision pass.
             engine_->begin_step();
-            engine_->collide_emit_pass();
+            run_sweeps(pre_collision_sweeps_, SweepPhase::PreCollision);
+            {
+                // The fused collide/emit pass is the update's collision half.
+                pipeline::ScopedPhaseTimer timer(perf_registry_,
+                                                 SweepPhase::InnerCollision);
+                engine_->collide_emit_pass();
+            }
             break;
         case StepStage::Collide:
             // Folded into Reconstruct by the CPU backend.
@@ -553,16 +707,24 @@ public:
             engine_->exchange_stage();
             break;
         case StepStage::Stream:
-            // CPU backend fusion: Stream + ApplyBoundary + EvaluateMoments
-            // share one full-grid pass (gather + sparse wall + post-stream
-            // boundaries + force reduction).
-            engine_->stream_commit_pass();
+            // CPU backend fusion: Stream is the gather + cut-link wall pass.
+            {
+                // The fused gather/wall pass is the update's streaming half.
+                pipeline::ScopedPhaseTimer timer(perf_registry_,
+                                                 SweepPhase::OuterCollision);
+                engine_->stream_commit_pass();
+            }
             break;
         case StepStage::ApplyBoundary:
-            // Folded into Stream by the CPU backend.
+            // Post-stream boundaries run after every block finished gather and
+            // the cut-link wall pass.  Moment boundaries only write their own
+            // block's next layer today; a future boundary that reads a
+            // neighbour's next layer must re-check the multi-block order.
+            run_sweeps(boundary_sweeps_, SweepPhase::Boundary);
+            engine_->commit_force();
             break;
         case StepStage::EvaluateMoments:
-            // Folded into Stream by the CPU backend.
+            run_sweeps(post_collision_sweeps_, SweepPhase::PostCollision);
             break;
         case StepStage::Swap:
             // Verify the produced buffer before flipping current() so a
@@ -587,6 +749,18 @@ public:
     const engine_t &engine() const { return *engine_; }
 
 private:
+    void run_sweeps(const std::vector<NamedSweep> &sweeps, SweepPhase phase)
+    {
+        pipeline::ScopedPhaseTimer phase_timer(perf_registry_, phase);
+        const core::Index step = static_cast<core::Index>(engine_->step_index());
+        const int parity = current_parity();
+        for (const auto &entry : sweeps) {
+            pipeline::ScopedSweepTimer sweep_timer(perf_registry_,
+                                                   entry.perf_id);
+            entry.sweep->execute(parity, step);
+        }
+    }
+
     bool next_state_finite() const {
         const std::size_t n_blocks = engine_->num_local_blocks();
         for (std::size_t b = 0; b < n_blocks; ++b) {
@@ -602,7 +776,11 @@ private:
     }
 
     std::unique_ptr<engine_t> engine_;
+    pipeline::PerformanceRegistry &perf_registry_;
     core::StepSchedule schedule_;
+    std::vector<NamedSweep> pre_collision_sweeps_;
+    std::vector<NamedSweep> boundary_sweeps_;
+    std::vector<NamedSweep> post_collision_sweeps_;
     bool last_step_committed_ = true;
 };
 

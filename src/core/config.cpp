@@ -201,8 +201,6 @@ namespace opencal
         //    conditions, physics) stay in `config.root` for the owning component.
         config.max_steps = core::get_val_or<int64_t>(
             root_view, "Execution.MaxSteps", config.max_steps);
-        config.log_interval = core::get_val_or<int64_t>(
-            root_view, "Execution.LogInterval", config.log_interval);
         config.stability_check_interval = core::get_val_or<int64_t>(
             root_view, "Execution.Communication.StabilityCheckInterval",
             config.stability_check_interval);

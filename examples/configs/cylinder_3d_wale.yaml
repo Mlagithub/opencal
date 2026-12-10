@@ -22,7 +22,6 @@ Physics:
 
 Execution:
   MaxSteps: 8000
-  LogInterval: 500
   Backend: "CpuOmp"
   Convergence:
     Enabled: true
@@ -32,6 +31,8 @@ Execution:
     WindowSize: 40            # ~20 shedding cycles in window
     Warmup: 40                # Skip initial transient
   Observers:
+    - type: "FieldSnapshot"
+      interval: 500
     - type: "KineticEnergy"
       interval: 500
       output_path: "kinetic_energy.csv"

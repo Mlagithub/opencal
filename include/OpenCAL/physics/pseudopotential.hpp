@@ -91,6 +91,7 @@ namespace opencal
 
             // wall_psi: Physics explicit value > auto-computed from density range
             wall_psi_ = core::get_opt<double>(pv, "wall_psi");
+            coupling_wall_psi_ = core::get_val_or<double>(pv, "wall_psi", 1.0);
             if (!wall_psi_.has_value() && mat_found && mat_rho_max > mat_rho_min + 0.01)
             {
                 auto eos = make_eos();
@@ -110,14 +111,14 @@ namespace opencal
                          " rho_range=[", mat_rho_min, ", ", mat_rho_max, "]",
                          " wall_psi=", wall_psi_.value_or(0.5),
                          " EOS=", eos_type_);
-            physics_config_ = pv;
         }
 
         LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
         std::vector<CouplingSpec> coupling_specs() const override
         {
-            return {{"Pseudopotential", {0}, {0}, physics_config_}};
+            return {PseudopotentialCoupling{0, G_, gravity_,
+                                            coupling_wall_psi_}};
         }
 
         void initialize_fields(
@@ -219,12 +220,15 @@ namespace opencal
         }
 
     private:
-        cfg::View physics_config_{nullptr};
         double G_ = -5.0, gravity_ = -5e-6;
         double tau_ = 0.8;
         double rho_init_ = 1.0;
         std::string eos_type_ = "ShanChen";
         mutable std::optional<double> wall_psi_;
+        /// Value the coupling actually consumed before typed specs existed;
+        /// kept to preserve existing results (auto-detected wall_psi_ is only
+        /// used by the model's own diagnostics).
+        double coupling_wall_psi_ = 1.0;
     };
 
     // ── Self-registration ────────────────────────────────────────────────

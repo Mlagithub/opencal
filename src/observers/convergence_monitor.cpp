@@ -1,109 +1,143 @@
 #include <OpenCAL/observers/convergence_monitor.hpp>
+
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
 namespace opencal::observers {
 
-void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
-    if (step % interval_ != 0) return;
+namespace {
+constexpr core::real_t kVelocityDivergenceLimit = 100.0;
+constexpr core::real_t kNormFloor = 1e-30;
+constexpr core::real_t kScaleFloor = 1e-12;
+} // namespace
 
-    // Warmup: update snapshot but skip residual computation.
-    if (step < warmup_steps_) {
-        snapshot_velocity(prev_u_.data());
-        return;
-    }
-
-    core::real_t max_diff = 0.0;
-    core::real_t max_vel  = 1e-12;
-    bool has_nan = false;
-
-    const core::Index N = macro_.num_nodes();
-
-    for (core::Index i = 0; i < N; ++i) {
-        core::real_t ux = macro_.ux(i);
-        core::real_t uy = macro_.uy(i);
-        core::real_t uz = (dim_ >= 3) ? macro_.uz(i) : 0.0;
-
-        // Early NaN detection: NaN comparisons always return false, so the
-        // post-loop isnan() checks on max_vel/max_diff are unreliable.
-        // Detect NaN on the raw velocity components before any arithmetic.
-        if (std::isnan(ux) || std::isnan(uy) || (dim_ >= 3 && std::isnan(uz))) {
-            has_nan = true;
-        }
-
-        core::real_t vel_sq = ux*ux + uy*uy;
-        if (dim_ >= 3) vel_sq += uz*uz;
-        core::real_t vel_norm = std::sqrt(vel_sq);
-        if (vel_norm > max_vel) max_vel = vel_norm;
-
-        core::real_t dux = ux - prev_u_[i];
-        core::real_t duy = uy - prev_u_[static_cast<size_t>(N) + i];
-        core::real_t duz = (dim_ >= 3)
-            ? uz - prev_u_[static_cast<size_t>(2) * N + i] : 0.0;
-
-        core::real_t diff_sq = dux*dux + duy*duy;
-        if (dim_ >= 3) diff_sq += duz*duz;
-        core::real_t diff = std::sqrt(diff_sq);
-        if (diff > max_diff) max_diff = diff;
-
-        prev_u_[i] = ux;
-        prev_u_[static_cast<size_t>(N) + i] = uy;
-        if (dim_ >= 3) prev_u_[static_cast<size_t>(2) * N + i] = uz;
-    }
-
-    // ── Global reduction ──────────────────────────────────────────────
-    // Each rank computes max_diff / max_vel over its local subdomain.
-    // Reduce to global maxima so that the residual and convergence
-    // decision are identical on every MPI rank.
-    core::real_t global_max_diff = communication::global_max(max_diff);
-    core::real_t global_max_vel  = communication::global_max(max_vel);
-    bool global_has_nan = communication::global_lor(has_nan);
-
-    residual_ = global_max_diff / global_max_vel;
-    last_raw_diff_ = global_max_diff;
-
-    OPENCAL_INFO("Step ", static_cast<long long>(step),
-                 "  residual=", static_cast<double>(residual_));
-
+void ConvergenceMonitor::set_csv_output(const std::string& path) {
+    csv_file_.open(path);
     if (csv_file_.is_open())
-    {
-        csv_file_ << step << "," << static_cast<double>(residual_) << "\n";
-        csv_file_.flush();
-    }
-
-    if (global_has_nan ||
-        std::isnan(global_max_vel) || std::isinf(global_max_vel) ||
-        std::isnan(global_max_diff) || std::isinf(global_max_diff) ||
-        global_max_vel > 100.0) {
-        diverged_ = true;
-        converged_ = false;
-        below_streak_ = 0;
-        peak_residual_ = 0.0;
-        return;
-    }
-
-    if (mode_ == Mode::Absolute) {
-        converged_ = (residual_ < tolerance_);
-    } else {
-        if (residual_ > peak_residual_) peak_residual_ = residual_;
-
-        if (residual_ < factor_ * peak_residual_)
-            below_streak_++;
-        else
-            below_streak_ = 0;
-
-        converged_ = (static_cast<int>(below_streak_) >= consecutive_checks_);
-    }
-    last_residual_ = residual_;
+        csv_file_ << "Step,ResidualL2,ResidualLinf,MaxVelocity\n";
 }
 
-void ConvergenceMonitor::snapshot_velocity(core::real_t* buf) const {
-    const core::Index N = macro_.num_nodes();
-    for (core::Index i = 0; i < N; ++i) {
-        buf[i] = macro_.ux(i);
-        buf[static_cast<size_t>(N) + i] = macro_.uy(i);
-        if (dim_ >= 3) buf[static_cast<size_t>(2) * N + i] = macro_.uz(i);
+void ConvergenceMonitor::snapshot_velocity(
+    const domain::MacroFieldView& view,
+    core::real_t* buf, std::size_t count) const {
+    for (std::size_t i = 0; i < count; ++i) {
+        const core::Index n = fluid_nodes_.empty()
+                                  ? static_cast<core::Index>(i)
+                                  : fluid_nodes_[i];
+        buf[3 * i + 0] = view.ux(n);
+        buf[3 * i + 1] = view.uy(n);
+        buf[3 * i + 2] = view.uz(n);
     }
+}
+
+void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
+    // Only check at the configured interval; the driver may call every step.
+    if (interval_ == 0 || step % interval_ != 0)
+        return;
+
+    const auto view = source_ ? source_() : std::nullopt;
+    if (!view)
+        return;
+
+    const std::size_t count = fluid_nodes_.empty()
+                                  ? static_cast<std::size_t>(view->num_nodes())
+                                  : fluid_nodes_.size();
+    if (count == 0)
+        return;
+
+    // First sample (or a shape change) only establishes the reference.
+    if (prev_u_.size() != 3 * count) {
+        prev_u_.assign(3 * count, core::real_t{0});
+        snapshot_velocity(*view, prev_u_.data(), count);
+        return;
+    }
+
+    // Warmup only suppresses the verdict below; residual sampling, logging and
+    // CSV output keep running from the first comparable sample.
+
+    core::real_t diff_sq = 0;
+    core::real_t vel_sq = 0;
+    core::real_t max_diff = 0;
+    core::real_t max_vel = 0;
+    bool nan_detected = false;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const core::Index n = fluid_nodes_.empty()
+                                  ? static_cast<core::Index>(i)
+                                  : fluid_nodes_[i];
+        const core::real_t ux = view->ux(n);
+        const core::real_t uy = view->uy(n);
+        const core::real_t uz = view->uz(n);
+        if (std::isnan(ux) || std::isnan(uy) || std::isnan(uz))
+            nan_detected = true;
+
+        const core::real_t dux = ux - prev_u_[3 * i + 0];
+        const core::real_t duy = uy - prev_u_[3 * i + 1];
+        const core::real_t duz = uz - prev_u_[3 * i + 2];
+
+        const core::real_t d2 = dux * dux + duy * duy + duz * duz;
+        const core::real_t v2 = ux * ux + uy * uy + uz * uz;
+        diff_sq += d2;
+        vel_sq += v2;
+        max_diff = std::max(max_diff, std::sqrt(d2));
+        max_vel = std::max(max_vel, std::sqrt(v2));
+
+        prev_u_[3 * i + 0] = ux;
+        prev_u_[3 * i + 1] = uy;
+        prev_u_[3 * i + 2] = uz;
+    }
+
+    const core::real_t g_diff_sq = communication::global_sum(diff_sq);
+    const core::real_t g_vel_sq = communication::global_sum(vel_sq);
+    const core::real_t g_max_diff = communication::global_max(max_diff);
+    const core::real_t g_max_vel = communication::global_max(max_vel);
+    const bool g_nan = communication::global_lor(nan_detected);
+
+    residual_ = std::sqrt(g_diff_sq / std::max(g_vel_sq, kNormFloor));
+    residual_linf_ = g_max_diff / std::max(g_max_vel, kScaleFloor);
+    last_raw_diff_ = g_max_diff;
+
+    if (g_nan || !std::isfinite(residual_) || !std::isfinite(residual_linf_) ||
+        g_max_vel > kVelocityDivergenceLimit) {
+        diverged_ = true;
+        OPENCAL_WARN("ConvergenceMonitor: divergence detected at step ", step,
+                     "  residual=", residual_, "  max_vel=", g_max_vel);
+        return;
+    }
+
+    const core::real_t res = residual_;
+
+    if (step > warmup_steps_) {
+        switch (mode_) {
+        case Mode::Absolute:
+            converged_ = res < tolerance_;
+            break;
+        case Mode::Trend:
+            peak_residual_ = std::max(peak_residual_, res);
+            if (res < last_residual_)
+                ++below_streak_;
+            else
+                below_streak_ = 0;
+            last_residual_ = res;
+            if (below_streak_ >= consecutive_checks_ &&
+                res < factor_ * peak_residual_)
+                converged_ = true;
+            break;
+        }
+    } else {
+        converged_ = false;
+    }
+
+    OPENCAL_INFO("Step ", step, "  residual=", res, " (L2)  linf=",
+                 residual_linf_);
+
+    if (csv_file_.is_open())
+        csv_file_ << step << ',' << res << ',' << residual_linf_ << ','
+                  << g_max_vel << '\n';
 }
 
 } // namespace opencal::observers

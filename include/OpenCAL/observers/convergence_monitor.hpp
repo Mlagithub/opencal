@@ -1,58 +1,60 @@
 #pragma once
+// ============================================================================
+//  convergence_monitor.hpp — steady-state residual of the macro velocity
+// ============================================================================
+//
+//  Representation-neutral: the monitor pulls a fresh MacroFieldView from a
+//  caller-supplied source, so the same implementation serves the PDF and
+//  moment schemes.
+//
+//  Residual definition (relative L2 change of the velocity vector):
+//
+//    R_L2 = sqrt( Σ |u^n - u^{n-k}|² / Σ |u^n|² )
+//
+//  summed over the sampled (fluid) nodes.  The comparison uses the previous
+//  check, whose stride is a multiple of the two-layer update parity.  A
+//  max-norm variant is computed in the same pass and reported as a diagnostic:
+//
+//    R_Linf = max |u^n - u^{n-k}| / max( max |u^n|, ε )
+//
+//  Both are unitless and scale-independent.  Two convergence modes:
+//    Absolute — R_L2 < tolerance
+//    Trend    — R_L2 dropped to factor × peak for consecutive checks
 
-#include <OpenCAL/observers/observer_base.hpp>
-#include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 
+#include <cstddef>
 #include <fstream>
+#include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace opencal::observers {
 
-/**
- * @brief Periodic Observer that checks steady-state convergence of the
- *        macroscopic velocity field.
- *
- * Computes the normalized residual:
- *   residual = max_i |u_i^n - u_i^{n-k}|_2 / max( max_i |u_i^n|_2, epsilon )
- *
- * where k is the stride (default 2 to compare same-parity steps).
- *
- * The residual is unitless and scale-independent, enabling cross-simulation
- * comparison.  This class is non-template — it holds a MacroView directly
- * (which is already lightweight and lattice-independent).
- *
- * Two convergence modes:
- *   Absolute — residual < tolerance
- *   Trend    — residual dropped to factor × peak, with consecutive decreases
- *
- * Warmup steps (default 200) skip the initial transient to avoid the
- * stationary-startup spike from polluting the peak estimate.
- *
- * Storage: maintains a flat std::vector<real_t> of size dim * num_nodes
- * for the previous velocity snapshot.
- */
+/// Fresh macro state for the next residual sample.  Returning nullopt means
+/// the representation cannot provide a field at this step.
+using MacroSource = std::function<std::optional<domain::MacroFieldView>()>;
+
 class ConvergenceMonitor : public ObserverBase {
 public:
     enum class Mode { Absolute, Trend };
 
-    /// @param macro      MacroView (non-owning, zero-copy construct)
-    /// @param dim        Velocity dimension (2 or 3) — which components to check
-    /// @param interval   Check convergence every N steps
-    /// @param tolerance  Normalized residual threshold for convergence
-    /// @param stride     Compare u^n with u^{n-stride} (2 = same parity)
-    ConvergenceMonitor(opencal::representation::pdf::MacroView macro,
-                       int dim,
+    /// @param source    Pulls the current macro view on every check
+    /// @param interval  Check convergence every N steps
+    /// @param tolerance Normalized L2 residual threshold for convergence
+    /// @param fluid_nodes Nodes to include; empty means the whole view
+    ConvergenceMonitor(MacroSource source,
                        core::Index interval = 100,
-                       core::real_t tolerance = 1e-6)
-        : ObserverBase(interval), macro_(macro), dim_(dim),
-          tolerance_(tolerance)
+                       core::real_t tolerance = 1e-6,
+                       core::span<const core::Index> fluid_nodes = {})
+        : ObserverBase(interval), source_(std::move(source)),
+          tolerance_(tolerance),
+          fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end())
     {
-        prev_u_.resize(static_cast<size_t>(dim_) * macro_.num_nodes(), 0.0);
-        // Initialize snapshot to current velocity field to avoid false
-        // spike on the very first comparison.
-        snapshot_velocity(prev_u_.data());
     }
 
     void process(core::Index step, int /*parity*/) const override;
@@ -65,10 +67,13 @@ public:
     /// Whether numerical blowup (NaN, Inf, or velocity > 100) was detected.
     bool has_diverged() const { return diverged_; }
 
-    /// The normalized residual from the last check (unitless).
+    /// Normalized L2 residual from the last check (unitless).
     core::real_t residual() const { return residual_; }
 
-    /// The absolute max velocity difference from the last check (for diagnostics).
+    /// Normalized max-norm residual from the last check (diagnostic).
+    core::real_t residual_linf() const { return residual_linf_; }
+
+    /// Absolute max velocity difference from the last check.
     core::real_t last_raw_diff() const { return last_raw_diff_; }
 
     // ---- Mode configuration ----
@@ -90,22 +95,21 @@ public:
     /// should be skipped).
     void set_warmup_steps(core::Index steps) { warmup_steps_ = steps; }
 
-    /// Enable CSV output: writes "step,residual" at each check interval.
-    void set_csv_output(const std::string& path) {
-        // Open now (not in process) to get an early error if the path is bad.
-        csv_file_.open(path);
-    }
+    /// Enable CSV output: "Step,ResidualL2,ResidualLinf,MaxVelocity".
+    void set_csv_output(const std::string& path);
 
 private:
-    /// Write current velocity field into the flat buffer.
-    void snapshot_velocity(core::real_t* buf) const;
+    /// Write the current velocity field into the flat buffer.
+    void snapshot_velocity(const domain::MacroFieldView& view,
+                           core::real_t* buf, std::size_t count) const;
 
-    opencal::representation::pdf::MacroView macro_;
-    int dim_;
+    MacroSource source_;
     core::real_t tolerance_;
+    std::vector<core::Index> fluid_nodes_;
 
-    mutable std::vector<core::real_t> prev_u_;   // dim * num_nodes, flat
+    mutable std::vector<core::real_t> prev_u_;   // 3 * sampled nodes, flat
     mutable core::real_t residual_ = 1.0;
+    mutable core::real_t residual_linf_ = 1.0;
     mutable core::real_t last_residual_ = 1.0;
     mutable core::real_t last_raw_diff_ = 0.0;
     mutable bool converged_ = false;

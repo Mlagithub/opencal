@@ -16,7 +16,6 @@ Physics:
 
 Execution:
   MaxSteps: 20000
-  LogInterval: 1000
   Convergence:
     Enabled: true
     Tolerance: 1e-3
@@ -25,6 +24,8 @@ Execution:
     Factor: 0.3
     Warmup: 200
   Observers:
+    - type: "FieldSnapshot"
+      interval: 1000
     - type: "KineticEnergy"
       interval: 200
       output_path: "kinetic_energy.csv"

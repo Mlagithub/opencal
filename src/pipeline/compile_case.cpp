@@ -15,11 +15,7 @@
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/observers/observation_services.hpp>
-#include <OpenCAL/observers/field_snapshot_observer.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
@@ -567,6 +563,7 @@ namespace opencal
             .spec = config,
             .model = model,
             .root = config.root,
+            .output_dir = output_dir,
             .sim = sim};
 
         // Grid, zones and node classification are shared by every
@@ -609,30 +606,6 @@ namespace opencal
             .compile = &ctx,
             .observations = observations};
         sim.scheme = pipeline::SchemeRegistry::instance().create(build_ctx);
-
-        // Infrastructure observers are part of the compiled pipeline, not the
-        // user-facing spec: the field snapshot follows LogInterval.
-        if (!sim.observation_services)
-            sim.observation_services =
-                std::make_shared<observers::EmptyObservationServices>();
-
-        const core::Index log_interval =
-            static_cast<core::Index>(config.log_interval);
-        if (log_interval > 0)
-        {
-            static const domain::IndexLists kEmptyIndexLists;
-            const domain::IndexLists &index_lists =
-                sim.index_lists ? *sim.index_lists : kEmptyIndexLists;
-            auto observer =
-                std::make_shared<observers::FieldSnapshotObserver>(
-                    log_interval, output_dir);
-            pipeline::ObserverFactoryArgs fargs{
-                cfg::View{nullptr}, core::Index{0}, output_dir,
-                sim, config, *ctx.prep, index_lists, *sim.driver,
-                *sim.observation_services};
-            observer->configure(fargs);
-            observations.add(std::move(observer));
-        }
 
         observations.install(*sim.driver);
 

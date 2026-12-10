@@ -261,11 +261,9 @@ namespace opencal
         auto &sim = *assembly_;
         const core::Index max_steps =
             static_cast<core::Index>(config_.max_steps);
-        const core::Index log_interval =
-            static_cast<core::Index>(config_.log_interval);
 
         OPENCAL_INFO("Starting main loop: ", static_cast<long long>(max_steps),
-                     " steps, log every ", static_cast<long long>(log_interval));
+                     " steps");
         run_to(max_steps);
 
         observers::write_run_manifest(sim, output_dir_);

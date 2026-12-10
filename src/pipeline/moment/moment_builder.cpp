@@ -20,6 +20,7 @@
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
+#include "../convergence_builder.hpp"
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
@@ -163,6 +164,14 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         body_force_dim[d] = body_force[d];
     sim->set_body_force(body_force_dim);
 
+    // The scheme owns the engine from here on; `sim` keeps pointing at the
+    // engine object, so the remaining setup can still use its API.  Boundary
+    // registration goes through the scheme so the sweeps share the instances.
+    auto moment_scheme =
+        std::make_shared<
+            scheme::MomentScheme<Lattice, core::real_t, core::real_t>>(
+            std::move(simulation), assembly.driver->perf_registry());
+
     // Zone conditions other than walls (walls are carried by the cut links the
     // kernel walks).  The patch description and the name check are shared with
     // the distribution boundary path, so both representations agree on what a
@@ -187,7 +196,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
 
         try
         {
-            sim->add_boundary(zd.boundary_kind, bspec);
+            moment_scheme->add_boundary(zd.boundary_kind, bspec);
         }
         catch (const std::exception &error)
         {
@@ -237,6 +246,19 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     // parsed once, observers self-configure from their own view.
     observations.compile(spec, root, assembly, prep, output_dir);
 
+    // Residual / stationarity monitors read the same macro capability the
+    // other observers use, so both representations share one definition.
+    {
+        const auto &fluid_nodes = sim->interior_nodes();
+        auto services = assembly.observation_services;
+        pipeline::compile_convergence(
+            spec, root, assembly,
+            [services]() { return services->macro(0); },
+            core::span<const core::Index>(fluid_nodes.data(),
+                                          fluid_nodes.size()),
+            output_dir, observations);
+    }
+
     OPENCAL_INFO("Moment engine: ", static_cast<long long>(nx), "x",
                  static_cast<long long>(ny), "x", static_cast<long long>(nz),
                  " lattice=", Lattice::Q, " order=", order,
@@ -248,9 +270,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
                                            std::uint8_t{1})),
                  " links=", static_cast<long long>(links.size()));
 
-    return std::make_shared<
-        scheme::MomentScheme<Lattice, core::real_t, core::real_t>>(
-        std::move(simulation));
+    return moment_scheme;
 }
 
 } // namespace

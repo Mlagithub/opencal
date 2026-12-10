@@ -10,8 +10,10 @@ Physics:
   BodyForce: [0.0, -1e-6, 0.0]
 
 Execution:
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 100
   MaxSteps: 500
-  LogInterval: 100
   Convergence:
     Enabled: false
   Backend: "CpuSerial"

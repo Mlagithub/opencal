@@ -86,7 +86,8 @@ public:
                             const domain::MacroFieldView& macro,
                             core::Index step,
                             double dx, double dy, double dz,
-                            const std::vector<domain::AnyFieldView>& fields);
+                            const std::vector<domain::AnyFieldView>& fields,
+                            int index_width = 8);
 
     /// Primary user-facing overload: macro field + optional extra field.
     bool write_vti_snapshot(const std::string& channel,
@@ -98,7 +99,8 @@ public:
     bool write_vti_snapshot(const std::string& channel,
                             const opencal::SimulationAssembly& sim,
                             core::Index step,
-                            double dx = 1.0, double dy = 1.0, double dz = 1.0);
+                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
+                            int index_width = 8);
 
     // =========================================================================
     // Manifest

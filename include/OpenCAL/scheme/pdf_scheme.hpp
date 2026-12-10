@@ -25,7 +25,9 @@
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/interfaces/IStabilitySweep.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
@@ -82,13 +84,17 @@ public:
  * the halo hooks and the stability commit check.  It knows nothing about
  * observers, the run loop or a time-step budget: those belong to the driver.
  */
-class PdfScheme : public IPdfScheme {
+class PdfScheme : public IPdfScheme, public ISweepHost {
 public:
-    /// A sweep paired with an optional label and pre-resolved perf index.
+    /// A sweep paired with an optional label, pre-resolved perf index and the
+    /// stability interface resolved once at registration.
     struct LabeledSweep {
         std::shared_ptr<core::ISweep> sweep;
         std::string label;
         size_t perf_id = pipeline::PerformanceRegistry::kNoSweep;
+        /// Cached IStabilitySweep view (null when the sweep has no mask), so
+        /// the stability check does not downcast every step.
+        core::IStabilitySweep* stability = nullptr;
     };
 
     explicit PdfScheme(pipeline::PerformanceRegistry& perf)
@@ -112,38 +118,43 @@ public:
     std::uint64_t last_error_mask() const override { return last_error_mask_; }
 
     // =========================================================================
-    // Registration — one method per phase
+    // Registration — one entry point, phase-mapped
     // =========================================================================
 
-    void add_pre_collision_sweep(std::shared_ptr<core::ISweep> sweep,
-                                 std::string label = "") {
-        size_t pid = perf_registry_.ensure_sweep(label);
-        pre_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
-    }
+    /// Map a representation-neutral phase onto the PDF bucket that runs it.
+    /// Returns false for an unsupported phase or a null sweep.
+    bool add_sweep(SweepPhase phase,
+                   std::shared_ptr<core::ISweep> sweep,
+                   std::string label = "") override {
+        if (!sweep)
+            return false;
 
-    void add_boundary_sweep(std::shared_ptr<core::ISweep> sweep,
-                            std::string label = "") {
-        size_t pid = perf_registry_.ensure_sweep(label);
-        boundary_sweeps_.push_back({std::move(sweep), std::move(label), pid});
-    }
+        std::vector<LabeledSweep>* bucket = nullptr;
+        switch (phase) {
+        case SweepPhase::PreCollision:
+            bucket = &pre_collision_sweeps_;
+            break;
+        case SweepPhase::Boundary:
+            bucket = &boundary_sweeps_;
+            break;
+        case SweepPhase::InnerCollision:
+            bucket = &inner_collision_sweeps_;
+            break;
+        case SweepPhase::OuterCollision:
+            bucket = &outer_collision_sweeps_;
+            break;
+        case SweepPhase::PostCollision:
+            bucket = &post_collision_sweeps_;
+            break;
+        default:
+            return false;
+        }
 
-    void add_inner_collision(std::shared_ptr<core::ISweep> sweep,
-                             std::string label = "") {
         size_t pid = perf_registry_.ensure_sweep(label);
-        inner_dynamics_sweeps_.push_back({sweep, label, pid});
-        inner_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
-    }
-
-    void add_outer_collision(std::shared_ptr<core::ISweep> sweep,
-                             std::string label = "") {
-        size_t pid = perf_registry_.ensure_sweep(label);
-        outer_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
-    }
-
-    void add_post_collision_sweep(std::shared_ptr<core::ISweep> sweep,
-                                  std::string label = "") {
-        size_t pid = perf_registry_.ensure_sweep(label);
-        post_collision_sweeps_.push_back({std::move(sweep), std::move(label), pid});
+        auto* stability = dynamic_cast<core::IStabilitySweep*>(sweep.get());
+        bucket->push_back(
+            {std::move(sweep), std::move(label), pid, stability});
+        return true;
     }
 
     /// Register a per-component ForceView for automatic clearing each step.
@@ -185,7 +196,7 @@ public:
 
 private:
     void run_sweeps(const std::vector<LabeledSweep>& sweeps,
-                    PhaseId phase,
+                    SweepPhase phase,
                     int parity,
                     core::Index step);
 
@@ -198,9 +209,6 @@ private:
     std::vector<LabeledSweep> inner_collision_sweeps_;
     std::vector<LabeledSweep> outer_collision_sweeps_;
     std::vector<LabeledSweep> post_collision_sweeps_;
-
-    // References to dynamics sweeps for stability mask aggregation.
-    std::vector<LabeledSweep> inner_dynamics_sweeps_;
 
     std::vector<domain::ForceView> force_fields_;
 

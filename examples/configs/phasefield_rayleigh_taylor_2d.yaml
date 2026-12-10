@@ -25,10 +25,11 @@ Physics:
 
 Execution:
   MaxSteps: 50000
-  LogInterval: 500
   Convergence:
     Enabled: false
   Observers:
+    - type: "FieldSnapshot"
+      interval: 500
     - type: "PointProbe"
       interval: 500
       output_path: "probe_interface.csv"

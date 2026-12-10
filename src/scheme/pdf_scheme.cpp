@@ -13,7 +13,7 @@
 namespace opencal::scheme {
 
 void PdfScheme::run_sweeps(const std::vector<LabeledSweep>& sweeps,
-                           PhaseId phase,
+                           SweepPhase phase,
                            int parity,
                            core::Index step)
 {
@@ -40,21 +40,21 @@ void PdfScheme::execute(StepStage stage,
             std::fill_n(ff.fz_data(), ff.num_nodes(), 0.0);
         }
         // Pre-collision hooks rebuild per-node inputs for the update.
-        run_sweeps(pre_collision_sweeps_, PhaseId::A, parity, step);
+        run_sweeps(pre_collision_sweeps_, SweepPhase::PreCollision, parity, step);
         break;
     case StepStage::ExchangeHalo:
         if (halo_begin_) halo_begin_(parity);
         if (halo_end_) halo_end_();
         break;
     case StepStage::ApplyBoundary:
-        run_sweeps(boundary_sweeps_, PhaseId::B1, parity, step);
+        run_sweeps(boundary_sweeps_, SweepPhase::Boundary, parity, step);
         break;
     case StepStage::Update:
-        run_sweeps(inner_collision_sweeps_, PhaseId::B2, parity, step);
-        run_sweeps(outer_collision_sweeps_, PhaseId::B3, parity, step);
+        run_sweeps(inner_collision_sweeps_, SweepPhase::InnerCollision, parity, step);
+        run_sweeps(outer_collision_sweeps_, SweepPhase::OuterCollision, parity, step);
         break;
     case StepStage::EvaluateMoments:
-        run_sweeps(post_collision_sweeps_, PhaseId::C, parity, step);
+        run_sweeps(post_collision_sweeps_, SweepPhase::PostCollision, parity, step);
         break;
     case StepStage::Swap:
         // Commit point: the step advances only when it is stable, so a
@@ -72,10 +72,14 @@ void PdfScheme::execute(StepStage stage,
 bool PdfScheme::stability_ok()
 {
     last_error_mask_ = 0;
-    for (auto& ls : inner_dynamics_sweeps_)
-        last_error_mask_ |= ls.sweep->last_error_mask();
+    // The collision sweeps are the only phase that can report a failure; the
+    // cached stability view avoids a per-step downcast.
+    for (auto& ls : inner_collision_sweeps_)
+        if (ls.stability)
+            last_error_mask_ |= ls.stability->last_error_mask();
     for (auto& ls : outer_collision_sweeps_)
-        last_error_mask_ |= ls.sweep->last_error_mask();
+        if (ls.stability)
+            last_error_mask_ |= ls.stability->last_error_mask();
 
     uint64_t global_err_mask = last_error_mask_;
 

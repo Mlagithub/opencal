@@ -6,12 +6,12 @@
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
+#include <OpenCAL/observers/field_snapshot_observer.hpp>
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
-#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
 
 #include <cstddef>
 #include <memory>
@@ -107,7 +107,7 @@ void Observation::compile(
         const std::string out_path =
             resolve_output_path(output_dir, configured, entry.type);
 
-        ObserverFactoryArgs fargs{entry.config, interval, out_path,
+        ObserverFactoryArgs fargs{entry.config, interval, out_path, output_dir,
                                   sim, config, prep, idx_lists,
                                   *sim.driver, services};
 

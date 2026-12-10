@@ -12,7 +12,6 @@ Physics:
 
 Execution:
   MaxSteps: 20000
-  LogInterval: 1000
   Convergence:
     Enabled: true
     Tolerance: 1e-4
@@ -21,6 +20,8 @@ Execution:
     Factor: 0.3
     Warmup: 200
   Observers:
+    - type: "FieldSnapshot"
+      interval: 1000
     - type: "PerformanceObserver"
       interval: 1000
       output_path: "perf.csv"

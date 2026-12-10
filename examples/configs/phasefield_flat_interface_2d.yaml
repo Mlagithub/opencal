@@ -30,7 +30,6 @@ Physics:
 
 Execution:
   MaxSteps: 2000
-  LogInterval: 200
   Convergence:
     Enabled: true
     Tolerance: 1e-5
@@ -39,6 +38,8 @@ Execution:
     Factor: 0.1
     Warmup: 500
   Observers:
+    - type: "FieldSnapshot"
+      interval: 200
     - type: "PointProbe"
       interval: 200
       output_path: "probe_bottom.csv"

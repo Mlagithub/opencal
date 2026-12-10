@@ -301,12 +301,6 @@ Execution:
     default: 10000
     min: 1
     description: Maximum number of simulation steps
-  LogInterval:
-    type: int64
-    required: false
-    default: 100
-    min: 1
-    description: Number of steps between VTK snapshots and log output
   CheckpointInterval:
     type: int64
     required: false
@@ -387,7 +381,11 @@ Execution:
       required: false
       default: 200
       min: 0
-      description: Steps to skip before tracking residual (avoids initial transient spike)
+      description: Steps to skip before tracking residual or declaring statistical stationarity (avoids initial transient false positives)
+    OutputPath:
+      type: string
+      required: false
+      description: "CSV file for convergence history (relative paths resolve under the case output directory). Defaults: residual.csv for Absolute/Trend, no file for Statistics unless set"
   # ── In-situ observers ──
   # Array of observer specifications.  Each entry is an object with:
   #   type:       string (required) — observer class name
@@ -396,6 +394,7 @@ Execution:
   #   node_index: int    (PointProbe only) — grid index to probe
   #   zone:       string (ForceCoefficients only) — name of the target zone
   # Supported observer types (add via core::Registry registration):
+  #   FieldSnapshot, PerformanceObserver,
   #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe, LineProbe,
   #   ForceCoefficients, MassFlowRate, StrouhalNumber,
   #   CuttingPlane, TimeAveragedField

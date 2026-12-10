@@ -6,7 +6,7 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/initialization/projector.hpp>
-#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
+#include <OpenCAL/scheme/pdf_scheme.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
@@ -30,7 +30,7 @@
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/pipeline/scalar_boundary_builder.hpp>
+#include <OpenCAL/pipeline/model_boundary_builder.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
@@ -51,6 +51,7 @@
 #endif
 
 #include "../compile_context.hpp"
+#include "../convergence_builder.hpp"
 
 namespace opencal {
 namespace {
@@ -58,7 +59,8 @@ namespace {
 template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
 template<class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
 
-static void compile_pdf_force_fields(CompileContext& ctx);
+static void compile_pdf_force_fields(CompileContext& ctx,
+                                     scheme::PdfScheme& pdf);
 static void compile_classify_and_build(CompileContext& ctx);
 static void compile_gpu_setup(CompileContext& ctx);
 static void compile_collision_sweeps(CompileContext& ctx);
@@ -66,8 +68,23 @@ static void compile_boundaries(CompileContext& ctx);
 static void compile_convergence(
     CompileContext& ctx,
     pipeline::Observation& observations);
-static void compile_mpi_halo(CompileContext& ctx);
+static void compile_mpi_halo(CompileContext& ctx, scheme::PdfScheme& pdf);
 static void compile_diagnostics(const CompileContext& ctx);
+
+/// Register a sweep through the scheme's assembly surface and fail loudly when
+/// the scheme does not support the requested phase.
+static void register_sweep(CompileContext& ctx, SweepPhase phase,
+                           std::shared_ptr<core::ISweep> sweep,
+                           std::string label = "")
+{
+    if (ctx.sweep_host &&
+        ctx.sweep_host->add_sweep(phase, std::move(sweep), std::move(label)))
+        return;
+    OPENCAL_ERROR("compile: scheme rejected sweep registration (phase ",
+                  static_cast<int>(phase), ")");
+    ASSERT_ENSURE(false, ConfigValidationFailed, "SweepAssembly",
+                  "scheme rejected sweep registration");
+}
 
 std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     CompileContext& ctx, pipeline::Observation& observations)
@@ -77,17 +94,18 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     auto pdf = std::make_shared<scheme::PdfScheme>(
         sim.driver->perf_registry());
     sim.scheme = pdf;
+    ctx.sweep_host = pdf.get();
 
     pdf->set_mpi_enabled(ctx.use_mpi);
     pdf->set_stability_check_interval(
         static_cast<core::Index>(ctx.spec.stability_check_interval));
-    compile_pdf_force_fields(ctx);
+    compile_pdf_force_fields(ctx, *pdf);
     compile_classify_and_build(ctx);  // Must run after storage_and_init:
                                      // needs sim.distributions for build_inner_outer
     compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
                                      // GPU sweeps need d.engine != nullptr
     ctx.model.configure_schemes(sim, ctx.model_blocks);
-    apply_interactions(sim, ctx.model.coupling_specs());
+    apply_interactions(sim, *ctx.sweep_host, ctx.model.coupling_specs());
     compile_gpu_setup(ctx);
 
     // Mixture velocity (lazy — only when >= 2 fluid distributions)
@@ -104,11 +122,12 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     compile_boundaries(ctx);
     // Model-declared scalar boundaries are typed values; this builder owns
     // their construction and installs them in the post-collision stage.
-    pipeline::ScalarBoundaryBuilder(sim).add_all(ctx.model.scalar_boundaries());
+    pipeline::ModelBoundaryBuilder(sim, *ctx.sweep_host)
+        .add_all(ctx.model.scalar_boundaries());
 
-    observations.compile(ctx.spec, ctx.root, sim, *ctx.prep, "");
+    observations.compile(ctx.spec, ctx.root, sim, *ctx.prep, ctx.output_dir);
     compile_convergence(ctx, observations);
-    compile_mpi_halo(ctx);
+    compile_mpi_halo(ctx, *pdf);
     compile_diagnostics(ctx);
     return pdf;
 }
@@ -177,7 +196,8 @@ static void compile_classify_and_build(CompileContext& ctx)
                         core::span<const core::Index>(ctx.mpi_physical_boundaries.data(), ctx.mpi_physical_boundaries.size()),
                         sim.flag_field
                     );
-                    as_pdf_scheme(sim)->add_post_collision_sweep(std::move(sweep));
+                    register_sweep(ctx, SweepPhase::PostCollision,
+                                   std::move(sweep), "out_of_domain_fill");
                 });
             }
         }
@@ -187,14 +207,15 @@ static void compile_classify_and_build(CompileContext& ctx)
 
 // ═══ 5. Assembly base ═══ (was after GridClassifier; now before — no dependency on it)
 
-static void compile_pdf_force_fields(CompileContext& ctx)
+static void compile_pdf_force_fields(CompileContext& ctx,
+                                     scheme::PdfScheme& pdf)
 {
     auto& sim = ctx.sim;
 
     // ── Register force fields with scheduler ──
     for (auto& d : sim.distributions) {
         if (d.has_force_field && d.force_view)
-            as_pdf_scheme(sim)->add_force_field(*d.force_view);
+            pdf.add_force_field(*d.force_view);
     }
 }
 
@@ -634,7 +655,8 @@ static void compile_gpu_setup(CompileContext& ctx)
                                    static_cast<void*>(asm_.compute_stream));
             }
             if (N_inner > 0)
-                as_pdf_scheme(sim)->add_inner_collision(gpu_sweep, "gpu_collision");
+                register_sweep(ctx, SweepPhase::InnerCollision, gpu_sweep,
+                               "gpu_collision");
 
             // ── D2H fetch callbacks ──
             {
@@ -773,13 +795,19 @@ static void compile_collision_sweeps(CompileContext& ctx)
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
                                     {
-                as_pdf_scheme(sim)->add_inner_collision(make_sweep(*d.engine, inner));
-                as_pdf_scheme(sim)->add_outer_collision(make_sweep(*d.engine, outer)); });
+                register_sweep(ctx, SweepPhase::InnerCollision,
+                               make_sweep(*d.engine, inner),
+                               d.name + ":inner");
+                register_sweep(ctx, SweepPhase::OuterCollision,
+                               make_sweep(*d.engine, outer),
+                               d.name + ":outer"); });
             }
             else if (!fluid_all.empty())
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { as_pdf_scheme(sim)->add_inner_collision(make_sweep(*d.engine, fluid_all)); });
+                                    { register_sweep(ctx, SweepPhase::InnerCollision,
+                                                     make_sweep(*d.engine, fluid_all),
+                                                     d.name); });
             }
         }
         else
@@ -791,7 +819,9 @@ static void compile_collision_sweeps(CompileContext& ctx)
             if (!outer.empty())
             {
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { as_pdf_scheme(sim)->add_outer_collision(make_sweep(*d.engine, outer)); });
+                                    { register_sweep(ctx, SweepPhase::OuterCollision,
+                                                     make_sweep(*d.engine, outer),
+                                                     d.name + ":outer"); });
             }
         }
     }
@@ -976,8 +1006,9 @@ static void compile_boundaries(CompileContext& ctx)
                         bc != nullptr, ConfigValidationFailed, "Zones.boundary",
                         "unsupported boundary condition '" + zd.boundary_kind +
                             "' for the Pdf representation");
-                    as_pdf_scheme(sim)->add_boundary_sweep(
-                        std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+                    register_sweep(ctx, SweepPhase::Boundary,
+                        std::make_shared<pipeline::BoundarySweep>(std::move(bc)),
+                        zd.boundary_kind);
                 });
             }
         } else
@@ -1004,8 +1035,9 @@ static void compile_boundaries(CompileContext& ctx)
                 bc != nullptr, ConfigValidationFailed, "Zones.boundary",
                 "unsupported boundary condition '" + zd.boundary_kind +
                     "' for the Pdf representation");
-            as_pdf_scheme(sim)->add_boundary_sweep(
-                std::make_shared<pipeline::BoundarySweep>(std::move(bc)));
+            register_sweep(ctx, SweepPhase::Boundary,
+                std::make_shared<pipeline::BoundarySweep>(std::move(bc)),
+                zd.boundary_kind);
             });
         }
     }
@@ -1015,7 +1047,8 @@ static void compile_boundaries(CompileContext& ctx)
     int gpu_boundary_total = 0;
     for (auto& gbs : ctx.gpu_boundary_sweeps) {
         if (gbs && gbs->count() > 0) {
-            as_pdf_scheme(sim)->add_boundary_sweep(gbs, "gpu_boundary");
+            register_sweep(ctx, SweepPhase::Boundary, gbs,
+                           "gpu_boundary");
             gpu_boundary_total += static_cast<int>(gbs->count());
         }
     }
@@ -1032,52 +1065,27 @@ static void compile_convergence(
     CompileContext& ctx,
     pipeline::Observation& observations)
 {
-    auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    if (std::holds_alternative<std::monostate>(s.convergence.config)) return;
-    if (sim.distributions.empty() || !sim.distributions[0].macro_view) return;
+    core::span<const core::Index> fluid_nodes;
+    if (sim.index_lists) {
+        const auto fluid = sim.index_lists->fluid();
+        fluid_nodes = core::span<const core::Index>(fluid.data(), fluid.size());
+    }
 
-    core::Index interval = s.convergence.interval;
-    if (interval == 0) interval = 100;
-
-    std::visit(overloaded{
-        [&](const std::monostate&) {
-            // convergence disabled
+    pipeline::compile_convergence(
+        ctx.spec, ctx.root, sim,
+        [&sim]() -> std::optional<domain::MacroFieldView> {
+            if (sim.distributions.empty() || !sim.distributions[0].macro_view)
+                return std::nullopt;
+            return sim.distributions[0].macro_field();
         },
-        [&](const AbsoluteConvergence& config) {
-            auto cm = std::make_shared<observers::ConvergenceMonitor>(
-                *sim.distributions[0].macro_view, sim.distributions[0].d(),
-                interval, config.tolerance);
-            cm->set_warmup_steps(200);
-            observations.add(cm, interval);
-            sim.driver->set_convergence_monitor(cm);
-        },
-        [&](const TrendConvergence& config) {
-            auto cm = std::make_shared<observers::ConvergenceMonitor>(
-                *sim.distributions[0].macro_view, sim.distributions[0].d(),
-                interval, core::real_t(1e-6));
-            cm->enable_trend_mode(config.factor, 3, config.warmup);
-            observations.add(cm, interval);
-            sim.driver->set_convergence_monitor(cm);
-        },
-        [&](const StatisticsConvergence& config) {
-            if (!sim.index_lists) return;
-            auto fluid_span = sim.index_lists->fluid();
-            if (fluid_span.empty()) return;
-            auto sm = std::make_shared<observers::StatisticsConvergenceMonitor>(
-                *sim.distributions[0].macro_view,
-                core::span<const core::Index>(fluid_span.data(), fluid_span.size()),
-                interval, config.window_size, config.tolerance);
-            observations.add(sm, interval);
-            sim.driver->set_statistics_monitor(sm);
-        }
-    }, s.convergence.config);
+        fluid_nodes, ctx.output_dir, observations);
 }
 
 // ═══ 13. MPI Halo exchange ═══
 
-static void compile_mpi_halo(CompileContext& ctx)
+static void compile_mpi_halo(CompileContext& ctx, scheme::PdfScheme& pdf)
 {
 #ifdef OPENCAL_ENABLE_MPI
     if (ctx.use_mpi && !ctx.local_domain.blocks.empty()) {
@@ -1090,7 +1098,7 @@ static void compile_mpi_halo(CompileContext& ctx)
         halo_xchg->init(std::move(ctx.local_domain), ctx.sim,
                         std::move(transport), std::move(pack_strat));
 
-        as_pdf_scheme(ctx.sim)->set_halo_exchange(
+        pdf.set_halo_exchange(
             [halo_xchg](int p) { halo_xchg->begin(p); },
             [halo_xchg]()      { halo_xchg->end(); });
         OPENCAL_INFO_ALL("MPI: halo exchange registered");

@@ -56,7 +56,7 @@ d.scheme->set_force_field(&d.force_view.value());
 auto sweep = std::make_shared<ShanChenForceSweep<L, ShanChenEOS>>(
     pdfs, *d.macro_view, *sim.flag_field, *d.force_view, eos, G, wall_psi,
     gravity, 1, fluid_span);
-sim.scheduler->add_pre_collision_sweep(std::move(sweep));
+sim.sweep_host->add_sweep(SweepPhase::PreCollision, std::move(sweep));
 // 不再包装或替换分布自身的 scheme
 ```
 

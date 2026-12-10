@@ -88,7 +88,13 @@ namespace opencal::pipeline
             wall_force.zones.resize(zones);
         }
 
-        void add_boundary(BoundaryKind kind, const BoundarySpec &spec)
+        /// Build a moment boundary and keep it alive for the scheme.
+        ///
+        /// The returned handle is the single instance both the pre-stream and
+        /// post-stream sweeps reference, so stateful conditions (moving wall
+        /// velocity, gradients) stay consistent across the two stages.
+        std::shared_ptr<boundary_condition_t> add_boundary(BoundaryKind kind,
+                                                           const BoundarySpec &spec)
         {
             auto boundary = registry.create(kind, spec);
             if (kind == BoundaryKind::MovingWall)
@@ -113,14 +119,17 @@ namespace opencal::pipeline
                         wall_force.zones.resize(static_cast<std::size_t>(zone) + 1);
                 }
             }
-            boundaries.push_back(
-                std::make_unique<boundaries::moment::MomentBoundaryCondition<
-                    dim, MacroT, PiT>>(std::move(boundary)));
+            auto condition = std::make_shared<
+                boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>>(
+                std::move(boundary));
+            boundaries.push_back(condition);
+            return condition;
         }
 
-        void add_boundary(const std::string &name, const BoundarySpec &spec)
+        std::shared_ptr<boundary_condition_t> add_boundary(const std::string &name,
+                                                           const BoundarySpec &spec)
         {
-            add_boundary(boundaries::moment::parse_kind(name), spec);
+            return add_boundary(boundaries::moment::parse_kind(name), spec);
         }
 
         view_t current_view()
@@ -155,7 +164,7 @@ namespace opencal::pipeline
         boundaries::moment::WallForceSink<dim> wall_force;
         std::vector<std::array<core::real_t, dim>> zone_wall_velocity;
         registry_t registry;
-        std::vector<std::unique_ptr<boundary_condition_t>> boundaries;
+        std::vector<std::shared_ptr<boundary_condition_t>> boundaries;
         std::vector<core::Index> update_nodes;
         core::real_t omega;
     };

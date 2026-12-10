@@ -203,17 +203,47 @@ namespace opencal
     };
 
     // =============================================================================
-    // Phase identifiers (always available)
+    //  Sweep assembly phases (compile-time registration + timing buckets)
     // =============================================================================
 
-    enum class PhaseId : int
+    /**
+     * @brief Phase bucket a sweep is registered into at compile time.
+     *
+     * It is also the timing bucket the performance registry accumulates into:
+     * registering a sweep and attributing its time go through the same enum,
+     * so the phase breakdown is representation-neutral.  A scheme maps each
+     * value onto the stage that runs its sweeps and may reject values it does
+     * not use (the moment scheme has no inner/outer collision split).
+     */
+    enum class SweepPhase : std::uint8_t
     {
-        A = 0,  // Pre-collision
-        B1 = 1, // Boundaries
-        B2 = 2, // Inner collision
-        B3 = 3, // Outer collision
-        C = 4,  // Post-collision
-        COUNT = 5
+        PreCollision,
+        Boundary,
+        InnerCollision,
+        OuterCollision,
+        PostCollision,
+        COUNT
     };
+
+    /// Stable display name for a sweep phase bucket.
+    inline const char *to_string(SweepPhase phase)
+    {
+        switch (phase)
+        {
+        case SweepPhase::PreCollision:
+            return "PreCollision";
+        case SweepPhase::Boundary:
+            return "Boundary";
+        case SweepPhase::InnerCollision:
+            return "InnerCollision";
+        case SweepPhase::OuterCollision:
+            return "OuterCollision";
+        case SweepPhase::PostCollision:
+            return "PostCollision";
+        case SweepPhase::COUNT:
+            break;
+        }
+        return "Unknown";
+    }
 
 } // namespace opencal

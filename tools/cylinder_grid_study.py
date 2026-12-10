@@ -68,9 +68,10 @@ Physics:
 
 Execution:
   MaxSteps: {max_steps}
-  LogInterval: {log_interval}
   Backend: "CpuOmp"
   Observers:
+    - type: "FieldSnapshot"
+      interval: {log_interval}
     - type: "ForceCoefficients"
       interval: 50
       output_path: "grid_study/force_res{res}.csv"

@@ -10,7 +10,7 @@
 
 namespace opencal::pipeline {
 
-constexpr size_t kNumPhases = static_cast<size_t>(PhaseId::COUNT);
+constexpr size_t kNumPhases = static_cast<size_t>(SweepPhase::COUNT);
 
 // =============================================================================
 // Data structures (always available)
@@ -52,7 +52,7 @@ public:
     }
 
     // ---- Phase access ----
-    PhaseTiming& phase(PhaseId id) { return phases_[static_cast<size_t>(id)]; }
+    PhaseTiming& phase(SweepPhase id) { return phases_[static_cast<size_t>(id)]; }
 
     // ---- Sweep access ----
 
@@ -114,10 +114,10 @@ public:
 
 class ScopedPhaseTimer {
     PerformanceRegistry& reg_;
-    PhaseId phase_;
+    SweepPhase phase_;
     core::Timer timer_;
 public:
-    ScopedPhaseTimer(PerformanceRegistry& reg, PhaseId phase)
+    ScopedPhaseTimer(PerformanceRegistry& reg, SweepPhase phase)
         : reg_(reg), phase_(phase) {}
     ~ScopedPhaseTimer() {
         reg_.phase(phase_).total_ns += timer_.elapsed_ns();
@@ -148,7 +148,7 @@ public:
 
 class ScopedPhaseTimer {
 public:
-    ScopedPhaseTimer(PerformanceRegistry&, PhaseId) {}
+    ScopedPhaseTimer(PerformanceRegistry&, SweepPhase) {}
 };
 
 class ScopedSweepTimer {

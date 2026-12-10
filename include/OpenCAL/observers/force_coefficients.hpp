@@ -25,7 +25,10 @@ public:
         configure_csv(std::string(args.output_path), args.interval,
                       {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"});
 
-        if (!args.sim.distributions.empty()) {
+        // Moment exposes the committed wall force directly; PDF samples the
+        // momentum exchange on the boundary nodes instead.
+        moment_ = args.services.moment();
+        if (moment_ == nullptr && !args.sim.distributions.empty()) {
             auto state = args.sim.distributions[0].pdf_state<Lattice>();
             view_.emplace(state.field_view());
         }
@@ -48,42 +51,65 @@ public:
 
         // Collect boundary indices from BounceBack zones
         boundary_indices_.clear();
-        for (const auto &zd : args.prep.zones) {
-            if (zd.boundary_kind == "BounceBack") {
-                auto indices = args.idx_lists.get_nodes(zd.flag_type);
-                boundary_indices_.insert(boundary_indices_.end(),
-                                         indices.begin(), indices.end());
+        if (moment_ == nullptr) {
+            for (const auto &zd : args.prep.zones) {
+                if (zd.boundary_kind == "BounceBack") {
+                    auto indices = args.idx_lists.get_nodes(zd.flag_type);
+                    boundary_indices_.insert(boundary_indices_.end(),
+                                             indices.begin(), indices.end());
+                }
             }
         }
     }
 
+    /// PDF needs its distribution view; moment needs the wall-force extension.
+    bool supports(const observers::IObservationServices& services) const override {
+        return services.moment() != nullptr || services.macro().has_value();
+    }
+
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int parity) const override {
-        if (!view_)
-            return {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        core::Vector<core::real_t, 3> F{};
+        if (moment_ != nullptr) {
+            const auto force = moment_->wall_force();
+            F[0] = force[0];
+            F[1] = force[1];
+            F[2] = force[2];
+        } else {
+            if (!view_)
+                return {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-        auto snapshot = sample_momentum_exchange<Lattice>(
-            *view_,
-            core::span<const core::Index>(boundary_indices_.data(),
-                                          boundary_indices_.size()),
-            parity);
+            auto snapshot = sample_momentum_exchange<Lattice>(
+                *view_,
+                core::span<const core::Index>(boundary_indices_.data(),
+                                              boundary_indices_.size()),
+                parity);
 
-        core::Vector<core::real_t, 3> F = snapshot.total();
-        F = communication::global_sum_vec(F);
+            F = snapshot.total();
+            F = communication::global_sum_vec(F);
+        }
 
-        core::real_t fd = F[0] * flow_dir_[0] + F[1] * flow_dir_[1];
-        core::real_t cl_mag = std::sqrt(
-            (F[0] - fd * flow_dir_[0]) * (F[0] - fd * flow_dir_[0]) +
-            (F[1] - fd * flow_dir_[1]) * (F[1] - fd * flow_dir_[1]));
+        core::real_t fd = F[0] * flow_dir_[0];
+        if constexpr (Lattice::D >= 2)
+            fd += F[1] * flow_dir_[1];
+        if constexpr (Lattice::D >= 3)
+            fd += F[2] * flow_dir_[2];
+
+        // Signed lift along the in-plane direction normal to the flow, so the
+        // sign carries the shedding phase (needed for Strouhal analysis).
+        core::real_t fl = 0;
+        if constexpr (Lattice::D >= 2)
+            fl = F[0] * (-flow_dir_[1]) + F[1] * flow_dir_[0];
 
         core::real_t Cd = fd / q_;
-        core::real_t Cl = cl_mag / q_;
+        core::real_t Cl = fl / q_;
         core::real_t Cs = F[2] / q_;
 
         return {F[0], F[1], F[2], Cd, Cl, Cs};
     }
 
 private:
+    const observers::IMomentServices* moment_ = nullptr;
     std::optional<domain::AnyFieldView> view_;
     std::vector<core::Index> boundary_indices_;
     core::Vector<core::real_t, Lattice::D> flow_dir_{};

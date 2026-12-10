@@ -9,7 +9,9 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -56,6 +58,13 @@ public:
     /// it never touches host-side macro or PDF fields — no D2H needed.
     bool needs_host_macro() const override { return false; }
 
+    /// It depends on no representation capability at all: the timings live on
+    /// the driver's PerformanceRegistry, so the common macro requirement of
+    /// the default check does not apply.
+    bool supports(const IObservationServices& /*services*/) const override {
+        return true;
+    }
+
     void process(core::Index step, int /*parity*/) const override {
         if (!reg_) {
             OPENCAL_WARN("PerformanceObserver: Registry not set — skipping.");
@@ -72,19 +81,17 @@ public:
 
         const double total_us = wall_s * 1e6;
 
-        auto phase_us = [&](PhaseId id) -> double {
+        auto phase_us = [&](SweepPhase id) -> double {
             return static_cast<double>(reg_->phase(id).total_ns) * 1e-3;
         };
-
-        const double pa  = phase_us(PhaseId::A);
-        const double pb1 = phase_us(PhaseId::B1);
-        const double pb2 = phase_us(PhaseId::B2);
-        const double pb3 = phase_us(PhaseId::B3);
-        const double pc  = phase_us(PhaseId::C);
 
         auto pct = [&](double us) -> double {
             return (total_us > 0.0) ? (us / total_us * 100.0) : 0.0;
         };
+
+        std::array<double, pipeline::kNumPhases> phase_values{};
+        for (std::size_t i = 0; i < phase_values.size(); ++i)
+            phase_values[i] = phase_us(static_cast<SweepPhase>(i));
 
         // ---- Session elapsed ----
         const auto now = std::chrono::steady_clock::now();
@@ -100,40 +107,14 @@ public:
             << " | Steps: " << elapsed;
         OPENCAL_INFO("[Perf] Step ", step, " | ", oss.str());
 
-        // Phase breakdown
-        {
+        // Phase breakdown — one row per sweep phase bucket.
+        for (std::size_t i = 0; i < phase_values.size(); ++i) {
             std::ostringstream ps;
-            ps << std::fixed << std::setprecision(2)
-               << "  Phase A  (Pre-collision):   " << pa  << " us ("
-               << std::setprecision(1) << pct(pa)  << "%)";
-            OPENCAL_INFO(ps.str());
-        }
-        {
-            std::ostringstream ps;
-            ps << std::fixed << std::setprecision(2)
-               << "  Phase B1 (Boundaries):      " << pb1 << " us ("
-               << std::setprecision(1) << pct(pb1) << "%)";
-            OPENCAL_INFO(ps.str());
-        }
-        {
-            std::ostringstream ps;
-            ps << std::fixed << std::setprecision(2)
-               << "  Phase B2 (Inner collision):  " << pb2 << " us ("
-               << std::setprecision(1) << pct(pb2) << "%)";
-            OPENCAL_INFO(ps.str());
-        }
-        {
-            std::ostringstream ps;
-            ps << std::fixed << std::setprecision(2)
-               << "  Phase B3 (Outer collision):  " << pb3 << " us ("
-               << std::setprecision(1) << pct(pb3) << "%)";
-            OPENCAL_INFO(ps.str());
-        }
-        {
-            std::ostringstream ps;
-            ps << std::fixed << std::setprecision(2)
-               << "  Phase C  (Post-collision):   " << pc  << " us ("
-               << std::setprecision(1) << pct(pc)  << "%)";
+            ps << "  Phase " << std::left << std::setw(15)
+               << to_string(static_cast<SweepPhase>(i)) << std::right
+               << std::fixed << std::setprecision(2) << phase_values[i]
+               << " us (" << std::setprecision(1)
+               << pct(phase_values[i]) << "%)";
             OPENCAL_INFO(ps.str());
         }
 
@@ -153,7 +134,7 @@ public:
         }
 
         // ---- CSV output ----
-        write_csv(step, wall_s, session_s, mlups, pa, pb1, pb2, pb3, pc, sweeps);
+        write_csv(step, wall_s, session_s, mlups, phase_values, sweeps);
 
         // ---- Reset for next interval ----
         reg_->reset();
@@ -162,13 +143,15 @@ public:
 private:
     void write_csv(core::Index step,
                    double wall_s, double session_s, double mlups,
-                   double pa, double pb1, double pb2, double pb3, double pc,
+                   const std::array<double, pipeline::kNumPhases>& phase_values,
                    const std::vector<pipeline::SweepTiming>& sweeps) const {
         std::ofstream out(csv_path_, header_written_ ? std::ios::app : std::ios::trunc);
         if (!out.is_open()) return;
 
         if (!header_written_) {
-            out << "Step,Wall_s,Session_s,MLUPS,PhaseA_us,PhaseB1_us,PhaseB2_us,PhaseB3_us,PhaseC_us";
+            out << "Step,Wall_s,Session_s,MLUPS";
+            for (std::size_t i = 0; i < phase_values.size(); ++i)
+                out << ",Phase" << to_string(static_cast<SweepPhase>(i)) << "_us";
             for (const auto& s : sweeps) {
                 out << "," << s.label << "_us";
             }
@@ -180,8 +163,9 @@ private:
             << step << ","
             << wall_s << ","
             << session_s << ","
-            << mlups << ","
-            << pa << "," << pb1 << "," << pb2 << "," << pb3 << "," << pc;
+            << mlups;
+        for (double us : phase_values)
+            out << "," << us;
         for (const auto& s : sweeps) {
             out << "," << (static_cast<double>(s.total_ns) * 1e-3);
         }

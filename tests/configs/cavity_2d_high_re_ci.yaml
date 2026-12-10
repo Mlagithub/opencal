@@ -10,8 +10,10 @@ Physics:
   Dynamics: "Smagorinsky"
 
 Execution:
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 200
   MaxSteps: 1000
-  LogInterval: 200
   Convergence:
     Enabled: false
   Backend: "CpuSerial"

@@ -10,8 +10,10 @@ Physics:
   LatticeVelocity: 0.05
 
 Execution:
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 100
   MaxSteps: 500
-  LogInterval: 100
   Convergence:
     Enabled: false
   Backend: "CpuOmp"

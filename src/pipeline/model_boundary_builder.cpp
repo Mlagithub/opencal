@@ -1,17 +1,19 @@
-// ============================================================================
-//  scalar_boundary_builder.cpp — construction of model-declared scalar boundaries
+﻿// ============================================================================
+//  model_boundary_builder.cpp — construction of model-declared boundaries
 // ============================================================================
 //
 //  The model only names a typed boundary; this translation unit owns the
 //  knowledge of how to turn it into a concrete sweep over the allocated block.
 
-#include <OpenCAL/pipeline/scalar_boundary_builder.hpp>
-#include <OpenCAL/pipeline/pdf_scheme_access.hpp>
+#include <OpenCAL/pipeline/model_boundary_builder.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/interfaces/ISweepHost.hpp>
+#include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/wetting_boundary.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
@@ -91,26 +93,35 @@ private:
     const domain::FlagField* flag_field_;
 };
 
+/// Register a compiled boundary sweep, failing loudly when the scheme does not
+/// support the requested phase.
+void add_sweep_or_fail(ISweepHost& host, SweepPhase phase,
+                       std::shared_ptr<core::ISweep> sweep,
+                       std::string label)
+{
+    if (host.add_sweep(phase, std::move(sweep), std::move(label)))
+        return;
+    OPENCAL_ERROR("ModelBoundaryBuilder: scheme rejected sweep registration");
+    ASSERT_ENSURE(false, ConfigValidationFailed, "BoundarySweeps",
+                  "scheme rejected sweep registration");
+}
+
 } // namespace
 
-ScalarBoundaryBuilder::ScalarBoundaryBuilder(SimulationAssembly& sim)
-    : sim_(sim)
+ModelBoundaryBuilder::ModelBoundaryBuilder(SimulationAssembly& sim,
+                                           ISweepHost& sweep_host)
+    : sim_(sim), sweep_host_(sweep_host)
 {
-}
-
-std::vector<core::Index> ScalarBoundaryBuilder::solid_nodes() const
-{
-    std::vector<core::Index> nodes;
     if (!sim_.index_lists)
-        return nodes;
+        return;
     for (auto flag : {NodeFlag::SOLID_BOUNCE_BACK, NodeFlag::SOLID_CURVED}) {
         auto indices = sim_.index_lists->get_nodes(flag);
-        nodes.insert(nodes.end(), indices.begin(), indices.end());
+        solid_nodes_.insert(solid_nodes_.end(), indices.begin(),
+                            indices.end());
     }
-    return nodes;
 }
 
-void ScalarBoundaryBuilder::add(const ScalarBoundarySpec& spec)
+void ModelBoundaryBuilder::add(const ScalarBoundarySpec& spec)
 {
     std::visit(
         [this](const auto& value) {
@@ -123,22 +134,21 @@ void ScalarBoundaryBuilder::add(const ScalarBoundarySpec& spec)
         spec);
 }
 
-void ScalarBoundaryBuilder::add_all(
+void ModelBoundaryBuilder::add_all(
     const std::vector<ScalarBoundarySpec>& specs)
 {
     for (const auto& spec : specs)
         add(spec);
 }
 
-void ScalarBoundaryBuilder::add_material_temperature_wall(
+void ModelBoundaryBuilder::add_material_temperature_wall(
     const MaterialTemperatureWallSpec& spec)
 {
     auto* block = sim_.find(spec.block);
     if (!block || !sim_.flag_field || !sim_.index_lists)
         return;
 
-    const auto nodes = solid_nodes();
-    if (nodes.empty())
+    if (solid_nodes_.empty())
         return;
 
     std::shared_ptr<core::ISweep> sweep;
@@ -146,16 +156,18 @@ void ScalarBoundaryBuilder::add_material_temperature_wall(
         using L = typename decltype(lat)::type;
         auto& pdfs = block->pdf_view<L>();
         sweep = std::make_shared<MaterialTemperatureWallSweep<L>>(
-            pdfs, core::span<const core::Index>(nodes.data(), nodes.size()),
+            pdfs,
+            core::span<const core::Index>(solid_nodes_.data(),
+                                          solid_nodes_.size()),
             sim_.material_ids, sim_.material_table, *sim_.flag_field);
     });
 
     if (sweep)
-        as_pdf_scheme(sim_)->add_post_collision_sweep(
-            std::move(sweep), "MaterialTemperatureWall");
+        add_sweep_or_fail(sweep_host_, SweepPhase::PostCollision,
+                          std::move(sweep), "MaterialTemperatureWall");
 }
 
-void ScalarBoundaryBuilder::add_phasefield_wetting(
+void ModelBoundaryBuilder::add_phasefield_wetting(
     const PhaseFieldWettingSpec& spec)
 {
     auto* block = sim_.find(spec.block);
@@ -166,8 +178,7 @@ void ScalarBoundaryBuilder::add_phasefield_wetting(
     if (order_parameter == block->scalar_views.end())
         return;
 
-    const auto nodes = solid_nodes();
-    if (nodes.empty())
+    if (solid_nodes_.empty())
         return;
 
     std::shared_ptr<core::ISweep> sweep;
@@ -180,15 +191,16 @@ void ScalarBoundaryBuilder::add_phasefield_wetting(
             sweep = std::make_shared<
                 dynamics::phase_field::PhaseFieldWettingSweep<L>>(
                 pdfs, order_parameter->second,
-                core::span<const core::Index>(nodes.data(), nodes.size()),
+                core::span<const core::Index>(solid_nodes_.data(),
+                                              solid_nodes_.size()),
                 *sim_.flag_field, spec.beta, spec.kappa, spec.phi_A, spec.phi_B,
                 spec.theta_rad);
         }
     });
 
     if (sweep)
-        as_pdf_scheme(sim_)->add_post_collision_sweep(
-            std::move(sweep), "PhaseFieldWetting");
+        add_sweep_or_fail(sweep_host_, SweepPhase::PostCollision,
+                          std::move(sweep), "PhaseFieldWetting");
 }
 
 } // namespace opencal::pipeline

@@ -30,14 +30,22 @@ InitialCondition:
   perturbation_wavenumber: 0.1
 
 Execution:
-  MaxSteps: 100
-  LogInterval: 99
+  MaxSteps: 30000
   Convergence:
-    Enabled: false
+    Enabled: true
   Backend: "CpuSerial"
   Observers: 
+    - type: "FieldSnapshot"
+      interval: 100
+    - type: "ForceCoefficients"
+      interval: 10
+      output_path: "forces.csv"
+      ref_velocity: 0.08
+      ref_area: 20.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
     - type: "PerformanceObserver"
-      interval: 99
+      interval: 1000
       output_path: "perf.csv"
 
 Zones:
