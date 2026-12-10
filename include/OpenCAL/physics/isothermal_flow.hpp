@@ -56,14 +56,9 @@ namespace opencal
             representation_ = representation == "Moment"
                                   ? RepresentationKind::Moment
                                   : RepresentationKind::Pdf;
-            sgs_type_ = core::get_opt<std::string>(pv, "Sgs");
-            if (sgs_type_ && *sgs_type_ != "None") {
-                if (*sgs_type_ == "Smagorinsky") {
-                    sgs_cs_ = core::get_val_or<double>(pv, "SmagorinskyCs", 0.1);
-                } else if (*sgs_type_ == "Wale") {
-                    sgs_cw_ = core::get_val_or<double>(pv, "WaleCw", 0.5);
-                }
-            }
+            // Keep the Physics view alive: the collision operator reads body
+            // force and SGS constants from it during cold-path configuration.
+            physics_config_ = pv;
 
             ASSERT_ENSURE(Re_ > 0 || nu_direct_.has_value(), ConfigValidationFailed, "Physics.Re",
                           "IsothermalFlow: Physics.Re or Physics.Nu is required");
@@ -71,7 +66,10 @@ namespace opencal
                           "IsothermalFlow: Physics.LatticeVelocity must be > 0");
         }
 
-        cfg::View physics_config() const override { return physics_config_; }
+        cfg::View physics_config() const override
+        {
+            return physics_config_ ? *physics_config_ : cfg::View{nullptr};
+        }
         LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
 
         ModelDefinition definition() const override
@@ -146,10 +144,9 @@ namespace opencal
                           "Physics.Re", "IsothermalFlow: transport is undefined");
             const double tau_val = static_cast<double>(coefficients->tau());
 
-            std::string ct = sgs_type_ && *sgs_type_ != "None" ? *sgs_type_ : dynamics_type_;
             auto& d = *blocks.at("fluid");
             d.tau = static_cast<core::real_t>(tau_val);
-            d.collision_type = ct;
+            d.collision_type = dynamics_type_;
 
             auto& pdfs = d.pdf_view<Lattice>();
             core::Index num_nodes = spec.grid.num_nodes();
@@ -167,15 +164,12 @@ namespace opencal
         }
 
     private:
-        cfg::View physics_config_{nullptr};
+        std::optional<cfg::View> physics_config_;
         double u_lbm_ = 0.05, Re_ = 0;
         std::optional<double> nu_direct_, L0_;
         std::optional<core::Vector<core::real_t, 3>> body_force_;
         std::string dynamics_type_ = "BGK";
         RepresentationKind representation_ = RepresentationKind::Pdf;
-        std::optional<std::string> sgs_type_;
-        std::optional<double> sgs_cs_;   // Smagorinsky constant (from YAML)
-        std::optional<double> sgs_cw_;   // WALE constant (from YAML)
     };
 
     // ── Self-registration ────────────────────────────────────────────────

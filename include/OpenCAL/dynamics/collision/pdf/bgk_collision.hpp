@@ -1,20 +1,26 @@
 #pragma once
 // ============================================================================
-//  bgk_collision.hpp — BgkCollision 叶节点 (CPU + GPU)
+//  bgk_collision.hpp — BGK collision over populations (CPU + GPU)
 // ============================================================================
 //
-//  满足 CollisionOp 和 ShearAwareCollisionOp 概念。
-//  碰撞数学与 BgkRelaxOp 逐 bit 等价, 仅签名统一为 6 参数。
+//  Satisfies the CollisionOp and ShearAwareCollisionOp concepts.
 //
-//  统一 6 参数签名:
+//  Unified signature:
 //    operator()(f_in, rho, u, force, d_params, f_out)
-//    force 标记为 [[maybe_unused]] — BGK 不使用力, 由 AddForce 组合子处理。
+//  `force` is unused here: a body force is applied by the AddSource
+//  combinator, not by the collision leaf.
+//
+//  The equilibrium and the population update come from rules/bgk_rule.hpp, so
+//  the PDF and moment representations share one formula.  Keeping the update
+//  in distribution space (instead of relaxing Pi and reconstructing) is what
+//  keeps this loop at one pass over Q.
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/bgk_param_interface.hpp>
 #include <OpenCAL/dynamics/macroscopic.hpp>
@@ -46,6 +52,16 @@ struct BgkCollision : BgkParamInterface<BgkCollision<Lattice>, Lattice>,
     OPENCAL_HOST_DEV BgkCollision() : omega(core::real_t(2.0)) {}
     explicit OPENCAL_HOST_DEV BgkCollision(core::real_t omega_) : omega(omega_) {}
 
+    /// Relaxation rate that acts on the momentum when the equilibrium sees a
+    /// shifted velocity.  BGK relaxes every non-conserved moment with omega,
+    /// so this is the rate the Guo source must use.
+    OPENCAL_HOST_DEV core::real_t source_momentum_omega(const void* d_params) const
+    {
+        if (d_params != nullptr)
+            return static_cast<const param_type*>(d_params)->omega;
+        return omega;
+    }
+
     // ---- 核心碰撞 (统一 8 参数) ----
     OPENCAL_HOST_DEV void operator()(
         const core::real_t f_in[],
@@ -61,11 +77,9 @@ struct BgkCollision : BgkParamInterface<BgkCollision<Lattice>, Lattice>,
         if (d_params != nullptr) {
             omega_eff = static_cast<const param_type*>(d_params)->omega;
         }
-        #pragma unroll
-        for (int i = 0; i < Lattice::Q; ++i) {
-            core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
-            f_out[i] = f_in[i] - omega_eff * (f_in[i] - feq);
-        }
+        core::real_t feq[Lattice::Q];
+        rules::equilibrium<Lattice>(rho, u, feq);
+        rules::relax_populations<Lattice>(f_in, feq, omega_eff, f_out);
     }
 };
 

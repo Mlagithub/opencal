@@ -38,6 +38,8 @@
 
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
+#include <OpenCAL/dynamics/rules/bgk_rule.hpp>
+#include <OpenCAL/dynamics/rules/force_rule.hpp>
 
 #include <array>
 #include <cstdint>
@@ -112,6 +114,11 @@ namespace opencal::dynamics::relaxation
 
         /// Cache the relaxed Pi and the relaxation rate for every node.
         /// `executor` is a runtime policy; nullptr runs inline.
+        ///
+        /// When a body force is present the relaxed Pi also receives the Guo
+        /// increment, so reconstructing with the post-collision velocity
+        /// reproduces the distribution-space Guo update exactly.  A zero
+        /// force leaves pi_post untouched and skips the extra pass.
         void stage_i_collide(const view_t &cur,
                              BackendKind backend =
                                  BackendKind::CpuSerial)
@@ -121,6 +128,40 @@ namespace opencal::dynamics::relaxation
                                     backend};
             core::ICollisionOperator<view_t, context_t> &op = *collision_;
             op.relax(cur, core::span<const core::Index>{}, context);
+
+            bool has_force = false;
+            for (int d = 0; d < dim; ++d)
+                has_force = has_force || body_force_[d] != real_t(0);
+            if (!has_force)
+                return;
+
+            auto add_force_increment = [&](core::Index n) {
+                const real_t rho = cur.rho(n);
+                if (!(rho > real_t(0)))
+                    return;
+
+                real_t u[dim];
+                real_t u_phys[dim];
+                real_t u_post[dim];
+                for (int d = 0; d < dim; ++d)
+                    u[d] = cur.u(n, d);
+                rules::effective_velocity<Lattice>(rho, u, body_force_.data(),
+                                                   u_phys);
+                rules::post_velocity<Lattice>(rho, u, body_force_.data(),
+                                              u_post);
+
+                real_t increment[layout::n_pi];
+                rules::moment_pi_increment<Lattice>(
+                    rho, u, u_phys, u_post, body_force_.data(),
+                    omega_eff_[n], increment);
+
+                const core::Index base = n * layout::n_pi;
+                for (int c = 0; c < layout::n_pi; ++c)
+                    pi_post_[base + c] += increment[c];
+            };
+
+            backend::run_range(backend, 0, cur.num_nodes(),
+                               add_force_increment);
         }
 
         /// Replace the relaxation rule.  Must be called before the first step;
@@ -236,10 +277,11 @@ namespace opencal::dynamics::relaxation
             omega_eff_[n] = value;
         }
 
-        /// Uniform body force per node.  It enters the equilibrium through a
-        /// velocity shift, so a zero force leaves the update untouched.  The
-        /// shift is the force divided by density, which makes one step add the
-        /// force to the momentum of every fluid node.
+        /// Uniform body force per node.  It enters the equilibrium as the
+        /// post-collision velocity u + F/rho and the relaxed Pi as the Guo
+        /// second-moment source, so one step adds F/rho to the physical
+        /// velocity.  With a zero force both paths are skipped and the update
+        /// is unchanged.
         void set_body_force(const std::array<real_t, dim> &force)
         {
             body_force_ = force;
@@ -353,25 +395,16 @@ namespace opencal::dynamics::relaxation
             for (int d = 0; d < dim; ++d)
                 u[d] = cur.u(n, d);
 
-            // A body force shifts the velocity used by the equilibrium.  The
-            // shift is force over density, so one step adds exactly that force
-            // to the node momentum.  With a zero force the shift is zero and
-            // the update is unchanged.
+            // The equilibrium of the post-collision distribution uses the
+            // velocity carried by that distribution, u + F/rho.  The Guo
+            // source contribution to the second moment is already part of
+            // pi_post, so the force is not applied a second time here.  With
+            // a zero force the velocity is unchanged.
             if (rho > real_t(0))
-                for (int d = 0; d < dim; ++d)
-                    u[d] += body_force_[d] / rho;
-
-            real_t cu = real_t(0);
-            real_t u2 = real_t(0);
-            for (int d = 0; d < dim; ++d)
-            {
-                cu += static_cast<real_t>(Lattice::c_at(i, d)) * u[d];
-                u2 += u[d] * u[d];
-            }
+                rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
 
             const real_t w = Lattice::w_at(i);
-            feq_out = w * rho * (real_t(1) + real_t(3) * cu +
-                                 real_t(4.5) * cu * cu - real_t(1.5) * u2);
+            feq_out = rules::equilibrium<Lattice>(i, rho, u);
 
             const real_t cs2 = Lattice::cs_sq;
             const core::Index base = n * layout::n_pi;

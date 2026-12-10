@@ -3,31 +3,27 @@
 //  zcs_bgk_collision.hpp — ZCS BGK collision operator (leaf node)
 // ============================================================================
 //
-//  Reference: Zhan, Chai, Shi (2022), arXiv:2111.00847v1
-//
-//  This collision operator uses the ZCS equilibrium distribution (Eq 178-183)
-//  with decoupled pressure alpha_i(p) and momentum correction m^(phiC).u.
+//  This collision operator uses the ZCS equilibrium distribution with a
+//  decoupled pressure alpha_i(p) and a momentum-correction term m^(phiC).u.
 //
 //  The BGK collision step is:
-//    g_out = g_in - omega (g_in - g^eq)                                  (Eq 173)
+//    g_out = g_in - omega (g_in - g^eq)
 //
-//  The force source term F_i (Eq 186-187) is applied separately via
-//  the AddForce combinator wrapping ZcsForce.
+//  The force source term F_i is applied by the caller after the collision
+//  (see the phase-field coupling path).
 //
 //  Pressure is computed from the pre-collision distribution:
-//    p = c_s^2/(1-omega_0) [sum_{i!=0} g_i + (1/2+H) u.grad_rho + s_0]  (Eq 328)
+//    p = c_s^2/(1-omega_0) [sum_{i!=0} g_i + (1/2+H) u.grad_rho + s_0]
 //
 //  With all unspecified relaxation parameters = 1: H = 0, dt = 1.
 //  Hence the coefficient is 1/2, NOT tau.
 //
 //  IMPORTANT: compute_pressure reconstructs the physical velocity j/rho
-//  from the pre-collision PDF, rather than using the u_eff passed by
-//  AddSource (which includes the half-force correction). The pressure
-//  formula Eq. (328) is derived for the physical velocity, not u_eff.
+//  from the pre-collision PDF. The pressure closure assumes the physical
+//  velocity.
 //
 //  Usage:
-//    using ZcsFluid = AddForce<ZcsBgkCollision<D2Q9>,
-//                              ZcsForce<D2Q9>, D2Q9>;
+//    ZcsBgkCollision<D2Q9> collision(omega);
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
@@ -114,15 +110,16 @@ struct ZcsBgkCollision : BgkParamInterface<ZcsBgkCollision<Lattice>, Lattice>,
     }
 
 private:
-    /// Compute pressure from pre-collision distribution using ZCS formula.
+    /// Compute pressure from the pre-collision distribution with the ZCS
+    /// pressure closure:
     ///
-    /// Zhan, Chai, Shi (2022) Eq. (328) with Remark 3 ("second way"):
     ///   p = c_s^2/(1-omega_0) [sum_{i!=0} g_i + (1/2+H)dt u.grad_rho + s_0(phi,u)]
     ///
-    /// With all unspecified relaxation parameters = 1:
-    ///   H = (s_g^2 - s_g^0) / (9 s_g^0 s_g^2) = 0
-    ///   dt = 1
-    ///   => coefficient = 1/2
+    /// sum_{i!=0} g_i collects the non-rest populations, u.grad_rho is the
+    /// density-gradient advection by the physical velocity, and s_0 is the
+    /// equilibrium source carrying the momentum correction. With all
+    /// unspecified relaxation parameters equal to one, H = 0 and dt = 1, so
+    /// the mixed term reduces to (1/2) u.grad_rho.
     ///
     /// The function reconstructs the PHYSICAL velocity j/rho from the
     /// pre-collision PDF rather than using the u_eff parameter (which
@@ -145,7 +142,7 @@ private:
 
         // -- Reconstruct physical velocity j/rho from pre-collision PDF --
         // u_eff = u + 0.5*F/rho contains the half-force correction;
-        // the pressure formula Eq. (328) requires the physical velocity.
+        // the pressure closure requires the physical velocity.
         core::real_t u_phys[D] = {};
         {
             core::real_t j[D] = {};

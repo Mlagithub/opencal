@@ -13,6 +13,8 @@
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/interfaces/ICollisionOperator.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/collision/moment/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/moment/central_moment_collision.hpp>
 #include <OpenCAL/dynamics/collision/moment/cumulant_collision.hpp>
@@ -93,28 +95,36 @@ moment_collision_registry()
     static const bool initialized = [] {
         auto &reg = registry_t::instance();
 
-        reg.regist(
-            "BGK",
-            [](core::real_t omega, SgsModel sgs,
-               core::span<const std::uint8_t> solid) {
-                return std::make_unique<MomentCollisionOperator<
-                    Lattice, MacroT, PiT, SgsModel,
-                    moment::BgkCollision<Lattice, MacroT, PiT, SgsModel,
-                                         HasSgs>>>(omega, std::move(sgs), solid);
-            });
+        if constexpr (rule_supports(RepresentationKind::Moment,
+                                    lattice_tag_of<Lattice>, "BGK")) {
+            reg.regist(
+                "BGK",
+                [](core::real_t omega, SgsModel sgs,
+                   core::span<const std::uint8_t> solid) {
+                    return std::make_unique<MomentCollisionOperator<
+                        Lattice, MacroT, PiT, SgsModel,
+                        moment::BgkCollision<Lattice, MacroT, PiT, SgsModel,
+                                             HasSgs>>>(omega, std::move(sgs),
+                                                       solid);
+                });
+        }
 
-        reg.regist(
-            "CentralMoment",
-            [](core::real_t omega, SgsModel sgs,
-               core::span<const std::uint8_t> solid) {
-                return std::make_unique<MomentCollisionOperator<
-                    Lattice, MacroT, PiT, SgsModel,
-                    moment::CentralMomentCollision<Lattice, MacroT, PiT, SgsModel,
-                                                   HasSgs>>>(omega, std::move(sgs),
-                                                             solid);
-            });
+        if constexpr (rule_supports(RepresentationKind::Moment,
+                                    lattice_tag_of<Lattice>, "CentralMoment")) {
+            reg.regist(
+                "CentralMoment",
+                [](core::real_t omega, SgsModel sgs,
+                   core::span<const std::uint8_t> solid) {
+                    return std::make_unique<MomentCollisionOperator<
+                        Lattice, MacroT, PiT, SgsModel,
+                        moment::CentralMomentCollision<Lattice, MacroT, PiT,
+                                                       SgsModel, HasSgs>>>(
+                        omega, std::move(sgs), solid);
+                });
+        }
 
-        if constexpr (Lattice::D == 3) {
+        if constexpr (rule_supports(RepresentationKind::Moment,
+                                    lattice_tag_of<Lattice>, "Cumulant")) {
             reg.regist(
                 "Cumulant",
                 [](core::real_t omega, SgsModel sgs,
@@ -133,16 +143,16 @@ moment_collision_registry()
     return registry_t::instance();
 }
 
-/// Select a moment collision by configuration name.  Returns nullptr when the
-/// name is unknown or unavailable for this representation (e.g. Cumulant in
-/// 2D), leaving the kernel's default BGK operator in place.
+/// Select a moment collision by configuration name.  The caller validates the
+/// name against the capability table first, so an unknown or unavailable rule
+/// here is an internal error and throws instead of silently falling back.
 template <class Lattice, class MacroT, class PiT, class SgsModel, bool HasSgs>
 std::unique_ptr<typename MomentCollisionTypes<Lattice, MacroT, PiT, SgsModel,
                                                HasSgs>::operator_t>
 make_moment_collision(const std::string &name, core::real_t omega, SgsModel sgs,
                       core::span<const std::uint8_t> solid) {
     return moment_collision_registry<Lattice, MacroT, PiT, SgsModel, HasSgs>()
-        .try_create(name, omega, std::move(sgs), solid);
+        .create(name, omega, std::move(sgs), solid);
 }
 
 } // namespace opencal::dynamics

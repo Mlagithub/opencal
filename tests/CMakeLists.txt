@@ -27,6 +27,21 @@ add_executable(opencal_tests
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
+    dynamics/capability_table_test.cpp
+    dynamics/capability_matrix_test.cpp
+    dynamics/isothermal_physics_config_test.cpp
+    dynamics/rules_bgk_test.cpp
+    dynamics/rules_central_moment_test.cpp
+    dynamics/rules_cumulant_test.cpp
+    dynamics/force_rule_test.cpp
+    dynamics/force_momentum_test.cpp
+    dynamics/trt_viscosity_test.cpp
+    dynamics/trt_equivalence_test.cpp
+    dynamics/cross_representation_bgk_test.cpp
+    dynamics/cross_representation_rules_test.cpp
+    dynamics/stage3_acceptance_test.cpp
+    dynamics/relaxation_kernel_equivalence_test.cpp
+    dynamics/thermal_kernel_test.cpp
 )
 
 if(OPENCAL_ENABLE_CUDA)

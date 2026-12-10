@@ -8,6 +8,7 @@
 //  involved in selecting a collision rule.
 
 #include <OpenCAL/dynamics/collision/moment/common.hpp>
+#include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 
 namespace opencal::dynamics::moment {
 
@@ -35,10 +36,11 @@ struct BgkCollision
 
         const core::Index count = cur.num_nodes();
         auto relax_node = [&](core::Index n) {
-            const real_t relax = real_t(1) - omega_eff[n];
-            const core::Index base = n * layout::n_pi;
+            real_t pi[layout::n_pi];
             for (int c = 0; c < layout::n_pi; ++c)
-                pi_post[base + c] = relax * cur.pi(n, c);
+                pi[c] = cur.pi(n, c);
+            rules::relax_pi<Lattice>(pi, omega_eff[n],
+                                     pi_post + n * layout::n_pi);
         };
         backend::run_range(backend, 0, count, relax_node);
     }

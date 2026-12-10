@@ -208,12 +208,17 @@ namespace opencal
         {
             const auto backend = core::get_val_or<std::string>(
                 root_view, "Execution.Backend", "CpuSerial");
-            if (backend == "CpuOmp")
+            if (backend == "CpuSerial")
+                config.backend = BackendKind::CpuSerial;
+            else if (backend == "CpuOmp")
                 config.backend = BackendKind::CpuOmp;
             else if (backend == "Cuda")
                 config.backend = BackendKind::Cuda;
             else
-                config.backend = BackendKind::CpuSerial;
+                ASSERT_ENSURE(false, ConfigValidationFailed,
+                              "Execution.Backend",
+                              "Unknown backend '" + backend +
+                                  "'; valid values: CpuSerial, CpuOmp, Cuda");
         }
 
         // Thread count is only meaningful for the OpenMP backend; a negative

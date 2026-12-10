@@ -4,23 +4,26 @@
 // ============================================================================
 //
 //  矩布局 (2D D2Q9, Q=9):
-//    m[0..2] = k̃_20, k̃_02, k̃_11  (中心矩 — shear 松弛, s_nu)
+//    m[0..2] = k̃_20, k̃_02, k̃_11  (中心矩 — 无迹投影后松弛)
 //    m[3]    = rho              (pass-through)
 //    m[4..5] = ux, uy           (pass-through)
 //    m[6..8] = 0
 //
-//  矩布局 (3D D3Q19, Q=19):
-//    m[0..5] = k̃_xx..k̃_yz  (shear 松弛, s_nu)
-//    m[6]    = k̃_tr          (bulk 松弛, s_e=1.19)
+//  矩布局 (3D D3Q19/D3Q27):
+//    m[0..5] = k̃_xx, k̃_yy, k̃_zz, k̃_xy, k̃_xz, k̃_yz
+//    m[6]    = k̃_tr          (中心二阶矩的迹)
 //    m[7]    = rho            (pass-through)
 //    m[8..10]= ux, uy, uz     (pass-through)
-//    m[11..18] = 0
+//    m[11..] = 0
+//
+//  碰撞从 m 恢复 (rho, Pi)，交给 shared rule 做无迹投影，再写回 m。
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/rules/central_moment_rule.hpp>
 #include <OpenCAL/dynamics/transform/moment_transform.hpp>
 
 namespace opencal::dynamics {
@@ -37,9 +40,6 @@ struct CentralMomentTransform<core::lattice::D2Q9> {
     using param_type = backend::DeviceBgkParams;  // only omega configurable
     static constexpr bool is_velocity_dependent = true;
     static constexpr int Q = 9, D = 2;
-    static constexpr core::real_t s_e   = core::real_t(1.19);
-    static constexpr core::real_t s_eps = core::real_t(1.4);
-    static constexpr core::real_t s_q   = core::real_t(1.2);
 
     OPENCAL_HOST_DEV static void to_moments(
         const core::real_t f[], const core::real_t u[], core::real_t m[])
@@ -61,31 +61,34 @@ struct CentralMomentTransform<core::lattice::D2Q9> {
         for (int k = 6; k < Q; ++k) m[k] = 0;
     }
 
-    OPENCAL_HOST_DEV static void equilibrium(
-        core::real_t rho, const core::real_t* /*u*/, core::real_t m_eq[])
+    OPENCAL_HOST_DEV static void relax_moments(
+        const core::real_t m[], const param_type& p, core::real_t m_out[])
     {
         constexpr core::real_t cs_sq = Lattice::cs_sq;
-        m_eq[0] = cs_sq * rho;  m_eq[1] = cs_sq * rho;  m_eq[2] = 0;
-        for (int k = 3; k < Q; ++k) m_eq[k] = 0;
+        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
+
+        const core::real_t rho = m[3];
+        core::real_t pi[3];
+        pi[0] = m[0] - cs_sq * rho;  // xx
+        pi[1] = m[2];                // xy
+        pi[2] = m[1] - cs_sq * rho;  // yy
+
+        core::real_t pi_post[3];
+        rules::central_moment::relax_pi<Lattice>(pi, p.omega, pi_post);
+
+        m_out[0] = pi_post[0] + cs_sq * rho;
+        m_out[1] = pi_post[2] + cs_sq * rho;
+        m_out[2] = pi_post[1];
     }
 
-    OPENCAL_HOST_DEV static void relax_moments(
-        const core::real_t m[], const core::real_t m_eq[],
-        const param_type& p, core::real_t m_out[])
-    {
-        core::real_t s_nu = p.omega;
-        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
-        m_out[0] = m[0] - s_nu * (m[0] - m_eq[0]);
-        m_out[1] = m[1] - s_nu * (m[1] - m_eq[1]);
-        m_out[2] = m[2] - s_nu * (m[2] - m_eq[2]);
-    }
-    
     OPENCAL_HOST_DEV static void relax(
-        const core::real_t m[], core::real_t rho, const core::real_t u[],
-        const core::real_t force[], const param_type& params,
-        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+        const core::real_t m[], [[maybe_unused]] core::real_t rho,
+        [[maybe_unused]] const core::real_t u[],
+        [[maybe_unused]] const core::real_t force[], const param_type& params,
+        core::real_t m_out[], [[maybe_unused]] core::Index idx,
+        [[maybe_unused]] const ChannelStorage* channels)
     {
-        default_relax<CentralMomentTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
+        relax_moments(m, params, m_out);
     }
 
     OPENCAL_HOST_DEV static void to_populations(
@@ -119,6 +122,12 @@ struct CentralMomentTransform<core::lattice::D2Q9> {
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
         return {omega, core::real_t(1) / omega, {}};
     }
+
+    /// The reconstruction uses the shifted velocity directly, so the collision
+    /// already carries half the force and the source adds the other half.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(1);
+    }
 };
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -130,7 +139,6 @@ struct CentralMomentTransform {
     using param_type = backend::DeviceBgkParams;
     static constexpr bool is_velocity_dependent = true;
     static constexpr int Q = Lattice::Q, D = Lattice::D;
-    static constexpr core::real_t s_e_val = core::real_t(1.19);
 
     OPENCAL_HOST_DEV static void to_moments(
         const core::real_t f[], const core::real_t u[], core::real_t m[])
@@ -157,34 +165,42 @@ struct CentralMomentTransform {
         for (int k = 11; k < Q; ++k) m[k] = 0;
     }
 
-    OPENCAL_HOST_DEV static void equilibrium(
-        core::real_t rho, const core::real_t* /*u*/, core::real_t m_eq[])
+    OPENCAL_HOST_DEV static void relax_moments(
+        const core::real_t m[], const param_type& p, core::real_t m_out[])
     {
         constexpr core::real_t cs_sq = Lattice::cs_sq;
-        m_eq[0] = cs_sq * rho;  m_eq[1] = cs_sq * rho;  m_eq[2] = cs_sq * rho;
-        m_eq[3] = 0;            m_eq[4] = 0;            m_eq[5] = 0;
-        m_eq[6] = 3 * cs_sq * rho;
-        for (int k = 7; k < Q; ++k) m_eq[k] = 0;
+        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
+
+        const core::real_t rho = m[7];
+        core::real_t pi[6];
+        pi[0] = m[0] - cs_sq * rho;  // xx
+        pi[1] = m[3];                // xy
+        pi[2] = m[4];                // xz
+        pi[3] = m[1] - cs_sq * rho;  // yy
+        pi[4] = m[5];                // yz
+        pi[5] = m[2] - cs_sq * rho;  // zz
+
+        core::real_t pi_post[6];
+        rules::central_moment::relax_pi<Lattice>(pi, p.omega, pi_post);
+
+        m_out[0] = pi_post[0] + cs_sq * rho;
+        m_out[1] = pi_post[3] + cs_sq * rho;
+        m_out[2] = pi_post[5] + cs_sq * rho;
+        m_out[3] = pi_post[1];
+        m_out[4] = pi_post[2];
+        m_out[5] = pi_post[4];
+        m_out[6] = core::real_t(3) * cs_sq * rho +
+                   (pi_post[0] + pi_post[3] + pi_post[5]);
     }
 
-    OPENCAL_HOST_DEV static void relax_moments(
-        const core::real_t m[], const core::real_t m_eq[],
-        const param_type& p, core::real_t m_out[])
-    {
-        core::real_t s_nu = p.omega;
-        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
-        // Shear relaxation
-        for (int k = 0; k < 6; ++k)
-            m_out[k] = m[k] - s_nu * (m[k] - m_eq[k]);
-        // Bulk trace relaxation
-        m_out[6] = m[6] - s_e_val * (m[6] - m_eq[6]);
-    }
     OPENCAL_HOST_DEV static void relax(
-        const core::real_t m[], core::real_t rho, const core::real_t u[],
-        const core::real_t force[], const param_type& params,
-        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+        const core::real_t m[], [[maybe_unused]] core::real_t rho,
+        [[maybe_unused]] const core::real_t u[],
+        [[maybe_unused]] const core::real_t force[], const param_type& params,
+        core::real_t m_out[], [[maybe_unused]] core::Index idx,
+        [[maybe_unused]] const ChannelStorage* channels)
     {
-        default_relax<CentralMomentTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
+        relax_moments(m, params, m_out);
     }
 
     OPENCAL_HOST_DEV static void to_populations(
@@ -227,6 +243,12 @@ struct CentralMomentTransform {
     }
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
         return {omega, core::real_t(1) / omega, {}};
+    }
+
+    /// The reconstruction uses the shifted velocity directly, so the collision
+    /// already carries half the force and the source adds the other half.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(1);
     }
 };
 

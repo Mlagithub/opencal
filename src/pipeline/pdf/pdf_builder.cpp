@@ -284,7 +284,7 @@ static std::shared_ptr<void> make_collision_params_device(
     if (coll_type == "Cumulant") {
         backend::DeviceCumulantParams hp;
         hp.omega_nu   = d.omega();
-        hp.omega_bulk = core::real_t(1.19);
+        hp.omega_bulk = opencal::dynamics::rules::cumulant::omega_bulk;
         hp.omega_3    = core::real_t(1.0);
         hp.omega_4    = core::real_t(1.0);
         auto* raw = backend::upload_device_params(hp);
@@ -350,7 +350,7 @@ static void reupload_collision_params(
     } else if (coll_type == "Cumulant") {
         backend::DeviceCumulantParams hp;
         hp.omega_nu   = d.omega();
-        hp.omega_bulk = core::real_t(1.19);
+        hp.omega_bulk = opencal::dynamics::rules::cumulant::omega_bulk;
         hp.omega_3    = core::real_t(1.0);
         hp.omega_4    = core::real_t(1.0);
         cudaMemcpy(d_params, &hp, sizeof(backend::DeviceCumulantParams),
@@ -721,6 +721,8 @@ static void compile_collision_sweeps(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
     auto& idx_lists = *sim.index_lists;
+    const std::string sgs_type =
+        core::get_val_or<std::string>(ctx.root, "Physics.Sgs", "None");
 
     auto make_sweep = [&](core::IPdfEngine &step, auto span) -> std::shared_ptr<core::ISweep>
     {
@@ -731,6 +733,12 @@ static void compile_collision_sweeps(CompileContext& ctx)
             pdf->set_backend(kind);
         return std::make_shared<pipeline::DynamicsSweep>(step, span);
     };
+
+    const auto body_force_cfg = core::get_vec_or<core::real_t, 3>(
+        ctx.root, "Physics.BodyForce", core::Vector<core::real_t, 3>{});
+    bool has_body_force = false;
+    for (int d = 0; d < 3; ++d)
+        has_body_force = has_body_force || body_force_cfg[d] != core::real_t(0);
 
     for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
     {
@@ -759,8 +767,9 @@ static void compile_collision_sweeps(CompileContext& ctx)
             else if (d.has_macro_fields)
             {
                 d.engine = dynamics::create_fluid_scheme(
-                    d.lattice_tag, d.collision_type,
-                    d.pdf_view_any(), *d.macro_view, d.omega());
+                    d.lattice_tag, d.collision_type, sgs_type, s.backend,
+                    d.pdf_view_any(), *d.macro_view, d.omega(),
+                    has_body_force);
                 if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get()))
                 {
                     if (d.has_force_field && d.force_view)

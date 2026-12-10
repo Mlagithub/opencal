@@ -13,6 +13,7 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -119,6 +120,22 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     auto &moment_state =
         block->moment_state<dim, core::real_t, core::real_t>();
 
+    // Reject unsupported Dynamics/Sgs/backend combinations before the engine
+    // is built, so an invalid case never reaches storage or the step loop.
+    const std::string dynamics =
+        core::get_val_or<std::string>(root, "Physics.Dynamics", "BGK");
+    const std::string sgs =
+        core::get_val_or<std::string>(root, "Physics.Sgs", "None");
+    const core::Vector<core::real_t, 3> body_force =
+        core::get_vec_or<core::real_t, 3>(
+            root, "Physics.BodyForce", core::Vector<core::real_t, 3>{});
+    bool has_body_force = false;
+    for (int d = 0; d < dim; ++d)
+        has_body_force = has_body_force || body_force[d] != core::real_t(0);
+    dynamics::validate_physics(RepresentationKind::Moment,
+                               lattice_tag_of<Lattice>, dynamics, sgs,
+                               spec.backend, has_body_force);
+
     auto simulation = std::make_unique<Simulation>(
         grid, solid, links, moment_state.shared_storage(), omega);
     Simulation *sim = simulation.get();
@@ -140,8 +157,6 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         core::get_val_or<int64_t>(root, "Physics.ReconstructionOrder", 3));
     sim->kernel().set_reconstruction_order(order);
 
-    const std::string dynamics =
-        core::get_val_or<std::string>(root, "Physics.Dynamics", "BGK");
     if (dynamics != "BGK")
     {
         auto collision = dynamics::make_moment_collision<
@@ -149,16 +164,9 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
             opencal::dynamics::relaxation::NoSgs, false>(
             dynamics, omega, opencal::dynamics::relaxation::NoSgs{},
             core::span<const std::uint8_t>(solid.data(), solid.size()));
-        if (collision)
-            sim->kernel().set_collision(std::move(collision), dynamics);
-        else
-            OPENCAL_WARN("Moment: collision '", dynamics,
-                         "' is not available for this lattice; using BGK");
+        sim->kernel().set_collision(std::move(collision), dynamics);
     }
 
-    const core::Vector<core::real_t, 3> body_force =
-        core::get_vec_or<core::real_t, 3>(
-            root, "Physics.BodyForce", core::Vector<core::real_t, 3>{});
     std::array<core::real_t, dim> body_force_dim{};
     for (int d = 0; d < dim; ++d)
         body_force_dim[d] = body_force[d];

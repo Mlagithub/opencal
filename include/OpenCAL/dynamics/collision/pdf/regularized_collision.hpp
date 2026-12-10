@@ -40,6 +40,14 @@ struct RegularizedCollision : DefaultMacroCompute<Lattice> {
     OPENCAL_HOST_DEV RegularizedCollision() : omega(core::real_t(2.0)) {}
     explicit RegularizedCollision(core::real_t omega_) : omega(omega_) {}
 
+    /// Regularized collision rebuilds the distribution around the equilibrium,
+    /// so the momentum follows the shifted equilibrium velocity completely.
+    /// The source therefore supplies only the other half of the force.
+    OPENCAL_HOST_DEV core::real_t source_momentum_omega(const void*) const
+    {
+        return core::real_t(1);
+    }
+
     // ---- 核心碰撞 (统一 8 参数) ----
     OPENCAL_HOST_DEV void operator()(
         const core::real_t f_in[],

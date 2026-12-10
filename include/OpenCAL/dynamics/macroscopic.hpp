@@ -17,12 +17,12 @@
 //    Shared ZCS consistent-conservative macro compute. Reads ρ from
 //    MacroView (set by PhaseFieldCoupling), computes momentum j = Σc_i f_i,
 //    writes u = j/ρ (no half-force correction) and u_phy = u + F/(2ρ).
-//    Used by both AddSource (ZcsForce) and LiftToMomentSpace
-//    (PhaseMrtTransform).
+//    Used by LiftToMomentSpace (PhaseMrtTransform).
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 namespace opencal::dynamics {
@@ -103,14 +103,20 @@ struct DefaultMacroCompute {
             u[d] = j[d] * inv_rho;
         }
 
-        // (3) Write to MacroView with half-force correction
+        // (3) Write to MacroView with the half-force velocity.  The raw u
+        // stays the momentum velocity the collision operator expects.
+        core::real_t u_phys[D];
+        core::real_t force_arr[D];
+        #pragma unroll
+        for (int d = 0; d < D; ++d) force_arr[d] = force[d];
+        rules::macro_velocity<Lattice>(rho, u, force_arr, u_phys);
         macro.rho(idx) = rho;
-        macro.ux(idx) = u[0] + force[0] * inv_rho * core::real_t(0.5);
+        macro.ux(idx) = u_phys[0];
         if constexpr (D >= 2) {
-            macro.uy(idx) = u[1] + force[1] * inv_rho * core::real_t(0.5);
+            macro.uy(idx) = u_phys[1];
         }
         if constexpr (D >= 3) {
-            macro.uz(idx) = u[2] + force[2] * inv_rho * core::real_t(0.5);
+            macro.uz(idx) = u_phys[2];
         }
     }
 };
@@ -126,9 +132,9 @@ struct DefaultMacroCompute {
 //    - Write u_phy = u + F/(2ρ) to MacroView (for diagnostics)
 //
 //  IMPORTANT: u[] output must NOT include half-force correction.
-//  AddForce(Guo) adds τ·F/ρ on top — if u[] already contains F/(2ρ),
-//  AddForce's velocity shift would double-apply the force, producing
-//  O(1/ρ²) velocity explosion at low densities.
+//  A Guo source scheme adds τ·F/ρ on top — if u[] already contains F/(2ρ),
+//  that velocity shift would double-apply the force, producing O(1/ρ²)
+//  velocity explosion at low densities.
 
 template <typename Lattice>
 OPENCAL_HOST_DEV inline void compute_and_write_macro_zcs(
@@ -161,12 +167,16 @@ OPENCAL_HOST_DEV inline void compute_and_write_macro_zcs(
     }
 
     // (4) Write physical velocity (with half-force correction) to MacroView
-    macro.ux(idx) = u[0] + force[0] * inv_rho * core::real_t(0.5);
+    core::real_t u_phys[D];
+    core::real_t force_arr[D];
+    for (int d = 0; d < D; ++d) force_arr[d] = force[d];
+    rules::macro_velocity<Lattice>(rho, u, force_arr, u_phys);
+    macro.ux(idx) = u_phys[0];
     if constexpr (D >= 2) {
-        macro.uy(idx) = u[1] + force[1] * inv_rho * core::real_t(0.5);
+        macro.uy(idx) = u_phys[1];
     }
     if constexpr (D >= 3) {
-        macro.uz(idx) = u[2] + force[2] * inv_rho * core::real_t(0.5);
+        macro.uz(idx) = u_phys[2];
     }
 }
 

@@ -165,9 +165,7 @@ namespace opencal
     {
         None = 0,
         Guo = 1,
-        Edm = 2,
-        VelocityShift = 3,
-        Zcs = 4,
+        VelocityShift = 2,
         // --- 标量源项 ---
         ChemicalPotential = 10,
     };

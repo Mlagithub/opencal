@@ -7,13 +7,16 @@
 //  configuration name to the PDF collision operator implementation, and the
 //  factory wraps that operator in the pull scheme.  The scheme therefore holds
 //  only the type-erased operator interface; no dynamics subclass is registered.
+//
+//  Rule availability is read from `capability_table.hpp`; the registry never
+//  keeps a second lattice/SGS list of its own.
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
-#include <OpenCAL/dynamics/combinator/add_force.hpp>
 #include <OpenCAL/dynamics/combinator/add_sgs.hpp>
 #include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/combinator/lift_to_moment_space.hpp>
@@ -22,8 +25,6 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential_source.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/scalar_bgk_collision.hpp>
-#include <OpenCAL/dynamics/multiphase/phase_field/zcs_bgk_collision.hpp>
-#include <OpenCAL/dynamics/multiphase/phase_field/zcs_force.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
 #include <OpenCAL/dynamics/pdf_collision_operator.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
@@ -54,44 +55,83 @@ using PdfOperator =
                              PdfCollisionContext<Lattice>>;
 
 // ── Collision compositions ──────────────────────────────────────────────
+//
+//  A base collision is the operator that sits inside ComposedCollision.  SGS
+//  is applied to that base operator before the composition is built, so the
+//  force source (when present) still wraps the SGS-modified relaxation time.
 
 template <typename Lattice>
-using BgkGuoCollision = ComposedCollision<
-    Lattice, AddForce<BgkCollision<Lattice>, GuoForce<Lattice>, Lattice>>;
+using BgkSource =
+    AddSource<BgkCollision<Lattice>, GuoForce<Lattice>, Lattice>;
 
 template <typename Lattice>
-using MrtCollision = ComposedCollision<
-    Lattice, LiftToMomentSpace<BgkCollision<Lattice>, MrtTransform<Lattice>>>;
+using BgkGuoCollision = ComposedCollision<Lattice, BgkSource<Lattice>>;
 
 template <typename Lattice>
-using TrtCollision = ComposedCollision<
-    Lattice, LiftToMomentSpace<BgkCollision<Lattice>, TrtTransform<Lattice>>>;
+using MrtBase =
+    LiftToMomentSpace<BgkCollision<Lattice>, MrtTransform<Lattice>>;
+
+template <typename Lattice>
+using MrtCollision = ComposedCollision<Lattice, MrtBase<Lattice>>;
+
+template <typename Lattice>
+using TrtBase =
+    LiftToMomentSpace<BgkCollision<Lattice>, TrtTransform<Lattice>>;
+
+template <typename Lattice>
+using TrtCollision = ComposedCollision<Lattice, TrtBase<Lattice>>;
 
 template <typename Lattice>
 using RegularizedCollisionComposition =
     ComposedCollision<Lattice, RegularizedCollision<Lattice>>;
 
 template <typename Lattice>
-using CumulantCollision = ComposedCollision<
-    Lattice,
-    LiftToMomentSpace<BgkCollision<Lattice>, CumulantTransform<Lattice>>>;
+using CumulantBase =
+    LiftToMomentSpace<BgkCollision<Lattice>, CumulantTransform<Lattice>>;
 
 template <typename Lattice>
-using CentralMomentCollision = ComposedCollision<
-    Lattice,
-    LiftToMomentSpace<BgkCollision<Lattice>, CentralMomentTransform<Lattice>>>;
+using CumulantCollision = ComposedCollision<Lattice, CumulantBase<Lattice>>;
 
 template <typename Lattice>
-using SmagorinskyCollision = ComposedCollision<
-    Lattice, AddSGS<BgkCollision<Lattice>, SmagorinskySgs, Lattice>>;
+using CentralMomentBase =
+    LiftToMomentSpace<BgkCollision<Lattice>, CentralMomentTransform<Lattice>>;
 
 template <typename Lattice>
-using WaleCollision = ComposedCollision<
-    Lattice, AddSGS<BgkCollision<Lattice>, WaleSgs, Lattice>>;
+using CentralMomentCollision =
+    ComposedCollision<Lattice, CentralMomentBase<Lattice>>;
+
+// Every distribution-space collision reads its body force through the same
+// Guo source, so a force is handled identically regardless of the relaxation
+// rule underneath it.
+template <typename Lattice>
+using MrtForce =
+    AddSource<MrtBase<Lattice>, GuoForce<Lattice>, Lattice>;
 
 template <typename Lattice>
-using ZcsGuoCollision = ComposedCollision<
-    Lattice, AddForce<ZcsBgkCollision<Lattice>, ZcsForce<Lattice>, Lattice>>;
+using TrtForce =
+    AddSource<TrtBase<Lattice>, GuoForce<Lattice>, Lattice>;
+
+template <typename Lattice>
+using RegularizedForce =
+    AddSource<RegularizedCollision<Lattice>, GuoForce<Lattice>, Lattice>;
+
+template <typename Lattice>
+using CumulantForce =
+    AddSource<CumulantBase<Lattice>, GuoForce<Lattice>, Lattice>;
+
+template <typename Lattice>
+using CentralMomentForce =
+    AddSource<CentralMomentBase<Lattice>, GuoForce<Lattice>, Lattice>;
+
+template <typename Lattice, typename Sgs>
+using BgkSgsCollision =
+    ComposedCollision<Lattice, AddSGS<BgkSource<Lattice>, Sgs, Lattice>>;
+
+template <typename Lattice>
+using SmagorinskyCollision = BgkSgsCollision<Lattice, SmagorinskySgs>;
+
+template <typename Lattice>
+using WaleCollision = BgkSgsCollision<Lattice, WaleSgs>;
 
 template <typename Lattice>
 using PhaseMrtCollision = ComposedCollision<
@@ -112,84 +152,95 @@ const auto& pdf_collision_registry()
         using view_t = opencal::representation::pdf::MacroView;
         using real_t = core::real_t;
 
-        reg.regist("BGK",
+        // One rule registers its plain key and, on lattices where the LES
+        // wrappers are implemented, the two orthogonal "rule+Sgs" keys.  The
+        // factory resolves Dynamics and Sgs independently, so a wrapper never
+        // becomes a second Dynamics name.
+        auto register_rule = [&](const std::string& name, auto base_op) {
+            using Op = decltype(base_op);
+            using Plain = ComposedCollision<Lattice, Op>;
+            reg.regist(
+                name,
                 [](view_t& macro, real_t omega)
                     -> std::unique_ptr<PdfOperator<Lattice>> {
                     return std::make_unique<
-                        PdfCollisionOperator<Lattice, BgkGuoCollision<Lattice>>>(
-                        macro, BgkGuoCollision<Lattice>(omega));
+                        PdfCollisionOperator<Lattice, Plain>>(macro,
+                                                              Plain(omega));
                 });
 
-        constexpr bool is_full =
-            std::is_same_v<Lattice, core::lattice::D2Q9> ||
-            std::is_same_v<Lattice, core::lattice::D3Q19> ||
-            std::is_same_v<Lattice, core::lattice::D3Q27>;
-        constexpr bool is_sgs =
-            std::is_same_v<Lattice, core::lattice::D2Q9> ||
-            std::is_same_v<Lattice, core::lattice::D3Q19>;
+            if constexpr (rule_supports(RepresentationKind::Pdf,
+                                        lattice_tag_of<Lattice>,
+                                        "Smagorinsky")) {
+                using SmagorinskyOp =
+                    ComposedCollision<Lattice,
+                                      AddSGS<Op, SmagorinskySgs, Lattice>>;
+                reg.regist(
+                    name + "+Smagorinsky",
+                    [](view_t& macro, real_t omega)
+                        -> std::unique_ptr<PdfOperator<Lattice>> {
+                        return std::make_unique<
+                            PdfCollisionOperator<Lattice, SmagorinskyOp>>(
+                            macro, SmagorinskyOp(omega));
+                    });
 
-        if constexpr (is_full) {
-            reg.regist("MRT",
+                using WaleOp =
+                    ComposedCollision<Lattice, AddSGS<Op, WaleSgs, Lattice>>;
+                reg.regist(
+                    name + "+Wale",
                     [](view_t& macro, real_t omega)
                         -> std::unique_ptr<PdfOperator<Lattice>> {
                         return std::make_unique<
-                            PdfCollisionOperator<Lattice, MrtCollision<Lattice>>>(
-                            macro, MrtCollision<Lattice>(omega));
+                            PdfCollisionOperator<Lattice, WaleOp>>(
+                            macro, WaleOp(omega));
                     });
-            reg.regist("TRT",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<
-                            PdfCollisionOperator<Lattice, TrtCollision<Lattice>>>(
-                            macro, TrtCollision<Lattice>(omega));
-                    });
-            reg.regist("Regularized",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<PdfCollisionOperator<
-                            Lattice, RegularizedCollisionComposition<Lattice>>>(
-                            macro,
-                            RegularizedCollisionComposition<Lattice>(omega));
-                    });
-            reg.regist("Cumulant",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<PdfCollisionOperator<
-                            Lattice, CumulantCollision<Lattice>>>(
-                            macro, CumulantCollision<Lattice>(omega));
-                    });
-            reg.regist("CentralMoment",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<PdfCollisionOperator<
-                            Lattice, CentralMomentCollision<Lattice>>>(
-                            macro, CentralMomentCollision<Lattice>(omega));
-                    });
+            }
+        };
+
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "BGK")) {
+            register_rule("BGK", BgkSource<Lattice>{});
+        }
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "MRT")) {
+            register_rule("MRT", MrtForce<Lattice>{});
+        }
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "TRT")) {
+            register_rule("TRT", TrtForce<Lattice>{});
+        }
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "Regularized")) {
+            register_rule("Regularized", RegularizedForce<Lattice>{});
+        }
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "Cumulant")) {
+            register_rule("Cumulant", CumulantForce<Lattice>{});
+        }
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "CentralMoment")) {
+            register_rule("CentralMoment", CentralMomentForce<Lattice>{});
         }
 
-        if constexpr (is_sgs) {
-            reg.regist("Smagorinsky",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<PdfCollisionOperator<
-                            Lattice, SmagorinskyCollision<Lattice>>>(
-                            macro, SmagorinskyCollision<Lattice>(omega));
-                    });
-            reg.regist("Wale",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<
-                            PdfCollisionOperator<Lattice,
-                                                 WaleCollision<Lattice>>>(
-                            macro, WaleCollision<Lattice>(omega));
-                    });
-            reg.regist("ZCS_Guo",
-                    [](view_t& macro, real_t omega)
-                        -> std::unique_ptr<PdfOperator<Lattice>> {
-                        return std::make_unique<PdfCollisionOperator<
-                            Lattice, ZcsGuoCollision<Lattice>>>(
-                            macro, ZcsGuoCollision<Lattice>(omega));
-                    });
+        // Compatibility aliases: these names already denote BGK plus the LES
+        // wrapper, so they are registered as complete compositions.
+        if constexpr (rule_supports(RepresentationKind::Pdf,
+                                    lattice_tag_of<Lattice>, "Smagorinsky")) {
+            reg.regist(
+                "Smagorinsky",
+                [](view_t& macro, real_t omega)
+                    -> std::unique_ptr<PdfOperator<Lattice>> {
+                    return std::make_unique<PdfCollisionOperator<
+                        Lattice, SmagorinskyCollision<Lattice>>>(
+                        macro, SmagorinskyCollision<Lattice>(omega));
+                });
+            reg.regist(
+                "Wale",
+                [](view_t& macro, real_t omega)
+                    -> std::unique_ptr<PdfOperator<Lattice>> {
+                    return std::make_unique<PdfCollisionOperator<
+                        Lattice, WaleCollision<Lattice>>>(
+                        macro, WaleCollision<Lattice>(omega));
+                });
         }
 
         if constexpr (std::is_same_v<Lattice, core::lattice::D2Q9>) {
@@ -264,27 +315,48 @@ const auto& scalar_collision_registry()
 
 // ── Scheme factories ───────────────────────────────────────────────────
 
-/// Build the pull scheme around the fluid collision named by `collision_type`.
+/// Build the pull scheme around the fluid collision selected by `Dynamics`
+/// and the optional `Sgs` wrapper.
 inline std::unique_ptr<core::IPdfEngine> create_fluid_scheme(
     LatticeTag tag,
     const std::string& collision_type,
+    const std::string& sgs,
+    BackendKind backend,
     std::any& pdf_any,
     opencal::representation::pdf::MacroView& macro,
-    core::real_t omega)
+    core::real_t omega,
+    bool has_body_force = false)
 {
+    // PhaseMRT is a multiphase composition chosen by the phase-field model,
+    // not a user-facing Dynamics value; it has no capability row.
+    if (collision_type != "PhaseMRT")
+        validate_physics(RepresentationKind::Pdf, tag, collision_type, sgs,
+                         backend, has_body_force);
+
+    std::string rule = collision_type;
+    std::string sgs_name = sgs.empty() ? std::string("None") : sgs;
+    if ((rule == "Smagorinsky" || rule == "Wale") && sgs_name == "None") {
+        sgs_name = rule;
+        rule = "BGK";
+    }
+    std::string key = rule;
+    if (sgs_name != "None")
+        key += "+" + sgs_name;
+
     std::unique_ptr<core::IPdfEngine> result;
     opencal::dispatch_by_lattice(tag, [&](auto lat) {
         using L = typename decltype(lat)::type;
         auto& pdf = std::any_cast<opencal::representation::pdf::PdfView<L>&>(
             pdf_any);
-        auto op = pdf_collision_registry<L>().create(collision_type, macro,
-                                                     omega);
+        auto op = pdf_collision_registry<L>().create(key, macro, omega);
         result = std::make_unique<scheme::PullEngine<L>>(pdf, std::move(op));
     });
     return result;
 }
 
 /// Build the pull scheme around the scalar collision named by `collision_type`.
+/// Scalar collisions are model-owned (thermal, phase-field) and are not part of
+/// the fluid Dynamics/Sgs capability matrix.
 inline std::unique_ptr<core::IPdfEngine> create_scalar_scheme(
     LatticeTag tag,
     const std::string& collision_type,

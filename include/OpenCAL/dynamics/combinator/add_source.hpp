@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-//  add_source.hpp — AddSource 组合子 (泛化 AddForce, CPU + GPU)
+//  add_source.hpp — AddSource 组合子 (矢量力 / 标量源项, CPU + GPU)
 // ============================================================================
 //
 //  为任意 Base 碰撞算子添加源项方案 (矢量力或标量化学势)。
@@ -8,10 +8,10 @@
 //
 //  矢量力模式 (is_scalar == false):
 //    VelocityShift (如 Guo):
-//      1. u_eff = u + tau * F / rho
+//      1. u_eff = u + F / (2 rho)   (半力速度)
 //      2. Base::operator()(f_in, rho, u_eff, force, d_params, f_out)
-//      3. 如有碰撞后源项: f_out += S(f_in, rho, u, force, omega)
-//    SourceTerm (如 EDM):
+//      3. 如有碰撞后源项: f_out += S(f_in, rho, u_eff, force, rate)
+//    SourceTerm (通用后碰撞源项):
 //      1. Base::operator()(f_in, rho, u, force, d_params, f_out)
 //      2. f_out += S(f_in, rho, u, force, omega)
 //
@@ -19,8 +19,6 @@
 //    force[0] 承载标量源项值 (如化学势 μ)
 //    1. Base::operator()(f_in, rho, u, force, d_params, f_out)
 //    2. f_out += source_scheme_.apply_source_term(...)
-//
-//  AddForce 已退化为 AddSource 的兼容别名 (见 add_force.hpp)。
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
@@ -37,8 +35,8 @@ struct AddSource : BaseCollision {
     using Base = BaseCollision;
     using param_type = typename Base::param_type;
     using Base::Base;
-    // Bring in DefaultMacroCompute's compute_and_write_macro for non-scalar,
-    // non-ZCS modes where the SFINAE-guarded overrides are disabled
+    // Bring in DefaultMacroCompute's compute_and_write_macro for vector
+    // forces; the scalar-source override is SFINAE-guarded below.
     using Base::compute_and_write_macro;
 
     static constexpr bool has_force = true;
@@ -80,7 +78,7 @@ struct AddSource : BaseCollision {
             source_scheme_.apply_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
         } else {
             // ============================================================
-            // 矢量力模式 — 与 AddForce 行为完全相同 (静态调用)
+            // 矢量力模式 — 由 SourceScheme 决定速度位移或碰撞后源项
             // ============================================================
             core::real_t tau, omega;
             if (d_params != nullptr) {
@@ -99,9 +97,20 @@ struct AddSource : BaseCollision {
                 // 2) 委托给 Base
                 Base::operator()(f_in, rho, u_eff, force, d_params, f_out, idx, channels);
 
-                // 3) 碰撞后源项
+                // 3) 碰撞后源项 — Guo 源项与平衡态使用同一半力速度 u_eff。
+                //    源项的动量部分按 (1 - rate/2)·F 缩放，其中 rate 是
+                //    Base 碰撞对动量的响应率：BGK/TRT 为对应 ω，MRT 为 0，
+                //    直接以平衡态重构的 Regularized/CentralMoment/Cumulant
+                //    为 1。这样基碰撞贡献 rate·F/2，源项贡献 (1-rate/2)·F，
+                //    两者合计一个完整 F。
                 if constexpr (SourceScheme::has_post_collision_source_term) {
-                    SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
+                    if constexpr (SourceScheme::variant == ForceVariant::Guo) {
+                        const core::real_t omega_src =
+                            this->source_momentum_omega(d_params);
+                        SourceScheme::compute_source_term(f_in, rho, u_eff, force, omega_src, f_out, idx, channels);
+                    } else {
+                        SourceScheme::compute_source_term(f_in, rho, u, force, omega, f_out, idx, channels);
+                    }
                 }
             } else {
                 // SourceTerm 模式
@@ -115,18 +124,11 @@ struct AddSource : BaseCollision {
     //  MacroCompute 接口
     // =========================================================================
     //
-    //  为两类算子提供自定义宏观量计算，绕过默认的 compute_rho + compute_velocity
-    //  (relaxation_kernel.hpp 中的默认路径假定 Σf_in = 密度，但以下算子不满足):
+    //  标量源项算子 (ChemicalPotentialSource) 的 rho = Σf_in = φ (序参数),
+    //  u 取对等分布的宏观速度 (通过 advection_macro_handle_ 获取).
+    //  force[] 承载化学势梯度，不做半力修正。
     //
-    //  1. 标量源项 (ChemicalPotentialSource): rho = Σf_in = φ (序参数),
-    //     u = 对等分布宏观速度 (通过 advection_macro_handle_ 获取).
-    //     force[] 承载化学势梯度，不做半力修正。
-    //
-    //  2. ZCS 多相流体 (ZcsForce / ForceVariant::Zcs):
-    //     Σf_in ≠ ρ — 密度 ρ(φ) 已由 PhaseFieldCoupling 写入 macro.rho。
-    //     我们直接读取 macro.rho，从 f_in 计算动量，应用标准半力修正。
-    //
-    //  两版本通过互斥的 SFINAE 守卫区分。
+    //  矢量力 (Guo) 与普通碰撞沿用 Base 的 DefaultMacroCompute。
 
     /// 存储提供平流速度的对等分布宏场句柄（-1 = 未设置）。
     /// 由 initialize_fields() 在 ChannelStorage 绑定阶段设置。
@@ -196,31 +198,6 @@ struct AddSource : BaseCollision {
         }
     }
 
-    // ── Version 2: ZCS 多相流体 (ForceVariant::Zcs, is_scalar_source == false) ──
-    //  Delegates to shared compute_and_write_macro_zcs<Lattice> (macroscopic.hpp).
-    //
-    //  ZCS 平衡态 g_i^eq = α_i(p) + s_i(ρ,u) 中 α_i(p) 只编码压力。
-    //  Σ g_i ≠ ρ — 物理密度 ρ(φ) 已由 PhaseFieldCoupling 写入 macro.rho。
-    //
-    //  关键约定:
-    //   - 输出参数 u[] = j/ρ  (原始动量速度，**不做**半力修正)
-    //     → 此值传入 relax()，由 AddSource::operator() 内部进行 Guo 力位移
-    //   - MacroView 写入 u_phy = j/ρ + F/(2ρ)  (物理速度，含半力修正)
-    template <int D = Lattice::D,
-              std::enable_if_t<!is_scalar_source
-                             && SourceScheme::variant == ForceVariant::Zcs
-                             && (D >= 1), int> = 0>
-    void compute_and_write_macro(
-        const core::real_t f_in[],
-        core::Index idx,
-        const ChannelStorage* /*channels*/,
-        core::real_t& rho,
-        core::real_t u[],
-        opencal::representation::pdf::MacroView& macro,
-        const core::Vector<core::real_t, Lattice::D>& force) const
-    {
-        compute_and_write_macro_zcs<Lattice>(f_in, idx, rho, u, macro, force);
-    }
 };
 
 } // namespace opencal::dynamics

@@ -1,16 +1,15 @@
 #pragma once
 // ============================================================================
-//  central_moment_collision.hpp — central-moment relaxation in closed form
+//  central_moment_collision.hpp — central-moment relaxation policy
 // ============================================================================
 //
-//  The diagonal components are projected onto the trace-free part before
-//  relaxation; the shear components relax exactly like BGK.  Force terms are
-//  not part of this rule; the moment kernel applies body forces through the
-//  equilibrium shift.
-//
-//  Paper Eqs. 21-23 and App. C.
+//  The policy gathers the non-equilibrium second moment of a node into the
+//  compact symmetric layout, applies the central-moment rule and writes the
+//  relaxed tensor back for the gather stage.  Body forces are not part of the
+//  rule; the kernel adds the source moments separately.
 
 #include <OpenCAL/dynamics/collision/moment/common.hpp>
+#include <OpenCAL/dynamics/rules/central_moment_rule.hpp>
 
 namespace opencal::dynamics::moment {
 
@@ -38,28 +37,11 @@ struct CentralMomentCollision
 
         const core::Index count = cur.num_nodes();
         auto relax_node = [&](core::Index n) {
-            const real_t relax = real_t(1) - omega_eff[n];
-            const core::Index base = n * layout::n_pi;
-
-            if constexpr (dim == 2) {
-                // pi: xx, xy, yy.  A traceless Pi makes this identical to BGK.
-                const real_t xx = cur.pi(n, 0);
-                const real_t yy = cur.pi(n, 2);
-                pi_post[base + 0] = real_t(0.5) * relax * (xx - yy);
-                pi_post[base + 1] = relax * cur.pi(n, 1);
-                pi_post[base + 2] = -pi_post[base + 0];
-            } else {
-                const real_t third = relax / real_t(3);
-                const real_t xx = cur.pi(n, 0);
-                const real_t yy = cur.pi(n, 3);
-                const real_t zz = cur.pi(n, 5);
-                pi_post[base + 0] = third * (real_t(2) * xx - yy - zz);
-                pi_post[base + 3] = third * (real_t(2) * yy - xx - zz);
-                pi_post[base + 5] = third * (real_t(2) * zz - xx - yy);
-                pi_post[base + 1] = relax * cur.pi(n, 1);
-                pi_post[base + 2] = relax * cur.pi(n, 2);
-                pi_post[base + 4] = relax * cur.pi(n, 4);
-            }
+            real_t pi[layout::n_pi];
+            for (int c = 0; c < layout::n_pi; ++c)
+                pi[c] = cur.pi(n, c);
+            rules::central_moment::relax_pi<Lattice>(pi, omega_eff[n],
+                                     pi_post + n * layout::n_pi);
         };
         backend::run_range(backend, 0, count, relax_node);
     }

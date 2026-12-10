@@ -9,7 +9,10 @@
 
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
+#include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
+
+#include <memory>
 
 namespace opencal::observers::moment {
 
@@ -34,10 +37,36 @@ public:
     {
         if (block != 0)
             return std::nullopt;
-        // AnyFieldView borrows the view object rather than the data, so the
-        // refreshed view has to stay alive in the adapter; returned handles
-        // re-read through it on every access.
-        macro_view_ = engine_.current_view();
+
+        // The stored velocity is the momentum velocity.  Observers see the
+        // physical velocity, which adds the half-force correction; the
+        // correction is a pure output transformation, so it is written into a
+        // private layer and leaves the simulation state untouched.
+        if (!macro_state_)
+            macro_state_ = std::make_unique<state_t>(nodes_, 1);
+        if (!macro_view_)
+            macro_view_ = std::make_unique<view_t>(*macro_state_);
+
+        auto cur = engine_.current_view();
+        const auto &force = engine_.body_force();
+        for (core::Index n = 0; n < nodes_; ++n) {
+            const core::real_t rho = cur.rho(n);
+            core::real_t u[Engine::dim];
+            core::real_t u_phys[Engine::dim];
+            core::real_t force_arr[Engine::dim];
+            for (int d = 0; d < dim_; ++d) {
+                u[d] = cur.u(n, d);
+                force_arr[d] = force[static_cast<std::size_t>(d)];
+            }
+            dynamics::rules::macro_velocity<Lattice>(rho, u, force_arr,
+                                                     u_phys);
+            macro_view_->set_rho(n, rho);
+            for (int d = 0; d < dim_; ++d)
+                macro_view_->set_u(n, d, u_phys[d]);
+            for (int c = 0; c < view_t::layout::n_pi; ++c)
+                macro_view_->set_pi(n, c, cur.pi(n, c));
+        }
+
         return domain::MacroFieldView(
             domain::AnyFieldView(*macro_view_), nx_, ny_, nz_);
     }
@@ -64,6 +93,8 @@ public:
 
 private:
     using view_t = typename Engine::view_t;
+    using state_t = opencal::representation::moment::MomentState<
+        Engine::dim, core::real_t, core::real_t>;
 
     Engine& engine_;
     core::Index nodes_;
@@ -71,7 +102,8 @@ private:
     core::Index nx_;
     core::Index ny_;
     core::Index nz_;
-    mutable std::optional<view_t> macro_view_;
+    mutable std::unique_ptr<state_t> macro_state_;
+    mutable std::unique_ptr<view_t> macro_view_;
 };
 
 } // namespace opencal::observers::moment

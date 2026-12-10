@@ -15,6 +15,7 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/dynamics/rules/cumulant_rule.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -188,7 +189,7 @@ GpuCompiler::compile_distribution(Distribution& d,
             case GpuCollisionParamType::Cumulant: {
                 DeviceCumulantParams hp;
                 hp.omega_nu   = d.omega();
-                hp.omega_bulk = core::real_t(1.19);
+                hp.omega_bulk = opencal::dynamics::rules::cumulant::omega_bulk;
                 hp.omega_3    = core::real_t(1.0);
                 hp.omega_4    = core::real_t(1.0);
                 raw = upload_device_params(hp);
@@ -348,7 +349,7 @@ GpuCompiler::build_collision_sweep(DistributionGpuResources& res,
                 cudaMemcpy(d_params_shared.get(), &hp, sizeof(hp), cudaMemcpyHostToDevice);
             } else if (coll_type == "Cumulant") {
                 DeviceCumulantParams hp;
-                hp.omega_nu = d.omega(); hp.omega_bulk = core::real_t(1.19); hp.omega_3 = core::real_t(1.0); hp.omega_4 = core::real_t(1.0);
+                hp.omega_nu = d.omega(); hp.omega_bulk = opencal::dynamics::rules::cumulant::omega_bulk; hp.omega_3 = core::real_t(1.0); hp.omega_4 = core::real_t(1.0);
                 cudaMemcpy(d_params_shared.get(), &hp, sizeof(hp), cudaMemcpyHostToDevice);
             }
         });

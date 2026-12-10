@@ -19,8 +19,7 @@
 #include <OpenCAL/dynamics/transform/cumulant_transform.hpp>
 #include <OpenCAL/dynamics/transform/central_moment_transform.hpp>
 #include <OpenCAL/dynamics/force/guo_force.hpp>
-#include <OpenCAL/dynamics/force/edm_force.hpp>
-#include <OpenCAL/dynamics/combinator/add_force.hpp>
+#include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/dynamics/combinator/add_sgs.hpp>
@@ -38,7 +37,7 @@ using namespace opencal::dynamics;
 //
 //  与 launch_generic_collision_kernel 的区别:
 //    - 使用统一 6 参数签名调用组合子: collision(f_in, rho, u, force, d_params, f_out)
-//    - Guo 力偏移由 AddForce 组合子内部处理 (而非 kernel 硬编码)
+//    - Guo 力偏移由 AddSource 组合子内部处理 (而非 kernel 硬编码)
 //    - 不使用 CollisionParamExtractor; 参数查询通过组合子的静态方法
 // ============================================================================
 
@@ -223,13 +222,13 @@ template __global__ void launch_composed_collision_kernel<
     core::real_t*, core::real_t*, const core::real_t*, const void*,
     uint64_t*, const core::Index*, core::Index, core::Index, int);
 
-// AddForce<Bgk, Guo>
+// AddSource<Bgk, Guo>
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D2Q9,  AddForce<BgkCollision<core::lattice::D2Q9>,  GuoForce<core::lattice::D2Q9>,  core::lattice::D2Q9>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  AddSource<BgkCollision<core::lattice::D2Q9>,  GuoForce<core::lattice::D2Q9>,  core::lattice::D2Q9>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D3Q19, AddForce<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>, core::lattice::D3Q19>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D3Q19, AddSource<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>, core::lattice::D3Q19>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D3Q27, AddForce<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>, core::lattice::D3Q27>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D3Q27, AddSource<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>, core::lattice::D3Q27>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // AddSGS<Bgk, Smagorinsky>
 template __global__ void launch_composed_collision_kernel<
@@ -239,13 +238,13 @@ template __global__ void launch_composed_collision_kernel<
 template __global__ void launch_composed_collision_kernel<
     core::lattice::D3Q27, AddSGS<BgkCollision<core::lattice::D3Q27>, SmagorinskySgs, core::lattice::D3Q27>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 
-// AddSGS<AddForce<Bgk, Guo>, Smagorinsky> (全组合)
+// AddSGS<AddSource<Bgk, Guo>, Smagorinsky> (全组合)
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D2Q9,  AddSGS<AddForce<BgkCollision<core::lattice::D2Q9>,  GuoForce<core::lattice::D2Q9>,  core::lattice::D2Q9>,  SmagorinskySgs, core::lattice::D2Q9>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D2Q9,  AddSGS<AddSource<BgkCollision<core::lattice::D2Q9>,  GuoForce<core::lattice::D2Q9>,  core::lattice::D2Q9>,  SmagorinskySgs, core::lattice::D2Q9>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D3Q19, AddSGS<AddForce<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>, core::lattice::D3Q19>, SmagorinskySgs, core::lattice::D3Q19>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D3Q19, AddSGS<AddSource<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>, core::lattice::D3Q19>, SmagorinskySgs, core::lattice::D3Q19>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_composed_collision_kernel<
-    core::lattice::D3Q27, AddSGS<AddForce<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>, core::lattice::D3Q27>, SmagorinskySgs, core::lattice::D3Q27>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
+    core::lattice::D3Q27, AddSGS<AddSource<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>, core::lattice::D3Q27>, SmagorinskySgs, core::lattice::D3Q27>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
 
 // ── MRT (LiftToMomentSpace) (LiftToMomentSpace<BgkCollision, MrtTransform>) ─────────────
 template __global__ void launch_composed_collision_kernel<
@@ -337,20 +336,6 @@ template __global__ void launch_composed_collision_kernel<
     core::lattice::D2Q9,
     AddSGS<LiftToMomentSpace<BgkCollision<core::lattice::D2Q9>, MrtTransform<core::lattice::D2Q9>>,
            SmagorinskySgs, core::lattice::D2Q9>>(
-    core::real_t*, core::real_t*, const core::real_t*, const void*,
-    uint64_t*, const core::Index*, core::Index, core::Index, int);
-
-// ── AddForce<Bgk, Edm> ─────────────────────────────────────────────────
-template __global__ void launch_composed_collision_kernel<
-    core::lattice::D2Q9,  AddForce<BgkCollision<core::lattice::D2Q9>,  EdmForce<core::lattice::D2Q9>,  core::lattice::D2Q9>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
-template __global__ void launch_composed_collision_kernel<
-    core::lattice::D3Q19, AddForce<BgkCollision<core::lattice::D3Q19>, EdmForce<core::lattice::D3Q19>, core::lattice::D3Q19>>(core::real_t*, core::real_t*, const core::real_t*, const void*, uint64_t*, const core::Index*, core::Index, core::Index, int);
-
-// ── AddForce<MRT, Edm> (D2Q9) ─────────────────────────────────────────
-template __global__ void launch_composed_collision_kernel<
-    core::lattice::D2Q9,
-    AddForce<LiftToMomentSpace<BgkCollision<core::lattice::D2Q9>, MrtTransform<core::lattice::D2Q9>>,
-             EdmForce<core::lattice::D2Q9>, core::lattice::D2Q9>>(
     core::real_t*, core::real_t*, const core::real_t*, const void*,
     uint64_t*, const core::Index*, core::Index, core::Index, int);
 

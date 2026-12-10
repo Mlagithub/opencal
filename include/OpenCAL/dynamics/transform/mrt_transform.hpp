@@ -40,7 +40,7 @@ struct MrtTransform<core::lattice::D2Q9> {
         m_eq[7]=(jx*jx-jy*jy)/rho; m_eq[8]=jx*jy/rho;
     }
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
-        // 与 simulation.cpp compile_gpu_setup MRT 分支完全一致 (Lallemand & Luo 2000)
+        // Lallemand & Luo (2000) 的标准 MRT 松弛率:
         // s_nu = omega (剪切松弛率)
         // s_q(s_nu) = 8*(2-s_nu)/(8-s_nu)  (三阶矩松弛率)
         auto s_q = [](core::real_t sn) -> core::real_t {
@@ -73,6 +73,11 @@ struct MrtTransform<core::lattice::D2Q9> {
     OPENCAL_HOST_DEV static core::real_t get_shear_tau(const param_type& p) { return 1.0/p.s[7]; }
     OPENCAL_HOST_DEV static void modify_shear_params(param_type& p, core::real_t te) {
         p.s[7]=p.s[8]=1.0/te;
+    }
+    /// Momentum is a conserved moment, so a shifted equilibrium does not move
+    /// it; the source has to carry the whole force.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(0);
     }
 };
 
@@ -108,8 +113,8 @@ struct MrtTransform {
         for(int i=0;i<Q;++i) m_eq[i]=meq[i];
     }
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
-        // 使用与 simulation.cpp compile_gpu_setup 相同的 Lallemand & Luo (2000)
-        // 参数化, 覆盖所有矩 (s=0 → 保留; s~=1 → 完全松弛至平衡态)
+        // Lallemand & Luo (2000) 参数化, 覆盖所有矩
+        // (s=0 → 保留; s~=1 → 完全松弛至平衡态)
         auto s_q = [](core::real_t sn) -> core::real_t {
             return core::real_t(8) * (core::real_t(2) - sn)
                  / (core::real_t(8) - sn);
@@ -154,6 +159,11 @@ struct MrtTransform {
     OPENCAL_HOST_DEV static void modify_shear_params(param_type& p, core::real_t te) {
         int end = (Q==19)?13:15;
         for(int k=9;k<=end;++k) p.s[k]=1.0/te;
+    }
+    /// Momentum is a conserved moment, so a shifted equilibrium does not move
+    /// it; the source has to carry the whole force.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(0);
     }
 };
 

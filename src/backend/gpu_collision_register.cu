@@ -20,8 +20,7 @@
 #include <OpenCAL/dynamics/transform/cumulant_transform.hpp>
 #include <OpenCAL/dynamics/transform/central_moment_transform.hpp>
 #include <OpenCAL/dynamics/force/guo_force.hpp>
-#include <OpenCAL/dynamics/force/edm_force.hpp>
-#include <OpenCAL/dynamics/combinator/add_force.hpp>
+#include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/dynamics/combinator/add_sgs.hpp>
@@ -45,7 +44,7 @@ namespace OB = opencal::backend;
 // ═══════════════════════════════════════════════════════════════════════
 
 // "BGK" — D2Q5/D3Q7: bare BgkCollision (thermal/scalar transport, no force)
-//         D2Q9/D3Q19/D3Q27: AddForce<BgkCollision, GuoForce> (backward compat)
+//         D2Q9/D3Q19/D3Q27: AddSource<BgkCollision, GuoForce> (backward compat)
 OPENCAL_REGISTER_GPU_COLLISION("BGK", D2Q5,  bgk_d2q5_c,
     (OB::launch_composed_collision_entry<OL::D2Q5,
         OC::BgkCollision<OL::D2Q5>>), Bgk);
@@ -54,13 +53,13 @@ OPENCAL_REGISTER_GPU_COLLISION("BGK", D3Q7,  bgk_d3q7_c,
         OC::BgkCollision<OL::D3Q7>>), Bgk);
 OPENCAL_REGISTER_GPU_COLLISION("BGK", D2Q9,  bgk_d2q9_c,
     (OB::launch_composed_collision_entry<OL::D2Q9,
-        OC::AddForce<OC::BgkCollision<OL::D2Q9>, OC::GuoForce<OL::D2Q9>, OL::D2Q9>>), Bgk);
+        OC::AddSource<OC::BgkCollision<OL::D2Q9>, OC::GuoForce<OL::D2Q9>, OL::D2Q9>>), Bgk);
 OPENCAL_REGISTER_GPU_COLLISION("BGK", D3Q19, bgk_d3q19_c,
     (OB::launch_composed_collision_entry<OL::D3Q19,
-        OC::AddForce<OC::BgkCollision<OL::D3Q19>, OC::GuoForce<OL::D3Q19>, OL::D3Q19>>), Bgk);
+        OC::AddSource<OC::BgkCollision<OL::D3Q19>, OC::GuoForce<OL::D3Q19>, OL::D3Q19>>), Bgk);
 OPENCAL_REGISTER_GPU_COLLISION("BGK", D3Q27, bgk_d3q27_c,
     (OB::launch_composed_collision_entry<OL::D3Q27,
-        OC::AddForce<OC::BgkCollision<OL::D3Q27>, OC::GuoForce<OL::D3Q27>, OL::D3Q27>>), Bgk);
+        OC::AddSource<OC::BgkCollision<OL::D3Q27>, OC::GuoForce<OL::D3Q27>, OL::D3Q27>>), Bgk);
 
 OPENCAL_REGISTER_GPU_COLLISION("MRT", D2Q9,  mrt_d2q9_c,
     (OB::launch_composed_collision_entry<OL::D2Q9,

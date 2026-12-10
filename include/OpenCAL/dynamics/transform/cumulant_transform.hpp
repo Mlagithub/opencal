@@ -4,25 +4,28 @@
 // ============================================================================
 //
 //  矩布局 (2D D2Q9, Q=9):
-//    m[0..2] = C_20, C_02, C_11   (累积量 — shear 松弛, ω_nu)
+//    m[0..2] = C_20, C_02, C_11   (累积量 — 单一速率松弛)
 //    m[3..4] = kc_10, kc_01       (中心一阶矩 — pass-through, C→kc 逆变换用)
 //    m[5]    = rho                 (pass-through)
 //    m[6..7] = ux, uy              (pass-through — to_populations 中 feq 用)
 //    m[8]    = 0
 //
-//  矩布局 (3D D3Q19, Q=19):
-//    m[0..2] = C_xx, C_yy, C_zz   (shear 松弛, ω_nu, eq=cs²)
-//    m[3..5] = C_xy, C_xz, C_yz   (shear 松弛, ω_nu, eq=0)
-//    m[6]    = C_tr                (trace bulk 松弛, ω_bulk, eq=3*cs²)
+//  矩布局 (3D D3Q19/D3Q27):
+//    m[0..2] = C_xx, C_yy, C_zz   (剪切速率)
+//    m[3..5] = C_xy, C_xz, C_yz   (剪切速率)
+//    m[6]    = C_tr                (迹 — bulk 速率)
 //    m[7]    = rho                 (pass-through)
 //    m[8..10]= ux, uy, uz          (pass-through)
-//    m[11..18] = 0
+//    m[11..] = 0
+//
+//  碰撞从 m 恢复 (rho, Pi)，交给 shared rule 按剪切/体黏速率弛豫，再写回 m。
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/rules/cumulant_rule.hpp>
 #include <OpenCAL/dynamics/transform/moment_transform.hpp>
 
 namespace opencal::dynamics {
@@ -60,7 +63,7 @@ struct CumulantTransform<core::lattice::D2Q9> {
         core::real_t kc_02  = k02 - 2*uy*k01 + uy*uy*k00;
         core::real_t kc_11  = k11 - ux*k01 - uy*k10 + ux*uy*k00;
 
-        // Cumulants: C_{ab} = kc_{ab}/ρ − (lower-order correction)
+        // C_{ab} = kc_{ab}/ρ − (lower-order correction)
         m[0] = kc_20 * inv_rho - kc_10 * kc_10 * inv_rho * inv_rho;  // C_20
         m[1] = kc_02 * inv_rho - kc_01 * kc_01 * inv_rho * inv_rho;  // C_02
         m[2] = kc_11 * inv_rho - kc_10 * kc_01 * inv_rho * inv_rho;  // C_11
@@ -70,29 +73,35 @@ struct CumulantTransform<core::lattice::D2Q9> {
         m[8] = 0;
     }
 
-    OPENCAL_HOST_DEV static void equilibrium(
-        core::real_t /*rho*/, const core::real_t* /*u*/, core::real_t m_eq[])
+    OPENCAL_HOST_DEV static void relax_moments(
+        const core::real_t m[], const param_type& p, core::real_t m_out[])
     {
         constexpr core::real_t cs_sq = Lattice::cs_sq;
-        m_eq[0] = cs_sq;  m_eq[1] = cs_sq;  m_eq[2] = 0;
-        for (int k = 3; k < Q; ++k) m_eq[k] = 0;
+        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
+
+        const core::real_t rho = m[5];
+        const core::real_t inv_rho = core::real_t(1) / rho;
+        core::real_t pi[3];
+        pi[0] = rho * m[0] - cs_sq * rho;  // xx
+        pi[1] = rho * m[2];                // xy
+        pi[2] = rho * m[1] - cs_sq * rho;  // yy
+
+        core::real_t pi_post[3];
+        rules::cumulant::relax_pi<Lattice>(pi, p.omega_nu, pi_post);
+
+        m_out[0] = cs_sq + pi_post[0] * inv_rho;
+        m_out[1] = cs_sq + pi_post[2] * inv_rho;
+        m_out[2] = pi_post[1] * inv_rho;
     }
 
-    OPENCAL_HOST_DEV static void relax_moments(
-        const core::real_t m[], const core::real_t m_eq[],
-        const param_type& p, core::real_t m_out[])
-    {
-        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
-        m_out[0] = m[0] - p.omega_nu * (m[0] - m_eq[0]);
-        m_out[1] = m[1] - p.omega_nu * (m[1] - m_eq[1]);
-        m_out[2] = m[2] - p.omega_nu * (m[2] - m_eq[2]);
-    }
     OPENCAL_HOST_DEV static void relax(
-        const core::real_t m[], core::real_t rho, const core::real_t u[],
-        const core::real_t force[], const param_type& params,
-        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+        const core::real_t m[], [[maybe_unused]] core::real_t rho,
+        [[maybe_unused]] const core::real_t u[],
+        [[maybe_unused]] const core::real_t force[], const param_type& params,
+        core::real_t m_out[], [[maybe_unused]] core::Index idx,
+        [[maybe_unused]] const ChannelStorage* channels)
     {
-        default_relax<CumulantTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
+        relax_moments(m, params, m_out);
     }
 
     OPENCAL_HOST_DEV static void to_populations(
@@ -131,7 +140,14 @@ struct CumulantTransform<core::lattice::D2Q9> {
         p.omega_nu = core::real_t(1) / tau_eff;
     }
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
-        return {omega, core::real_t(1.19), core::real_t(1), core::real_t(1)};
+        return {omega, rules::cumulant::omega_bulk, core::real_t(1),
+                core::real_t(1)};
+    }
+
+    /// The reconstruction uses the shifted velocity directly, so the collision
+    /// already carries half the force and the source adds the other half.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(1);
     }
 };
 
@@ -164,7 +180,7 @@ struct CumulantTransform {
         }
 
         core::real_t inv_rho = core::real_t(1) / rho;
-        // Central moments — 3D: kc_{ab} = k_{ab} − u_a u_b ρ
+        // Central moments — kc_{ab} = k_{ab} − u_a u_b ρ
         core::real_t kc_xx = kxx - ux * ux * rho;
         core::real_t kc_yy = kyy - uy * uy * rho;
         core::real_t kc_zz = kzz - uz * uz * rho;
@@ -172,7 +188,7 @@ struct CumulantTransform {
         core::real_t kc_xz = kxz - ux * uz * rho;
         core::real_t kc_yz = kyz - uy * uz * rho;
 
-        // Cumulants — 3D: C = kc / ρ (no lower-order correction needed)
+        // C = kc / ρ
         m[0] = kc_xx * inv_rho;  m[1] = kc_yy * inv_rho;  m[2] = kc_zz * inv_rho;
         m[3] = kc_xy * inv_rho;  m[4] = kc_xz * inv_rho;  m[5] = kc_yz * inv_rho;
         m[6] = m[0] + m[1] + m[2];  // C_tr = trace (for bulk relaxation)
@@ -181,33 +197,43 @@ struct CumulantTransform {
         for (int k = 11; k < Q; ++k) m[k] = 0;
     }
 
-    OPENCAL_HOST_DEV static void equilibrium(
-        core::real_t /*rho*/, const core::real_t* /*u*/, core::real_t m_eq[])
+    OPENCAL_HOST_DEV static void relax_moments(
+        const core::real_t m[], const param_type& p, core::real_t m_out[])
     {
         constexpr core::real_t cs_sq = Lattice::cs_sq;
-        m_eq[0] = cs_sq;  m_eq[1] = cs_sq;  m_eq[2] = cs_sq;
-        m_eq[3] = 0;      m_eq[4] = 0;      m_eq[5] = 0;
-        m_eq[6] = 3 * cs_sq;  // trace equilibrium
-        for (int k = 7; k < Q; ++k) m_eq[k] = 0;
+        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
+
+        const core::real_t rho = m[7];
+        const core::real_t inv_rho = core::real_t(1) / rho;
+        core::real_t pi[6];
+        pi[0] = rho * m[0] - cs_sq * rho;  // xx
+        pi[1] = rho * m[3];                // xy
+        pi[2] = rho * m[4];                // xz
+        pi[3] = rho * m[1] - cs_sq * rho;  // yy
+        pi[4] = rho * m[5];                // yz
+        pi[5] = rho * m[2] - cs_sq * rho;  // zz
+
+        core::real_t pi_post[6];
+        rules::cumulant::relax_pi<Lattice>(pi, p.omega_nu, pi_post);
+
+        m_out[0] = cs_sq + pi_post[0] * inv_rho;
+        m_out[1] = cs_sq + pi_post[3] * inv_rho;
+        m_out[2] = cs_sq + pi_post[5] * inv_rho;
+        m_out[3] = pi_post[1] * inv_rho;
+        m_out[4] = pi_post[2] * inv_rho;
+        m_out[5] = pi_post[4] * inv_rho;
+        m_out[6] = core::real_t(3) * cs_sq +
+                   (pi_post[0] + pi_post[3] + pi_post[5]) * inv_rho;
     }
 
-    OPENCAL_HOST_DEV static void relax_moments(
-        const core::real_t m[], const core::real_t m_eq[],
-        const param_type& p, core::real_t m_out[])
-    {
-        for (int k = 0; k < Q; ++k) m_out[k] = m[k];
-        // Shear relaxation
-        for (int k = 0; k < 6; ++k)
-            m_out[k] = m[k] - p.omega_nu * (m[k] - m_eq[k]);
-        // Bulk trace relaxation
-        m_out[6] = m[6] - p.omega_bulk * (m[6] - m_eq[6]);
-    }
     OPENCAL_HOST_DEV static void relax(
-        const core::real_t m[], core::real_t rho, const core::real_t u[],
-        const core::real_t force[], const param_type& params,
-        core::real_t m_out[], core::Index idx, const ChannelStorage* channels)
+        const core::real_t m[], [[maybe_unused]] core::real_t rho,
+        [[maybe_unused]] const core::real_t u[],
+        [[maybe_unused]] const core::real_t force[], const param_type& params,
+        core::real_t m_out[], [[maybe_unused]] core::Index idx,
+        [[maybe_unused]] const ChannelStorage* channels)
     {
-        default_relax<CumulantTransform, Lattice>(m, rho, u, force, params, m_out, idx, channels);
+        relax_moments(m, params, m_out);
     }
 
     OPENCAL_HOST_DEV static void to_populations(
@@ -254,7 +280,14 @@ struct CumulantTransform {
         p.omega_nu = core::real_t(1) / tau_eff;
     }
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
-        return {omega, core::real_t(1.19), core::real_t(1), core::real_t(1)};
+        return {omega, rules::cumulant::omega_bulk, core::real_t(1),
+                core::real_t(1)};
+    }
+
+    /// The reconstruction uses the shifted velocity directly, so the collision
+    /// already carries half the force and the source adds the other half.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(1);
     }
 };
 

@@ -9,6 +9,7 @@
 //  ⚠ param_type = Transform::param_type (如 DeviceMrtParams),
 //    不是 Base 的 DeviceBgkParams。所有静态参数访问方法均需显式覆盖。
 
+#include <type_traits>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
@@ -16,6 +17,16 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 
 namespace opencal::dynamics {
+
+/// A Transform opts into the ZCS macro writer with `static constexpr bool
+/// zcs_macro = true;`.  The trait keeps the generic LiftToMomentSpace free of
+/// a force-variant tag while still exposing the phase-field specialisation.
+template <class T, class = void>
+struct has_zcs_macro : std::false_type {};
+
+template <class T>
+struct has_zcs_macro<T, std::void_t<decltype(T::zcs_macro)>>
+    : std::bool_constant<T::zcs_macro> {};
 
 template <typename BaseCollision, typename Transform>
 struct LiftToMomentSpace : BaseCollision {
@@ -35,11 +46,10 @@ struct LiftToMomentSpace : BaseCollision {
     // transforms where the SFINAE-guarded override below is disabled
     using Base::compute_and_write_macro;
 
-    // ── ZCS macro compute (仅当 Transform 声明 force_variant==Zcs 时存在) ──
+    // ── ZCS macro compute (仅当 Transform 声明 zcs_macro==true 时存在) ──
     //  Delegates to shared compute_and_write_macro_zcs<Lattice> (macroscopic.hpp).
     template <int Dim = Lattice::D,
-              std::enable_if_t<get_force_variant<Transform>::value
-                               == ForceVariant::Zcs && (Dim >= 1), int> = 0>
+              std::enable_if_t<has_zcs_macro<Transform>::value && (Dim >= 1), int> = 0>
     void compute_and_write_macro(
         const core::real_t f_in[], core::Index idx,
         [[maybe_unused]] const ChannelStorage* channels,
@@ -103,7 +113,7 @@ struct LiftToMomentSpace : BaseCollision {
         Transform::modify_shear_params(p, tau_eff);
     }
 
-    // 设备参数构造 (委托给 Transform, 忽略 body_force — 矩空间模型力通过 AddForce)
+    // 设备参数构造 (委托给 Transform, 忽略 body_force — 矩空间模型力通过 AddSource)
     static param_type make_device_params(
         core::real_t omega, const core::Vector<core::real_t, 3>& /*body_force*/)
     {
@@ -113,6 +123,20 @@ struct LiftToMomentSpace : BaseCollision {
     // 默认参数 (CPU 路径 d_params==nullptr 时使用)
     static param_type make_default_params(core::real_t omega) {
         return Transform::make_default_params(omega);
+    }
+
+    /// Rate at which the moment collision lets the momentum follow a shifted
+    /// equilibrium.  Conserved-moment rules return zero, rules that rebuild
+    /// around the equilibrium return one, and BGK-like rules return their
+    /// relaxation rate.  The Guo source scales its momentum contribution with
+    /// (1 - rate/2) so that collision plus source always advances the raw
+    /// momentum by one full force step.
+    OPENCAL_HOST_DEV core::real_t source_momentum_omega(const void* d_params) const {
+        const param_type params =
+            (d_params != nullptr)
+            ? *static_cast<const param_type*>(d_params)
+            : Transform::make_default_params(this->omega);
+        return Transform::source_momentum_omega(params);
     }
 };
 

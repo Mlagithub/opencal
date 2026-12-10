@@ -5,18 +5,20 @@
 #define ENABLE_PRESSURE_ABORT 0
 #endif
 // ============================================================================
-//  phase_mrt_transform.hpp — Phase-field MRT Transform (D2Q9)
+//  phase_mrt_transform.hpp — Phase-field MRT transform (D2Q9)
 // ============================================================================
 //
-//  Reference: Zhan, Chai, Shi (2022), arXiv:2111.00847v1, Appendix D
+//  Moment-space collision for the ZCS phase-field model.  The transform keeps
+//  the orthogonal D2Q9 moment basis and replaces the ideal-gas equilibrium
+//  with the consistent-conservative one, which carries the phase-field mass
+//  flux m^(φC) and the density gradient ∇ρ.
 //
-//  Provides a relax() method that computes the ZCS consistent-
-//  conservative equilibrium moments m_g^eq (Eq. MgMF1, manuscript.tex:867)
-//  and force moments m_F, then relaxes in moment space with independent
-//  rates per moment (s_g^k).
-//
-//  This Transform uses the same Lallemand & Luo (2000) orthogonal M matrix
-//  as MrtTransform<D2Q9>.  The to_moments / to_populations are identical.
+//  The collision is expressed as an equilibrium part plus a source part:
+//    m_eq — consistent-conservative equilibrium moments;
+//    m_F  — force moments, including the time derivatives of u·m^(φC) and of
+//           the normal-stress projections of u⊗m^(φC).
+//  relax() then evaluates a single contraction:
+//    m_out = m − S·(m − m_eq) + (I − S/2)·m_F
 //
 //  Usage via LiftToMomentSpace:
 //    using PhaseMRT = LiftToMomentSpace<BgkCollision<D2Q9>,
@@ -48,12 +50,11 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     static constexpr int D = 2;
 
     // ── Propagated by LiftToMomentSpace → PullEngine ──
-    //     Zcs-variant triggers the ZCS macro-compute path (rho from
-    //     MacroView, j from PDF).
-    static constexpr ForceVariant force_variant = ForceVariant::Zcs;
+    //     zcs_macro 触发 ZCS 宏观量写出路径 (rho 来自 MacroView, j 来自 PDF)。
+    static constexpr bool zcs_macro = true;
 
     // ── to_moments / to_populations — delegated to MomentTransform<D2Q9> ──
-    //  (single source of truth for the Lallemand & Luo M / M⁻¹ matrices)
+    //  (single source of truth for the orthogonal M / M⁻¹ matrices)
 
     OPENCAL_HOST_DEV static void to_moments(const core::real_t f[],
                                              core::real_t m[]) {
@@ -72,20 +73,20 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     }
 
     // ═════════════════════════════════════════════════════════════════
-    //  make_default_params — 论文推荐的 s_g^k
+    //  make_default_params — 推荐松弛率
     // ═════════════════════════════════════════════════════════════════
     //
-    //  Moment ordering (Lallemand & Luo 2000):
+    //  Moment ordering:
     //    [ρ₀, e, ε, jx, qx, jy, qy, pxx, pxy]
     //
-    //  s[4], s[6] (ghost modes qx, qy) are the key stability knobs:
-    //  set to 1.8 to damp high-order oscillations at the interface.
+    //  The energy modes (e, ε) and the ghost modes (qx, qy) are critically
+    //  damped (s = 1).  The consistent-conservative equilibrium is recovered
+    //  from the reconstructed populations, so a partially relaxed energy mode
+    //  would leave an out-of-equilibrium pressure trace at the interface and
+    //  feed back as an interface oscillation.  s = 1 removes that trace
+    //  within one step instead of letting it accumulate.
+    //  The shear modes (pxx, pxy) keep the physical viscosity through omega.
     OPENCAL_HOST_DEV static param_type make_default_params(core::real_t omega) {
-        // ── Stability-optimized relaxation rates for ZCS multiphase ──
-        // Energy modes (e, ε) at critical damping (s=1.0) prevent
-        // pressure oscillation overshoot from the ZCS equilibrium mismatch.
-        // Ghost modes (qx, qy) at s=1.0 avoid amplifying interface waves.
-        // Shear modes (pxx, pxy) use omega for physical viscosity.
         param_type p{};
         p.s[0] = core::real_t(0);               // ρ₀ conserved
         p.s[1] = core::real_t(1.0);             // e   (energy — critical damping)
@@ -99,8 +100,14 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
         return p;
     }
 
+    /// Momentum is a conserved moment; the ZCS path applies its own force
+    /// moments, so this value is only a fallback for generic composition.
+    OPENCAL_HOST_DEV static core::real_t source_momentum_omega(const param_type&) {
+        return core::real_t(0);
+    }
+
     // ═════════════════════════════════════════════════════════════════
-    //  Shear-aware interface (for potential AddSGS wrapping)
+    //  Shear-rate interface — used by SGS wrappers
     // ═════════════════════════════════════════════════════════════════
     OPENCAL_HOST_DEV static core::real_t get_shear_tau(const param_type& p) {
         return core::real_t(1) / p.s[7];
@@ -111,61 +118,78 @@ struct PhaseMrtTransform<core::lattice::D2Q9> {
     }
 
     // ═════════════════════════════════════════════════════════════════
-    //  relax — ZCS equilibrium + force + relaxation in one pass
+    //  Inputs shared by the equilibrium and source-moment helpers
     // ═════════════════════════════════════════════════════════════════
     //
-    //  Receives raw moments m = M · f_in, plus all collision context.
-    //  The method:
-    //    1. Reconstructs f_in from m (for pressure)
-    //    2. Reads m^(φC), ∇ρ from ChannelStorage
-    //    3. Computes pressure p (ZCS formula, Eq. 328)
-    //    4. Computes equilibrium moments m_eq (Eq. MgMF1, line 867)
-    //    5. Computes force moments m_F  (Eq. MgMF1, line 878, Remark 3)
-    //    6. Relaxes:  m_out = m - S·(m - m_eq) + (I - S/2)·m_F
-    OPENCAL_HOST_DEV static void relax(
+    //  The pressure reconstruction consumes the reconstructed populations
+    //  and the two phase-field channels; the equilibrium and source terms
+    //  both need the same guarded density and the same channel values.
+    //  Keeping them in one stack value avoids re-reading the channels and
+    //  guarantees that both terms see identical inputs.
+    struct RelaxContext {
+        core::real_t rho;           // guarded density
+        core::real_t inv_rho;       // 1 / guarded density
+        core::real_t pressure;      // consistent-conservative pressure
+        core::real_t m_phi_c[D];    // m^(φC)
+        core::real_t grad_rho[D];   // ∇ρ
+    };
+
+    // ═════════════════════════════════════════════════════════════════
+    //  compute_pressure — reconstruct f, read channels, recover p
+    // ═════════════════════════════════════════════════════════════════
+    //
+    //  The pressure is not an independent variable: it is recovered from the
+    //  non-conserved part of the reconstructed populations so that the
+    //  equilibrium stays consistent with the discrete density.  For the
+    //  D2Q9 rest weight w0 and H = 0 (BGK limit, Δt = 1):
+    //
+    //    sum_nonzero = Σ_{i≠0} f_i
+    //    s0          = -w0 (ρ|u|² + m^(φC)·u) / (2 c_s²)
+    //    bracket     = sum_nonzero + (1/2) u·∇ρ + s0
+    //    p           = c_s² / (1 - w0) · bracket
+    //
+    //  s0 removes the velocity-dependent part that the equilibrium rest
+    //  population contributes, so the reconstructed pressure reflects the
+    //  non-conserved moments rather than the raw population sum; the 1/2
+    //  term is the half-step density-gradient correction.
+    OPENCAL_HOST_DEV static RelaxContext compute_pressure(
         const core::real_t m[],
         core::real_t rho,
         const core::real_t u[],
-        const core::real_t force[],
-        const param_type& p,
-        core::real_t m_out[],
-        [[maybe_unused]] core::Index idx,
+        core::Index idx,
         const ChannelStorage* channels)
     {
-        core::real_t cs2 = Lattice::cs_sq;
-        // For D2Q9 in lattice units: c = Δx/Δt = 1, c² = 3·c_s²
-        core::real_t c2 = core::real_t(3) * cs2;   // c²
+        const core::real_t cs2 = Lattice::cs_sq;
 
-        // ── 1. Reconstruct f_in to compute pressure ──
+        RelaxContext ctx{};
+
+        // ── Reconstruct f_in to compute pressure ──
         core::real_t f[Q];
         to_populations(m, f);
 
-        // ── 2. Read m^(φC) and ∇ρ from ChannelStorage ──
-        core::real_t m_phi_c[D] = {};
-        core::real_t grad_rho[D] = {};
+        // ── Read m^(φC) and ∇ρ from ChannelStorage ──
         if (channels) {
             #pragma unroll
-for (int d = 0; d < D; ++d) {
-    const core::real_t* ptr = channels->in_ptr<channel::MPhiC<Lattice::D>>(d);
-    if (ptr) {
-        core::real_t val = ptr[idx];
-        if (std::isnan(val)) val = core::real_t(0);
-        m_phi_c[d] = val;
-    }
-}
-#pragma unroll
-for (int d = 0; d < D; ++d) {
-    const core::real_t* ptr = channels->in_ptr<channel::GradRho<Lattice::D>>(d);
-    if (ptr) {
-        core::real_t val = ptr[idx];
-        if (std::isnan(val)) val = core::real_t(0);
-        grad_rho[d] = val;
-    }
-}
+            for (int d = 0; d < D; ++d) {
+                const core::real_t* ptr = channels->in_ptr<channel::MPhiC<Lattice::D>>(d);
+                if (ptr) {
+                    core::real_t val = ptr[idx];
+                    if (std::isnan(val)) val = core::real_t(0);
+                    ctx.m_phi_c[d] = val;
+                }
+            }
+            #pragma unroll
+            for (int d = 0; d < D; ++d) {
+                const core::real_t* ptr = channels->in_ptr<channel::GradRho<Lattice::D>>(d);
+                if (ptr) {
+                    core::real_t val = ptr[idx];
+                    if (std::isnan(val)) val = core::real_t(0);
+                    ctx.grad_rho[d] = val;
+                }
+            }
         }
 
-        // ── 3. Compute pressure (ZCS Eq. 328, H=0, Δt=1) ──
-        //     Reconstruct physical velocity j/rho
+        // ── Reconstruct physical velocity j/rho ──
         core::real_t jx = core::real_t(0), jy = core::real_t(0);
         #pragma unroll
         for (int i = 0; i < Q; ++i) {
@@ -184,7 +208,7 @@ for (int d = 0; d < D; ++d) {
             rho = core::real_t(1.0);
         }
 
-        core::real_t inv_rho = core::real_t(1) / rho;
+        const core::real_t inv_rho = core::real_t(1) / rho;
         core::real_t u_phys_x = jx * inv_rho;
         core::real_t u_phys_y = jy * inv_rho;
 
@@ -202,18 +226,18 @@ for (int d = 0; d < D; ++d) {
         #pragma unroll
         for (int i = 1; i < Q; ++i) sum_nonzero += f[i];
 
-        core::real_t u_dot_grad_rho =
-            u_phys_x * grad_rho[0] + u_phys_y * grad_rho[1];
+        const core::real_t u_dot_grad_rho =
+            u_phys_x * ctx.grad_rho[0] + u_phys_y * ctx.grad_rho[1];
 
         // s_0 = -w_0 (ρ|u|² + m^(φC)·u) / (2c_s²)
-        core::real_t w0 = Lattice::w_at(0);
-        core::real_t u2 = u_phys_x * u_phys_x + u_phys_y * u_phys_y;
-        core::real_t m_dot_u = m_phi_c[0] * u_phys_x
-                             + m_phi_c[1] * u_phys_y;
-        core::real_t s0 = -w0 * (rho * u2 + m_dot_u)
-                         / (core::real_t(2) * cs2);
+        const core::real_t w0 = Lattice::w_at(0);
+        const core::real_t u2 = u_phys_x * u_phys_x + u_phys_y * u_phys_y;
+        const core::real_t m_dot_u = ctx.m_phi_c[0] * u_phys_x
+                                   + ctx.m_phi_c[1] * u_phys_y;
+        const core::real_t s0 = -w0 * (rho * u2 + m_dot_u)
+                              / (core::real_t(2) * cs2);
 
-        core::real_t half_plus_H = core::real_t(0.5);  // H=0 (BGK limit)
+        const core::real_t half_plus_H = core::real_t(0.5);  // H=0
         core::real_t bracket = sum_nonzero
                              + half_plus_H * u_dot_grad_rho + s0;
         // ---- Safety clamps -------------------------------------------------
@@ -232,118 +256,172 @@ for (int d = 0; d < D; ++d) {
                          pressure, p_min, p_max);
 #if ENABLE_PRESSURE_ABORT
             OPENCAL_ERROR("Pressure out of bounds critical abort. pressure={}, rho={}, ux={}, uy={}, mx={}, my={}, grad_rho=[{},{}], u·∇ρ={}, s0={}",
-                         pressure, rho, u[0], u[1], m_phi_c[0], m_phi_c[1], grad_rho[0], grad_rho[1], u_dot_grad_rho, s0);
+                         pressure, rho, u[0], u[1], ctx.m_phi_c[0], ctx.m_phi_c[1], ctx.grad_rho[0], ctx.grad_rho[1], u_dot_grad_rho, s0);
             std::exit(EXIT_FAILURE);
 #else
             pressure = std::clamp(pressure, p_min, p_max);
 #endif
         }
-        // Early abort on first NaN/inf to pinpoint failure
+        // A non-finite pressure cannot be relaxed away; stop at the source
+        // instead of letting NaN propagate into the PDF field.
         if (std::isnan(pressure) || std::isinf(pressure)) {
             OPENCAL_ERROR("Pressure became invalid ({}). rho={}, ux={}, uy={}, mx={}, my={}, grad_rho=[{},{}], u·∇ρ={}, s0={}",
-                         pressure, rho, u[0], u[1], m_phi_c[0], m_phi_c[1], grad_rho[0], grad_rho[1], u_dot_grad_rho, s0);
+                         pressure, rho, u[0], u[1], ctx.m_phi_c[0], ctx.m_phi_c[1], ctx.grad_rho[0], ctx.grad_rho[1], u_dot_grad_rho, s0);
             std::exit(EXIT_FAILURE);
         }
-        // OPENCAL_DEBUG("Pressure: {}", pressure);  // disabled: too verbose
 
+        ctx.rho = rho;
+        ctx.inv_rho = inv_rho;
+        ctx.pressure = pressure;
+        return ctx;
+    }
 
-        // ── 4. Equilibrium moments m_eq (Eq. MgMF1, line 867) ──
-        //     Notation: u = (u, v), m^(φC) = (mx, my), c = lattice speed
+    // ═════════════════════════════════════════════════════════════════
+    //  compute_equilibrium_moments — m_eq
+    // ═════════════════════════════════════════════════════════════════
+    //
+    //  Notation: u = (ux, uy), m^(φC) = (mx, my), c = lattice speed.
+    //
+    //  m_eq[0] is the conserved reference density m[0], not the local ρ.
+    //  Σg_i = ρ₀ is the invariant of the consistent-conservative
+    //  formulation, so relaxing against ρ would inject a spurious
+    //  (ρ − ρ₀) non-equilibrium term at every step.  With s[0] = 0 the
+    //  equilibrium value of that moment never enters the collision; only
+    //  the source term changes m[0].
+    OPENCAL_HOST_DEV static void compute_equilibrium_moments(
+        const core::real_t m[],
+        const core::real_t u[],
+        const RelaxContext& ctx,
+        core::real_t m_eq[])
+    {
+        const core::real_t c2 = core::real_t(3) * Lattice::cs_sq;
+        const core::real_t pressure = ctx.pressure;
+
         core::real_t ux = u[0], uy = u[1];
-        core::real_t mx = m_phi_c[0], my = m_phi_c[1];
+        const core::real_t mx = ctx.m_phi_c[0], my = ctx.m_phi_c[1];
 
         // ── Guard u (collision velocity) against NaN/inf ──
         if (std::isnan(ux) || std::isinf(ux)) ux = core::real_t(0);
         if (std::isnan(uy) || std::isinf(uy)) uy = core::real_t(0);
 
-        core::real_t rho_u2 = rho * (ux * ux + uy * uy);
-        core::real_t u_dot_m = ux * mx + uy * my;
+        const core::real_t rho_u2 = ctx.rho * (ux * ux + uy * uy);
+        const core::real_t u_dot_m = ux * mx + uy * my;
 
-        // Bug #1 FIX: m_eq[0] must be rho_0 = m[0] (constant reference density),
-        // NOT the physical rho. In ZCS, sum(g_i) = rho_0 is a conserved invariant.
-        // Using m_eq[0] = rho would accumulate (rho - rho_0) + u·∇ρ drift every step.
-        // Since s[0]=0 (conserved), the only effect of m_eq[0] is through the force:
-        //   m_out[0] = m[0] - 0*(m[0]-m_eq[0]) + (1-0)*m_F[0] = m[0] + u·∇ρ
-        // Setting m_eq[0] = m[0] avoids the spurious (rho - rho_0) non-equilibrium term.
-        // c = 1 in LB units → ρu/c = ρu, c_inv = 1
-        m_out[0] = m[0];  // ρ₀ (constant reference density = m[0] in ZCS)
-        m_out[1] = -core::real_t(4) * m[0]
-                 + (core::real_t(6) * pressure
-                    + core::real_t(3) * rho_u2
-                    + core::real_t(3) * u_dot_m) / c2;
-        m_out[2] = core::real_t(4) * m[0]
-                 - (core::real_t(9) * pressure
-                    + core::real_t(3) * rho_u2
-                    + core::real_t(3) * u_dot_m) / c2;
-        m_out[3] = rho * ux;
-        m_out[4] = -rho * ux;
-        m_out[5] = rho * uy;
-        m_out[6] = -rho * uy;
-        m_out[7] = (ux * mx - uy * my
-                   + rho * (ux * ux - uy * uy)) / c2;
-        m_out[8] = (ux * my + uy * mx
-                   + core::real_t(2) * rho * ux * uy)
-                  / (core::real_t(2) * c2);
+        // c = 1 in lattice units → ρu/c = ρu, c_inv = 1
+        m_eq[0] = m[0];  // ρ₀ (constant reference density = m[0])
+        m_eq[1] = -core::real_t(4) * m[0]
+                + (core::real_t(6) * pressure
+                   + core::real_t(3) * rho_u2
+                   + core::real_t(3) * u_dot_m) / c2;
+        m_eq[2] = core::real_t(4) * m[0]
+                - (core::real_t(9) * pressure
+                   + core::real_t(3) * rho_u2
+                   + core::real_t(3) * u_dot_m) / c2;
+        m_eq[3] = ctx.rho * ux;
+        m_eq[4] = -ctx.rho * ux;
+        m_eq[5] = ctx.rho * uy;
+        m_eq[6] = -ctx.rho * uy;
+        m_eq[7] = (ux * mx - uy * my
+                  + ctx.rho * (ux * ux - uy * uy)) / c2;
+        m_eq[8] = (ux * my + uy * mx
+                  + core::real_t(2) * ctx.rho * ux * uy)
+                 / (core::real_t(2) * c2);
+    }
 
-        // Save m_eq for the relaxation step
-        core::real_t m_eq[Q];
-        #pragma unroll
-        for (int k = 0; k < Q; ++k) m_eq[k] = m_out[k];
+    // ═════════════════════════════════════════════════════════════════
+    //  compute_source_moments — m_F
+    // ═════════════════════════════════════════════════════════════════
+    //
+    //  The mass-flux and stress modes require the time derivative of
+    //  u·m^(φC) and of the normal-stress projections of u⊗m^(φC).
+    //  At leading order the density and m^(φC) are constant in time, so
+    //    ∂_t(u·m^(φC))          ≈ (F·m^(φC)) / ρ
+    //    ∂_t(u m_x^φC − v m_y^φC) ≈ (Fx m_x^φC − Fy m_y^φC) / ρ
+    //    ∂_t(u m_y^φC + v m_x^φC) ≈ (Fx m_y^φC + Fy m_x^φC) / ρ
+    //  These derivatives enter the energy and normal-stress source moments
+    //  alongside the direct u·F and u⊗F contributions; omitting them would
+    //  make the force response inconsistent with the mass-flux transport.
+    OPENCAL_HOST_DEV static void compute_source_moments(
+        const core::real_t u[],
+        const core::real_t force[],
+        const RelaxContext& ctx,
+        core::real_t m_F[])
+    {
+        const core::real_t c2 = core::real_t(3) * Lattice::cs_sq;
+        const core::real_t inv_rho = ctx.inv_rho;
 
-        // ── 5. Force moments m_F (Eq. MgMF1, line 878, Remark 3) ──
-        //     Remark 3 "second way": M_2F ≈ uF + Fu (O(Ma·Δt + Ma²) error).
-        //
-        //     Bug #2 FIX: m_F[1,2] include ∂_t(u·m^φC) term from Eq. MgMF1 line 880:
-        //       m_F[1] = [3∂_t(u·m^φC) + 6u·F] / c²
-        //     Using Appendix B Remark 3 approximation:
-        //       ∂_t(u·m^φC) ≈ (F/ρ)·m^φC  (since ∂_tρ≈0, ∂_t(m^φC)≈0 at leading order)
-        //     So: 3∂_t(u·m^φC)/c² ≈ 3*(F·m^φC/ρ)/c²
-        //
-        //     Bug #3 FIX: m_F[7,8] include ∂_t(u m_x^φC - v m_y^φC) and similar:
-        //       ∂_t(u m_α^φC) ≈ F_x m_α^φC/ρ  (Remark 3 approximation)
-        core::real_t Fx = force[0], Fy = force[1];
+        core::real_t ux = u[0], uy = u[1];
+        const core::real_t mx = ctx.m_phi_c[0], my = ctx.m_phi_c[1];
+        if (std::isnan(ux) || std::isinf(ux)) ux = core::real_t(0);
+        if (std::isnan(uy) || std::isinf(uy)) uy = core::real_t(0);
 
-        core::real_t u_dot_F = ux * Fx + uy * Fy;
-        core::real_t u_dot_grad = ux * grad_rho[0] + uy * grad_rho[1];
+        const core::real_t Fx = force[0], Fy = force[1];
 
-        // ∂_t(u·m^φC) ≈ F·m^φC/ρ  (Remark 3 / Appendix B)
-        // Note: inv_rho = 1/rho already defined above (line ~182)
-        core::real_t F_dot_m = Fx * mx + Fy * my;
-        core::real_t dt_u_dot_m = F_dot_m * inv_rho;  // ≈ ∂_t(u·m^φC)
+        const core::real_t u_dot_F = ux * Fx + uy * Fy;
+        const core::real_t u_dot_grad = ux * ctx.grad_rho[0]
+                                      + uy * ctx.grad_rho[1];
 
-        // ∂_t(u m_x^φC - v m_y^φC) ≈ Fx*mx/ρ - Fy*my/ρ
-        core::real_t dt_pxx_m = (Fx * mx - Fy * my) * inv_rho;
-        // ∂_t(u m_y^φC + v m_x^φC) ≈ Fx*my/ρ + Fy*mx/ρ
-        core::real_t dt_pxy_m = (Fx * my + Fy * mx) * inv_rho;
+        const core::real_t F_dot_m = Fx * mx + Fy * my;
+        const core::real_t dt_u_dot_m = F_dot_m * inv_rho;
 
-        core::real_t m_F[Q];
+        const core::real_t dt_pxx_m = (Fx * mx - Fy * my) * inv_rho;
+        const core::real_t dt_pxy_m = (Fx * my + Fy * mx) * inv_rho;
+
         m_F[0] = u_dot_grad;
-        // m_F[1] = [3∂_t(u·m^φC) + 6u·F] / c²  (Eq. MgMF1 line 880)
+        // m_F[1] = [3∂_t(u·m^(φC)) + 6u·F] / c²
         m_F[1] = (core::real_t(3) * dt_u_dot_m
                   + core::real_t(6) * u_dot_F) / c2;
-        // m_F[2] = -u·∇ρ - [3∂_t(u·m^φC) + 6u·F] / c²
+        // m_F[2] = -u·∇ρ - [3∂_t(u·m^(φC)) + 6u·F] / c²
         m_F[2] = -u_dot_grad
                - (core::real_t(3) * dt_u_dot_m
                   + core::real_t(6) * u_dot_F) / c2;
-        m_F[3] = Fx;   // c_inv = 1 in LB units
+        m_F[3] = Fx;   // c_inv = 1 in lattice units
         m_F[4] = -Fx;
         m_F[5] = Fy;
         m_F[6] = -Fy;
-        // m_F[7] = (2/3)(u∂_xρ - v∂_yρ) + [2(uFx-vFy) + ∂_t(um_x^φC-vm_y^φC)] / c²
+        // m_F[7] = (2/3)(u∂_xρ − v∂_yρ) + [2(uFx−vFy) + ∂_t(um_x^φC−vm_y^φC)] / c²
         m_F[7] = core::real_t(2) / core::real_t(3)
-               * (ux * grad_rho[0] - uy * grad_rho[1])
+               * (ux * ctx.grad_rho[0] - uy * ctx.grad_rho[1])
                + (core::real_t(2) * (ux * Fx - uy * Fy)
                   + dt_pxx_m) / c2;
         // m_F[8] = (1/3)(u∂_yρ + v∂_xρ) + [2(uFy+vFx) + ∂_t(um_y^φC+vm_x^φC)] / (2c²)
         m_F[8] = core::real_t(1) / core::real_t(3)
-               * (ux * grad_rho[1] + uy * grad_rho[0])
+               * (ux * ctx.grad_rho[1] + uy * ctx.grad_rho[0])
                + (core::real_t(2) * (ux * Fy + uy * Fx)
                   + dt_pxy_m)
                  / (core::real_t(2) * c2);
+    }
 
-        // ── 6. Moment-space collision ──
-        //     m_out[k] = m[k] - s[k]·(m[k] - m_eq[k])
-        //              + (1 - s[k]/2)·m_F[k]
+    // ═════════════════════════════════════════════════════════════════
+    //  relax — equilibrium + source, then one relaxation contraction
+    // ═════════════════════════════════════════════════════════════════
+    //
+    //  Receives raw moments m = M · f_in plus the collision context.
+    //  The helper functions own the reconstruction of the consistent-
+    //  conservative pressure, the equilibrium moments, and the force
+    //  moments; this function only applies
+    //    m_out = m − S·(m − m_eq) + (I − S/2)·m_F
+    //  and rejects non-finite results.
+    OPENCAL_HOST_DEV static void relax(
+        const core::real_t m[],
+        core::real_t rho,
+        const core::real_t u[],
+        const core::real_t force[],
+        const param_type& p,
+        core::real_t m_out[],
+        core::Index idx,
+        const ChannelStorage* channels)
+    {
+        const RelaxContext ctx =
+            compute_pressure(m, rho, u, idx, channels);
+
+        core::real_t m_eq[Q];
+        compute_equilibrium_moments(m, u, ctx, m_eq);
+
+        core::real_t m_F[Q];
+        compute_source_moments(u, force, ctx, m_F);
+
+        // ── Moment-space collision ──
         #pragma unroll
         for (int k = 0; k < Q; ++k) {
             core::real_t df = m[k] - m_eq[k];

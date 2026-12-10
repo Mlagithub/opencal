@@ -16,49 +16,196 @@
 namespace opencal::dynamics::relaxation {
 
 // ============================================================================
-// Error mask bit definitions for stability guard reporting
+// Error mask bit definitions for stability guard reporting.
+//
+// The bits are shared by every distribution that runs through the kernel.  A
+// scalar distribution (e.g. temperature) reuses them with a different meaning:
+// it never raises ERR_NEGATIVE_DENSITY because its scalar is allowed to be
+// negative; a non-finite scalar sets ERR_NAN_DENSITY; the Mach limit sets
+// ERR_MACH_EXCEEDED.
 // ============================================================================
 inline constexpr uint64_t ERR_NEGATIVE_DENSITY = 1ULL << 0;
 inline constexpr uint64_t ERR_NAN_DENSITY       = 1ULL << 1;
 inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;
 
 /**
- * @brief Gather-then-Collapse two-phase kernel for LBM Pull-scheme collision.
+ * @brief Macro state produced after gathering one node's populations.
  *
- * This is the canonical inner-loop template shared by all collision operators
- * (BGK, TRT, MRT, Cumulant, etc.).
+ * A single scalar plus a D-vector covers every distribution driven by the
+ * kernel: the fluid path stores (rho, u), the thermal path stores (T, u) where
+ * u is read from the coupled fluid field.  Keeping the shape identical lets
+ * the guard and collapse strategies stay independent of which scalar it is.
+ */
+template <int D>
+struct MacroState {
+    core::real_t value;
+    core::Vector<core::real_t, D> u;
+};
+
+// ============================================================================
+// Fluid strategies: delegate to the collision operator that already owns the
+// macroscopic computation and the relaxation formula.
+// ============================================================================
+
+/// Compute (rho, u) with the collision operator and write the MacroView.
+template <typename Lattice, typename RelaxOp>
+struct FluidMacroWriter {
+    const RelaxOp& relax_op;
+    opencal::representation::pdf::MacroView& macro;
+
+    inline MacroState<Lattice::D> operator()(
+        const std::array<core::real_t, Lattice::Q>& f_in,
+        core::Index idx,
+        const ChannelStorage* extra,
+        const core::Vector<core::real_t, Lattice::D>& force) const
+    {
+        MacroState<Lattice::D> state;
+        core::real_t u_arr[Lattice::D];
+        relax_op.compute_and_write_macro(
+            f_in.data(), idx, extra, state.value, u_arr, macro, force);
+        for (int d = 0; d < Lattice::D; ++d)
+            state.u[d] = u_arr[d];
+        return state;
+    }
+};
+
+/// Density/Mach/NaN check for fluid distributions.  A chemical-potential
+/// scalar rides the same kernel, so it takes the Mach-only variant.
+template <typename Lattice, typename RelaxOp>
+struct FluidGuardPolicy {
+    inline std::uint64_t operator()(core::real_t rho, core::real_t u_sq,
+                                    core::Index idx) const
+    {
+        const std::uint64_t mask =
+            ASSERT_LBM_STABLE_MASK(rho, u_sq, Lattice::cs_sq);
+        if constexpr (RelaxOp::force_variant == ForceVariant::ChemicalPotential) {
+            OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, Lattice::cs_sq, idx);
+        } else {
+            OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, Lattice::cs_sq, idx);
+        }
+        return mask;
+    }
+};
+
+/// Relax the fluid populations with the collision operator's own formula.
+template <typename Lattice, typename RelaxOp>
+struct FluidCollapse {
+    const RelaxOp& relax_op;
+
+    inline std::array<core::real_t, Lattice::Q> operator()(
+        const std::array<core::real_t, Lattice::Q>& f_in,
+        const MacroState<Lattice::D>& state,
+        core::Index idx,
+        const ChannelStorage* extra,
+        const core::Vector<core::real_t, Lattice::D>& force) const
+    {
+        return relax_op.relax(f_in, state.value, state.u, force, idx, extra);
+    }
+};
+
+// ============================================================================
+// Shared collapse phase — macro writer → guard → relax → write next parity.
+// Kept separate from the gather so the safe and offset gather paths share one
+// implementation of the physics and of the guard bit contract.
+// ============================================================================
+template <typename Lattice, typename MacroWriter, typename GuardPolicy,
+          typename Collapse>
+inline void collapse_after_gather(
+    opencal::representation::pdf::PdfView<Lattice>& pdfs,
+    core::Index idx,
+    int next_parity,
+    const std::array<core::real_t, Lattice::Q>& f_in,
+    const MacroWriter& macro_writer,
+    const GuardPolicy& guard_policy,
+    const Collapse& collapse,
+    std::uint64_t& err_mask,
+    const core::Vector<core::real_t, Lattice::D>& force,
+    const ChannelStorage* extra)
+{
+    const MacroState<Lattice::D> state = macro_writer(f_in, idx, extra, force);
+
+    err_mask |= guard_policy(state.value, state.u.norm_sq(), idx);
+
+    const std::array<core::real_t, Lattice::Q> f_out =
+        collapse(f_in, state, idx, extra, force);
+
+    constexpr int Q = Lattice::Q;
+    for (int i = 0; i < Q; ++i)
+        pdfs.f(idx, i, next_parity) = f_out[i];
+}
+
+/**
+ * @brief Gather-then-collapse kernel with pluggable macro/guard/collapse
+ *        strategies, safe (bounds-checked) gather path.
  *
- * Phase 1 — GATHER:
- *   For each Lattice direction i, read f_i from the neighbor at x - c_i
- *   (i.e., pull from the opposite direction).  Uses domain::neighbor_index()
- *   with bounds checking (safe path).  Out-of-bounds neighbors fall back to
- *   half-way bounce-back using the local node's opp[i] population.
+ * Phase 1 — GATHER: for each direction read the population from the neighbour
+ * at x - c_i (pull).  Out-of-bounds neighbours fall back to half-way
+ * bounce-back using the local opp[i] population.
  *
- * Phase 2 — COLLAPSE:
- *   compute_macro(f_in) → (rho, u)
- *   Stability guard (in registers, zero extra memory reads):
- *     err_mask |= (rho <= 0) | isnan(rho) | (|u|² >= cs²)
- *   Write macroscopic state to MacroView
- *   relax_op(f_in, rho, u) → f_out
- *   Write f_out to PdfView[next_parity]
+ * Phase 2 — COLLAPSE: the macro writer turns f_in into a MacroState, the guard
+ * policy OR-s stability bits into err_mask, the collapse strategy produces
+ * f_out, and f_out is written to the next parity.
  *
- * @tparam Lattice    Lattice descriptor (D2Q9, D3Q19, D3Q27).
- * @tparam RelaxOp    Callable with signature:
- *     std::array<real_t, Q> relax(
- *         const std::array<real_t, Q>& f_in,
- *         real_t rho,
- *         const Vector<real_t, D>& u,
- *         const Vector<real_t, D>& force) const;
+ * A caller supplies the three strategies as self-contained value types; the
+ * kernel owns no distribution-specific knowledge.  This is what lets the
+ * thermal ADE solver share the streaming and parity contract with the fluid
+ * solver while keeping its own scalar and guard semantics.
  *
- * @param pdfs       PdfView (read from parity, write to 1-parity).
- * @param macro      MacroView (write ρ, u).
- * @param idx        Current node flat index.
- * @param parity     Current time-step parity for reading.
- * @param relax_op   Collision operator's relax function.
+ * @param pdfs         Population view (read from parity, write to 1-parity).
+ * @param idx          Current node flat index.
+ * @param parity       Current time-step parity for reading.
+ * @param macro_writer Callable (f_in, idx, extra, force) -> MacroState<D>.
+ * @param guard_policy Callable (scalar, |u|², idx) -> stability bitmask.
+ * @param collapse     Callable (f_in, state, idx, extra, force) -> f_out.
  * @param[out] err_mask  Accumulated stability bitmask (OR-ed, not overwritten).
- * @param force      Per-node body force (read from ForceView in collide_and_stream).
+ * @param force        Per-node body force.
+ * @param extra        Optional advection channel storage.
+ */
+template <typename Lattice, typename MacroWriter, typename GuardPolicy,
+          typename Collapse>
+inline void gather_then_collapse_custom(
+    opencal::representation::pdf::PdfView<Lattice>& pdfs,
+    core::Index idx,
+    int parity,
+    const MacroWriter& macro_writer,
+    const GuardPolicy& guard_policy,
+    const Collapse& collapse,
+    std::uint64_t& err_mask,
+    const core::Vector<core::real_t, Lattice::D>& force = {},
+    const ChannelStorage* extra = nullptr)
+{
+    constexpr int Q = Lattice::Q;
+
+    const core::Index Nx = pdfs.nx();
+    const core::Index Ny = pdfs.ny();
+    const core::Index Nz = pdfs.nz();
+    const bool per_x = pdfs.per_x();
+    const bool per_y = pdfs.per_y();
+    const bool per_z = pdfs.per_z();
+
+    std::array<core::real_t, Q> f_in;
+    for (int i = 0; i < Q; ++i) {
+        const int gather_dir = Lattice::opp[i];
+        auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
+            idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
+
+        if (opt_neighbor) {
+            f_in[i] = pdfs.f(*opt_neighbor, i, parity);
+        } else {
+            // Half-way bounce-back fallback for domain boundaries.
+            f_in[i] = pdfs.f(idx, Lattice::opp[i], parity);
+        }
+    }
+
+    collapse_after_gather(pdfs, idx, 1 - parity, f_in, macro_writer,
+                          guard_policy, collapse, err_mask, force, extra);
+}
+
+/**
+ * @brief Fluid gather-then-collapse on the safe gather path.
  *
- * Grid dimensions and periodicity are queried from PdfView.
+ * Thin wrapper that binds the collision operator to the macro/guard/collapse
+ * strategies so the fluid path keeps its exact previous behaviour.
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
@@ -71,71 +218,12 @@ inline void gather_then_collapse(
     const core::Vector<core::real_t, Lattice::D>& force = {},
     const ChannelStorage* extra = nullptr)
 {
-    constexpr int Q = Lattice::Q;
-    constexpr int D = Lattice::D;
-    const int next_parity = 1 - parity;
-
-    const core::Index Nx = pdfs.nx();
-    const core::Index Ny = pdfs.ny();
-    const core::Index Nz = pdfs.nz();
-    const bool per_x = pdfs.per_x();
-    const bool per_y = pdfs.per_y();
-    const bool per_z = pdfs.per_z();
-
-    // =========================================================================
-    // Phase 1: GATHER — pull f_i from each neighbor at x - c_i
-    // =========================================================================
-    std::array<core::real_t, Q> f_in;
-
-    for (int i = 0; i < Q; ++i) {
-        int gather_dir = Lattice::opp[i];
-        auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-            idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
-
-        if (opt_neighbor) {
-            f_in[i] = pdfs.f(*opt_neighbor, i, parity);
-        } else {
-            // Half-way bounce-back fallback for domain boundaries
-            f_in[i] = pdfs.f(idx, Lattice::opp[i], parity);
-        }
-    }
-
-    // =========================================================================
-    // Phase 2: COLLAPSE — macroscopic → stability → relax → write
-    // =========================================================================
-    //
-    //   Every CollisionOp now provides compute_and_write_macro (either via
-    //   DefaultMacroCompute inheritance or a combinator override).
-    //   The kernel always delegates — no compile-time branching needed.
-    // =========================================================================
-
-    core::real_t rho;
-    core::Vector<core::real_t, D> u;
-
-    {
-        core::real_t u_arr[D];
-        relax_op.compute_and_write_macro(
-            f_in.data(), idx, extra, rho, u_arr, macro, force);
-        for (int d = 0; d < D; ++d) u[d] = u_arr[d];
-    }
-
-    // Stability guard
-    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
-    if constexpr (RelaxOp::force_variant == ForceVariant::ChemicalPotential) {
-        // Scalar φ: can be negative, only check Mach number and NaN
-        OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u.norm_sq(), Lattice::cs_sq, idx);
-    } else {
-        // Fluid (standard, ZCS, etc.): rho must be positive
-        OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
-    }
-
-    // Collision operator: f_in → f_out
-    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force, idx, extra);
-
-    // Write to next parity
-    for (int i = 0; i < Q; ++i) {
-        pdfs.f(idx, i, next_parity) = f_out[i];
-    }
+    gather_then_collapse_custom<Lattice>(
+        pdfs, idx, parity,
+        FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
+        FluidGuardPolicy<Lattice, RelaxOp>{},
+        FluidCollapse<Lattice, RelaxOp>{relax_op},
+        err_mask, force, extra);
 }
 
 // ============================================================================
@@ -143,14 +231,12 @@ inline void gather_then_collapse(
 // ============================================================================
 
 /**
- * @brief Fast-path gather_then_collapse for inner nodes.
+ * @brief Fluid gather-then-collapse using precomputed neighbour offsets.
  *
- * Uses precomputed NeighborOffsets to replace coordinate-based neighbor
- * lookup with a single integer addition: nei = idx + offset[i].
- * Eliminates index→coord→index round-trip and bounds-checking branch.
- *
- * Falls back to the safe-path overload if offsets are not provided
- * (e.g., for outer / boundary nodes in Phase B3).
+ * Replaces the coordinate-based neighbour lookup with a single integer
+ * addition (nei = idx + offset[i]), removing the index→coord→index round-trip
+ * and the bounds-check branch.  The collapse phase is shared with the safe
+ * path so physics and guard bits stay identical.
  */
 template <typename Lattice, typename RelaxOp>
 inline void gather_then_collapse(
@@ -165,39 +251,18 @@ inline void gather_then_collapse(
     const ChannelStorage* extra = nullptr)
 {
     constexpr int Q = Lattice::Q;
-    constexpr int D = Lattice::D;
-    const int next_parity = 1 - parity;
 
-    // Phase 1: GATHER — direct offset addition (fast path)
     std::array<core::real_t, Q> f_in;
     for (int i = 0; i < Q; ++i) {
-        core::Index nei = idx + offsets.gather_offset[i];
+        const core::Index nei = idx + offsets.gather_offset[i];
         f_in[i] = pdfs.f(nei, i, parity);
     }
 
-    // Phase 2: COLLAPSE — unified (every CollisionOp has compute_and_write_macro)
-    core::real_t rho;
-    core::Vector<core::real_t, D> u;
-
-    {
-        core::real_t u_arr[D];
-        relax_op.compute_and_write_macro(
-            f_in.data(), idx, extra, rho, u_arr, macro, force);
-        for (int d = 0; d < D; ++d) u[d] = u_arr[d];
-    }
-
-    err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
-    if constexpr (RelaxOp::force_variant == ForceVariant::ChemicalPotential) {
-        OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u.norm_sq(), Lattice::cs_sq, idx);
-    } else {
-        OPENCAL_HOT_STABILITY_CHECK(rho, u.norm_sq(), Lattice::cs_sq, idx);
-    }
-
-    std::array<core::real_t, Q> f_out = relax_op.relax(f_in, rho, u, force, idx, extra);
-
-    for (int i = 0; i < Q; ++i) {
-        pdfs.f(idx, i, next_parity) = f_out[i];
-    }
+    collapse_after_gather(pdfs, idx, 1 - parity, f_in,
+                          FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
+                          FluidGuardPolicy<Lattice, RelaxOp>{},
+                          FluidCollapse<Lattice, RelaxOp>{relax_op},
+                          err_mask, force, extra);
 }
 
 } // namespace opencal::dynamics::relaxation

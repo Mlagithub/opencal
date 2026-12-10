@@ -265,7 +265,10 @@ Physics:
     required: false
     default: "None"
     enum: ["None", "Smagorinsky", "Wale"]
-    description: Subgrid-scale turbulence model (layered on top of Dynamics)
+    description: >
+      Independent LES wrapper layered on top of Dynamics; it does not select
+      the collision rule. The Moment representation does not support an LES
+      wrapper.
   # ── SGS model constants ──
   SmagorinskyCs:
     type: number
@@ -281,12 +284,6 @@ Physics:
     min: 0.1
     max: 1.0
     description: WALE model constant (used only when Sgs = "Wale")
-  Force:
-    type: string
-    required: false
-    default: "None"
-    enum: ["None"]
-    description: External force scheme (Guo/EDM/VelocityShift/Boussinesq exist as headers but not yet wired)
   # ── Constant body force (e.g. for body-force-driven channel flow) ──
   BodyForce:
     type: vector_number
@@ -337,7 +334,7 @@ Execution:
     type: string
     required: false
     default: "CpuSerial"
-    enum: ["CpuSerial", "CpuOmp", "Cuda", "GpuHip"]
+    enum: ["CpuSerial", "CpuOmp", "Cuda"]
     description: Parallel execution backend
   Threads:
     type: int64

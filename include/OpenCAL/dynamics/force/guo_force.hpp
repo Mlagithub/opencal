@@ -1,18 +1,18 @@
 #pragma once
 // ============================================================================
-//  guo_force.hpp — GuoForce 力方案 (CPU + GPU)
+//  guo_force.hpp — Guo body-force scheme for the distribution path
 // ============================================================================
 //
-//  Guo et al. (2002), Phys. Rev. E 65, 046308.
-//
-//  VelocityShift 模式:
-//    u_eff = u + tau * F / rho
-//    f_out = collide(f_in, u_eff) + (1-ω/2)·w_i·[(c_i-u)·F/cs² + (c_i·u)(c_i·F)/cs⁴]
-// ============================================================================
+//  The scheme combines the velocity the equilibrium sees with a source term.
+//  Both pieces are defined in rules/force_rule.hpp; this type only plugs them
+//  into the AddSource combinator.  The equilibrium uses the half-force
+//  velocity u + F/(2 rho), and the source is evaluated at that same velocity
+//  so the two half steps are not counted twice.
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/rules/force_rule.hpp>
 
 namespace opencal::dynamics {
 
@@ -22,7 +22,7 @@ struct GuoForce {
     static constexpr ForceVariant variant = ForceVariant::Guo;
     static constexpr bool has_post_collision_source_term = true;
 
-    // 速度偏移: u → u + tau * F / rho
+    /// Half-force velocity handed to the collision equilibrium.
     OPENCAL_HOST_DEV static void compute_effective_velocity(
         const core::real_t u[],
         const core::real_t force[],
@@ -30,12 +30,12 @@ struct GuoForce {
         core::real_t /*tau*/,
         core::real_t u_eff[])
     {
-        for (int d = 0; d < Lattice::D; ++d)
-            u_eff[d] = u[d] + core::real_t(0.5) * force[d] / rho;
+        rules::effective_velocity<Lattice>(rho, u, force, u_eff);
     }
 
-    // 碰撞后源项: S_i = (1-ω/2)·w_i·[(c_i-u)·F/cs² + (c_i·u)(c_i·F)/cs⁴]
-    // 所有项统一乘以 (1-ω/2)
+    /// Add the Guo source to the collided populations.  `u` is the physical
+    /// velocity from compute_effective_velocity, which is what the source is
+    /// defined against.
     OPENCAL_HOST_DEV static void compute_source_term(
         const core::real_t /*f_pre*/[],
         core::real_t /*rho*/,
@@ -46,23 +46,11 @@ struct GuoForce {
         [[maybe_unused]] core::Index idx = 0,
         [[maybe_unused]] const ChannelStorage* extra = nullptr)
     {
-        constexpr int Q = Lattice::Q;
-        constexpr int D = Lattice::D;
-        core::real_t cs2 = Lattice::cs_sq;
-        core::real_t cs4 = cs2 * cs2;
-        core::real_t prefactor = core::real_t(1) - core::real_t(0.5) * omega;
-
-        for (int i = 0; i < Q; ++i) {
-            core::real_t cu = 0, cF = 0, c_minus_u_dot_F = 0;
-            for (int d = 0; d < D; ++d) {
-                core::real_t cd = static_cast<core::real_t>(Lattice::c_at(i, d));
-                cu += cd * u[d];
-                cF += cd * force[d];
-                c_minus_u_dot_F += (cd - u[d]) * force[d];
-            }
-            f_post[i] += prefactor * Lattice::w_at(i)
-                       * (c_minus_u_dot_F / cs2 + cu * cF / cs4);
-        }
+        core::real_t source[Lattice::Q];
+        rules::population_source<Lattice>(u, force, omega, source);
+        #pragma unroll
+        for (int i = 0; i < Lattice::Q; ++i)
+            f_post[i] += source[i];
     }
 };
 
