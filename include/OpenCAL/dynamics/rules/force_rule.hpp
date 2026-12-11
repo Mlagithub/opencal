@@ -57,10 +57,10 @@ OPENCAL_HOST_DEV inline void effective_velocity(core::real_t rho,
 /// Velocity of the post-collision distribution: u + F / rho.  One full step
 /// therefore adds F / rho to the physical velocity.
 template <class Lattice>
-OPENCAL_HOST_DEV inline void post_velocity(core::real_t rho,
-                                           const core::real_t u[],
-                                           const core::real_t force[],
-                                           core::real_t u_post[])
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE void post_velocity(core::real_t rho,
+                                                        const core::real_t u[],
+                                                        const core::real_t force[],
+                                                        core::real_t u_post[])
 {
     constexpr int D = Lattice::D;
     const core::real_t invrho = rho > core::real_t(0)

@@ -30,10 +30,10 @@ InitialCondition:
   perturbation_wavenumber: 0.1
 
 Execution:
-  MaxSteps: 500
+  MaxSteps: 2000
   Convergence:
     Enabled: true
-    Interval: 1000
+    Interval: 500
   Backend: "CpuSerial"
   Threads: 10
   Observers: 
@@ -47,7 +47,7 @@ Execution:
       flow_dir_x: 1.0
       flow_dir_y: 0.0
     - type: "PerformanceObserver"
-      interval: 10000
+      interval: 500
       output_path: "perf.csv"
 
 Zones:

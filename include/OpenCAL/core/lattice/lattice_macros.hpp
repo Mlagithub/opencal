@@ -19,3 +19,17 @@
 #else
 #define OPENCAL_HOST_DEV
 #endif
+
+// Hot-path inlining hints for host code.  The moment gather calls the
+// equilibrium and reconstruction helpers nine times per node, so a missed
+// inline there costs far more than the extra code.
+#if defined(_MSC_VER)
+#define OPENCAL_FORCEINLINE __forceinline
+#define OPENCAL_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPENCAL_FORCEINLINE inline __attribute__((always_inline))
+#define OPENCAL_NOINLINE __attribute__((noinline))
+#else
+#define OPENCAL_FORCEINLINE inline
+#define OPENCAL_NOINLINE
+#endif

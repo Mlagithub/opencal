@@ -24,8 +24,8 @@ namespace opencal::dynamics::rules {
 /// (1/cs^2, 1/(2 cs^4), 1/(2 cs^2)) instead of being written as 3, 4.5 and
 /// 1.5, so a lattice with a different cs^2 keeps a consistent expansion.
 template <class Lattice>
-OPENCAL_HOST_DEV inline core::real_t equilibrium(int i, core::real_t rho,
-                                                 const core::real_t* u)
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE core::real_t equilibrium(
+    int i, core::real_t rho, const core::real_t* u)
 {
     using real_t = core::real_t;
     constexpr int D = Lattice::D;
@@ -51,8 +51,8 @@ OPENCAL_HOST_DEV inline core::real_t equilibrium(int i, core::real_t rho,
 /// Equilibrium for every direction.  A separate overload keeps the PDF fast
 /// path a single flat loop over Q.
 template <class Lattice>
-OPENCAL_HOST_DEV inline void equilibrium(core::real_t rho, const core::real_t* u,
-                                         core::real_t* feq)
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE void equilibrium(
+    core::real_t rho, const core::real_t* u, core::real_t* feq)
 {
     #pragma unroll
     for (int i = 0; i < Lattice::Q; ++i)
@@ -64,10 +64,9 @@ OPENCAL_HOST_DEV inline void equilibrium(core::real_t rho, const core::real_t* u
 /// as relax_pi followed by reconstruction, but avoids the round trip through
 /// the second moment.
 template <class Lattice>
-OPENCAL_HOST_DEV inline void relax_populations(const core::real_t* f,
-                                               const core::real_t* feq,
-                                               core::real_t omega,
-                                               core::real_t* f_out)
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE void relax_populations(
+    const core::real_t* f, const core::real_t* feq, core::real_t omega,
+    core::real_t* f_out)
 {
     #pragma unroll
     for (int i = 0; i < Lattice::Q; ++i)
@@ -81,8 +80,8 @@ OPENCAL_HOST_DEV inline void relax_populations(const core::real_t* f,
 /// stores and every consumer indexes through its single mapping.  The trace is
 /// relaxed together with the shear, because plain BGK has a single rate.
 template <class Lattice>
-OPENCAL_HOST_DEV inline void relax_pi(const core::real_t* pi, core::real_t omega,
-                                      core::real_t* pi_post)
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE void relax_pi(
+    const core::real_t* pi, core::real_t omega, core::real_t* pi_post)
 {
     constexpr int n_pi = Lattice::D * (Lattice::D + 1) / 2;
     const core::real_t relax = core::real_t(1) - omega;

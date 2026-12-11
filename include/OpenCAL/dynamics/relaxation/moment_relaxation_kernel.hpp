@@ -32,6 +32,7 @@
 
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
+#include <OpenCAL/core/static_for.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -200,36 +201,132 @@ namespace opencal::dynamics::relaxation
                              BackendKind backend =
                                  BackendKind::CpuSerial) const
         {
+            const int extent[3] = {grid_.nx, grid_.ny, grid_.nz};
+            const core::Index stride[3] = {
+                core::Index(1),
+                core::Index(grid_.nx),
+                core::Index(grid_.nx) * core::Index(grid_.ny)};
+
             auto body = [&](core::Index idx) {
-                if (solid_[idx] || !owns_node(idx))
+                if (solid_[idx])
                     return;
+
+                // Decode the linear index once per node.  The previous version
+                // called neighbor() for every direction, which decoded the
+                // index with two integer divisions each time (~18 divisions
+                // per node) and dominated this pass.
+                int pos[3] = {0, 0, 0};
+                {
+                    core::Index rem = idx;
+                    for (int d = 0; d < dim; ++d)
+                    {
+                        pos[d] = static_cast<int>(
+                            rem % static_cast<core::Index>(extent[d]));
+                        rem /= static_cast<core::Index>(extent[d]);
+                    }
+                }
 
                 real_t sum_rho = real_t(0);
                 std::array<real_t, dim> sum_u{};
                 std::array<std::array<real_t, dim>, dim> sum_m{};
 
-                for (int i = 0; i < Q; ++i)
-                {
-                    core::Index src = 0;
-                    if (!neighbor(idx, i, src))
-                        continue;
+                core::static_for<static_cast<std::size_t>(Q)>([&](auto ic) {
+                    // Compile-time direction index: c_at/w_at fold to constants
+                    // and the reconstruction chain is inlined per direction, so
+                    // the gather has no Q loop and no table lookups.  The axis
+                    // structure is selected at compile time (dim is a class
+                    // constant), keeping the body fully scalarised.
+                    static_assert(dim == 2 || dim == 3,
+                                  "moment gather supports 2D and 3D lattices");
+                    constexpr int I = static_cast<int>(decltype(ic)::value);
+                    constexpr int c0 = Lattice::c_at(I, 0);
+                    constexpr int c1 = dim >= 2 ? Lattice::c_at(I, 1) : 0;
+                    constexpr int c2 = dim >= 3 ? Lattice::c_at(I, 2) : 0;
+
+                    int q0 = pos[0] - c0;
+                    if (q0 < 0)
+                    {
+                        if (!grid_.periodic[0])
+                            return;
+                        q0 += extent[0];
+                    }
+                    else if (q0 >= extent[0])
+                    {
+                        if (!grid_.periodic[0])
+                            return;
+                        q0 -= extent[0];
+                    }
+
+                    int q1 = 0;
+                    if constexpr (dim >= 2)
+                    {
+                        q1 = pos[1] - c1;
+                        if (q1 < 0)
+                        {
+                            if (!grid_.periodic[1])
+                                return;
+                            q1 += extent[1];
+                        }
+                        else if (q1 >= extent[1])
+                        {
+                            if (!grid_.periodic[1])
+                                return;
+                            q1 -= extent[1];
+                        }
+                    }
+
+                    int q2 = 0;
+                    if constexpr (dim >= 3)
+                    {
+                        q2 = pos[2] - c2;
+                        if (q2 < 0)
+                        {
+                            if (!grid_.periodic[2])
+                                return;
+                            q2 += extent[2];
+                        }
+                        else if (q2 >= extent[2])
+                        {
+                            if (!grid_.periodic[2])
+                                return;
+                            q2 -= extent[2];
+                        }
+                    }
+
+                    core::Index src =
+                        static_cast<core::Index>(q0) +
+                        static_cast<core::Index>(q1) * stride[1];
+                    if constexpr (dim >= 3)
+                        src += static_cast<core::Index>(q2) * stride[2];
+
                     if (solid_[src])
-                        continue;
+                        return;
 
-                    const real_t f = reconstruct_post(cur, src, i);
-
-                    std::array<real_t, dim> c{};
-                    for (int d = 0; d < dim; ++d)
-                        c[d] = static_cast<real_t>(Lattice::c_at(i, d));
+                    const real_t f = reconstruct_post(cur, src, I);
+                    const real_t r0 = static_cast<real_t>(c0);
+                    const real_t r1 = static_cast<real_t>(c1);
+                    const real_t r2 = static_cast<real_t>(c2);
 
                     sum_rho += f;
-                    for (int a = 0; a < dim; ++a)
+                    sum_u[0] += f * r0;
+                    sum_m[0][0] += f * r0 * r0;
+                    if constexpr (dim >= 2)
                     {
-                        sum_u[a] += f * c[a];
-                        for (int b = 0; b < dim; ++b)
-                            sum_m[a][b] += f * c[a] * c[b];
+                        sum_u[1] += f * r1;
+                        sum_m[0][1] += f * r0 * r1;
+                        sum_m[1][0] += f * r1 * r0;
+                        sum_m[1][1] += f * r1 * r1;
                     }
-                }
+                    if constexpr (dim >= 3)
+                    {
+                        sum_u[2] += f * r2;
+                        sum_m[0][2] += f * r0 * r2;
+                        sum_m[1][2] += f * r1 * r2;
+                        sum_m[2][0] += f * r2 * r0;
+                        sum_m[2][1] += f * r2 * r1;
+                        sum_m[2][2] += f * r2 * r2;
+                    }
+                });
 
                 const real_t rho = sum_rho;
                 const real_t cs2 = Lattice::cs_sq;
@@ -285,6 +382,9 @@ namespace opencal::dynamics::relaxation
         void set_body_force(const std::array<real_t, dim> &force)
         {
             body_force_ = force;
+            has_force_ = false;
+            for (int d = 0; d < dim; ++d)
+                has_force_ = has_force_ || body_force_[d] != real_t(0);
         }
         const std::array<real_t, dim> &body_force() const
         {
@@ -328,57 +428,78 @@ namespace opencal::dynamics::relaxation
             return d == 0 ? grid_.nx : (d == 1 ? grid_.ny : grid_.nz);
         }
 
-        core::Index index(const int pos[dim]) const
+        /// Third-order Hermite correction for direction i.  Cold path: only
+        /// reached with ReconstructionOrder == 3, and deliberately kept out of
+        /// line so the second-order gather body stays small enough to inline.
+        /// The stored Pi is the off-equilibrium part of the deviatoric second
+        /// moment, so the total S used here is S = u u + Pi / rho.
+        OPENCAL_NOINLINE real_t third_order_term(core::Index n, int i,
+                                                 const real_t *u,
+                                                 real_t rho) const
         {
-            core::Index idx = 0;
-            core::Index stride = 1;
-            for (int d = 0; d < dim; ++d)
+            const core::Index base = n * layout::n_pi;
+            auto S = [&](int a, int b) -> real_t {
+                return u[a] * u[b] +
+                       pi_post_[base + layout::pi_index(a, b)] / rho;
+            };
+
+            real_t third = real_t(0);
+            if constexpr (dim == 2)
             {
-                idx += static_cast<core::Index>(pos[d]) * stride;
-                stride *= static_cast<core::Index>(size(d));
+                const real_t cx = static_cast<real_t>(Lattice::c_at(i, 0));
+                const real_t cy = static_cast<real_t>(Lattice::c_at(i, 1));
+                const real_t H_xxy = cx * cx * cy - cy / real_t(3);
+                const real_t H_xyy = cx * cy * cy - cx / real_t(3);
+                const real_t t_xxy =
+                    S(0, 0) * u[1] + real_t(2) * S(0, 1) * u[0] -
+                    real_t(2) * u[0] * u[0] * u[1];
+                const real_t t_xyy =
+                    S(1, 1) * u[0] + real_t(2) * S(0, 1) * u[1] -
+                    real_t(2) * u[0] * u[1] * u[1];
+                third = H_xxy * t_xxy + H_xyy * t_xyy;
             }
-            return idx;
-        }
-
-        /// Neighbour reached by stepping backwards along direction i, wrapping
-        /// periodic axes.  Returns false when a non-periodic axis would be
-        /// left, which marks the source as outside this kernel's data.
-        bool neighbor(core::Index idx, int i, core::Index &out) const
-        {
-            return step(idx, i, -1, out);
-        }
-
-        bool step(core::Index idx, int i, int sign, core::Index &out) const
-        {
-            int pos[dim]{};
-            core::Index rem = idx;
-            for (int d = 0; d < dim; ++d)
+            else
             {
-                pos[d] = static_cast<int>(rem % static_cast<core::Index>(size(d)));
-                rem /= static_cast<core::Index>(size(d));
-            }
+                const real_t c[3] = {
+                    static_cast<real_t>(Lattice::c_at(i, 0)),
+                    static_cast<real_t>(Lattice::c_at(i, 1)),
+                    static_cast<real_t>(Lattice::c_at(i, 2))};
+                auto H = [&](int a, int b, int cc) -> real_t {
+                    return c[a] * c[b] * c[cc] -
+                           (c[a] * (b == cc ? 1 : 0) +
+                            c[b] * (a == cc ? 1 : 0) +
+                            c[cc] * (a == b ? 1 : 0)) /
+                               real_t(3);
+                };
 
-            for (int d = 0; d < dim; ++d)
-            {
-                const int extent = size(d);
-                int q = pos[d] + sign * Lattice::c_at(i, d);
-                if (q < 0)
-                {
-                    if (!grid_.periodic[d])
-                        return false;
-                    q += extent;
-                }
-                else if (q >= extent)
-                {
-                    if (!grid_.periodic[d])
-                        return false;
-                    q -= extent;
-                }
-                pos[d] = q;
-            }
+                const real_t t_xxy = S(0, 0) * u[1] +
+                                     real_t(2) * S(0, 1) * u[0] -
+                                     real_t(2) * u[0] * u[0] * u[1];
+                const real_t t_xyy = S(1, 1) * u[0] +
+                                     real_t(2) * S(0, 1) * u[1] -
+                                     real_t(2) * u[0] * u[1] * u[1];
+                const real_t t_xxz = S(0, 0) * u[2] +
+                                     real_t(2) * S(0, 2) * u[0] -
+                                     real_t(2) * u[0] * u[0] * u[2];
+                const real_t t_xzz = S(2, 2) * u[0] +
+                                     real_t(2) * S(0, 2) * u[2] -
+                                     real_t(2) * u[0] * u[2] * u[2];
+                const real_t t_yzz = S(2, 2) * u[1] +
+                                     real_t(2) * S(1, 2) * u[2] -
+                                     real_t(2) * u[1] * u[2] * u[2];
+                const real_t t_yyz = S(1, 1) * u[2] +
+                                     real_t(2) * S(1, 2) * u[1] -
+                                     real_t(2) * u[1] * u[1] * u[2];
+                const real_t t_xyz = S(0, 2) * u[1] +
+                                     S(1, 2) * u[0] + S(0, 1) * u[2] -
+                                     real_t(2) * u[0] * u[1] * u[2];
 
-            out = index(pos);
-            return true;
+                third = H(0, 0, 1) * t_xxy + H(0, 1, 1) * t_xyy +
+                        H(0, 0, 2) * t_xxz + H(0, 2, 2) * t_xzz +
+                        H(1, 2, 2) * t_yzz + H(1, 1, 2) * t_yyz +
+                        H(0, 1, 2) * t_xyz;
+            }
+            return third;
         }
 
     public:
@@ -387,8 +508,9 @@ namespace opencal::dynamics::relaxation
         /// the wall force be reported as a pressure and a viscous part: the
         /// equilibrium contribution carries the pressure, the relaxed Pi the
         /// viscous stress.  The cut-link wall pass reads both parts.
-        void post_parts(const view_t &cur, core::Index n, int i,
-                        real_t &feq_out, real_t &neq_out) const
+        OPENCAL_FORCEINLINE void post_parts(const view_t &cur, core::Index n,
+                                           int i, real_t &feq_out,
+                                           real_t &neq_out) const
         {
             const real_t rho = cur.rho(n);
             real_t u[dim];
@@ -400,7 +522,7 @@ namespace opencal::dynamics::relaxation
             // source contribution to the second moment is already part of
             // pi_post, so the force is not applied a second time here.  With
             // a zero force the velocity is unchanged.
-            if (rho > real_t(0))
+            if (has_force_ && rho > real_t(0))
                 rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
 
             const real_t w = Lattice::w_at(i);
@@ -422,80 +544,18 @@ namespace opencal::dynamics::relaxation
 
             neq_out = real_t(4.5) * w * ne;
 
-            // Third-order Hermite correction.  The stored Pi is the
-            // off-equilibrium part of the deviatoric second moment, so the
-            // total S used by the expansion is S = u u + Pi / rho.
+            // Third-order Hermite correction.  Kept in a cold, non-inlined
+            // helper so the second-order hot path stays small enough for the
+            // compiler to inline it into the nine-direction gather.
             if (reconstruction_order_ >= 3 && rho > real_t(0))
-            {
-                auto S = [&](int a, int b) -> real_t {
-                    return u[a] * u[b] +
-                           pi_post_[base + layout::pi_index(a, b)] / rho;
-                };
-
-                real_t third = real_t(0);
-                if constexpr (dim == 2)
-                {
-                    const real_t cx = static_cast<real_t>(Lattice::c_at(i, 0));
-                    const real_t cy = static_cast<real_t>(Lattice::c_at(i, 1));
-                    const real_t H_xxy = cx * cx * cy - cy / real_t(3);
-                    const real_t H_xyy = cx * cy * cy - cx / real_t(3);
-                    const real_t t_xxy =
-                        S(0, 0) * u[1] + real_t(2) * S(0, 1) * u[0] -
-                        real_t(2) * u[0] * u[0] * u[1];
-                    const real_t t_xyy =
-                        S(1, 1) * u[0] + real_t(2) * S(0, 1) * u[1] -
-                        real_t(2) * u[0] * u[1] * u[1];
-                    third = H_xxy * t_xxy + H_xyy * t_xyy;
-                }
-                else
-                {
-                    const real_t c[3] = {
-                        static_cast<real_t>(Lattice::c_at(i, 0)),
-                        static_cast<real_t>(Lattice::c_at(i, 1)),
-                        static_cast<real_t>(Lattice::c_at(i, 2))};
-                    auto H = [&](int a, int b, int cc) -> real_t {
-                        return c[a] * c[b] * c[cc] -
-                               (c[a] * (b == cc ? 1 : 0) +
-                                c[b] * (a == cc ? 1 : 0) +
-                                c[cc] * (a == b ? 1 : 0)) /
-                                   real_t(3);
-                    };
-
-                    const real_t t_xxy = S(0, 0) * u[1] +
-                                         real_t(2) * S(0, 1) * u[0] -
-                                         real_t(2) * u[0] * u[0] * u[1];
-                    const real_t t_xyy = S(1, 1) * u[0] +
-                                         real_t(2) * S(0, 1) * u[1] -
-                                         real_t(2) * u[0] * u[1] * u[1];
-                    const real_t t_xxz = S(0, 0) * u[2] +
-                                         real_t(2) * S(0, 2) * u[0] -
-                                         real_t(2) * u[0] * u[0] * u[2];
-                    const real_t t_xzz = S(2, 2) * u[0] +
-                                         real_t(2) * S(0, 2) * u[2] -
-                                         real_t(2) * u[0] * u[2] * u[2];
-                    const real_t t_yzz = S(2, 2) * u[1] +
-                                         real_t(2) * S(1, 2) * u[2] -
-                                         real_t(2) * u[1] * u[2] * u[2];
-                    const real_t t_yyz = S(1, 1) * u[2] +
-                                         real_t(2) * S(1, 2) * u[1] -
-                                         real_t(2) * u[1] * u[1] * u[2];
-                    const real_t t_xyz = S(0, 2) * u[1] +
-                                         S(1, 2) * u[0] + S(0, 1) * u[2] -
-                                         real_t(2) * u[0] * u[1] * u[2];
-
-                    third = H(0, 0, 1) * t_xxy + H(0, 1, 1) * t_xyy +
-                            H(0, 0, 2) * t_xxz + H(0, 2, 2) * t_xzz +
-                            H(1, 2, 2) * t_yzz + H(1, 1, 2) * t_yyz +
-                            H(0, 1, 2) * t_xyz;
-                }
-
-                neq_out += w * rho * real_t(13.5) * third;
-            }
+                neq_out += w * rho * real_t(13.5) *
+                           third_order_term(n, i, u, rho);
         }
 
         /// Post-collision value along direction i at node n, rebuilt from the
         /// equilibrium plus the relaxed Pi cached by stage I.
-        real_t reconstruct_post(const view_t &cur, core::Index n, int i) const
+        OPENCAL_FORCEINLINE real_t reconstruct_post(const view_t &cur,
+                                                    core::Index n, int i) const
         {
             real_t feq = real_t(0);
             real_t neq = real_t(0);
@@ -511,6 +571,7 @@ namespace opencal::dynamics::relaxation
         std::vector<real_t> omega_eff_;
         std::vector<real_t> pi_post_;
         std::array<real_t, dim> body_force_{};
+        bool has_force_ = false;
         std::unique_ptr<collision_t> collision_;
         std::string collision_name_;
         int reconstruction_order_ = 2;
