@@ -9,15 +9,32 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <type_traits>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace opencal {
 namespace {
 
 using Lattice = core::lattice::D2Q9;
-using Storage = opencal::representation::moment::MomentStorage<2, double, double>;
-using View = opencal::representation::moment::MomentView<2, double, double>;
-using Kernel = opencal::dynamics::relaxation::MomentRelaxationKernel<Lattice, double, double>;
-using Pack = communication::MomentHaloPack<Lattice, double, double>;
+using Storage = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
+using View = opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>;
+using Kernel = opencal::dynamics::relaxation::MomentRelaxationKernel<Lattice, opencal::core::real_t, opencal::core::real_t>;
+using Pack = communication::MomentHaloPack<Lattice, opencal::core::real_t, opencal::core::real_t>;
 
 TEST(MomentHaloPack, RoundTripPreservesRelaxedState) {
     typename Kernel::Grid grid{1, 1, 1, {false, false, false}};
@@ -47,14 +64,14 @@ TEST(MomentHaloPack, RoundTripPreservesRelaxedState) {
                  core::span<const core::Index>(nodes.data(), nodes.size()),
                  buffer);
 
-    EXPECT_DOUBLE_EQ(target_view.rho(0), 1.25);
-    EXPECT_DOUBLE_EQ(target_view.u(0, 0), 0.1);
-    EXPECT_DOUBLE_EQ(target_view.u(0, 1), -0.2);
+    expect_close(target_view.rho(0), 1.25);
+    expect_close(target_view.u(0, 0), 0.1);
+    expect_close(target_view.u(0, 1), -0.2);
     for (int c = 0; c < opencal::representation::moment::MomentLayout<2>::n_pi; ++c) {
-        EXPECT_DOUBLE_EQ(target_kernel.post_pi(0, c),
+        expect_close(target_kernel.post_pi(0, c),
                          0.01 * static_cast<double>(c + 1));
     }
-    EXPECT_DOUBLE_EQ(target_kernel.effective_omega(0), 0.7);
+    expect_close(target_kernel.effective_omega(0), 0.7);
 }
 
 } // namespace

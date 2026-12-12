@@ -74,10 +74,10 @@ TEST(ForceAccumulator, AllreduceHookSumsEveryValue)
     acc.add_zone(1, force_t{0.0, 2.0}, force_t{0.0, 0.0}, force_t{0.0, 0.0});
 
     int calls = 0;
-    acc.set_allreduce([&](double *data, int n) {
+    acc.set_allreduce([&](opencal::core::real_t *data, int n) {
         ++calls;
         for (int i = 0; i < n; ++i)
-            data[i] += 10.0; // pretend every value arrives from one more rank
+            data[i] += opencal::core::real_t(10); // pretend every value arrives from one more rank
     });
     acc.reduce();
 

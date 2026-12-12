@@ -24,16 +24,20 @@ InitialCondition:
   u0: 0.2
 
 Execution:
-  MaxSteps: 2500
-  Backend: "CpuOmp"
+  MaxSteps: 25000
+  Backend: "CpuSerial"
+  Threads: 8
   Observers:
     - type: "FieldSnapshot"
       interval: 250
     - type: "KineticEnergy"
-      interval: 250
+      interval: 25000
       output_path: "kinetic_energy.csv"
     - type: "KineticEnergySpectrum"
-      interval: 500
+      interval: 500000
       output_path: "energy_spectrum.csv"
+    - type: "PerformanceObserver"
+      interval: 500
+      output_path: "perf.csv"
 
 Zones: []

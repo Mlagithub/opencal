@@ -10,6 +10,23 @@
 
 #include <filesystem>
 #include <string>
+#include <type_traits>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace opencal {
 namespace {
@@ -83,12 +100,12 @@ TEST(CheckpointCodec, PdfRoundTrip) {
     for (core::Index i = 0; i < Fixture::N; ++i) {
         for (int q = 0; q < Lattice::Q; ++q)
             for (int p = 0; p < 2; ++p)
-                EXPECT_DOUBLE_EQ(target.pdfs.f(i, q, p),
+                expect_close(target.pdfs.f(i, q, p),
                                  1000.0 * p + 100.0 * q + i + 0.5);
-        EXPECT_DOUBLE_EQ(target.macro.rho(i), 1.0 + 0.1 * i);
-        EXPECT_DOUBLE_EQ(target.macro.ux(i), 0.01 * i);
-        EXPECT_DOUBLE_EQ(target.macro.uy(i), -0.02 * i);
-        EXPECT_DOUBLE_EQ(target.macro.uz(i), 0.03 * i);
+        expect_close(target.macro.rho(i), 1.0 + 0.1 * i);
+        expect_close(target.macro.ux(i), 0.01 * i);
+        expect_close(target.macro.uy(i), -0.02 * i);
+        expect_close(target.macro.uz(i), 0.03 * i);
         EXPECT_EQ(target.flags.get_flag(i),
                   (i % 2 == 0) ? NodeFlag::FLUID
                                : NodeFlag::SOLID_BOUNCE_BACK);

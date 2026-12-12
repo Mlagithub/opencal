@@ -124,6 +124,21 @@ namespace opencal::representation::moment
             return pi_ + static_cast<Index>(c - layout::n_macro) * pi_stride_;
         }
 
+        /// Mutable counterpart of component_data(), for a kernel that writes a
+        /// contiguous batch of nodes at once.  The same restriction applies:
+        /// a batch write bypasses the accessor, so the element type must be
+        /// compute precision.
+        core::real_t *mutable_component_data(int c)
+        {
+            static_assert(std::is_same_v<MacroT, core::real_t> &&
+                              std::is_same_v<PiT, core::real_t>,
+                          "batched writes need compute-precision elements; "
+                          "decode quantized storage first");
+            if (c < layout::n_macro)
+                return macro_ + static_cast<Index>(c) * macro_stride_;
+            return pi_ + static_cast<Index>(c - layout::n_macro) * pi_stride_;
+        }
+
         static const char *component_name(int c)
         {
             static const char *const macro_names[4] = {"rho", "ux", "uy", "uz"};

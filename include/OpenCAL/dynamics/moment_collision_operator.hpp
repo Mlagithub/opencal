@@ -34,9 +34,15 @@ namespace opencal::dynamics {
 
 /// Batch inputs shared by every moment collision policy.  The kernel owns the
 /// scratch the gather stage reads back, so the operator receives it per call.
+///
+/// The relaxed Pi is stored component major: component c of node n sits at
+/// `pi_post[c * pi_stride + n]`.  A node's own entries are therefore strided,
+/// but every consumer sweeps nodes in storage order, and the gather stage
+/// reads one whole component of a batch as a single vector load.
 template <int D, class MacroT, class PiT>
 struct MomentCollisionContext {
-    core::real_t *pi_post = nullptr;   ///< num_nodes * MomentLayout::n_pi
+    core::real_t *pi_post = nullptr;   ///< MomentLayout::n_pi rows of pi_stride
+    core::Index pi_stride = 0;         ///< distance between two components
     core::real_t *omega_eff = nullptr; ///< one relaxed rate per node
     BackendKind backend = BackendKind::CpuSerial;
 };
@@ -60,8 +66,8 @@ public:
 
     void relax(view_t view, core::span<const core::Index> /*nodes*/,
                const context_t &context) override {
-        policy_.prepare(view, context.pi_post, context.omega_eff,
-                        context.backend);
+        policy_.prepare(view, context.pi_post, context.pi_stride,
+                        context.omega_eff, context.backend);
     }
 
     const char *name() const { return Policy::name(); }

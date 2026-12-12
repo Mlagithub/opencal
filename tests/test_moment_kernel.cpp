@@ -9,11 +9,20 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 namespace core = opencal::core;
 namespace kernel = opencal::dynamics::relaxation;
 using opencal::core::Index;
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.
+    constexpr core::real_t kRoundoff =
+        std::is_same_v<core::real_t, float> ? core::real_t(1e-5)
+                                            : core::real_t(1e-12);
+} // namespace
 
 TEST(MomentKernel, PreservesUniformFlowIn3D)
 {
@@ -22,10 +31,10 @@ TEST(MomentKernel, PreservesUniformFlowIn3D)
     const Index n3 = static_cast<Index>(nx) * ny * nz;
 
     std::vector<std::uint8_t> solid(n3, 0);
-    opencal::representation::moment::MomentStorage<3, double, double> storage(n3);
+    opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t> storage(n3);
 
-    const std::array<double, 3> u0{0.02, -0.01, 0.005};
-    auto init = [&](opencal::representation::moment::MomentView<3, double, double> v) {
+    const std::array<core::real_t, 3> u0{0.02, -0.01, 0.005};
+    auto init = [&](opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v) {
         for (Index n = 0; n < n3; ++n)
         {
             v.set_rho(n, 1.0);
@@ -35,8 +44,8 @@ TEST(MomentKernel, PreservesUniformFlowIn3D)
                 v.set_pi(n, c, 0.0);
         }
     };
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.current()));
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.next()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.current()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.next()));
 
     opencal::dynamics::relaxation::MomentRelaxationKernel<L>::Grid g;
     g.nx = nx;
@@ -50,24 +59,26 @@ TEST(MomentKernel, PreservesUniformFlowIn3D)
 
     for (int step = 0; step < 20; ++step)
     {
-        opencal::representation::moment::MomentView<3, double, double> cur(storage.current());
-        opencal::representation::moment::MomentView<3, double, double> nxt(storage.next());
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> cur(storage.current());
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> nxt(storage.next());
         kern.stage_i_collide(cur);
         kern.stage_ii_gather(cur, nxt, nodes);
         storage.swap();
     }
 
-    opencal::representation::moment::MomentView<3, double, double> v(storage.current());
-    double err = 0.0;
+    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v(storage.current());
+    core::real_t err = core::real_t(0);
     for (Index n = 0; n < n3; ++n)
     {
-        err = std::max(err, std::abs(v.rho(n) - 1.0));
+        err = std::max(err, std::abs(v.rho(n) - core::real_t(1)));
         for (int d = 0; d < 3; ++d)
             err = std::max(err, std::abs(v.u(n, d) - u0[d]));
         for (int c = 0; c < 6; ++c)
             err = std::max(err, std::abs(v.pi(n, c)));
     }
-    EXPECT_LT(err, 1e-12);
+    // A uniform flow is an exact fixed point, so what is left is the round-off
+    // of one update per step accumulated over the loop.
+    EXPECT_LT(err, kRoundoff);
 }
 
 TEST(MomentKernel, ThreeDimensionalWallStaysFinite)
@@ -96,8 +107,8 @@ TEST(MomentKernel, ThreeDimensionalWallStaysFinite)
         links.push_back(link);
     }
 
-    opencal::representation::moment::MomentStorage<3, double, double> storage(n3);
-    auto init = [&](opencal::representation::moment::MomentView<3, double, double> v) {
+    opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t> storage(n3);
+    auto init = [&](opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v) {
         for (Index n = 0; n < n3; ++n)
         {
             const bool is_solid = solid[n] != 0;
@@ -109,8 +120,8 @@ TEST(MomentKernel, ThreeDimensionalWallStaysFinite)
                 v.set_pi(n, c, 0.0);
         }
     };
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.current()));
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.next()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.current()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.next()));
 
     opencal::dynamics::relaxation::MomentRelaxationKernel<L>::Grid g;
     g.nx = nx;
@@ -121,13 +132,13 @@ TEST(MomentKernel, ThreeDimensionalWallStaysFinite)
     opencal::dynamics::relaxation::MomentRelaxationKernel<L> kern(g, solid, 1.9);
     const auto nodes = kern.interior_nodes();
 
-    std::vector<std::array<double, 3>> zone_wall_velocity;
+    std::vector<std::array<core::real_t, 3>> zone_wall_velocity;
     opencal::boundaries::moment::WallForceSink<3> sink;
 
     for (int step = 0; step < 20; ++step)
     {
-        opencal::representation::moment::MomentView<3, double, double> cur(storage.current());
-        opencal::representation::moment::MomentView<3, double, double> nxt(storage.next());
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> cur(storage.current());
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> nxt(storage.next());
         kern.stage_i_collide(cur);
         kern.stage_ii_gather(cur, nxt, nodes);
         opencal::boundaries::moment::apply_cut_link_wall(
@@ -135,7 +146,7 @@ TEST(MomentKernel, ThreeDimensionalWallStaysFinite)
         storage.swap();
     }
 
-    opencal::representation::moment::MomentView<3, double, double> v(storage.current());
+    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v(storage.current());
     for (Index n = 0; n < n3; ++n)
     {
         EXPECT_TRUE(std::isfinite(v.rho(n)));
@@ -181,8 +192,8 @@ TEST(MomentKernel, ForceSplitAndZoneSumsAreConsistent)
         links.push_back(link);
     }
 
-    opencal::representation::moment::MomentStorage<3, double, double> storage(n3);
-    auto init = [&](opencal::representation::moment::MomentView<3, double, double> v) {
+    opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t> storage(n3);
+    auto init = [&](opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v) {
         for (Index n = 0; n < n3; ++n)
         {
             v.set_rho(n, 1.0);
@@ -193,8 +204,8 @@ TEST(MomentKernel, ForceSplitAndZoneSumsAreConsistent)
                 v.set_pi(n, c, solid[n] ? 0.0 : 0.001 * (n % 7));
         }
     };
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.current()));
-    init(opencal::representation::moment::MomentView<3, double, double>(storage.next()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.current()));
+    init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.next()));
 
     opencal::dynamics::relaxation::MomentRelaxationKernel<L>::Grid g;
     g.nx = nx;
@@ -205,9 +216,9 @@ TEST(MomentKernel, ForceSplitAndZoneSumsAreConsistent)
     opencal::dynamics::relaxation::MomentRelaxationKernel<L> kern(g, solid, 1.9);
     const auto nodes = kern.interior_nodes();
 
-    opencal::representation::moment::MomentView<3, double, double> cur(storage.current());
-    opencal::representation::moment::MomentView<3, double, double> nxt(storage.next());
-    std::vector<std::array<double, 3>> zone_wall_velocity;
+    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> cur(storage.current());
+    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> nxt(storage.next());
+    std::vector<std::array<core::real_t, 3>> zone_wall_velocity;
     opencal::boundaries::moment::WallForceSink<3> sink;
     sink.reset();
     kern.stage_i_collide(cur);
@@ -221,7 +232,7 @@ TEST(MomentKernel, ForceSplitAndZoneSumsAreConsistent)
     for (int d = 0; d < 3; ++d)
         EXPECT_NEAR(pressure[d] + viscous[d], total[d], 1e-12);
 
-    std::array<double, 3> zone_sum{};
+    std::array<core::real_t, 3> zone_sum{};
     for (int z = 0; z < 2; ++z)
     {
         const auto zt = sink.zone_force(z);

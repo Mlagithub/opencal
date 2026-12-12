@@ -1,5 +1,5 @@
 // ============================================================================
-//  isothermal_physics_config_test.cpp — the model exposes the Physics subtree
+//  isothermal_physics_config_test.cpp â€” the model exposes the Physics subtree
 // ============================================================================
 //
 //  The collision policy reads body force and LES constants from the view the
@@ -23,6 +23,23 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <type_traits>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace opencal {
 namespace {
@@ -80,16 +97,16 @@ TEST(IsothermalPhysicsConfig, ExposesThePhysicsSubtree) {
     EXPECT_EQ(physics.path(), (std::vector<std::string>{"Physics"}));
     EXPECT_FALSE(physics.subobj("Physics"));
 
-    EXPECT_DOUBLE_EQ(core::get_val_or<double>(physics, "Re", -1.0), 100.0);
-    EXPECT_DOUBLE_EQ(core::get_val_or<double>(physics, "SmagorinskyCs", -1.0),
+    expect_close(core::get_val_or<double>(physics, "Re", -1.0), 100.0);
+    expect_close(core::get_val_or<double>(physics, "SmagorinskyCs", -1.0),
                      0.17);
-    EXPECT_DOUBLE_EQ(core::get_val_or<double>(physics, "WaleCw", -1.0), 0.37);
+    expect_close(core::get_val_or<double>(physics, "WaleCw", -1.0), 0.37);
 
     const auto force = core::get_vec_or<core::real_t, 3>(
         physics, "BodyForce", core::Vector<core::real_t, 3>{});
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[0]), 1.0e-6);
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[1]), 2.0e-6);
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[2]), 0.0);
+    expect_close(static_cast<double>(force[0]), 1.0e-6);
+    expect_close(static_cast<double>(force[1]), 2.0e-6);
+    expect_close(static_cast<double>(force[2]), 0.0);
 }
 
 TEST(IsothermalPhysicsConfig, CollisionOperatorReadsBodyForceFromTheView) {
@@ -114,9 +131,9 @@ TEST(IsothermalPhysicsConfig, CollisionOperatorReadsBodyForceFromTheView) {
     configurable->configure(model.physics_config());
 
     const auto force = configurable->body_force();
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[0]), 1.0e-6);
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[1]), 2.0e-6);
-    EXPECT_DOUBLE_EQ(static_cast<double>(force[2]), 0.0);
+    expect_close(static_cast<double>(force[0]), 1.0e-6);
+    expect_close(static_cast<double>(force[1]), 2.0e-6);
+    expect_close(static_cast<double>(force[2]), 0.0);
 }
 
 TEST(IsothermalPhysicsConfig, SgsConstantsReachTheComposedCollision) {
@@ -133,12 +150,12 @@ TEST(IsothermalPhysicsConfig, SgsConstantsReachTheComposedCollision) {
 
     dynamics::ComposedCollision<Lattice, SmagorinskyOp> smagorinsky(1.0);
     smagorinsky.configure(model.physics_config());
-    EXPECT_DOUBLE_EQ(static_cast<double>(smagorinsky.collision().sgs_model.Cs()),
+    expect_close(static_cast<double>(smagorinsky.collision().sgs_model.Cs()),
                      0.17);
 
     dynamics::ComposedCollision<Lattice, WaleOp> wale(1.0);
     wale.configure(model.physics_config());
-    EXPECT_DOUBLE_EQ(static_cast<double>(wale.collision().sgs_model.Cw()),
+    expect_close(static_cast<double>(wale.collision().sgs_model.Cw()),
                      0.37);
 }
 

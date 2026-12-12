@@ -29,6 +29,7 @@ struct CentralMomentCollision
 
     void prepare(const view_t &cur,
                  real_t *pi_post,
+                 core::Index pi_stride,
                  real_t *omega_eff,
                  BackendKind backend) const
     {
@@ -40,8 +41,9 @@ struct CentralMomentCollision
             real_t pi[layout::n_pi];
             for (int c = 0; c < layout::n_pi; ++c)
                 pi[c] = cur.pi(n, c);
-            rules::central_moment::relax_pi<Lattice>(pi, omega_eff[n],
-                                     pi_post + n * layout::n_pi);
+            real_t relaxed[layout::n_pi];
+            rules::central_moment::relax_pi<Lattice>(pi, omega_eff[n], relaxed);
+            detail::store_pi_post(pi_post, pi_stride, n, relaxed);
         };
         backend::run_range(backend, 0, count, relax_node);
     }

@@ -1,5 +1,5 @@
 // ============================================================================
-//  test_initial_conditions.cpp — InitialCondition registry and projection
+//  test_initial_conditions.cpp â€” InitialCondition registry and projection
 // ============================================================================
 
 #include <gtest/gtest.h>
@@ -27,8 +27,25 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <string>
 #include <vector>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace opencal::initialization
 {
@@ -101,10 +118,10 @@ TEST(InitialConditionTest, RestWritesConfiguredParameters)
 
     for (core::Index i = 0; i < fields.n; ++i)
     {
-        EXPECT_DOUBLE_EQ(fields.rho[i], 2.0);
-        EXPECT_DOUBLE_EQ(fields.u[0][i], 0.3);
-        EXPECT_DOUBLE_EQ(fields.u[1][i], -0.2);
-        EXPECT_DOUBLE_EQ(fields.u[2][i], 0.1);
+        expect_close(fields.rho[i], 2.0);
+        expect_close(fields.u[0][i], 0.3);
+        expect_close(fields.u[1][i], -0.2);
+        expect_close(fields.u[2][i], 0.1);
         EXPECT_EQ(fields.written[i], 1u);
     }
 }
@@ -122,7 +139,7 @@ TEST(InitialConditionTest, ModelDefaultIsNoOp)
 
     for (core::Index i = 0; i < fields.n; ++i)
     {
-        EXPECT_DOUBLE_EQ(fields.rho[i], 3.0);
+        expect_close(fields.rho[i], 3.0);
         EXPECT_EQ(fields.written[i], 1u);
     }
 }
@@ -144,11 +161,11 @@ TEST(InitialConditionTest, MaskLeavesSolidNodesUntouched)
     Rest{}.apply(ctx, fields);
 
     EXPECT_EQ(fields.written[1], 0u);
-    EXPECT_DOUBLE_EQ(fields.rho[1], core::RHO_0);
+    expect_close(fields.rho[1], core::RHO_0);
     for (core::Index i : {0u, 2u, 3u})
     {
         EXPECT_EQ(fields.written[i], 1u);
-        EXPECT_DOUBLE_EQ(fields.rho[i], 2.0);
+        expect_close(fields.rho[i], 2.0);
     }
 }
 
@@ -171,9 +188,9 @@ TEST(InitialConditionTest, LaterConditionOverridesEarlierOne)
         Rest{}.apply(rest_ctx, fields);
         UniformFlow{}.apply(flow_ctx, fields);
 
-        EXPECT_DOUBLE_EQ(fields.rho[0], core::RHO_0);
-        EXPECT_DOUBLE_EQ(fields.u[0][0], 0.7);
-        EXPECT_DOUBLE_EQ(fields.u[1][0], 0.1);
+        expect_close(fields.rho[0], core::RHO_0);
+        expect_close(fields.u[0][0], 0.7);
+        expect_close(fields.u[1][0], 0.1);
     }
 
     {
@@ -182,9 +199,9 @@ TEST(InitialConditionTest, LaterConditionOverridesEarlierOne)
         UniformFlow{}.apply(flow_ctx, fields);
         Rest{}.apply(rest_ctx, fields);
 
-        EXPECT_DOUBLE_EQ(fields.rho[0], 2.0);
-        EXPECT_DOUBLE_EQ(fields.u[0][0], 0.3);
-        EXPECT_DOUBLE_EQ(fields.u[1][0], 0.0);
+        expect_close(fields.rho[0], 2.0);
+        expect_close(fields.u[0][0], 0.3);
+        expect_close(fields.u[1][0], 0.0);
     }
 }
 
@@ -212,10 +229,10 @@ TEST(InitialConditionTest, TaylorGreenVortexSamplesCellCentresIn2D)
 
     const core::Index i = ctx.index(0, 0);
     EXPECT_NEAR(fields.u[0][i], 0.1 * std::sin(kx * xc) * std::cos(ky * yc),
-                1e-15);
+                kRealTol);
     EXPECT_NEAR(fields.u[1][i], -0.1 * std::cos(kx * xc) * std::sin(ky * yc),
-                1e-15);
-    EXPECT_DOUBLE_EQ(fields.u[2][i], 0.0);
+                kRealTol);
+    expect_close(fields.u[2][i], 0.0);
 }
 
 TEST(InitialConditionTest, TaylorGreenVortexIsDivergenceFreeIn3D)
@@ -235,8 +252,8 @@ TEST(InitialConditionTest, TaylorGreenVortexIsDivergenceFreeIn3D)
 
     TaylorGreenVortex{}.apply(ctx, fields);
 
-    double max_uz = 0.0;
-    double max_div = 0.0;
+    core::real_t max_uz = core::real_t(0);
+    core::real_t max_div = core::real_t(0);
     for (core::Index z = 0; z < nz; ++z)
         for (core::Index y = 0; y < ny; ++y)
             for (core::Index x = 0; x < nx; ++x)
@@ -248,16 +265,21 @@ TEST(InitialConditionTest, TaylorGreenVortexIsDivergenceFreeIn3D)
                 const auto zp = ctx.index(x, y, (z + 1) % nz);
                 const auto zm = ctx.index(x, y, (z + nz - 1) % nz);
 
-                const double div =
-                    0.5 * (fields.u[0][xp] - fields.u[0][xm]) +
-                    0.5 * (fields.u[1][yp] - fields.u[1][ym]) +
-                    0.5 * (fields.u[2][zp] - fields.u[2][zm]);
+                const core::real_t div =
+                    core::real_t(0.5) * (fields.u[0][xp] - fields.u[0][xm]) +
+                    core::real_t(0.5) * (fields.u[1][yp] - fields.u[1][ym]) +
+                    core::real_t(0.5) * (fields.u[2][zp] - fields.u[2][zm]);
                 max_div = std::max(max_div, std::abs(div));
                 max_uz = std::max(max_uz, std::abs(fields.u[2][ctx.index(x, y, z)]));
             }
 
-    EXPECT_GT(max_uz, 0.0);
-    EXPECT_LT(max_div, 1e-12);
+    // The discrete divergence of the analytic field cancels exactly, so only
+    // the round-off of the build's compute precision is left.
+    constexpr core::real_t kRoundoff =
+        std::is_same_v<core::real_t, float> ? core::real_t(1e-5)
+                                            : core::real_t(1e-12);
+    EXPECT_GT(max_uz, core::real_t(0));
+    EXPECT_LT(max_div, kRoundoff);
 }
 
 TEST(InitialConditionProjectorTest, PdfAndMomentRecoverTheSameMacroState)

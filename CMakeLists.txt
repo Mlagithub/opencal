@@ -172,6 +172,21 @@ else()
     message(STATUS "Compute precision: DOUBLE")
 endif()
 
+# Wide CPU kernels.  The moment gather batches one AVX2 register of cells
+# (4 doubles or 8 floats) per step along x.  OFF keeps the scalar node loop,
+# which is also the reference a wide kernel is checked against.
+option(OPENCAL_ENABLE_SIMD "Enable AVX2 wide kernels (x86 only)" ON)
+if(OPENCAL_ENABLE_SIMD)
+    if(MSVC)
+        target_compile_options(OpenCAL++ PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(OpenCAL++ PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-mavx2>)
+    endif()
+    message(STATUS "SIMD wide kernels: ENABLED (AVX2)")
+else()
+    message(STATUS "SIMD wide kernels: DISABLED (scalar only)")
+endif()
+
 # Log level: 0=Trace, 1=Debug, 2=Info (default), 3=Warn, 4=Error, 5=Fatal
 set(OPENCAL_LOG_LEVEL "2" CACHE STRING "Minimum log level (0=Trace 1=Debug 2=Info 3=Warn 4=Error 5=Fatal)")
 target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_LOG_LEVEL=${OPENCAL_LOG_LEVEL})

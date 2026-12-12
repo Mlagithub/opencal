@@ -68,4 +68,19 @@ inline void fill_relaxation_rates(const View &cur,
     }
 }
 
+/// Write one node's relaxed Pi into the kernel's scratch.
+///
+/// The scratch is component major — component c of node n lives at
+/// `pi_post[c * stride + n]` — so a policy stores one strided value per
+/// component instead of a contiguous block.  The gather stage then reads a
+/// whole batch of nodes of one component with a single vector load, which is
+/// what the layout is for.
+template <std::size_t N>
+inline void store_pi_post(core::real_t *pi_post, core::Index stride,
+                          core::Index n, const core::real_t (&relaxed)[N])
+{
+    for (std::size_t c = 0; c < N; ++c)
+        pi_post[c * stride + n] = relaxed[c];
+}
+
 } // namespace opencal::dynamics::moment::detail

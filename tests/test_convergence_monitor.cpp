@@ -8,6 +8,23 @@
 
 #include <optional>
 #include <vector>
+#include <type_traits>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace {
 
@@ -69,9 +86,9 @@ TEST(ConvergenceMonitor, RelativeL2AndLinfOfVelocityChange) {
     monitor.process(4, 0);
 
     // sqrt((0.1)^2 / (1.1)^2) and 0.1/1.1
-    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, 1e-12);
-    EXPECT_NEAR(monitor.residual_linf(), 0.1 / 1.1, 1e-12);
-    EXPECT_NEAR(monitor.last_raw_diff(), 0.1, 1e-12);
+    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, kRealTol);
+    EXPECT_NEAR(monitor.residual_linf(), 0.1 / 1.1, kRealTol);
+    EXPECT_NEAR(monitor.last_raw_diff(), 0.1, kRealTol);
     EXPECT_FALSE(monitor.has_converged());
 }
 
@@ -91,7 +108,7 @@ TEST(ConvergenceMonitor, OnlySampledFluidNodesContribute) {
     field.ux[1] = 1.2;
     monitor.process(4, 0);
 
-    EXPECT_NEAR(monitor.residual(), 0.2 / 1.2, 1e-12);
+    EXPECT_NEAR(monitor.residual(), 0.2 / 1.2, kRealTol);
 }
 
 TEST(ConvergenceMonitor, AbsoluteModeConvergesOnSmallChange) {
@@ -105,7 +122,7 @@ TEST(ConvergenceMonitor, AbsoluteModeConvergesOnSmallChange) {
     monitor.process(2, 1);
     monitor.process(4, 0); // unchanged field
 
-    EXPECT_NEAR(monitor.residual(), 0.0, 1e-15);
+    EXPECT_NEAR(monitor.residual(), 0.0, kRealTol);
     EXPECT_TRUE(monitor.has_converged());
 }
 
@@ -122,7 +139,7 @@ TEST(StatisticsConvergenceMonitor, ConstantEnergyConverges) {
     monitor.process(152, 1);
     monitor.process(154, 0);
 
-    EXPECT_NEAR(monitor.relative_std(), 0.0, 1e-14);
+    EXPECT_NEAR(monitor.relative_std(), 0.0, kRealTol);
     EXPECT_TRUE(monitor.has_converged());
 }
 
@@ -140,8 +157,8 @@ TEST(StatisticsConvergenceMonitor, NoVerdictDuringWarmup) {
     monitor.process(150, 0);
     monitor.process(152, 0);
 
-    // Window is full and σ/E is zero, but the transient gate holds the verdict.
-    EXPECT_NEAR(monitor.relative_std(), 0.0, 1e-14);
+    // Window is full and Ïƒ/E is zero, but the transient gate holds the verdict.
+    EXPECT_NEAR(monitor.relative_std(), 0.0, kRealTol);
     EXPECT_FALSE(monitor.has_converged());
 
     monitor.process(202, 0);
@@ -162,13 +179,13 @@ TEST(ConvergenceMonitor, WarmupReportsResidualWithoutVerdict) {
     field.ux[0] = 1.1;
     monitor.process(4, 0); // inside warmup: sampled, but no verdict
 
-    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, 1e-12);
+    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, kRealTol);
     EXPECT_FALSE(monitor.has_converged());
 
     field.ux[0] = 1.1; // unchanged since the previous sample
     monitor.process(12, 0); // past warmup
 
-    EXPECT_NEAR(monitor.residual(), 0.0, 1e-15);
+    EXPECT_NEAR(monitor.residual(), 0.0, kRealTol);
     EXPECT_TRUE(monitor.has_converged());
 }
 

@@ -1,10 +1,16 @@
 #include <gtest/gtest.h>
 #include <OpenCAL/OpenCAL.hpp>
 #include <cmath>
+#include <type_traits>
 
 using namespace opencal;
 
-constexpr core::real_t kTol = 1e-12;
+/// Round-off budget of the build's compute precision.  The matrices compared
+/// below have entries of order ten, so a single-precision build needs room for
+/// the last bits of those entries rather than for unitary values.
+constexpr core::real_t kTol =
+    std::is_same_v<core::real_t, float> ? core::real_t(1e-5)
+                                        : core::real_t(1e-12);
 
 // =============================================================================
 // Helper

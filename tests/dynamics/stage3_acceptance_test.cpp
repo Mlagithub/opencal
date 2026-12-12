@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 namespace opencal {
@@ -36,6 +37,10 @@ using core::real_t;
 
 /// Bulk rate the three-dimensional cumulant rule is specified with.
 constexpr real_t kBulkRate = real_t(1.19);
+
+/// Round-off budget of the build's compute precision.
+constexpr real_t kTol =
+    std::is_same_v<real_t, float> ? real_t(1e-6) : real_t(1e-12);
 
 template <class Lattice>
 using tensor = std::array<std::array<real_t, Lattice::D>, Lattice::D>;
@@ -563,16 +568,16 @@ TEST(Stage3Acceptance, PdfCentralMoment2DTraceIsZeroAfterCollision)
     const auto post = non_equilibrium_second_moment<L>(f_post, rho, u.data());
 
     // Central moment: the trace is removed exactly, not relaxed to equilibrium.
-    EXPECT_NEAR(trace<L>(post), real_t(0), real_t(1e-12));
+    EXPECT_NEAR(trace<L>(post), real_t(0), kTol);
     // The old semantics would have left (1 - omega) * trace_in here.
     EXPECT_GT(std::abs(trace<L>(post) - (real_t(1) - omega) * trace_in),
               real_t(1e-4));
 
     const real_t dev_xx = Pi[0][0] - real_t(0.5) * trace_in;
     const real_t dev_yy = Pi[1][1] - real_t(0.5) * trace_in;
-    EXPECT_NEAR(post[0][0], (real_t(1) - omega) * dev_xx, real_t(1e-12));
-    EXPECT_NEAR(post[1][1], (real_t(1) - omega) * dev_yy, real_t(1e-12));
-    EXPECT_NEAR(post[0][1], (real_t(1) - omega) * Pi[0][1], real_t(1e-12));
+    EXPECT_NEAR(post[0][0], (real_t(1) - omega) * dev_xx, kTol);
+    EXPECT_NEAR(post[1][1], (real_t(1) - omega) * dev_yy, kTol);
+    EXPECT_NEAR(post[0][1], (real_t(1) - omega) * Pi[0][1], kTol);
 }
 
 TEST(Stage3Acceptance, PdfCumulant3DTraceUsesBulkRate)
@@ -598,17 +603,17 @@ TEST(Stage3Acceptance, PdfCumulant3DTraceUsesBulkRate)
         f_post, rho, u.data());
 
     EXPECT_NEAR(trace<core::lattice::D3Q19>(post),
-                (real_t(1) - kBulkRate) * trace_in, real_t(1e-12));
+                (real_t(1) - kBulkRate) * trace_in, kTol);
     // Shear and deviatoric diagonal relax at the shear rate.
-    EXPECT_NEAR(post[0][1], (real_t(1) - omega) * Pi[0][1], real_t(1e-12));
-    EXPECT_NEAR(post[0][2], (real_t(1) - omega) * Pi[0][2], real_t(1e-12));
-    EXPECT_NEAR(post[1][2], (real_t(1) - omega) * Pi[1][2], real_t(1e-12));
+    EXPECT_NEAR(post[0][1], (real_t(1) - omega) * Pi[0][1], kTol);
+    EXPECT_NEAR(post[0][2], (real_t(1) - omega) * Pi[0][2], kTol);
+    EXPECT_NEAR(post[1][2], (real_t(1) - omega) * Pi[1][2], kTol);
     const real_t third = trace_in / real_t(3);
     for (int a = 0; a < 3; ++a)
         EXPECT_NEAR(post[a][a],
                     (real_t(1) - omega) * (Pi[a][a] - third) +
                         (real_t(1) - kBulkRate) * third,
-                    real_t(1e-12));
+                    kTol);
 }
 
 } // namespace

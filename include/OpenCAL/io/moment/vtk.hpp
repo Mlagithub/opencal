@@ -105,6 +105,12 @@ namespace opencal::io::moment
             z = grid.origin[2] + static_cast<double>(k) * grid.spacing[2];
         }
 
+        /// Element type named by the legacy header.  The payload is written at
+        /// compute precision, so the label follows the build instead of
+        /// claiming a width the values do not have.
+        inline constexpr const char *real_t_name =
+            (sizeof(opencal::core::real_t) == 4) ? "float" : "double";
+
     } // namespace detail
 
     template <int D, class MacroT, class PiT>
@@ -132,11 +138,12 @@ namespace opencal::io::moment
             << grid.spacing[2] << "\n";
         out << "POINT_DATA " << count << "\n";
 
-        out << "SCALARS rho double 1\nLOOKUP_TABLE default\n";
+        out << "SCALARS rho " << detail::real_t_name
+            << " 1\nLOOKUP_TABLE default\n";
         for (core::Index n = 0; n < count; ++n)
             out << view.rho(n) << '\n';
 
-        out << "VECTORS velocity double\n";
+        out << "VECTORS velocity " << detail::real_t_name << "\n";
         for (core::Index n = 0; n < count; ++n)
         {
             double u[3] = {0, 0, 0};
@@ -148,7 +155,8 @@ namespace opencal::io::moment
         const auto pi_names = pi_component_names<D>();
         for (int c = 0; c < static_cast<int>(pi_names.size()); ++c)
         {
-            out << "SCALARS " << pi_names[c] << " double 1\n";
+            out << "SCALARS " << pi_names[c] << ' ' << detail::real_t_name
+                << " 1\n";
             out << "LOOKUP_TABLE default\n";
             for (core::Index n = 0; n < count; ++n)
                 out << view.pi(n, c) << '\n';

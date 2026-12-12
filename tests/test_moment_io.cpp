@@ -14,6 +14,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace core = opencal::core;
@@ -28,8 +29,19 @@ using opencal::domain::ForceReference;
 namespace
 {
 
-    using Storage2 = opencal::representation::moment::MomentStorage<2, double, double>;
-    using View2 = opencal::representation::moment::MomentView<2, double, double>;
+    using Storage2 = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
+    using View2 = opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>;
+
+    /// The writer names the element type it is handed, and the export surface
+    /// only accepts compute-precision storage, so the expected name follows the
+    /// build's precision instead of being fixed.
+    const std::string kScalarType =
+        std::is_same_v<opencal::core::real_t, float> ? "float" : "double";
+
+    /// Values travel through real_t, so a comparison against a double literal
+    /// has to leave room for the rounding of a single-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-5 : 1e-12;
 
     std::string temp_path(const std::string &name)
     {
@@ -91,10 +103,14 @@ TEST(MomentIo, VtkWritersProduceExpectedFields)
     EXPECT_NE(legacy_text.find("# vtk DataFile Version 3.0"),
               std::string::npos);
     EXPECT_NE(legacy_text.find("DIMENSIONS 4 3 1"), std::string::npos);
-    EXPECT_NE(legacy_text.find("SCALARS rho double 1"), std::string::npos);
-    EXPECT_NE(legacy_text.find("VECTORS velocity double"), std::string::npos);
-    EXPECT_NE(legacy_text.find("SCALARS pi_xx double 1"), std::string::npos);
-    EXPECT_NE(legacy_text.find("SCALARS pi_yy double 1"), std::string::npos);
+    EXPECT_NE(legacy_text.find("SCALARS rho " + kScalarType + " 1"),
+              std::string::npos);
+    EXPECT_NE(legacy_text.find("VECTORS velocity " + kScalarType),
+              std::string::npos);
+    EXPECT_NE(legacy_text.find("SCALARS pi_xx " + kScalarType + " 1"),
+              std::string::npos);
+    EXPECT_NE(legacy_text.find("SCALARS pi_yy " + kScalarType + " 1"),
+              std::string::npos);
     EXPECT_NE(legacy_text.find("SCALARS solid unsigned_char 1"),
               std::string::npos);
 
@@ -209,7 +225,7 @@ TEST(MomentIo, CheckpointRoundTripsState)
     const auto loaded = io::load_checkpoint(path, storage);
     EXPECT_EQ(loaded.step, 42u);
     EXPECT_EQ(loaded.current, 1);
-    EXPECT_NEAR(loaded.omega, 1.8, 1e-15);
+    EXPECT_NEAR(loaded.omega, 1.8, kRealTol);
     EXPECT_EQ(storage.current_index(), 1);
 
     for (int layer = 0; layer < 2; ++layer)
@@ -217,12 +233,12 @@ TEST(MomentIo, CheckpointRoundTripsState)
         View2 view(storage.state(layer));
         for (Index n = 0; n < view.num_nodes(); ++n)
         {
-            EXPECT_DOUBLE_EQ(view.rho(n), 1.0 + 0.01 * static_cast<double>(n));
-            EXPECT_DOUBLE_EQ(view.u(n, 0), 0.001 * static_cast<double>(n));
-            EXPECT_DOUBLE_EQ(view.u(n, 1), -0.002 * static_cast<double>(n));
+            EXPECT_NEAR(view.rho(n), 1.0 + 0.01 * static_cast<double>(n), kRealTol);
+            EXPECT_NEAR(view.u(n, 0), 0.001 * static_cast<double>(n), kRealTol);
+            EXPECT_NEAR(view.u(n, 1), -0.002 * static_cast<double>(n), kRealTol);
             for (int c = 0; c < 3; ++c)
-                EXPECT_DOUBLE_EQ(view.pi(n, c),
-                                 0.0001 * static_cast<double>(n + c));
+                EXPECT_NEAR(view.pi(n, c),
+                            0.0001 * static_cast<double>(n + c), kRealTol);
         }
     }
 
@@ -255,7 +271,7 @@ TEST(MomentIo, ProbeRecorderWritesLongRows)
 
     const std::string path = temp_path("opencal_probes.csv");
     {
-        io::ProbeRecorder<2, double, double> recorder(path);
+        io::ProbeRecorder<2, opencal::core::real_t, opencal::core::real_t> recorder(path);
         recorder.add("upstream", 0);
         recorder.add("wake point", 5);
         recorder.record(0, view);
@@ -284,7 +300,7 @@ TEST(MomentIo, StateStorageAdapterMirrorsPdfState)
 {
     // The moment state must be reachable through the same read-only interface
     // a PDF state uses, so a cold-path consumer never needs the lattice.
-    opencal::representation::moment::MomentStateStorage<2, double, double> state(6);
+    opencal::representation::moment::MomentStateStorage<2, opencal::core::real_t, opencal::core::real_t> state(6);
     {
         View2 cur(state.storage().current());
         cur.set_rho(1, 1.5);
@@ -325,7 +341,7 @@ TEST(MomentIo, StateStorageAdapterMirrorsPdfState)
 TEST(MomentIo, SimulationExposesMomentStateStorage)
 {
     using Lattice = core::lattice::D2Q9;
-    using Simulation = opencal::scheme::HOMEEngine<Lattice, double, double>;
+    using Simulation = opencal::scheme::HOMEEngine<Lattice, opencal::core::real_t, opencal::core::real_t>;
 
     Simulation::grid_t grid;
     grid.nx = 2;
@@ -346,7 +362,7 @@ TEST(MomentIo, SimulationExposesMomentStateStorage)
 TEST(MomentIo, SimulationHostSyncHookIsCalled)
 {
     using Lattice = core::lattice::D2Q9;
-    using Simulation = opencal::scheme::HOMEEngine<Lattice, double, double>;
+    using Simulation = opencal::scheme::HOMEEngine<Lattice, opencal::core::real_t, opencal::core::real_t>;
 
     const int nx = 4, ny = 4;
     const Index count = static_cast<Index>(nx) * ny;

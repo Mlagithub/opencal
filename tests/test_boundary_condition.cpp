@@ -101,20 +101,20 @@ struct CountingMomentBoundary final
 };
 
 TEST(BoundaryCondition, MomentConditionMapsStagesToHooks) {
-    using D = opencal::representation::moment::MomentStorage<2, double, double>;
-    using Context = boundaries::moment::BoundaryContext<2, double, double>;
+    using D = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
+    using Context = boundaries::moment::BoundaryContext<2, opencal::core::real_t, opencal::core::real_t>;
     using Adapter =
-        boundaries::moment::MomentBoundaryCondition<2, double, double>;
+        boundaries::moment::MomentBoundaryCondition<2, opencal::core::real_t, opencal::core::real_t>;
     using Base = core::IBoundaryCondition<Context>;
 
     static_assert(std::is_base_of_v<Base, Adapter>);
 
     D storage(4);
-    Context context{opencal::representation::moment::MomentView<2, double, double>(storage.current()),
-                    opencal::representation::moment::MomentView<2, double, double>(storage.next()),
+    Context context{opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>(storage.current()),
+                    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>(storage.next()),
                     core::real_t(1), core::real_t(1.9), 0};
 
-    auto raw = std::make_unique<CountingMomentBoundary<2, double, double>>();
+    auto raw = std::make_unique<CountingMomentBoundary<2, opencal::core::real_t, opencal::core::real_t>>();
     auto* counter = raw.get();
     Adapter condition(std::move(raw));
     Base& base = condition;

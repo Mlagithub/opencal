@@ -12,6 +12,23 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#include <type_traits>
+
+namespace
+{
+    /// Round-off budget of the build's compute precision.  The values on this
+    /// path travel through core::real_t, so an exact comparison only holds in
+    /// a double-precision build.
+    constexpr double kRealTol =
+        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+
+    template <class A, class B>
+    void expect_close(A a, B b)
+    {
+        EXPECT_NEAR(a, b, kRealTol);
+    }
+} // namespace
+
 
 namespace mb = opencal::boundaries::moment;
 using opencal::BoundaryKind;
@@ -26,10 +43,10 @@ namespace
     constexpr int NY = 6;
     constexpr int N = NX * NY;
 
-    using Storage2 = opencal::representation::moment::MomentStorage<2, double, double>;
-    using View2 = opencal::representation::moment::MomentView<2, double, double>;
-    using Ctx2 = mb::BoundaryContext<2, double, double>;
-    using Reg2 = mb::BoundaryRegistry<2, double, double>;
+    using Storage2 = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
+    using View2 = opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>;
+    using Ctx2 = mb::BoundaryContext<2, opencal::core::real_t, opencal::core::real_t>;
+    using Reg2 = mb::BoundaryRegistry<2, opencal::core::real_t, opencal::core::real_t>;
 
     constexpr double OMEGA = 1.9;
 
@@ -98,7 +115,7 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
 
 TEST(MomentBoundaries, RegistryWorksInThreeDimensions)
 {
-    mb::BoundaryRegistry<3, double, double> reg;
+    mb::BoundaryRegistry<3, opencal::core::real_t, opencal::core::real_t> reg;
     mb::register_builtin_boundaries(reg);
     auto boundary = reg.create(BoundaryKind::BounceBack,
                                spec(BoundaryKind::BounceBack));
@@ -125,11 +142,11 @@ TEST(MomentBoundaries, VelocityInletWritesPrescribedState)
     boundary->post_stream(ctx);
 
     View2 nxt(storage.next());
-    EXPECT_DOUBLE_EQ(nxt.rho(node), 1.2);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 0), 0.3);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 1), -0.2);
+    expect_close(nxt.rho(node), 1.2);
+    expect_close(nxt.u(node, 0), 0.3);
+    expect_close(nxt.u(node, 1), -0.2);
     for (int c = 0; c < 3; ++c)
-        EXPECT_DOUBLE_EQ(nxt.pi(node, c), 0.0);
+        expect_close(nxt.pi(node, c), 0.0);
 }
 
 TEST(MomentBoundaries, ZeroGradientCopiesDonor)
@@ -158,12 +175,12 @@ TEST(MomentBoundaries, ZeroGradientCopiesDonor)
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
-    EXPECT_DOUBLE_EQ(nxt.rho(node), 1.5);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 0), 0.3);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 1), -0.4);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 0), 0.01);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 1), 0.02);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 2), 0.03);
+    expect_close(nxt.rho(node), 1.5);
+    expect_close(nxt.u(node, 0), 0.3);
+    expect_close(nxt.u(node, 1), -0.4);
+    expect_close(nxt.pi(node, 0), 0.01);
+    expect_close(nxt.pi(node, 1), 0.02);
+    expect_close(nxt.pi(node, 2), 0.03);
 }
 
 TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
@@ -191,10 +208,10 @@ TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
-    EXPECT_DOUBLE_EQ(nxt.rho(node), 3.0);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 0), 0.3);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 1), 0.1);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 0), 0.2);
+    expect_close(nxt.rho(node), 3.0);
+    expect_close(nxt.u(node, 0), 0.3);
+    expect_close(nxt.u(node, 1), 0.1);
+    expect_close(nxt.pi(node, 0), 0.2);
 }
 
 TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
@@ -224,12 +241,12 @@ TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
     auto ctx = context(storage);
     boundary->post_stream(ctx);
 
-    EXPECT_DOUBLE_EQ(nxt.rho(node), 1.1);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 0), -0.5);
-    EXPECT_DOUBLE_EQ(nxt.u(node, 1), 0.7);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 0), 0.2);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 1), -0.05);
-    EXPECT_DOUBLE_EQ(nxt.pi(node, 2), 0.3);
+    expect_close(nxt.rho(node), 1.1);
+    expect_close(nxt.u(node, 0), -0.5);
+    expect_close(nxt.u(node, 1), 0.7);
+    expect_close(nxt.pi(node, 0), 0.2);
+    expect_close(nxt.pi(node, 1), -0.05);
+    expect_close(nxt.pi(node, 2), 0.3);
 }
 
 TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
@@ -240,7 +257,7 @@ TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
     Storage2 storage(N);
     fill(storage, 1.3, 0.2, -0.1, 0.07);
 
-    std::vector<double> before;
+    std::vector<core::real_t> before;
     {
         View2 v(storage.next());
         for (Index n = 0; n < static_cast<Index>(N); ++n)
@@ -265,11 +282,11 @@ TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
     std::size_t k = 0;
     for (Index n = 0; n < static_cast<Index>(N); ++n)
     {
-        EXPECT_DOUBLE_EQ(v.rho(n), before[k++]);
-        EXPECT_DOUBLE_EQ(v.u(n, 0), before[k++]);
-        EXPECT_DOUBLE_EQ(v.u(n, 1), before[k++]);
+        expect_close(v.rho(n), before[k++]);
+        expect_close(v.u(n, 0), before[k++]);
+        expect_close(v.u(n, 1), before[k++]);
         for (int c = 0; c < 3; ++c)
-            EXPECT_DOUBLE_EQ(v.pi(n, c), before[k++]);
+            expect_close(v.pi(n, c), before[k++]);
     }
 }
 
@@ -309,7 +326,7 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
 
         opencal::dynamics::relaxation::MomentRelaxationKernel<L> kern(g, solid, OMEGA);
 
-        std::vector<std::array<double, 2>> zone_wall_velocity;
+        std::vector<std::array<core::real_t, 2>> zone_wall_velocity;
         if (moving)
         {
             zone_wall_velocity.resize(2);
@@ -325,7 +342,7 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
         opencal::boundaries::moment::apply_cut_link_wall(
             kern, cur, nxt, links, solid, zone_wall_velocity, sink);
 
-        return std::array<double, 4>{
+        return std::array<core::real_t, 4>{
             nxt.u(idx2(sx + 1, sy), 0),  // fluid on the +x side
             nxt.u(idx2(sx - 1, sy), 0),  // fluid on the -x side
             nxt.u(idx2(sx, sy + 1), 0),  // fluid above
@@ -334,14 +351,14 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
     };
 
     const auto still = run(false);
-    EXPECT_NEAR(still[0], 0.0, 1e-14);
-    EXPECT_NEAR(still[1], 0.0, 1e-14);
-    EXPECT_NEAR(still[2], 0.0, 1e-14);
-    EXPECT_NEAR(still[3], 0.0, 1e-14);
+    EXPECT_NEAR(still[0], 0.0, kRealTol);
+    EXPECT_NEAR(still[1], 0.0, kRealTol);
+    EXPECT_NEAR(still[2], 0.0, kRealTol);
+    EXPECT_NEAR(still[3], 0.0, kRealTol);
 
     const auto moving = run(true);
     EXPECT_GT(moving[0], 1e-3); // wall drags fluid along +x on both sides
     EXPECT_GT(moving[1], 1e-3);
-    EXPECT_NEAR(moving[2], 0.0, 1e-14); // no normal momentum off the axis
-    EXPECT_NEAR(moving[3], 0.0, 1e-14);
+    EXPECT_NEAR(moving[2], 0.0, kRealTol); // no normal momentum off the axis
+    EXPECT_NEAR(moving[3], 0.0, kRealTol);
 }

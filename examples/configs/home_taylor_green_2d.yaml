@@ -15,7 +15,7 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Representation: "Moment"
-  ReconstructionOrder: 3
+  ReconstructionOrder: 2
   Dynamics: "CentralMoment"
   Re: 100.0
   # Domain.Size/Physics.L0 only set the lattice spacing (dx = L0/Resolution);
@@ -28,13 +28,14 @@ InitialCondition:
   u0: 0.05
 
 Execution:
-  MaxSteps: 2000
-  Backend: "CpuSerial"
+  MaxSteps: 20000
+  Backend: "CpuOmp"
+  Threads: 6
   Observers:
     - type: "FieldSnapshot"
-      interval: 200
+      interval: 20000
     - type: "KineticEnergy"
-      interval: 200
+      interval: 100000
       output_path: "kinetic_energy.csv"
 
 Zones: []

@@ -18,6 +18,29 @@
 
 namespace opencal::dynamics::rules {
 
+/// Equilibrium from the already-reduced moments cu = c.u and u2 = u.u.
+///
+/// A caller that rebuilds every direction of one node computes u.u once and
+/// passes it in, so the direction loop carries only the projection c.u.  The
+/// expansion itself stays in this one function so both callers agree.
+///
+/// `S` defaults to the compute precision; a vector type with elementwise
+/// arithmetic in the same shape lets one batch of cells use this same
+/// expression instead of a second copy of it.
+template <class Lattice, class S = core::real_t>
+OPENCAL_HOST_DEV OPENCAL_FORCEINLINE S equilibrium_from(
+    int i, S rho, S cu, S u2)
+{
+    using real_t = core::real_t;
+    const real_t cs2 = Lattice::cs_sq;
+    const real_t inv_cs2 = real_t(1) / cs2;
+    const real_t half_inv_cs4 = real_t(0.5) / (cs2 * cs2);
+    const real_t half_inv_cs2 = real_t(0.5) / cs2;
+    return rho * Lattice::w_at(i) *
+           (real_t(1) + inv_cs2 * cu + half_inv_cs4 * cu * cu -
+            half_inv_cs2 * u2);
+}
+
 /// Second-order equilibrium along direction i.
 ///
 /// The second-order coefficients are obtained from the lattice speed of sound
@@ -39,13 +62,7 @@ OPENCAL_HOST_DEV OPENCAL_FORCEINLINE core::real_t equilibrium(
         u2 += ud * ud;
     }
 
-    const real_t cs2 = Lattice::cs_sq;
-    const real_t inv_cs2 = real_t(1) / cs2;
-    const real_t half_inv_cs4 = real_t(0.5) / (cs2 * cs2);
-    const real_t half_inv_cs2 = real_t(0.5) / cs2;
-    return rho * Lattice::w_at(i) *
-           (real_t(1) + inv_cs2 * cu + half_inv_cs4 * cu * cu -
-            half_inv_cs2 * u2);
+    return equilibrium_from<Lattice>(i, rho, cu, u2);
 }
 
 /// Equilibrium for every direction.  A separate overload keeps the PDF fast

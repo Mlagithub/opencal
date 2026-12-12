@@ -7,8 +7,14 @@
 //
 //    stage_i_collide   node-local: cache the relaxed Pi and the relaxation
 //                      rate actually used at the node (subgrid model included)
-//    stage_ii_gather   geometry-free: pull only from fluid neighbours and
+//    stage_ii_gather   geometry-free: rebuild the post-collision value of each
+//                      node once, then pull only from fluid neighbours and
 //                      write provisional moments
+//
+//  The rebuild is separated from the pull because the post-collision value of
+//  a node is the same whichever direction it is later streamed in.  Fusing the
+//  two evaluates every node once per direction, which is what made the
+//  third-order term dominate the step.
 //
 //  The cut-link wall pass lives in boundaries/moment/cut_link_wall.hpp, which
 //  walks the cut links once, rebuilds the bounced value on each link from the
@@ -42,6 +48,7 @@
 #include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -51,8 +58,122 @@
 #include <utility>
 #include <vector>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 namespace opencal::dynamics::relaxation
 {
+
+#if defined(__AVX2__)
+    /// One AVX2 register holding `width` cells that are consecutive along x.
+    ///
+    /// The gather combines only quantities that are unit-stride along x, so a
+    /// lane batch needs nothing beyond load, store and arithmetic.  `axpy` is
+    /// specialised on the lattice component, which is integral: a zero
+    /// component drops the term and a unit component becomes an add or a
+    /// subtract, so no multiply is ever emitted for c.
+    template <class T>
+    struct SimdRegister;
+
+    template <>
+    struct SimdRegister<double>
+    {
+        using type = __m256d;
+        static constexpr int width = 4;
+
+        static type load(const double *p) { return _mm256_loadu_pd(p); }
+        static void store(double *p, type v) { _mm256_storeu_pd(p, v); }
+        static type zero() { return _mm256_setzero_pd(); }
+        static type set1(double v) { return _mm256_set1_pd(v); }
+        static type add(type a, type b) { return _mm256_add_pd(a, b); }
+        static type sub(type a, type b) { return _mm256_sub_pd(a, b); }
+        static type mul(type a, type b) { return _mm256_mul_pd(a, b); }
+        static type div(type a, type b) { return _mm256_div_pd(a, b); }
+
+        template <int S>
+        static void axpy(type &acc, const type &f)
+        {
+            if constexpr (S == 1)
+                acc = _mm256_add_pd(acc, f);
+            else if constexpr (S == -1)
+                acc = _mm256_sub_pd(acc, f);
+        }
+    };
+
+    template <>
+    struct SimdRegister<float>
+    {
+        using type = __m256;
+        static constexpr int width = 8;
+
+        static type load(const float *p) { return _mm256_loadu_ps(p); }
+        static void store(float *p, type v) { _mm256_storeu_ps(p, v); }
+        static type zero() { return _mm256_setzero_ps(); }
+        static type set1(float v) { return _mm256_set1_ps(v); }
+        static type add(type a, type b) { return _mm256_add_ps(a, b); }
+        static type sub(type a, type b) { return _mm256_sub_ps(a, b); }
+        static type mul(type a, type b) { return _mm256_mul_ps(a, b); }
+        static type div(type a, type b) { return _mm256_div_ps(a, b); }
+
+        template <int S>
+        static void axpy(type &acc, const type &f)
+        {
+            if constexpr (S == 1)
+                acc = _mm256_add_ps(acc, f);
+            else if constexpr (S == -1)
+                acc = _mm256_sub_ps(acc, f);
+        }
+    };
+
+    /// A register used as a scalar, so an expression written for one cell also
+    /// evaluates `width` cells at once.
+    ///
+    /// The operators exist only to make the reconstruction formulas type
+    /// generic: every literal there is a real_t, which is broadcast, and every
+    /// combination is elementwise, which is exactly what a lane needs.
+    template <class T>
+    struct Lane
+    {
+        using reg = SimdRegister<T>;
+        using type = typename reg::type;
+        static constexpr int width = reg::width;
+
+        type v;
+
+        Lane() : v(reg::zero()) {}
+        /// A plain scalar, broadcast to every cell of the lane.
+        Lane(T s) : v(reg::set1(s)) {}
+        /// A register that already holds a lane of results.
+        Lane(type x) : v(x) {}
+
+        static Lane load(const T *p)
+        {
+            Lane r;
+            r.v = reg::load(p);
+            return r;
+        }
+        static void store(T *p, const Lane &x) { reg::store(p, x.v); }
+
+        Lane &operator+=(const Lane &b) { v = reg::add(v, b.v); return *this; }
+        Lane &operator-=(const Lane &b) { v = reg::sub(v, b.v); return *this; }
+
+        friend Lane operator+(Lane a, const Lane &b) { return Lane(reg::add(a.v, b.v)); }
+        friend Lane operator-(Lane a, const Lane &b) { return Lane(reg::sub(a.v, b.v)); }
+        friend Lane operator*(Lane a, const Lane &b) { return Lane(reg::mul(a.v, b.v)); }
+        friend Lane operator/(Lane a, const Lane &b) { return Lane(reg::div(a.v, b.v)); }
+
+        friend Lane operator+(Lane a, T b) { return Lane(reg::add(a.v, reg::set1(b))); }
+        friend Lane operator-(Lane a, T b) { return Lane(reg::sub(a.v, reg::set1(b))); }
+        friend Lane operator*(Lane a, T b) { return Lane(reg::mul(a.v, reg::set1(b))); }
+        friend Lane operator/(Lane a, T b) { return Lane(reg::div(a.v, reg::set1(b))); }
+
+        friend Lane operator+(T a, Lane b) { return Lane(reg::add(reg::set1(a), b.v)); }
+        friend Lane operator-(T a, Lane b) { return Lane(reg::sub(reg::set1(a), b.v)); }
+        friend Lane operator*(T a, Lane b) { return Lane(reg::mul(reg::set1(a), b.v)); }
+        friend Lane operator/(T a, Lane b) { return Lane(reg::div(reg::set1(a), b.v)); }
+    };
+#endif
 
     /// No subgrid model: the molecular relaxation rate is used everywhere.
     struct NoSgs
@@ -98,6 +219,18 @@ namespace opencal::dynamics::relaxation
             : grid_(grid), solid_(solid), omega_(omega), sgs_(sgs),
               omega_eff_(grid.num_nodes(), omega),
               pi_post_(grid.num_nodes() * layout::n_pi, real_t(0)),
+              padded_nx_(grid.nx + 2),
+              padded_ny_(dim >= 2 ? grid.ny + 2 : 1),
+              padded_nz_(dim >= 3 ? grid.nz + 2 : 1),
+              padded_nodes_(static_cast<core::Index>(padded_nx_) *
+                            static_cast<core::Index>(padded_ny_) *
+                            static_cast<core::Index>(padded_nz_)),
+              pidx_of_(grid.num_nodes(), 0),
+              solid_pad_(static_cast<std::size_t>(padded_nodes_), 0),
+              bulk_(grid.num_nodes(), 0),
+              f_post_(static_cast<std::size_t>(padded_nodes_) *
+                          static_cast<std::size_t>(Q),
+                      real_t(0)),
               collision_name_("BGK")
         {
             if (grid_.nx <= 0 || grid_.ny <= 0 || grid_.nz <= 0)
@@ -109,6 +242,8 @@ namespace opencal::dynamics::relaxation
             collision_ = dynamics::make_moment_collision<
                 Lattice, MacroT, PiT, SgsModel,
                 !std::is_same_v<SgsModel, NoSgs>>("BGK", omega, sgs_, solid_);
+
+            build_topology();
         }
 
         // ── stage I ─────────────────────────────────────────────────────────
@@ -125,8 +260,8 @@ namespace opencal::dynamics::relaxation
                                  BackendKind::CpuSerial)
         {
             using context_t = dynamics::MomentCollisionContext<dim, MacroT, PiT>;
-            const context_t context{pi_post_.data(), omega_eff_.data(),
-                                    backend};
+            const context_t context{pi_post_.data(), pi_stride(),
+                                    omega_eff_.data(), backend};
             core::ICollisionOperator<view_t, context_t> &op = *collision_;
             op.relax(cur, core::span<const core::Index>{}, context);
 
@@ -156,9 +291,8 @@ namespace opencal::dynamics::relaxation
                     rho, u, u_phys, u_post, body_force_.data(),
                     omega_eff_[n], increment);
 
-                const core::Index base = n * layout::n_pi;
                 for (int c = 0; c < layout::n_pi; ++c)
-                    pi_post_[base + c] += increment[c];
+                    pi_post_[pi_offset(n, c)] += increment[c];
             };
 
             backend::run_range(backend, 0, cur.num_nodes(),
@@ -192,161 +326,50 @@ namespace opencal::dynamics::relaxation
         }
         int reconstruction_order() const { return reconstruction_order_; }
 
+        /// Wide gather on or off.  Both paths produce the same moments, so
+        /// turning the lanes off is how a wide kernel is validated against the
+        /// scalar node loop.
+        void set_use_simd(bool enabled) { use_simd_ = enabled; }
+
         // ── stage II ────────────────────────────────────────────────────────
 
         /// Pull from fluid neighbours only.  Wall contributions are absent by
         /// construction; the cut-link wall pass adds them.
+        ///
+        /// The post-collision value of a node does not depend on the direction
+        /// it is later streamed in, so the pass runs as two sweeps:
+        /// rebuild_post() reconstructs every node once into f_post_, and the
+        /// loop below is a plain neighbour lookup.  Reconstructing inside the
+        /// direction loop instead (the previous form) evaluated each node Q
+        /// times, once per destination, which is why the third-order term
+        /// dominated the step.
         void stage_ii_gather(const view_t &cur, view_t &nxt,
                              core::span<const core::Index> nodes,
                              BackendKind backend =
-                                 BackendKind::CpuSerial) const
+                                 BackendKind::CpuSerial)
         {
-            const int extent[3] = {grid_.nx, grid_.ny, grid_.nz};
-            const core::Index stride[3] = {
-                core::Index(1),
-                core::Index(grid_.nx),
-                core::Index(grid_.nx) * core::Index(grid_.ny)};
+            rebuild_post(cur, backend);
 
-            auto body = [&](core::Index idx) {
-                if (solid_[idx])
-                    return;
+            const std::size_t n = nodes.size();
+            if (n == 0)
+                return;
 
-                // Decode the linear index once per node.  The previous version
-                // called neighbor() for every direction, which decoded the
-                // index with two integer divisions each time (~18 divisions
-                // per node) and dominated this pass.
-                int pos[3] = {0, 0, 0};
-                {
-                    core::Index rem = idx;
-                    for (int d = 0; d < dim; ++d)
-                    {
-                        pos[d] = static_cast<int>(
-                            rem % static_cast<core::Index>(extent[d]));
-                        rem /= static_cast<core::Index>(extent[d]);
-                    }
-                }
+            // The update list arrives in storage order, so a run of consecutive
+            // entries is a run of consecutive x cells: every read and every
+            // write of the gather is then unit-stride and a lane of cells costs
+            // one register instead of one node.  Chunks exist only to give the
+            // backend something to spread over threads; a run may straddle a
+            // boundary, which costs nothing because the tail stays scalar.
+            constexpr std::size_t chunk = 512;
+            const std::size_t n_chunks = (n + chunk - 1) / chunk;
 
-                real_t sum_rho = real_t(0);
-                std::array<real_t, dim> sum_u{};
-                std::array<std::array<real_t, dim>, dim> sum_m{};
-
-                core::static_for<static_cast<std::size_t>(Q)>([&](auto ic) {
-                    // Compile-time direction index: c_at/w_at fold to constants
-                    // and the reconstruction chain is inlined per direction, so
-                    // the gather has no Q loop and no table lookups.  The axis
-                    // structure is selected at compile time (dim is a class
-                    // constant), keeping the body fully scalarised.
-                    static_assert(dim == 2 || dim == 3,
-                                  "moment gather supports 2D and 3D lattices");
-                    constexpr int I = static_cast<int>(decltype(ic)::value);
-                    constexpr int c0 = Lattice::c_at(I, 0);
-                    constexpr int c1 = dim >= 2 ? Lattice::c_at(I, 1) : 0;
-                    constexpr int c2 = dim >= 3 ? Lattice::c_at(I, 2) : 0;
-
-                    int q0 = pos[0] - c0;
-                    if (q0 < 0)
-                    {
-                        if (!grid_.periodic[0])
-                            return;
-                        q0 += extent[0];
-                    }
-                    else if (q0 >= extent[0])
-                    {
-                        if (!grid_.periodic[0])
-                            return;
-                        q0 -= extent[0];
-                    }
-
-                    int q1 = 0;
-                    if constexpr (dim >= 2)
-                    {
-                        q1 = pos[1] - c1;
-                        if (q1 < 0)
-                        {
-                            if (!grid_.periodic[1])
-                                return;
-                            q1 += extent[1];
-                        }
-                        else if (q1 >= extent[1])
-                        {
-                            if (!grid_.periodic[1])
-                                return;
-                            q1 -= extent[1];
-                        }
-                    }
-
-                    int q2 = 0;
-                    if constexpr (dim >= 3)
-                    {
-                        q2 = pos[2] - c2;
-                        if (q2 < 0)
-                        {
-                            if (!grid_.periodic[2])
-                                return;
-                            q2 += extent[2];
-                        }
-                        else if (q2 >= extent[2])
-                        {
-                            if (!grid_.periodic[2])
-                                return;
-                            q2 -= extent[2];
-                        }
-                    }
-
-                    core::Index src =
-                        static_cast<core::Index>(q0) +
-                        static_cast<core::Index>(q1) * stride[1];
-                    if constexpr (dim >= 3)
-                        src += static_cast<core::Index>(q2) * stride[2];
-
-                    if (solid_[src])
-                        return;
-
-                    const real_t f = reconstruct_post(cur, src, I);
-                    const real_t r0 = static_cast<real_t>(c0);
-                    const real_t r1 = static_cast<real_t>(c1);
-                    const real_t r2 = static_cast<real_t>(c2);
-
-                    sum_rho += f;
-                    sum_u[0] += f * r0;
-                    sum_m[0][0] += f * r0 * r0;
-                    if constexpr (dim >= 2)
-                    {
-                        sum_u[1] += f * r1;
-                        sum_m[0][1] += f * r0 * r1;
-                        sum_m[1][0] += f * r1 * r0;
-                        sum_m[1][1] += f * r1 * r1;
-                    }
-                    if constexpr (dim >= 3)
-                    {
-                        sum_u[2] += f * r2;
-                        sum_m[0][2] += f * r0 * r2;
-                        sum_m[1][2] += f * r1 * r2;
-                        sum_m[2][0] += f * r2 * r0;
-                        sum_m[2][1] += f * r2 * r1;
-                        sum_m[2][2] += f * r2 * r2;
-                    }
-                });
-
-                const real_t rho = sum_rho;
-                const real_t cs2 = Lattice::cs_sq;
-
-                std::array<real_t, dim> u{};
-                for (int a = 0; a < dim; ++a)
-                    u[a] = sum_u[a] / rho;
-
-                nxt.set_rho(idx, rho);
-                for (int a = 0; a < dim; ++a)
-                    nxt.set_u(idx, a, u[a]);
-                for (int a = 0; a < dim; ++a)
-                    for (int b = a; b < dim; ++b)
-                        nxt.set_pi(idx, a, b,
-                                   sum_m[a][b] -
-                                       rho * (cs2 * (a == b ? real_t(1) : real_t(0)) +
-                                              u[a] * u[b]));
+            auto body = [&](core::Index c) {
+                const std::size_t b = c * chunk;
+                const std::size_t e = std::min(b + chunk, n);
+                gather_window(nxt, nodes, b, e);
             };
 
-            backend::run_for_each(backend, nodes, body);
+            backend::run_range(backend, 0, n_chunks, body);
         }
 
         // ── queries ─────────────────────────────────────────────────────────
@@ -360,12 +383,12 @@ namespace opencal::dynamics::relaxation
         /// its ghost layer, so it is part of the halo payload.
         real_t post_pi(core::Index n, int c) const
         {
-            return pi_post_[n * layout::n_pi + static_cast<std::size_t>(c)];
+            return pi_post_[pi_offset(n, c)];
         }
 
         void set_post_pi(core::Index n, int c, real_t value)
         {
-            pi_post_[n * layout::n_pi + static_cast<std::size_t>(c)] = value;
+            pi_post_[pi_offset(n, c)] = value;
         }
 
         /// Overwrite the relaxed rate of a ghost node with its owner's value.
@@ -428,78 +451,779 @@ namespace opencal::dynamics::relaxation
             return d == 0 ? grid_.nx : (d == 1 ? grid_.ny : grid_.nz);
         }
 
-        /// Third-order Hermite correction for direction i.  Cold path: only
-        /// reached with ReconstructionOrder == 3, and deliberately kept out of
-        /// line so the second-order gather body stays small enough to inline.
-        /// The stored Pi is the off-equilibrium part of the deviatoric second
-        /// moment, so the total S used here is S = u u + Pi / rho.
-        OPENCAL_NOINLINE real_t third_order_term(core::Index n, int i,
-                                                 const real_t *u,
-                                                 real_t rho) const
-        {
-            const core::Index base = n * layout::n_pi;
-            auto S = [&](int a, int b) -> real_t {
-                return u[a] * u[b] +
-                       pi_post_[base + layout::pi_index(a, b)] / rho;
-            };
+        /// Distance between two components in the relaxed Pi scratch.
+        ///
+        /// The scratch is component major: growing x moves through a component
+        /// and a batch of neighbouring cells is one contiguous slice, which is
+        /// what lets the gather load a whole lane of Pi with one vector read
+        /// instead of one strided read per cell.
+        core::Index pi_stride() const { return grid_.num_nodes(); }
 
-            real_t third = real_t(0);
+        /// Position of component c of node n in the relaxed Pi scratch.
+        core::Index pi_offset(core::Index n, int c) const
+        {
+            return static_cast<core::Index>(c) * pi_stride() + n;
+        }
+
+        /// Direction-independent inputs of the reconstruction at one node.
+        ///
+        /// Density, the post-collision velocity and its square, the relaxed Pi
+        /// and the third-order tensor all depend on the node alone; only the
+        /// projection onto the lattice direction changes from one direction to
+        /// the next.  Rebuilding a node as a whole therefore computes them
+        /// once instead of once per direction.
+        ///
+        /// `S` is real_t for a single node and a lane of real_t for a batch, so
+        /// the reductions below are written once and serve both.
+        template <class S>
+        struct Terms
+        {
+            /// t_xxy, t_xyy in 2D, plus t_xxz, t_xzz, t_yzz, t_yyz and t_xyz
+            /// in 3D.
+            static constexpr int n_t3 = (dim == 2) ? 2 : 7;
+
+            S rho{};
+            S u2{};
+            S u[dim]{};
+            S pi[layout::n_pi]{};
+            S t3[n_t3]{};
+            bool third_order{false};
+        };
+
+        /// A run of non-solid cells that are consecutive along x inside one
+        /// row.  Rebuilding walks runs instead of node indices so that a batch
+        /// of cells is contiguous in the state rows and in f_post_.
+        struct Range
+        {
+            core::Index first;
+            std::size_t len;
+        };
+
+        /// A non-positive density carries no third-order term.  Only bulk fluid
+        /// cells are batched, and those have positive density by construction,
+        /// so the test is decided once for a whole lane.
+        static bool positive(real_t v) { return v > real_t(0); }
+#if defined(__AVX2__)
+        static bool positive(const Lane<real_t> &) { return true; }
+#endif
+
+        /// Reduce rho, the post-collision velocity and the relaxed Pi into the
+        /// terms the direction loop reads.
+        template <class S>
+        Terms<S> make_terms(S rho, const S (&u)[dim],
+                            const S (&pi)[layout::n_pi]) const
+        {
+            Terms<S> t;
+            t.rho = rho;
+            for (int d = 0; d < dim; ++d)
+                t.u[d] = u[d];
+
+            t.u2 = S(0);
+            for (int d = 0; d < dim; ++d)
+                t.u2 += t.u[d] * t.u[d];
+
+            for (int c = 0; c < layout::n_pi; ++c)
+                t.pi[c] = pi[c];
+
+            // The third-order term needs the total second moment
+            // S = u u + Pi / rho.  The stored Pi is the off-equilibrium part of
+            // the deviatoric second moment, so the two add.  One reciprocal
+            // serves every component.
+            t.third_order = reconstruction_order_ >= 3 && positive(rho);
+            if (t.third_order)
+            {
+                const S inv_rho = real_t(1) / t.rho;
+                const auto S2 = [&](int a, int b) -> S {
+                    return t.u[a] * t.u[b] +
+                           t.pi[layout::pi_index(a, b)] * inv_rho;
+                };
+                const S S00 = S2(0, 0);
+                const S S01 = S2(0, 1);
+                const S S11 = S2(1, 1);
+
+                t.t3[0] = S00 * t.u[1] + real_t(2) * S01 * t.u[0] -
+                          real_t(2) * t.u[0] * t.u[0] * t.u[1];
+                t.t3[1] = S11 * t.u[0] + real_t(2) * S01 * t.u[1] -
+                          real_t(2) * t.u[0] * t.u[1] * t.u[1];
+                if constexpr (dim >= 3)
+                {
+                    const S S02 = S2(0, 2);
+                    const S S12 = S2(1, 2);
+                    const S S22 = S2(2, 2);
+
+                    t.t3[2] = S00 * t.u[2] + real_t(2) * S02 * t.u[0] -
+                              real_t(2) * t.u[0] * t.u[0] * t.u[2];
+                    t.t3[3] = S22 * t.u[0] + real_t(2) * S02 * t.u[2] -
+                              real_t(2) * t.u[0] * t.u[2] * t.u[2];
+                    t.t3[4] = S22 * t.u[1] + real_t(2) * S12 * t.u[2] -
+                              real_t(2) * t.u[1] * t.u[2] * t.u[2];
+                    t.t3[5] = S11 * t.u[2] + real_t(2) * S12 * t.u[1] -
+                              real_t(2) * t.u[1] * t.u[1] * t.u[2];
+                    t.t3[6] = S02 * t.u[1] + S12 * t.u[0] + S01 * t.u[2] -
+                              real_t(2) * t.u[0] * t.u[1] * t.u[2];
+                }
+            }
+            return t;
+        }
+
+        /// Read the terms of one node.  The velocity the equilibrium uses is
+        /// the one carried by the post-collision distribution, u + F/rho; the
+        /// Guo source of the second moment is already part of pi_post, so the
+        /// force is not applied a second time here.
+        Terms<real_t> node_terms(const view_t &cur, core::Index n) const
+        {
+            const real_t rho = cur.rho(n);
+            real_t u[dim]{};
+            for (int d = 0; d < dim; ++d)
+                u[d] = cur.u(n, d);
+
+            if (has_force_ && rho > real_t(0))
+                rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
+
+            real_t pi[layout::n_pi]{};
+            for (int c = 0; c < layout::n_pi; ++c)
+                pi[c] = pi_post_[pi_offset(n, c)];
+
+            return make_terms<real_t>(rho, u, pi);
+        }
+
+        /// Projection of the relaxed Pi onto the direction's second-order
+        /// Hermite polynomial, c c - cs^2 I.  Only the stored upper triangle is
+        /// read, so an off-diagonal pair is counted twice.
+        template <class S>
+        OPENCAL_FORCEINLINE static S pi_projection(const Terms<S> &t,
+                                                  real_t c0, real_t c1,
+                                                  real_t c2)
+        {
+            constexpr real_t cs2 = Lattice::cs_sq;
+            S ne = t.pi[layout::pi_index(0, 0)] * (c0 * c0 - cs2);
+            if constexpr (dim >= 2)
+            {
+                ne += real_t(2) * t.pi[layout::pi_index(0, 1)] * c0 * c1;
+                ne += t.pi[layout::pi_index(1, 1)] * (c1 * c1 - cs2);
+            }
+            if constexpr (dim >= 3)
+            {
+                ne += real_t(2) * t.pi[layout::pi_index(0, 2)] * c0 * c2;
+                ne += real_t(2) * t.pi[layout::pi_index(1, 2)] * c1 * c2;
+                ne += t.pi[layout::pi_index(2, 2)] * (c2 * c2 - cs2);
+            }
+            return ne;
+        }
+
+        /// Projection of the node's third-order tensor onto the direction's
+        /// Hermite tensor H_abc = c_a c_b c_c
+        ///   - (c_a d_bc + c_b d_ac + c_c d_ab) / 3.
+        /// The tensor itself is node-level, so only H(c) is built here.
+        template <class S>
+        OPENCAL_FORCEINLINE static S third_projection(const Terms<S> &t,
+                                                     real_t c0, real_t c1,
+                                                     real_t c2)
+        {
             if constexpr (dim == 2)
             {
-                const real_t cx = static_cast<real_t>(Lattice::c_at(i, 0));
-                const real_t cy = static_cast<real_t>(Lattice::c_at(i, 1));
-                const real_t H_xxy = cx * cx * cy - cy / real_t(3);
-                const real_t H_xyy = cx * cy * cy - cx / real_t(3);
-                const real_t t_xxy =
-                    S(0, 0) * u[1] + real_t(2) * S(0, 1) * u[0] -
-                    real_t(2) * u[0] * u[0] * u[1];
-                const real_t t_xyy =
-                    S(1, 1) * u[0] + real_t(2) * S(0, 1) * u[1] -
-                    real_t(2) * u[0] * u[1] * u[1];
-                third = H_xxy * t_xxy + H_xyy * t_xyy;
+                const real_t H_xxy = c0 * c0 * c1 - c1 / real_t(3);
+                const real_t H_xyy = c0 * c1 * c1 - c0 / real_t(3);
+                return H_xxy * t.t3[0] + H_xyy * t.t3[1];
             }
             else
             {
-                const real_t c[3] = {
-                    static_cast<real_t>(Lattice::c_at(i, 0)),
-                    static_cast<real_t>(Lattice::c_at(i, 1)),
-                    static_cast<real_t>(Lattice::c_at(i, 2))};
-                auto H = [&](int a, int b, int cc) -> real_t {
-                    return c[a] * c[b] * c[cc] -
-                           (c[a] * (b == cc ? 1 : 0) +
-                            c[b] * (a == cc ? 1 : 0) +
-                            c[cc] * (a == b ? 1 : 0)) /
+                const real_t c[3] = {c0, c1, c2};
+                const auto H = [&](int a, int b, int e) -> real_t {
+                    return c[a] * c[b] * c[e] -
+                           (c[a] * (b == e ? 1 : 0) +
+                            c[b] * (a == e ? 1 : 0) +
+                            c[e] * (a == b ? 1 : 0)) /
                                real_t(3);
                 };
-
-                const real_t t_xxy = S(0, 0) * u[1] +
-                                     real_t(2) * S(0, 1) * u[0] -
-                                     real_t(2) * u[0] * u[0] * u[1];
-                const real_t t_xyy = S(1, 1) * u[0] +
-                                     real_t(2) * S(0, 1) * u[1] -
-                                     real_t(2) * u[0] * u[1] * u[1];
-                const real_t t_xxz = S(0, 0) * u[2] +
-                                     real_t(2) * S(0, 2) * u[0] -
-                                     real_t(2) * u[0] * u[0] * u[2];
-                const real_t t_xzz = S(2, 2) * u[0] +
-                                     real_t(2) * S(0, 2) * u[2] -
-                                     real_t(2) * u[0] * u[2] * u[2];
-                const real_t t_yzz = S(2, 2) * u[1] +
-                                     real_t(2) * S(1, 2) * u[2] -
-                                     real_t(2) * u[1] * u[2] * u[2];
-                const real_t t_yyz = S(1, 1) * u[2] +
-                                     real_t(2) * S(1, 2) * u[1] -
-                                     real_t(2) * u[1] * u[1] * u[2];
-                const real_t t_xyz = S(0, 2) * u[1] +
-                                     S(1, 2) * u[0] + S(0, 1) * u[2] -
-                                     real_t(2) * u[0] * u[1] * u[2];
-
-                third = H(0, 0, 1) * t_xxy + H(0, 1, 1) * t_xyy +
-                        H(0, 0, 2) * t_xxz + H(0, 2, 2) * t_xzz +
-                        H(1, 2, 2) * t_yzz + H(1, 1, 2) * t_yyz +
-                        H(0, 1, 2) * t_xyz;
+                return H(0, 0, 1) * t.t3[0] + H(0, 1, 1) * t.t3[1] +
+                       H(0, 0, 2) * t.t3[2] + H(0, 2, 2) * t.t3[3] +
+                       H(1, 2, 2) * t.t3[4] + H(1, 1, 2) * t.t3[5] +
+                       H(0, 1, 2) * t.t3[6];
             }
-            return third;
+        }
+
+        /// Equilibrium and non-equilibrium parts along one direction whose
+        /// lattice vector and weight are already known.  `i` is the direction
+        /// index the equilibrium rule needs; on the constant-folded path it is
+        /// a literal too.
+        template <class S>
+        OPENCAL_FORCEINLINE void parts(const Terms<S> &t, int i, real_t c0,
+                                       real_t c1, real_t c2, real_t w,
+                                       S &feq, S &neq) const
+        {
+            S cu = c0 * t.u[0];
+            if constexpr (dim >= 2)
+                cu += c1 * t.u[1];
+            if constexpr (dim >= 3)
+                cu += c2 * t.u[2];
+
+            feq = rules::equilibrium_from<Lattice>(i, t.rho, cu, t.u2);
+            neq = real_t(4.5) * w * pi_projection<S>(t, c0, c1, c2);
+            if (t.third_order)
+                neq += w * t.rho * real_t(13.5) *
+                       third_projection<S>(t, c0, c1, c2);
+        }
+
+        /// Post-collision value along direction I, with c and w folded to
+        /// constants by the lattice.
+        template <int I, class S>
+        OPENCAL_FORCEINLINE S post_value(const Terms<S> &t) const
+        {
+            constexpr real_t w = static_cast<real_t>(Lattice::w_at(I));
+            constexpr real_t c0 = static_cast<real_t>(Lattice::c_at(I, 0));
+            constexpr real_t c1 = dim >= 2
+                                      ? static_cast<real_t>(Lattice::c_at(I, 1))
+                                      : real_t(0);
+            constexpr real_t c2 = dim >= 3
+                                      ? static_cast<real_t>(Lattice::c_at(I, 2))
+                                      : real_t(0);
+
+            S feq{};
+            S neq{};
+            parts(t, I, c0, c1, c2, w, feq, neq);
+            return feq + neq;
+        }
+
+        /// Padded index of a padded-grid cell.  Padded 0 and padded_*_ - 1 are
+        /// ghosts; inactive axes have extent one and no ghost.
+        core::Index padded_index(int px, int py, int pz) const
+        {
+            return static_cast<core::Index>(px) +
+                   static_cast<core::Index>(py) *
+                       static_cast<core::Index>(padded_nx_) +
+                   static_cast<core::Index>(pz) *
+                       static_cast<core::Index>(padded_nx_) *
+                       static_cast<core::Index>(padded_ny_);
+        }
+
+        /// Offset from a node to the cell it pulls from along direction k,
+        /// i.e. -c_k in padded units.  The gather always reads pos - c, so the
+        /// sign lives here once instead of at every call site.
+        OPENCAL_FORCEINLINE core::Index dir_offset(int k) const
+        {
+            core::Index o = static_cast<core::Index>(Lattice::c_at(k, 0));
+            if constexpr (dim >= 2)
+                o += static_cast<core::Index>(Lattice::c_at(k, 1)) *
+                     static_cast<core::Index>(padded_nx_);
+            if constexpr (dim >= 3)
+                o += static_cast<core::Index>(Lattice::c_at(k, 2)) *
+                     static_cast<core::Index>(padded_nx_) *
+                     static_cast<core::Index>(padded_ny_);
+            return -o;
+        }
+
+        /// Offset of direction I on the padded grid.
+        template <int I>
+        OPENCAL_FORCEINLINE core::Index dir_offset() const
+        {
+            core::Index o = static_cast<core::Index>(Lattice::c_at(I, 0));
+            if constexpr (dim >= 2)
+                o += static_cast<core::Index>(Lattice::c_at(I, 1)) *
+                     static_cast<core::Index>(padded_nx_);
+            if constexpr (dim >= 3)
+                o += static_cast<core::Index>(Lattice::c_at(I, 2)) *
+                     static_cast<core::Index>(padded_nx_) *
+                     static_cast<core::Index>(padded_ny_);
+            return -o;
+        }
+
+        /// Classify the geometry once: padded index of every node, which padded
+        /// cells carry no data, which ghost cells mirror a periodic face, and
+        /// which nodes are bulk.
+        ///
+        /// Doing this at construction keeps both the index arithmetic and the
+        /// periodic bookkeeping out of the step: the gather only adds an offset.
+        void build_topology()
+        {
+            const int nx = grid_.nx;
+            const int ny = grid_.ny;
+            const int nz = grid_.nz;
+            const core::Index n_nodes = grid_.num_nodes();
+
+            for (core::Index i = 0; i < n_nodes; ++i)
+            {
+                const int x = static_cast<int>(i % nx);
+                const int y = static_cast<int>((i / nx) % ny);
+                const int z = static_cast<int>(
+                    i / (static_cast<core::Index>(nx) * static_cast<core::Index>(ny)));
+                const core::Index p =
+                    padded_index(x + 1, dim >= 2 ? y + 1 : 0, dim >= 3 ? z + 1 : 0);
+                pidx_of_[i] = p;
+                solid_pad_[static_cast<std::size_t>(p)] = solid_[i];
+            }
+
+            // Ghost layer.  A periodic face mirrors the opposite face; any other
+            // ghost is marked unavailable, which is what a face that does not
+            // wrap used to express with a per-direction range test.
+            const auto wrap = [](int v, int n) {
+                return (v < 0) ? v + n : ((v >= n) ? v - n : v);
+            };
+            for (int pz = 0; pz < padded_nz_; ++pz)
+            {
+                for (int py = 0; py < padded_ny_; ++py)
+                {
+                    for (int px = 0; px < padded_nx_; ++px)
+                    {
+                        const int x = px - 1;
+                        const int y = dim >= 2 ? py - 1 : 0;
+                        const int z = dim >= 3 ? pz - 1 : 0;
+                        const bool inside =
+                            x >= 0 && x < nx && y >= 0 && y < ny && z >= 0 && z < nz;
+                        if (inside)
+                            continue;
+
+                        const std::size_t p =
+                            static_cast<std::size_t>(padded_index(px, py, pz));
+                        bool available = true;
+                        int sx = x;
+                        int sy = y;
+                        int sz = z;
+                        if (x < 0 || x >= nx)
+                        {
+                            if (!grid_.periodic[0])
+                                available = false;
+                            else
+                                sx = wrap(x, nx);
+                        }
+                        if (dim >= 2 && (y < 0 || y >= ny))
+                        {
+                            if (!grid_.periodic[1])
+                                available = false;
+                            else
+                                sy = wrap(y, ny);
+                        }
+                        if (dim >= 3 && (z < 0 || z >= nz))
+                        {
+                            if (!grid_.periodic[2])
+                                available = false;
+                            else
+                                sz = wrap(z, nz);
+                        }
+                        if (!available)
+                        {
+                            solid_pad_[p] = 1;
+                            continue;
+                        }
+
+                        const core::Index s =
+                            static_cast<core::Index>(sx) +
+                            static_cast<core::Index>(sy) * static_cast<core::Index>(nx) +
+                            static_cast<core::Index>(sz) * static_cast<core::Index>(nx) *
+                                static_cast<core::Index>(ny);
+                        solid_pad_[p] = solid_[s];
+                        if (!solid_[s])
+                            ghost_pairs_.push_back(
+                                {p, static_cast<std::size_t>(pidx_of_[s])});
+                    }
+                }
+            }
+
+            // Runs of fluid cells along x, one per row.  Every non-solid node
+            // belongs to exactly one run, so the rebuild covers the grid
+            // without a mask test and can batch consecutive cells.
+            const int rows_y = dim >= 2 ? ny : 1;
+            const int rows_z = dim >= 3 ? nz : 1;
+            for (int z = 0; z < rows_z; ++z)
+            {
+                for (int y = 0; y < rows_y; ++y)
+                {
+                    const core::Index row =
+                        (static_cast<core::Index>(y) +
+                         static_cast<core::Index>(z) *
+                             static_cast<core::Index>(ny)) *
+                        static_cast<core::Index>(nx);
+                    int x = 0;
+                    while (x < nx)
+                    {
+                        if (solid_[row + static_cast<core::Index>(x)])
+                        {
+                            ++x;
+                            continue;
+                        }
+                        std::size_t len = 1;
+                        while (x + static_cast<int>(len) < nx &&
+                               !solid_[row + static_cast<core::Index>(x) +
+                                       len])
+                            ++len;
+                        rebuild_ranges_.push_back(
+                            {row + static_cast<core::Index>(x), len});
+                        x += static_cast<int>(len);
+                    }
+                }
+            }
+
+            // A node is bulk when every one of its Q padded neighbours is an
+            // available fluid cell, so the gather can skip the mask entirely.
+            for (core::Index i = 0; i < n_nodes; ++i)
+            {
+                if (solid_[i] || !owns_node(i))
+                    continue;
+                const core::Index p = pidx_of_[i];
+                bool all = true;
+                for (int k = 0; k < Q && all; ++k)
+                    all = solid_pad_[static_cast<std::size_t>(
+                              p + dir_offset(k))] == 0;
+                bulk_[i] = all ? 1 : 0;
+            }
+        }
+
+        /// Lane batches write the output rows directly, so the stored element
+        /// must already be compute precision and the build must provide a wide
+        /// kernel; otherwise every node takes the scalar path.
+        static constexpr bool vector_ok =
+#if defined(__AVX2__)
+            std::is_same_v<MacroT, real_t> && std::is_same_v<PiT, real_t>;
+#else
+            false;
+#endif
+
+        /// Pull one node.  This is both the reference the lanes are checked
+        /// against and the path for every node that is not inside a bulk run.
+        void gather_node(view_t &nxt, core::Index idx) const
+        {
+            if (solid_[idx])
+                return;
+
+            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
+            const std::size_t p = static_cast<std::size_t>(pidx_of_[idx]);
+
+            real_t sum_rho = real_t(0);
+            std::array<real_t, dim> sum_u{};
+            std::array<std::array<real_t, dim>, dim> sum_m{};
+
+            const auto add = [&](const real_t f, const real_t r0,
+                                 const real_t r1, const real_t r2) {
+                sum_rho += f;
+                sum_u[0] += f * r0;
+                sum_m[0][0] += f * r0 * r0;
+                if constexpr (dim >= 2)
+                {
+                    sum_u[1] += f * r1;
+                    sum_m[0][1] += f * r0 * r1;
+                    sum_m[1][1] += f * r1 * r1;
+                }
+                if constexpr (dim >= 3)
+                {
+                    sum_u[2] += f * r2;
+                    sum_m[0][2] += f * r0 * r2;
+                    sum_m[1][2] += f * r1 * r2;
+                    sum_m[2][2] += f * r2 * r2;
+                }
+            };
+
+            core::static_for<static_cast<std::size_t>(Q)>([&](auto ic) {
+                constexpr int I = static_cast<int>(decltype(ic)::value);
+                const std::size_t src =
+                    p + static_cast<std::size_t>(dir_offset<I>());
+                // A solid cell and a face that does not wrap both mean "this
+                // direction contributes nothing", so one mask covers both
+                // cases; a bulk node proves the mask is clear without reading
+                // it.
+                if (!bulk_[idx] && solid_pad_[src])
+                    return;
+                const real_t f =
+                    f_post_[static_cast<std::size_t>(I) * pn + src];
+                add(f, static_cast<real_t>(Lattice::c_at(I, 0)),
+                    static_cast<real_t>(dim >= 2 ? Lattice::c_at(I, 1) : 0),
+                    static_cast<real_t>(dim >= 3 ? Lattice::c_at(I, 2) : 0));
+            });
+
+            const real_t rho = sum_rho;
+            const real_t cs2 = Lattice::cs_sq;
+
+            std::array<real_t, dim> u{};
+            for (int a = 0; a < dim; ++a)
+                u[a] = sum_u[a] / rho;
+
+            nxt.set_rho(idx, rho);
+            for (int a = 0; a < dim; ++a)
+                nxt.set_u(idx, a, u[a]);
+            for (int a = 0; a < dim; ++a)
+                for (int b = a; b < dim; ++b)
+                    nxt.set_pi(idx, a, b,
+                               sum_m[a][b] -
+                                   rho * (cs2 * (a == b ? real_t(1) : real_t(0)) +
+                                          u[a] * u[b]));
+        }
+
+        /// Gather nodes[b..e) of the update list, sending maximal ascending
+        /// runs of bulk nodes through the wide path.
+        void gather_window(view_t &nxt, core::span<const core::Index> nodes,
+                           std::size_t b, std::size_t e)
+        {
+            std::size_t k = b;
+            while (k < e)
+            {
+                const core::Index first = nodes[k];
+                if (!bulk_[first])
+                {
+                    gather_node(nxt, first);
+                    ++k;
+                    continue;
+                }
+
+                // Extend while the list stays consecutive in storage and does
+                // not wrap past the end of the row: only then are f_post_ and
+                // the output rows contiguous in x.
+                int x = static_cast<int>(first % static_cast<core::Index>(grid_.nx));
+                std::size_t j = k + 1;
+                while (j < e && ++x < grid_.nx && bulk_[nodes[j]] &&
+                       nodes[j] == nodes[j - 1] + 1)
+                    ++j;
+
+                gather_run(nxt, first, j - k);
+                k = j;
+            }
+        }
+
+        /// Gather `len` cells starting at node `first`, all of them bulk and
+        /// consecutive along x.
+        void gather_run(view_t &nxt, core::Index first, std::size_t len)
+        {
+            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
+            const std::size_t p0 = static_cast<std::size_t>(pidx_of_[first]);
+            const real_t *fp = f_post_.data();
+            constexpr real_t cs2 = static_cast<real_t>(Lattice::cs_sq);
+
+            std::size_t t = 0;
+#if defined(__AVX2__)
+            if constexpr (vector_ok)
+            {
+                using reg = SimdRegister<real_t>;
+                using V = typename reg::type;
+                constexpr int W = reg::width;
+
+                if (use_simd_ && len >= static_cast<std::size_t>(W))
+                {
+                    real_t *rho_out = nxt.mutable_component_data(0) + first;
+                    real_t *u_out[dim];
+                    for (int a = 0; a < dim; ++a)
+                        u_out[a] = nxt.mutable_component_data(1 + a) + first;
+                    real_t *pi_out[layout::n_pi];
+                    for (int c = 0; c < layout::n_pi; ++c)
+                        pi_out[c] = nxt.mutable_component_data(
+                                        layout::n_macro + c) +
+                                    first;
+
+                    const auto pi_term = [&](const V &m, const V &rho,
+                                             const V &ua, const V &ub,
+                                             real_t cs2_term) {
+                        // Same shape as the scalar body, so a lane reproduces
+                        // it bit for bit.
+                        return reg::sub(
+                            m, reg::mul(rho, reg::add(reg::set1(cs2_term),
+                                                      reg::mul(ua, ub))));
+                    };
+
+                    // The Q source rows are loop invariant.  Lifting their
+                    // offsets out keeps the row multiplies and the member reads
+                    // behind them out of the lane loop, where a store through
+                    // nxt would otherwise force them to be recomputed.
+                    std::size_t span[Q];
+                    core::static_for<static_cast<std::size_t>(Q)>(
+                        [&](auto ic) {
+                            constexpr int I =
+                                static_cast<int>(decltype(ic)::value);
+                            span[I] =
+                                static_cast<std::size_t>(I) * pn +
+                                static_cast<std::size_t>(dir_offset<I>());
+                        });
+
+                    for (; t + W <= len; t += W)
+                    {
+                        const std::size_t q0 = p0 + t;
+
+                        // Only the upper triangle is ever read back, so the
+                        // mirror terms the scalar body accumulates are dropped.
+                        V sr = reg::zero();
+                        V su[3] = {reg::zero(), reg::zero(), reg::zero()};
+                        V sm[3][3] = {{reg::zero(), reg::zero(), reg::zero()},
+                                      {reg::zero(), reg::zero(), reg::zero()},
+                                      {reg::zero(), reg::zero(), reg::zero()}};
+
+                        core::static_for<static_cast<std::size_t>(Q)>(
+                            [&](auto ic) {
+                                constexpr int I =
+                                    static_cast<int>(decltype(ic)::value);
+                                constexpr int c0 = Lattice::c_at(I, 0);
+                                constexpr int c1 =
+                                    dim >= 2 ? Lattice::c_at(I, 1) : 0;
+                                constexpr int c2 =
+                                    dim >= 3 ? Lattice::c_at(I, 2) : 0;
+
+                                const V f = reg::load(fp + span[I] + q0);
+
+                                sr = reg::add(sr, f);
+                                reg::template axpy<c0>(su[0], f);
+                                if constexpr (dim >= 2)
+                                    reg::template axpy<c1>(su[1], f);
+                                if constexpr (dim >= 3)
+                                    reg::template axpy<c2>(su[2], f);
+
+                                reg::template axpy<c0 * c0>(sm[0][0], f);
+                                if constexpr (dim >= 2)
+                                {
+                                    reg::template axpy<c0 * c1>(sm[0][1], f);
+                                    reg::template axpy<c1 * c1>(sm[1][1], f);
+                                }
+                                if constexpr (dim >= 3)
+                                {
+                                    reg::template axpy<c0 * c2>(sm[0][2], f);
+                                    reg::template axpy<c1 * c2>(sm[1][2], f);
+                                    reg::template axpy<c2 * c2>(sm[2][2], f);
+                                }
+                            });
+
+                        const V rho = sr;
+                        V u[3];
+                        u[0] = reg::div(su[0], rho);
+                        if constexpr (dim >= 2)
+                            u[1] = reg::div(su[1], rho);
+                        if constexpr (dim >= 3)
+                            u[2] = reg::div(su[2], rho);
+
+                        reg::store(rho_out + t, rho);
+                        reg::store(u_out[0] + t, u[0]);
+                        if constexpr (dim >= 2)
+                            reg::store(u_out[1] + t, u[1]);
+                        if constexpr (dim >= 3)
+                            reg::store(u_out[2] + t, u[2]);
+
+                        reg::store(pi_out[layout::pi_index(0, 0)] + t,
+                                   pi_term(sm[0][0], rho, u[0], u[0], cs2));
+                        if constexpr (dim >= 2)
+                        {
+                            reg::store(pi_out[layout::pi_index(0, 1)] + t,
+                                       pi_term(sm[0][1], rho, u[0], u[1],
+                                               real_t(0)));
+                            reg::store(pi_out[layout::pi_index(1, 1)] + t,
+                                       pi_term(sm[1][1], rho, u[1], u[1], cs2));
+                        }
+                        if constexpr (dim >= 3)
+                        {
+                            reg::store(pi_out[layout::pi_index(0, 2)] + t,
+                                       pi_term(sm[0][2], rho, u[0], u[2],
+                                               real_t(0)));
+                            reg::store(pi_out[layout::pi_index(1, 2)] + t,
+                                       pi_term(sm[1][2], rho, u[1], u[2],
+                                               real_t(0)));
+                            reg::store(pi_out[layout::pi_index(2, 2)] + t,
+                                       pi_term(sm[2][2], rho, u[2], u[2], cs2));
+                        }
+                    }
+                }
+            }
+#endif
+            for (; t < len; ++t)
+                gather_node(nxt, first + static_cast<core::Index>(t));
+        }
+
+        /// Rebuild the post-collision value of every fluid node into f_post_.
+        /// Solid nodes are skipped because the gather never reads them, and the
+        /// storage is direction major so each later sweep walks the node index
+        /// contiguously.  Mirroring the periodic ghosts afterwards is cheaper
+        /// than testing the seam in every direction of every node.
+        void rebuild_post(const view_t &cur, BackendKind backend)
+        {
+            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
+
+            auto body = [&](core::Index r) {
+                rebuild_range(cur, rebuild_ranges_[r]);
+            };
+
+            backend::run_range(backend, 0, rebuild_ranges_.size(), body);
+
+            for (const auto &g : ghost_pairs_)
+                for (int I = 0; I < Q; ++I)
+                    f_post_[static_cast<std::size_t>(I) * pn + g[0]] =
+                        f_post_[static_cast<std::size_t>(I) * pn + g[1]];
+        }
+
+        /// Rebuild one node.  The reference the lanes are checked against, and
+        /// the path for whatever a lane cannot cover.
+        void rebuild_node(const view_t &cur, core::Index n)
+        {
+            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
+            const auto t = node_terms(cur, n);
+            const std::size_t p = static_cast<std::size_t>(pidx_of_[n]);
+            core::static_for<static_cast<std::size_t>(Q)>([&](auto ic) {
+                constexpr int I = static_cast<int>(decltype(ic)::value);
+                f_post_[static_cast<std::size_t>(I) * pn + p] = post_value<I>(t);
+            });
+        }
+
+        /// Rebuild a run of non-solid cells that are consecutive along x.
+        ///
+        /// The terms of one cell do not depend on its neighbour, so a lane of
+        /// cells carries the whole reconstruction and every direction writes a
+        /// unit-stride slice of f_post_ afterwards.
+        void rebuild_range(const view_t &cur, const Range &range)
+        {
+            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
+            const std::size_t p0 = static_cast<std::size_t>(pidx_of_[range.first]);
+            std::size_t t = 0;
+
+#if defined(__AVX2__)
+            if constexpr (vector_ok)
+            {
+                using lane_t = Lane<real_t>;
+                constexpr int W = lane_t::width;
+
+                // A lane reads the same scalars through unit-stride loads and
+                // writes the moment rows the same way.  A body force would have
+                // to be masked lane by lane, so that case stays scalar.
+                if (use_simd_ && !has_force_ &&
+                    range.len >= static_cast<std::size_t>(W))
+                {
+                    const real_t *rho_in = cur.component_data(0) + range.first;
+                    const real_t *u_in[dim];
+                    for (int d = 0; d < dim; ++d)
+                        u_in[d] = cur.component_data(1 + d) + range.first;
+
+                    // The Q destinations are loop invariant; lifting them out
+                    // keeps the row multiplies and the member reads behind them
+                    // out of the lane loop.
+                    real_t *dst[Q];
+                    core::static_for<static_cast<std::size_t>(Q)>(
+                        [&](auto ic) {
+                            constexpr int I =
+                                static_cast<int>(decltype(ic)::value);
+                            dst[I] = f_post_.data() +
+                                     static_cast<std::size_t>(I) * pn + p0;
+                        });
+
+                    for (; t + W <= range.len; t += W)
+                    {
+                        lane_t ur[dim];
+                        for (int d = 0; d < dim; ++d)
+                            ur[d] = lane_t::load(u_in[d] + t);
+
+                        // Pi is component major, so every component of the
+                        // batch is one unit-stride vector load.
+                        const real_t *pi_base =
+                            pi_post_.data() + range.first + t;
+                        lane_t pr[layout::n_pi];
+                        for (int c = 0; c < layout::n_pi; ++c)
+                            pr[c] = lane_t::load(
+                                pi_base + static_cast<std::size_t>(c) *
+                                              pi_stride());
+
+                        const auto terms =
+                            make_terms<lane_t>(lane_t::load(rho_in + t), ur, pr);
+
+                        core::static_for<static_cast<std::size_t>(Q)>(
+                            [&](auto ic) {
+                                constexpr int I =
+                                    static_cast<int>(decltype(ic)::value);
+                                lane_t::store(dst[I] + t, post_value<I>(terms));
+                            });
+                    }
+                }
+            }
+#endif
+            for (; t < range.len; ++t)
+                rebuild_node(cur, range.first + static_cast<core::Index>(t));
         }
 
     public:
@@ -507,49 +1231,24 @@ namespace opencal::dynamics::relaxation
         /// along direction i at node n.  Keeping them separate is what lets
         /// the wall force be reported as a pressure and a viscous part: the
         /// equilibrium contribution carries the pressure, the relaxed Pi the
-        /// viscous stress.  The cut-link wall pass reads both parts.
+        /// viscous stress.
+        ///
+        /// This single-direction entry rebuilds the node terms on every call,
+        /// which suits the cut-link wall pass: it visits cut links, not the
+        /// whole grid.  The gather uses rebuild_post() instead.
         OPENCAL_FORCEINLINE void post_parts(const view_t &cur, core::Index n,
                                            int i, real_t &feq_out,
                                            real_t &neq_out) const
         {
-            const real_t rho = cur.rho(n);
-            real_t u[dim];
-            for (int d = 0; d < dim; ++d)
-                u[d] = cur.u(n, d);
-
-            // The equilibrium of the post-collision distribution uses the
-            // velocity carried by that distribution, u + F/rho.  The Guo
-            // source contribution to the second moment is already part of
-            // pi_post, so the force is not applied a second time here.  With
-            // a zero force the velocity is unchanged.
-            if (has_force_ && rho > real_t(0))
-                rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
-
+            const auto t = node_terms(cur, n);
             const real_t w = Lattice::w_at(i);
-            feq_out = rules::equilibrium<Lattice>(i, rho, u);
+            const real_t c0 = static_cast<real_t>(Lattice::c_at(i, 0));
+            const real_t c1 =
+                dim >= 2 ? static_cast<real_t>(Lattice::c_at(i, 1)) : real_t(0);
+            const real_t c2 =
+                dim >= 3 ? static_cast<real_t>(Lattice::c_at(i, 2)) : real_t(0);
 
-            const real_t cs2 = Lattice::cs_sq;
-            const core::Index base = n * layout::n_pi;
-            real_t ne = real_t(0);
-            for (int a = 0; a < dim; ++a)
-            {
-                const real_t ca = static_cast<real_t>(Lattice::c_at(i, a));
-                for (int b = 0; b < dim; ++b)
-                {
-                    const real_t cb = static_cast<real_t>(Lattice::c_at(i, b));
-                    ne += pi_post_[base + layout::pi_index(a, b)] *
-                          (ca * cb - (a == b ? cs2 : real_t(0)));
-                }
-            }
-
-            neq_out = real_t(4.5) * w * ne;
-
-            // Third-order Hermite correction.  Kept in a cold, non-inlined
-            // helper so the second-order hot path stays small enough for the
-            // compiler to inline it into the nine-direction gather.
-            if (reconstruction_order_ >= 3 && rho > real_t(0))
-                neq_out += w * rho * real_t(13.5) *
-                           third_order_term(n, i, u, rho);
+            parts(t, i, c0, c1, c2, w, feq_out, neq_out);
         }
 
         /// Post-collision value along direction i at node n, rebuilt from the
@@ -570,11 +1269,38 @@ namespace opencal::dynamics::relaxation
         SgsModel sgs_;
         std::vector<real_t> omega_eff_;
         std::vector<real_t> pi_post_;
+
+        /// Padded extents: one ghost layer on every active axis, so a
+        /// neighbour is a fixed offset away and no index wraps at read time.
+        /// Inactive axes stay at extent one and carry no ghost.
+        int padded_nx_ = 1;
+        int padded_ny_ = 1;
+        int padded_nz_ = 1;
+        core::Index padded_nodes_ = 0;
+        /// Padded index of every real node.
+        std::vector<core::Index> pidx_of_;
+        /// Padded "no data here" mask: solid cells plus the ghost cells of
+        /// faces that do not wrap.
+        std::vector<std::uint8_t> solid_pad_;
+        /// 1 when all Q padded neighbours of the node are available fluid
+        /// cells, so the gather needs no per-direction test.
+        std::vector<std::uint8_t> bulk_;
+        /// Non-solid cells grouped into runs that are consecutive along x.
+        std::vector<Range> rebuild_ranges_;
+        /// Ghost cell and the cell it mirrors, for periodic faces.
+        std::vector<std::array<std::size_t, 2>> ghost_pairs_;
+        /// Post-collision populations cached by the most recent stage II
+        /// rebuild, direction-major on the padded grid (direction I occupies
+        /// [I * padded_nodes_, (I + 1) * padded_nodes_)).  Storing the value
+        /// once per node is what keeps the reconstruction out of the
+        /// per-direction gather; the cost is one real per (node, direction).
+        std::vector<real_t> f_post_;
         std::array<real_t, dim> body_force_{};
         bool has_force_ = false;
         std::unique_ptr<collision_t> collision_;
         std::string collision_name_;
         int reconstruction_order_ = 2;
+        bool use_simd_ = true;
     };
 
 } // namespace opencal::dynamics::relaxation
