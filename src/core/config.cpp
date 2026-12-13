@@ -196,6 +196,84 @@ namespace opencal
             }
         }
 
+        // ── Unit system: the single owner of dx / dt / nu / tau ──────────
+        // Palabos IncomprFlowParam convention.  Built once here, after the
+        // grid exists, and consumed by every physics model through
+        // Config::units — no model re-derives these numbers.
+        {
+            auto &units = config.units;
+            units.L0 = L0_phys;
+            units.resolution = static_cast<int>(resolution);
+
+            double dx_val = static_cast<double>(config.grid.dx[0]);
+            if (!(dx_val > 0.0) && L0_phys > 0.0)
+                dx_val = L0_phys / static_cast<double>(resolution);
+            units.dx = dx_val;
+
+            if (phys_view)
+            {
+                const cfg::View &pv = phys_view.value();
+                units.u_lb = core::get_val_or<double>(
+                    pv, "LatticeVelocity", core::DEFAULT_U_LBM);
+
+                if (auto re = core::get_opt<double>(pv, "Re"); re && *re > 0.0)
+                {
+                    units.has_re = true;
+                    units.Re = *re;
+                }
+
+                // Palabos measures Re against a physical length.  Default it
+                // to L0 so a single Physics.L0 is enough for a body in a flow.
+                auto re_length = core::get_opt<double>(pv, "ReLength");
+                units.ReLength = (re_length && *re_length > 0.0)
+                                     ? *re_length
+                                     : units.L0;
+
+                if (auto u0 = core::get_opt<double>(pv, "ReferenceVelocity");
+                    u0 && *u0 > 0.0)
+                    units.U0 = *u0;
+
+                if (units.has_re)
+                {
+                    ASSERT_ENSURE(units.dx > 0.0, ConfigValidationFailed,
+                                  "Physics.Re",
+                                  "Physics.Re needs a resolved grid: check "
+                                  "Domain.Resolution and Physics.L0");
+                    ASSERT_ENSURE(units.ReLength > 0.0, ConfigValidationFailed,
+                                  "Physics.ReLength",
+                                  "Physics.ReLength must be > 0");
+                    units.nu_lat = units.u_lb * units.L_re_lat() / units.Re;
+                }
+
+                if (units.U0 > 0.0 && units.dx > 0.0)
+                    units.dt = units.dx * units.u_lb / units.U0;
+            }
+
+            ASSERT_ENSURE(units.u_lb > 0.0 && units.u_lb < core::MAX_U_LBM,
+                          ConfigValidationFailed, "Physics.LatticeVelocity",
+                          "Physics.LatticeVelocity must be in (0, cs)");
+
+            if (units.resolved())
+            {
+                if (units.dt > 0.0)
+                    OPENCAL_INFO("units: dx=", units.dx, " m, dt=", units.dt,
+                                 " s, u_lb=", units.u_lb,
+                                 ", nu_lat=", units.nu_lat,
+                                 ", tau=", units.tau(),
+                                 ", Re=", units.has_re ? units.Re : 0.0,
+                                 ", ReLength=", units.ReLength, " m, Ma=",
+                                 units.Mach());
+                else
+                    OPENCAL_INFO("units: dx=", units.dx, " m, u_lb=", units.u_lb,
+                                 ", nu_lat=", units.nu_lat,
+                                 ", tau=", units.tau(),
+                                 ", Re=", units.has_re ? units.Re : 0.0,
+                                 ", ReLength=", units.ReLength, " m, Ma=",
+                                 units.Mach(),
+                                 " (dt undefined: set Physics.ReferenceVelocity)");
+            }
+        }
+
         // 4. Execution controls — the typed part of the thin common config.
         //    Component-specific parameters (observers, boundaries, initial
         //    conditions, physics) stay in `config.root` for the owning component.

@@ -17,6 +17,7 @@
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/backend/moment_gpu.hpp>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
@@ -38,6 +39,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -176,6 +178,18 @@ namespace opencal::scheme {
         /// by the scheme before this pass.
         void collide_emit_pass()
         {
+            if (gpu_)
+            {
+                // 宿主持有最新状态（初始化、复位外力）时先上传一次，之后
+                // 当前层一直留在设备上，热循环里没有逐步的 H2D。
+                if (gpu_host_dirty_)
+                {
+                    gpu_->upload_current();
+                    gpu_host_dirty_ = false;
+                }
+                gpu_->collide();
+                return;
+            }
             for (auto &block : blocks_)
             {
                 auto cur = block->current_view();
@@ -188,6 +202,34 @@ namespace opencal::scheme {
         /// post-stream boundaries are sweeps run by the scheme afterwards.
         void stream_commit_pass()
         {
+            if (gpu_)
+            {
+                // 移动壁速度可以在设备引擎挂上之后才注册（边界注册晚于
+                // enable_gpu），所以每步同步一次；内容不变时不会真的传输。
+                gpu_zone_velocity_.resize(
+                    blocks_.front()->zone_wall_velocity.size());
+                for (std::size_t z = 0; z < gpu_zone_velocity_.size(); ++z)
+                {
+                    for (int d = 0; d < dim; ++d)
+                        gpu_zone_velocity_[z][static_cast<std::size_t>(d)] =
+                            blocks_.front()
+                                ->zone_wall_velocity[z][static_cast<std::size_t>(d)];
+                }
+                gpu_->set_zone_wall_velocity(gpu_zone_velocity_);
+
+                // 非周期面补丁只在注册边界时变一次；这里按脏标记下发。
+                if (gpu_patches_dirty_)
+                {
+                    gpu_->set_patches(gpu_patches_);
+                    gpu_patches_dirty_ = false;
+                }
+
+                // 两段之外，gather 末尾还会跑 cut-link 壁面内核；download_next
+                // 只取发散标志与壁面力，发散时才整体回写下一层。
+                gpu_->gather();
+                gpu_->download_next();
+                return;
+            }
             for (auto &block : blocks_)
             {
                 auto cur = block->current_view();
@@ -222,6 +264,8 @@ namespace opencal::scheme {
         {
             for (auto &block : blocks_)
                 block->storage->swap();
+            if (gpu_)
+                gpu_->swap();
             ++step_;
         }
 
@@ -241,6 +285,14 @@ namespace opencal::scheme {
         {
             for (auto &block : blocks_)
                 block->kernel->set_body_force(force);
+            if (gpu_)
+            {
+                // 外力按值传给每次 launch，不需要重新上传网格。
+                std::array<core::real_t, 3> f3{};
+                for (int d = 0; d < dim; ++d)
+                    f3[static_cast<std::size_t>(d)] = force[d];
+                gpu_->set_body_force(f3);
+            }
         }
         const std::array<core::real_t, dim> &body_force() const
         {
@@ -259,15 +311,153 @@ namespace opencal::scheme {
             return blocks_.front()->links;
         }
 
+        // ── device backend ──────────────────────────────────────────────────
+        //
+        // 设备后端只替换两个融合段内部（gather 末尾再跟 cut-link 壁面内核和
+        // 非周期面补丁）：schedule、boundary 阶段和观测链都不变。限制（单块、
+        // BGK/CentralMoment）在这里一次拒绝，避免内核里出现半支持的路径。
+
+        /// Attach the device moment kernels to this engine.  Returns false and
+        /// fills `error` when the geometry or the physics is outside the device
+        /// subset, or when the build has no CUDA backend.
+        bool enable_gpu(std::string &error)
+        {
+            static_assert(std::is_same_v<MacroT, core::real_t> &&
+                              std::is_same_v<PiT, core::real_t>,
+                          "the device moment kernel stores compute precision; "
+                          "decode quantized storage first");
+
+            error.clear();
+            if (gpu_)
+            {
+                error = "the device moment engine is already attached";
+                return false;
+            }
+            if (blocks_.size() != 1)
+            {
+                error =
+                    "the device moment kernel runs one block; a decomposed "
+                    "input needs the halo strategy first";
+                return false;
+            }
+
+            auto &block = *blocks_.front();
+
+            // 松弛规则：S1 只有 BGK 与 CentralMoment；Cumulant 需要完整的
+            // 变换链，留给后续阶段。
+            const std::string collision_name = kernel().collision_name();
+            backend::MomentGpuCollision kind;
+            if (collision_name == "BGK")
+                kind = backend::MomentGpuCollision::Bgk;
+            else if (collision_name == "CentralMoment")
+                kind = backend::MomentGpuCollision::CentralMoment;
+            else
+            {
+                error = "the device moment kernel does not implement the '" +
+                        collision_name +
+                        "' collision yet; use BGK or CentralMoment";
+                return false;
+            }
+
+            auto &storage = *block.storage;
+            if (storage.current().macro.padded_nodes() !=
+                    storage.current().pi.padded_nodes() ||
+                storage.current().macro.num_nodes() !=
+                    storage.current().pi.num_nodes())
+            {
+                error =
+                    "the moment layers have inconsistent strides; the device "
+                    "copy needs one stride for every component";
+                return false;
+            }
+
+            backend::MomentGpuConfig config;
+            config.nx = block.grid.nx;
+            config.ny = block.grid.ny;
+            config.nz = block.grid.nz;
+            config.periodic = block.grid.periodic;
+            config.dimension = dim;
+            config.q = Lattice::Q;
+            config.n_macro = storage_t::layout::n_macro;
+            config.n_pi = storage_t::layout::n_pi;
+            config.num_nodes = storage.num_nodes();
+            config.stride = storage.current().macro.padded_nodes();
+            config.reconstruction_order = kernel().reconstruction_order();
+            config.collision = kind;
+            config.omega = omega_;
+            for (int d = 0; d < dim; ++d)
+                config.body_force[static_cast<std::size_t>(d)] =
+                    kernel().body_force()[static_cast<std::size_t>(d)];
+
+            // 几何：固体位图与 cut link 表由引擎建时整块拷到设备。壁面力的
+            // 归约结果每步写回这里，再摊进 block 的累加器。
+            config.solid = block.solid.empty() ? nullptr : block.solid.data();
+            config.links = block.links.empty() ? nullptr : block.links.data();
+            config.num_links = block.links.size();
+            gpu_force_zones_ = static_cast<int>(block.wall_force.num_zones());
+            gpu_force_records_.assign(
+                static_cast<std::size_t>(1 + gpu_force_zones_) *
+                    boundaries::moment::WallForceSink<dim>::record_size(),
+                core::real_t(0));
+            config.wall_force = gpu_force_records_.data();
+            config.force_zones = gpu_force_zones_;
+
+            backend::MomentGpuHostLayers layers;
+            for (int layer = 0; layer < 2; ++layer)
+            {
+                layers.macro[layer] = storage.state(layer).macro.data();
+                layers.pi[layer] = storage.state(layer).pi.data();
+            }
+
+            gpu_ = backend::make_moment_gpu_engine(config, layers, error);
+            if (!gpu_)
+                return false;
+
+            backend_ = BackendKind::Cuda;
+            gpu_host_dirty_ = true; // 宿主状态此刻是权威
+            return true;
+        }
+
+        bool uses_gpu() const { return static_cast<bool>(gpu_); }
+
+        bool gpu_diverged() const { return gpu_ && gpu_->diverged(); }
+
+        const char *gpu_name() const { return gpu_ ? gpu_->name() : ""; }
+
+        /// 追加一批非周期面补丁（MomentScheme::add_boundary 逐 zone 调用）。
+        /// 补丁只是节点列表，注册完之后不再变化；置脏标记让下一段 stream 下发
+        /// 一次。CPU 路径上这些条目没有任何作用。
+        void add_gpu_patches(
+            const std::vector<backend::MomentGpuPatch> &patches)
+        {
+            if (patches.empty())
+                return;
+            gpu_patches_.insert(gpu_patches_.end(), patches.begin(),
+                                patches.end());
+            gpu_patches_dirty_ = true;
+        }
+
         /// Device-to-host hook.  IO readers operate on host memory, so a GPU
         /// backend installs a copy here and calls sync_to_host() before a
         /// writer touches the state.  Empty means the state is already host
         /// resident.
         using host_sync_fn = std::function<void()>;
         void set_host_sync(host_sync_fn fn) { host_sync_ = std::move(fn); }
-        bool has_host_sync() const { return static_cast<bool>(host_sync_); }
-        void sync_to_host() const
+        bool has_host_sync() const
         {
+            return static_cast<bool>(host_sync_) || static_cast<bool>(gpu_);
+        }
+        /// Pull the authoritative layer to the host.  A device run only copies
+        /// when the device actually owns the state; between initialization and
+        /// the first collide the host is still the source.
+        void sync_to_host()
+        {
+            if (gpu_)
+            {
+                if (!gpu_host_dirty_)
+                    gpu_->download_current();
+                return;
+            }
             if (host_sync_)
                 host_sync_();
         }
@@ -307,6 +497,10 @@ namespace opencal::scheme {
         /// distribution exposes pdf_state().
         opencal::representation::moment::MomentStateView<dim, MacroT, PiT> moment_state()
         {
+            // A device run keeps its authoritative layer on the GPU; export
+            // paths read host memory.
+            if (gpu_)
+                sync_to_host();
             return blocks_.front()->state_view();
         }
 
@@ -338,6 +532,9 @@ namespace opencal::scheme {
                 apply(block->current_view());
                 apply(block->next_view());
             }
+            // 宿主刚被整体重写，下一次 collide 之前必须重新上传。
+            if (gpu_)
+                gpu_host_dirty_ = true;
         }
 
         /// Visit every inner (non-halo) node with its global coordinate and
@@ -406,6 +603,13 @@ namespace opencal::scheme {
 
         void collect_force()
         {
+            // 设备路径：归约结果已经在 download_next() 里取回，这里只把它摊回
+            // block 的累加器；下面逐 block 的搬运与原点平移保持不变。
+            if (gpu_ && !gpu_force_records_.empty())
+                blocks_.front()->wall_force.assign_flat(
+                    gpu_force_records_.data(),
+                    static_cast<std::size_t>(1 + gpu_force_zones_));
+
             for (auto &block : blocks_)
             {
                 const std::size_t zones = block->wall_force.num_zones();
@@ -460,6 +664,19 @@ namespace opencal::scheme {
         GridSpec grid_spec_;
         std::vector<std::unique_ptr<block_t>> blocks_;
         std::unique_ptr<halo_t> halo_;
+        /// 设备后端：两个融合段在内部换成 collide / gather_tile，gather 末尾
+        /// 再跟 cut-link 壁面内核。为空表示纯 CPU，原有路径逐字不变。
+        std::unique_ptr<backend::MomentGpuEngine> gpu_;
+        /// 宿主层比设备层新（初始化、复位外力），下一次 collide 前要上传。
+        bool gpu_host_dirty_ = false;
+        /// 设备侧壁面力的落点：记录 0 是总计，记录 1 + z 是 zone z。
+        std::vector<core::real_t> gpu_force_records_;
+        int gpu_force_zones_ = 0;
+        /// 每步传给设备引擎的移动壁速度镜像（zone 顺序、3 分量定长）。
+        std::vector<std::array<core::real_t, 3>> gpu_zone_velocity_;
+        /// 非周期面补丁的设备镜像；注册边界时累加，置脏后由下一段 stream 下发。
+        std::vector<backend::MomentGpuPatch> gpu_patches_;
+        bool gpu_patches_dirty_ = false;
         BackendKind backend_ = BackendKind::CpuSerial;
         host_sync_fn host_sync_;
         core::real_t omega_;
@@ -582,6 +799,10 @@ public:
         std::shared_ptr<core::ISweep> sweep;
         std::string label;
         std::size_t perf_id = pipeline::PerformanceRegistry::kNoSweep;
+        /// 该 sweep 的语义已经在设备内核里实现（目前是入口/出口三种面条件）。
+        /// 挂上设备后宿主 sweep 不再运行：宿主层此时不是权威，跑了只会写过期
+        /// 缓冲。CPU 路径上这个标记没有作用。
+        bool device_handled = false;
     };
 
     /// Moment supports the three wrapper phases.  Core collision and streaming
@@ -593,7 +814,15 @@ public:
     {
         if (!sweep)
             return false;
+        return push_sweep(phase, std::move(sweep), std::move(label),
+                          /*device_handled=*/false);
+    }
 
+    bool push_sweep(SweepPhase phase,
+                    std::shared_ptr<core::ISweep> sweep,
+                    std::string label,
+                    bool device_handled)
+    {
         std::vector<NamedSweep> *bucket = nullptr;
         switch (phase) {
         case SweepPhase::PreCollision:
@@ -610,7 +839,8 @@ public:
         }
 
         const std::size_t perf_id = perf_registry_.ensure_sweep(label);
-        bucket->push_back({std::move(sweep), std::move(label), perf_id});
+        bucket->push_back(
+            {std::move(sweep), std::move(label), perf_id, device_handled});
         return true;
     }
 
@@ -636,23 +866,60 @@ public:
         auto &block = engine_->block(block_index);
         auto condition = block.add_boundary(kind, spec);
 
+        // 入口与两种出口只写下一层的补丁节点，设备内核用同一份 patch 表实现；
+        // 另外三种（对称、周期等）仍只有宿主 sweep。
+        const bool device_handled =
+            kind == BoundaryKind::VelocityInlet ||
+            kind == BoundaryKind::ZeroGradientOutlet ||
+            kind == BoundaryKind::ConvectiveOutlet;
+        if (device_handled)
+            append_gpu_patches(kind, spec);
+
         const std::string label = boundaries::moment::to_string(kind);
         // PreCollision and Boundary are always supported by this scheme, so a
         // false return would mean the phase table drifted: treat it as an
         // internal error instead of silently dropping a boundary stage.
-        const bool pre_ok = add_sweep(
+        const bool pre_ok = push_sweep(
             SweepPhase::PreCollision,
             std::make_shared<MomentPreStreamBoundarySweep<
                 Lattice, MacroT, PiT, SgsModel>>(block, condition),
-            label);
-        const bool post_ok = add_sweep(
+            label, device_handled);
+        const bool post_ok = push_sweep(
             SweepPhase::Boundary,
             std::make_shared<MomentPostStreamBoundarySweep<
                 Lattice, MacroT, PiT, SgsModel>>(block, condition),
-            label + ":post");
+            label + ":post", device_handled);
         if (!pre_ok || !post_ok)
             throw std::logic_error(
                 "MomentScheme: boundary sweep phase registration failed");
+    }
+
+    /// 把一个面条件摊成设备补丁条目。顺序与注册顺序一致，因此同一节点的多条
+    /// 记录（理论上不该出现）在设备上的先后也与 CPU 的 sweep 顺序一致。
+    void append_gpu_patches(BoundaryKind kind,
+                            const boundaries::moment::BoundarySpec &spec)
+    {
+        backend::MomentGpuPatch base;
+        base.kind = (kind == BoundaryKind::VelocityInlet)
+                        ? backend::MomentGpuPatch::VelocityInlet
+                        : (kind == BoundaryKind::ZeroGradientOutlet
+                               ? backend::MomentGpuPatch::ZeroGradientOutlet
+                               : backend::MomentGpuPatch::ConvectiveOutlet);
+        base.velocity = spec.velocity;
+        base.rho = spec.rho;
+        base.coefficient = spec.coefficient;
+
+        std::vector<backend::MomentGpuPatch> entries;
+        entries.reserve(spec.patch.size());
+        for (const boundaries::PatchNode &p : spec.patch)
+        {
+            backend::MomentGpuPatch entry = base;
+            entry.node = p.node;
+            entry.donor = p.donor;
+            entry.has_donor = p.has_donor;
+            entries.push_back(entry);
+        }
+        engine_->add_gpu_patches(entries);
     }
 
     static const core::StepSchedule &default_schedule() {
@@ -755,6 +1022,9 @@ private:
         const core::Index step = static_cast<core::Index>(engine_->step_index());
         const int parity = current_parity();
         for (const auto &entry : sweeps) {
+            // 设备已实现的条件不在宿主上重跑：宿主层此时可能整层过期。
+            if (entry.device_handled && engine_->uses_gpu())
+                continue;
             pipeline::ScopedSweepTimer sweep_timer(perf_registry_,
                                                    entry.perf_id);
             entry.sweep->execute(parity, step);

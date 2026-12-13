@@ -13,9 +13,9 @@ Domain:
 
 Physics:
   Model: "Pseudopotential"
-  Re: 100.0
+  # 旧默认 tau = 0.8 → nu_lat = 0.1；Re = 0.05*250/0.1 = 125
+  Re: 125.0
   L0: 1.0
-  Nu: 0.001
 
 Execution:
   MaxSteps: 10000

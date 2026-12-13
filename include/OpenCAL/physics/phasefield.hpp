@@ -72,8 +72,6 @@ public:
         beta_    = core::get_val_or<double>(pf, "beta", 1.0);
         kappa_   = core::get_val_or<double>(pf, "kappa", 0.01);
         M_       = core::get_val_or<double>(pf, "M", 0.1);
-        nu_A_    = core::get_val_or<double>(pf, "nu_A", 0.0);
-        nu_B_    = core::get_val_or<double>(pf, "nu_B", 0.0);
         theta_eq_deg_ = core::get_val_or<double>(pf, "theta_eq", 90.0);
 
         // ── Infer φ_A, φ_B, ρ_A, ρ_B from Materials ──
@@ -123,21 +121,16 @@ public:
 
         consistent_flux_ = core::get_val_or<bool>(pf, "consistent_flux", false);
 
-        // Formulation & Equation (currently informational)
-        formulation_ = core::get_val_or<std::string>(pf, "Formulation", "ZhanChaiShi2022");
+        // Equation selection (AllenCahn / CahnHilliard)
         equation_    = core::get_val_or<std::string>(pf, "Equation", "AllenCahn");
 
-        // --- Read Re from Physics (shared) ---
-        Re_ = core::get_val_or<double>(pv, "Re", 0.0);
-        if (Re_ == 0.0) {
-            // Try deriving from nu or tau
-            nu_f_ = core::get_val_or<double>(pv, "Nu", 0.0);
-        }
+        // --- Viscosity comes from the shared unit system (Config::units) ---
+        // Physics.Re is the only input; tau is applied in initialize_fields().
 
         OPENCAL_INFO("PhaseField: beta=", beta_, " kappa=", kappa_,
                      " M=", M_,
                      " theta_eq=", theta_eq_deg_,
-                     " formulation=", formulation_, " equation=", equation_);
+                     " equation=", equation_);
         OPENCAL_INFO("PhaseField (from Materials): phi_A=", phi_A_, " phi_B=", phi_B_,
                      " rho_A=", rho_A_, " rho_B=", rho_B_,
                      " density_ratio=", (rho_A_ / rho_B_));
@@ -228,14 +221,13 @@ public:
         const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
         const preprocessing::DistanceField * /*sdf*/) const override
     {
-        // Derive tau values
-        double tau_f = 0.58;
-        if (Re_ > 0.0) {
-            double L_lb = static_cast<double>(std::max<core::Index>(1, spec.grid.Ny));
-            tau_f = 0.5 + (0.05 * L_lb / Re_) / FL::cs_sq;
-        } else if (nu_f_ > 0.0) {
-            tau_f = 0.5 + nu_f_ / FL::cs_sq;
-        }
+        // Derive tau values.  Viscosity comes from the shared unit system:
+        // Physics.Re (with ReLength, default L0) is the only input.
+        const core::UnitSystem &units = spec.units;
+        ASSERT_ENSURE(units.resolved(), ConfigValidationFailed, "Physics.Re",
+                      "PhaseField: Physics.Re (with Physics.ReLength or "
+                      "Physics.L0) is required");
+        const double tau_f = units.tau();
         double tau_phi = M_ / SL::cs_sq + 0.5;
         tau_f_ = tau_f; tau_phi_ = tau_phi; omega_phi_ = 1.0 / tau_phi;
 
@@ -604,13 +596,10 @@ private:
     double phi_A_ = -1.0, phi_B_ = 1.0;
     double M_ = 0.1;
     double rho_A_ = 1.0, rho_B_ = 1.0;
-    double nu_A_ = 0.0, nu_B_ = 0.0;
     double theta_eq_deg_ = 90.0;
-    double Re_ = 0.0, nu_f_ = 0.0;
     core::Vector<double, 3> gravity_{0, 0, 0};
     double body_force_x_ = 0.0, body_force_y_ = 0.0, body_force_z_ = 0.0;
     bool consistent_flux_ = false;
-    std::string formulation_ = "ZhanChaiShi2022";
     std::string equation_ = "AllenCahn";
 
     // --- Droplet zone bounds for smooth initialization ---

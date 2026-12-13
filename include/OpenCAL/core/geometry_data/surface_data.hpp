@@ -30,7 +30,7 @@ struct SurfaceData {
     Index wall_idx{0};                             // Solid (curved-wall) node index
     Index fluid_idx{0};                            // Adjacent fluid node index
     int   direction{0};                            // Lattice direction from wall TO fluid
-    real_t q{0.5};                                 // Fractional distance to wall (0 < q <= 1)
+    real_t q{0.5};                                 // Fractional distance from the FLUID node to the wall (0 < q <= 1)
     std::array<real_t, 3> normal{0.0, 0.0, 0.0};   // Wall normal pointing into fluid
     real_t area_weight{1.0};                       // Face area weight (for force integration)
     std::int16_t zone_id{0};                       // Zone/patch label used to group force output

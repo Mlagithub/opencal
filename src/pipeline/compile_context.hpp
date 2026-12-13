@@ -20,7 +20,6 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
-#include <OpenCAL/backend/gpu_boundary.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #endif

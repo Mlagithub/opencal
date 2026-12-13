@@ -66,6 +66,28 @@ namespace opencal::boundaries::moment
 
         std::size_t num_zones() const { return zones.size(); }
 
+        /// 一条记录的扁平分量数：force[D]、pressure[D]、viscous[D]、moment[3]。
+        /// 设备侧归约按这个布局写回，两边的顺序由这里唯一定义。
+        static constexpr std::size_t record_size()
+        {
+            return static_cast<std::size_t>(3 * D + 3);
+        }
+
+        /// 用一组扁平记录整体替换累加器：记录 0 是总计，记录 1 + z 是 zone z。
+        /// 设备路径每步调用一次，宿主路径不经过这里。
+        void assign_flat(const core::real_t *records, std::size_t n_entries)
+        {
+            reset();
+            if (records == nullptr || n_entries == 0)
+                return;
+            total = decode(records);
+            const std::size_t n_zones = n_entries - 1;
+            if (zones.size() < n_zones)
+                zones.resize(n_zones);
+            for (std::size_t z = 0; z < n_zones; ++z)
+                zones[z] = decode(records + (z + 1) * record_size());
+        }
+
         std::array<core::real_t, D> zone_force(int zone) const
         {
             if (zone < 0 || static_cast<std::size_t>(zone) >= zones.size())
@@ -109,6 +131,20 @@ namespace opencal::boundaries::moment
         }
 
     private:
+        static Contribution decode(const core::real_t *r)
+        {
+            Contribution c;
+            for (int d = 0; d < D; ++d)
+            {
+                c.force[d] = r[d];
+                c.pressure[d] = r[D + d];
+                c.viscous[d] = r[2 * D + d];
+            }
+            for (int k = 0; k < 3; ++k)
+                c.moment[k] = r[3 * D + k];
+            return c;
+        }
+
         static void add_into(Contribution &dst,
                              const std::array<core::real_t, D> &force,
                              const std::array<core::real_t, D> &pressure,
@@ -387,10 +423,13 @@ namespace opencal::boundaries::moment
                 detail::node_position<Kernel>(kernel.grid(), target);
             for (int d = 0; d < dim; ++d)
                 r[d] -= q * static_cast<core::real_t>(lattice::c_at(i, d));
+            const core::real_t fx = force[0];
+            const core::real_t fy = force[1];
+            const core::real_t fz = dim == 3 ? force[2] : core::real_t(0);
             const std::array<core::real_t, 3> moment{
-                r[1] * force[2] - r[2] * force[1],
-                r[2] * force[0] - r[0] * force[2],
-                r[0] * force[1] - r[1] * force[0]};
+                r[1] * fz - r[2] * fy,
+                r[2] * fx - r[0] * fz,
+                r[0] * fy - r[1] * fx};
 
             sink.add(zone, force, pressure, viscous, moment);
         }

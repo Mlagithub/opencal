@@ -66,14 +66,15 @@ Materials:
   required: false
   description: >
     Named material property bundles referenced by Zones. Each key is a
-    material name; each value is an object with optional physical properties
-    (viscosity, density, temperature, thermal_diffusivity, body_force,
-     phase_value, contact_angle).
+    material name; each value is an object with the physical properties the
+    runtime actually consumes:
+      density       — density
+      temperature   — wall temperature (thermal models)
+      phase_value   — order-parameter value (phase-field models)
     Example:
       Materials:
-        water:   { viscosity: 1e-6, density: 1000, phase_value: -1.0 }
+        water:   { density: 1000, phase_value: -1.0 }
         air:     { density: 1.2, phase_value: 1.0 }
-        wall:    { contact_angle: 45.0 }
         hot_wall: { temperature: 373 }
         cold_wall: { temperature: 273 }
 
@@ -108,17 +109,32 @@ Physics:
     type: number
     required: false
     min: 0.1
-    description: Reynolds number
+    description: >-
+      Reynolds number — the **only** viscosity input. Lattice viscosity and
+      relaxation time are derived once in Config::units:
+      nu_lat = LatticeVelocity * (ReLength/dx) / Re, tau = 3*nu_lat + 0.5.
+      Required by IsothermalFlow, PhaseField and Pseudopotential.
   L0:
     type: number
     required: false
     min: 0.0001
     description: Characteristic physical length (m). Auto-detected from Cylinder/Sphere zone (2×radius) if omitted.
-  Nu:
+  ReLength:
     type: number
     required: false
     min: 1e-6
-    description: Kinematic viscosity (m^2/s)
+    description: >-
+      Physical length Re is measured against (m). Defaults to Physics.L0.
+      For Taylor-Green the convention is the perturbation wavelength, so set
+      L0/(2*pi); for a body in a flow give the body diameter or chord.
+  ReferenceVelocity:
+    type: number
+    required: false
+    min: 1e-9
+    description: >-
+      Physical characteristic velocity U0 (m/s). When set, the time step is
+      dt = dx * LatticeVelocity / U0 (Palabos getDeltaT) and physical time /
+      output units are defined.
   LatticeVelocity:
     type: number
     required: false
@@ -150,13 +166,6 @@ Physics:
     required: false
     default: [0.0, 0.0, 0.0]
     description: Gravitational acceleration [gx, gy, gz].
-  tau:
-    type: number
-    required: false
-    default: 0.8
-    min: 0.5
-    max: 2.0
-    description: Relaxation time for multiphase models (higher = more viscous). Use 0.55-0.8 for sharp interfaces.
   wall_psi:
     type: number
     required: false
@@ -181,15 +190,6 @@ Physics:
     description: >
       Phase-field two-phase flow parameters (Zhan, Chai, Shi 2022).
       Only effective when Physics.Model == "PhaseField".
-    Formulation:
-      type: string
-      required: false
-      default: "ZhanChaiShi2022"
-      enum: ["ZhanChaiShi2022"]
-      description: >
-        Phase-field formulation identifier.
-        ZhanChaiShi2022: Consistent & conservative phase-field LBM
-        (PR-E 106, 025319).
     Equation:
       type: string
       required: false
@@ -206,41 +206,11 @@ Physics:
       required: false
       default: 0.01
       description: Gradient energy coefficient controlling interface thickness. Larger = thicker interface.
-    phi_A:
-      type: number
-      required: false
-      default: -1.0
-      description: Order parameter equilibrium value for fluid A (e.g. liquid).
-    phi_B:
-      type: number
-      required: false
-      default: 1.0
-      description: Order parameter equilibrium value for fluid B (e.g. gas).
     M:
       type: number
       required: false
       default: 0.1
       description: Allen-Cahn mobility. τ_φ = M/cs² + 0.5.
-    rho_A:
-      type: number
-      required: false
-      default: 1.0
-      description: Density of fluid A (liquid). Can be overridden by Materials.
-    rho_B:
-      type: number
-      required: false
-      default: 1.0
-      description: Density of fluid B (gas). Can be overridden by Materials.
-    nu_A:
-      type: number
-      required: false
-      default: 0.0
-      description: Kinematic viscosity of fluid A (0 = use Physics.Re or Physics.Nu).
-    nu_B:
-      type: number
-      required: false
-      default: 0.0
-      description: Kinematic viscosity of fluid B (0 = use Physics.Re or Physics.Nu).
     theta_eq:
       type: number
       required: false
@@ -298,12 +268,6 @@ Execution:
     default: 10000
     min: 1
     description: Maximum number of simulation steps
-  CheckpointInterval:
-    type: int64
-    required: false
-    default: 0
-    min: 0
-    description: Number of steps between checkpoints (0 = disabled)
   # ── MPI communication ──
   Communication:
     type: view
@@ -394,93 +358,27 @@ Execution:
       description: "CSV file for convergence history (relative paths resolve under the case output directory). Defaults: residual.csv for Absolute/Trend, no file for Statistics unless set"
   # ── In-situ observers ──
   # Array of observer specifications.  Each entry is an object with:
-  #   type:       string (required) — observer class name
-  #   interval:   int    (optional, default 100) — sampling period in steps
-  #   output:     string (optional) — CSV output path
-  #   node_index: int    (PointProbe only) — grid index to probe
-  #   zone:       string (ForceCoefficients only) — name of the target zone
-  # Supported observer types (add via core::Registry registration):
+  #   type:        string (required)  — registered observer class name
+  #   interval:    int    (default 100) — sampling period in steps
+  #   output_path: string (optional)  — output path under the case output dir
+  # Observer-specific keys:
+  #   PointProbe:        probe_idx (lattice node index)
+  #   ForceCoefficients: ref_velocity, ref_area,
+  #                      flow_dir_x, flow_dir_y, flow_dir_z
+  #   StrouhalNumber:    ref_length, ref_vel, window_size
+  #   MassFlowRate:      normal_dir
+  #   CuttingPlane:      plane_axis, plane_pos
+  #   TimeAveragedField: start_step
+  # Supported observer types (registered via core::Registry):
   #   FieldSnapshot, PerformanceObserver,
-  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe, LineProbe,
+  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe,
   #   ForceCoefficients, MassFlowRate, StrouhalNumber,
   #   CuttingPlane, TimeAveragedField
   Observers:
     type: view
     required: false
     description: Array of in-situ observer specifications
-    default:
-      - type: "PointProbe"
-        interval: 100
-        output: "probe.csv"
-        node_index: [10, 10, 10]
-      - type: "LineProbe"
-        interval: 100
-        output: "line.csv"
-        start_node: [0, 5, 0]
-        end_node: [10, 5, 0]
-      - type: "CuttingPlane"
-        interval: 100
-        output: "plane.vtk"
-        origin: [0, 0, 0]
-        normal: [0, 0, 1]
-      - type: "KineticEnergy"
-        interval: 50
-        output: "ke.csv"
-      - type: "Enstrophy"
-        interval: 50
-        output: "enstrophy.csv"
-      - type: "ForceCoefficients"
-        interval: 10
-        output: "forces.csv"
-        zone: "example_zone"
-      - type: "MassFlowRate"
-        interval: 10
-        output: "mass_flow.csv"
-        zone: "example_inlet"
-      - type: "StrouhalNumber"
-        interval: 100
-        output: "strouhal.csv"
-        probe_node: [15, 5, 5]
-      - type: "TimeAveragedField"
-        interval: 1000
-        output: "time_avg.vtk"
-
-Geometry:
-  StlFile:
-    type: string
-    required: false
-    default: ""
-    description: Path to STL geometry file (empty = use Zones instead)
-  PaddingMinX:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in -X direction from STL bounding box (m)
-  PaddingMaxX:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in +X direction from STL bounding box (m)
-  PaddingMinY:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in -Y direction from STL bounding box (m)
-  PaddingMaxY:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in +Y direction from STL bounding box (m)
-  PaddingMinZ:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in -Z direction from STL bounding box (m)
-  PaddingMaxZ:
-    type: number
-    required: false
-    default: 0.0
-    description: Domain padding in +Z direction from STL bounding box (m)
+    default: []
 
 # ── Initial condition ──
 InitialCondition:
@@ -512,7 +410,7 @@ InitialCondition:
 #
 # The Zones array is the primary way to define the computational domain.
 # Domain size (Nx, Ny, Nz) is auto-computed from the union of all zone
-# bounding boxes when SizeX/SizeY/SizeZ are omitted.
+# bounding boxes when Domain.Size is omitted.
 #
 # Each zone is an object with these fields:
 #

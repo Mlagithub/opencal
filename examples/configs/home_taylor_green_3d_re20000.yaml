@@ -16,6 +16,8 @@ Physics:
   ReconstructionOrder: 3
   Dynamics: "CentralMoment"
   Re: 20000.0
+  # Taylor-Green 的 Re 按扰动波长 N/(2*pi) 定义。
+  ReLength: 0.15915494309189535
   L0: 1.0
   LatticeVelocity: 0.2
 

@@ -71,7 +71,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
                   "Physics.Re", "the model does not expose transport coefficients");
     const double nu = static_cast<double>(coefficients->nu);
     ASSERT_ENSURE(nu > 0.0 && coefficients->tau() < core::real_t(2),
-                  ConfigValidationFailed, "Physics.Re/Physics.Nu",
+                  ConfigValidationFailed, "Physics.Re",
                   "Moment relaxation rate is outside (0, 2)");
 
     const core::real_t omega = coefficients->omega();
@@ -148,9 +148,8 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         sim->set_backend(BackendKind::CpuOmp);
         break;
     case BackendKind::Cuda:
-        ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.Backend",
-                      "the Moment representation has no Cuda kernel; choose "
-                      "CpuSerial or CpuOmp");
+        // 设备引擎在内核参数（阶数、碰撞、外力）都设好之后再挂，见下方。
+        break;
     }
 
     const int order = static_cast<int>(
@@ -172,6 +171,18 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         body_force_dim[d] = body_force[d];
     sim->set_body_force(body_force_dim);
 
+    // 设备后端在阶数、碰撞规则、外力都确定之后挂载；固体、cut link 与
+    // 入口/出口面条件都由设备内核处理，其余边界组合在下面逐 zone 拒绝。
+    if (spec.backend == BackendKind::Cuda)
+    {
+        std::string gpu_error;
+        if (!sim->enable_gpu(gpu_error))
+        {
+            ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.Backend",
+                          gpu_error);
+        }
+    }
+
     // The scheme owns the engine from here on; `sim` keeps pointing at the
     // engine object, so the remaining setup can still use its API.  Boundary
     // registration goes through the scheme so the sweeps share the instances.
@@ -190,8 +201,23 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         if (zd.boundary_kind.empty())
             continue;
 
-        if (zd.boundary_kind == "BounceBack" || zd.boundary_kind == "MovingWall")
+        if (zd.boundary_kind == "BounceBack" || zd.boundary_kind == "MovingWall" ||
+            zd.boundary_kind == "CurvedWall")
             continue; // handled by cut links / the wall stage
+
+        // 设备内核实现了入口与两种出口（写下一层的补丁节点）；其余面条件
+        // （对称等）只有宿主 sweep。宿主 sweep 读写宿主层，而设备层的当前层
+        // 才是权威，混用只会得到过期数据，所以在挂载时显式拒绝。
+        ASSERT_ENSURE(
+            spec.backend != BackendKind::Cuda ||
+                zd.boundary_kind == "VelocityInlet" ||
+                zd.boundary_kind == "ZeroGradientOutlet" ||
+                zd.boundary_kind == "ConvectiveOutlet",
+            ConfigValidationFailed, "Execution.Backend",
+            "zone '" + zd.name + "' uses boundary '" + zd.boundary_kind +
+                "', which the device moment backend does not implement; use "
+                "CpuSerial/CpuOmp, or one of VelocityInlet / "
+                "ZeroGradientOutlet / ConvectiveOutlet");
 
         const auto zone_nodes = prep.index_lists.get_nodes(zd.flag_type);
         if (zone_nodes.empty())
@@ -217,8 +243,11 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
 
     // A representation without a convergence monitor still has to stop on a
     // non-finite state.  The policy is the same contract the run loop uses for
-    // every representation.
+    // every representation; a device run answers from the flag its gather
+    // kernel writes, because the host layer is not mirrored every step.
     assembly.driver->set_divergence_probe([sim]() {
+        if (sim->uses_gpu())
+            return sim->gpu_diverged();
         auto view = sim->current_view();
         if (!std::isfinite(view.rho(0)))
             return true;
@@ -276,7 +305,8 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
                  " solid=", static_cast<long long>(
                                 std::count(solid.begin(), solid.end(),
                                            std::uint8_t{1})),
-                 " links=", static_cast<long long>(links.size()));
+                 " links=", static_cast<long long>(links.size()),
+                 " backend=", sim->uses_gpu() ? sim->gpu_name() : "cpu");
 
     return moment_scheme;
 }

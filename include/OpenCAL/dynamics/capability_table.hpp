@@ -203,9 +203,14 @@ inline void validate_physics(RepresentationKind representation,
 
     if (representation == RepresentationKind::Moment &&
         backend == BackendKind::Cuda) {
-        throw std::invalid_argument(
-            "Execution.Backend: the Moment representation has no Cuda kernel; "
-            "use CpuSerial or CpuOmp");
+        // S1 设备后端只实现 BGK 与 CentralMoment 的松弛：Cumulant 需要完整
+        // 的 cumulant 变换链，仍留在 CPU 上。
+        if (rule_name == "Cumulant") {
+            throw std::invalid_argument(
+                "Physics.Dynamics: 'Cumulant' has no GPU kernel yet; use BGK "
+                "or CentralMoment with Execution.Backend=Cuda, or choose "
+                "CpuSerial/CpuOmp");
+        }
     }
 }
 

@@ -1,0 +1,75 @@
+# Re=3900 圆柱 — 横向阻塞扫描：x 12D、y 16D、z 2D、D_lat 24
+#
+# 与 cylinder_3d_re3900_d24_short（y 8D）成对，唯一差别是横向盒长 8D→16D
+# （阻塞 12.5% → 6.25%）。用来给「Cd 高出 40% 里有多少来自横向约束」定量。
+# 24×12×384×48 = 5.3M 点，40000 步。
+
+Domain:
+  Resolution: 24
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 3900.0
+  ReLength: 1.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+  perturbation_amplitude_z: 1.0e-3
+  perturbation_wavenumber_z: 3.14159265
+
+Execution:
+  MaxSteps: 40000
+  Backend: "Cuda"
+  Threads: 8
+  Observers:
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      # 格点单位迎风面积：D_lat * nz = 24 * 48 = 1152
+      ref_area: 1152.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 1000
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 16.0, 2.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [11.95833, 0.0, 0.0]
+      max: [12.0, 16.0, 2.0]
+    boundary: "ConvectiveOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [4.0, 8.0, 1.0]
+      radius: 0.5
+      axis: "z"
+      height: 0.0
+    boundary: "BounceBack"

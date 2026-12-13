@@ -15,7 +15,8 @@ Physics:
   ReconstructionOrder: 3
   Dynamics: "CentralMoment"
   Re: 2000.0
-  # Only sets dx = L0/Resolution; nu follows U0 * (N/2pi) / Re in lattice units.
+  # Taylor-Green 的 Re 按扰动波长 N/(2*pi) 定义。
+  ReLength: 0.15915494309189535
   L0: 1.0
   LatticeVelocity: 0.2
 

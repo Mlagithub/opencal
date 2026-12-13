@@ -183,5 +183,59 @@ Physics:
     EXPECT_EQ(definition.blocks[0].dynamics, "MRT");
 }
 
+// ============================================================================
+//  Unit system — one Palabos-style scaling for both representations
+// ============================================================================
+
+TEST(UnitSystem, ConfigSetupDerivesPalabosScaling) {
+    ParamsFile file("units_palabos", R"(
+Domain:
+  Resolution: 20
+  Size: [1.0, 1.0, 0.0]
+Physics:
+  Model: "IsothermalFlow"
+  Re: 150.0
+  L0: 1.0
+  LatticeVelocity: 0.08
+)");
+
+    const Config spec = Config::setup(file.view(), "units_palabos");
+    const auto& units = spec.units;
+
+    EXPECT_TRUE(units.has_re);
+    expect_close(units.dx, 0.05);
+    expect_close(units.u_lb, 0.08);
+    // nu_lat = u_lb * (ReLength/dx) / Re = 0.08 * 20 / 150
+    expect_close(units.L_re_lat(), 20.0);
+    expect_close(units.nu_lat, 0.08 * 20.0 / 150.0);
+    expect_close(units.tau(), 3.0 * units.nu_lat + 0.5);
+    EXPECT_TRUE(units.resolved());
+}
+
+TEST(UnitSystem, BothRepresentationsConsumeTheSameLatticeViscosity) {
+    Config spec;
+    spec.grid.dx = {core::real_t(0.05), core::real_t(0.05), core::real_t(0.05)};
+    spec.units.dx = 0.05;
+    spec.units.has_re = true;
+    spec.units.Re = 1.0;
+    spec.units.ReLength = 0.001;
+    spec.units.u_lb = 0.01;
+    spec.units.nu_lat = 0.01;
+
+    IsothermalFlowModel<core::lattice::D2Q9> model;
+    const auto coefficients = model.transport(spec);
+    ASSERT_TRUE(coefficients.has_value());
+    expect_close(static_cast<double>(coefficients->nu), 0.01);
+    expect_close(static_cast<double>(coefficients->tau()), 0.53);
+}
+
+TEST(UnitSystem, MissingReIsRejected) {
+    Config spec;
+    spec.units.dx = 0.05;
+
+    IsothermalFlowModel<core::lattice::D2Q9> model;
+    EXPECT_THROW(model.transport(spec), std::exception);
+}
+
 } // namespace
 } // namespace opencal

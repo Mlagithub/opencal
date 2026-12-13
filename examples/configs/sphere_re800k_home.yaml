@@ -1,0 +1,74 @@
+# 绕球（强流）：Re = 800000 — 极低黏度稳定性算例（moment 表示，GPU）
+#
+# 目的：只复现论文 Fig. 8(f) 那一格（HOME-LBM + central-moment 碰撞）的流场形态：
+# 球后无振铃、尾迹连续。其余 (a)–(e) 是别的求解器或 cumulant，不在本算例范围内。
+#
+# 单位：L0 = 球直径 D = 1.0；dx = L0/Resolution = 1/32 → D 占 32 格点。
+#   U_lat = 0.05, D_lat = 32, Re = 8e5 → nu_lat = U*D/Re = 2e-6
+#   tau = 0.5 + 3*nu_lat = 0.500006（这就是要验证的极限黏度）
+#   Re 是唯一粘度输入；ReLength = 1.0 即 D_lat = 32，nu/tau 由 Config::units 推导。
+#
+# 域：x 方向 12.5D（上游 4D、下游 8.5D），y/z 各 6.25D 周期。
+# 网格由 Zones 的包围盒给出：12.5/6.25 除以 dx 后为 401×201×201 个节点。
+
+Domain:
+  Resolution: 32
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 800000.0
+  ReLength: 1.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  # 8000 步 ≈ 域内一次流动贯穿（x 方向 400 格 / U=0.05），尾迹基本建立；
+  # 这是稳定性验证与出图的最小步数，不是统计收敛步数。
+  MaxSteps: 8000
+  Backend: "Cuda"
+  Threads: 8
+  Observers:
+    # 只保留两张场快照：16M 点的 VTI 单文件约 500 MB，逐步输出会拖垮 IO。
+    - type: "FieldSnapshot"
+      interval: 4000
+    - type: "KineticEnergy"
+      interval: 50
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 500
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 6.25, 6.25] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [12.46875, 0.0, 0.0]
+      max: [12.5, 6.25, 6.25]
+    boundary: "ZeroGradientOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "sphere"
+    geometry:
+      type: "Sphere"
+      center: [4.0, 3.125, 3.125]
+      radius: 0.5
+    boundary: "BounceBack"

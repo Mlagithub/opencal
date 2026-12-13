@@ -21,6 +21,7 @@ add_executable(opencal_tests
     test_force_accumulator.cpp
     test_moment_kernel.cpp
     test_moment_boundaries.cpp
+    test_moment_gpu_parity.cpp
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
     test_boundary_condition.cpp

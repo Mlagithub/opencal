@@ -15,7 +15,7 @@ namespace opencal::boundaries::pdf::wall {
  * Replaces staircase (on-grid) bounce-back with sub-grid interpolation,
  * eliminating the O(Δx) stair-step error from curved walls.
  *
- * For each cut-link with q = dist(wall_center, surface) / |c_i|:
+ * For each cut-link with q = dist(fluid_node, surface) / |c_i|:
  *
  *   q < 0.5 (wall close to fluid):
  *     f_i(wall) = 2q * f_opp[i](fluid)

@@ -19,10 +19,10 @@ Domain:
 
 Physics:
   Model: "Pseudopotential"
-  Nu: 0.001
+  # tau = 0.6 → nu_lat = (tau-0.5)/3 = 0.03333；Re = 0.05*50/0.03333 = 75
+  Re: 75.0
   G: -5.0
   gravity: -2e-4
-  tau: 0.6
 
 Execution:
   MaxSteps: 20000

@@ -52,7 +52,7 @@ namespace opencal
 
     /// Lattice-unit transport coefficients derived from the model's Physics
     /// parameters.  Representation builders consume this instead of re-parsing
-    /// Physics.Re / Physics.Nu / Physics.LatticeVelocity themselves.
+    /// Physics.Re / Physics.LatticeVelocity themselves.
     struct TransportCoefficients
     {
         /// Kinematic viscosity in lattice units.

@@ -10,9 +10,8 @@ Domain:
 
 Physics:
   Model: "PhaseField"
-  Nu: 0.1
+  Re: 64.0           # nu_lat = 0.05*128/64 = 0.1
   PhaseField:
-    Formulation: "ZhanChaiShi2022"
     Equation: "CahnHilliard"
     beta: 0.0001875
     kappa: 0.0015
@@ -35,11 +34,9 @@ Execution:
     - type: "PointProbe"
       interval: 500
       output_path: "probe_center.csv"
-      probe_point: [0.5, 0.5, 0.0]
     - type: "PointProbe"
       interval: 500
       output_path: "probe_corner.csv"
-      probe_point: [0.1, 0.1, 0.0]
   Backend: "CpuOmp"
 
 Zones:

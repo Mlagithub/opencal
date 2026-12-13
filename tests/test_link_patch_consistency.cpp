@@ -56,7 +56,7 @@ TEST(LinkDetection, SurfaceLinksAgreeWithPatchDonors) {
     flags.set_flag(center, NodeFlag::SOLID_CURVED);
 
     // Radius 0.6 puts the surface between the centre and its 4 neighbours,
-    // so each link has q = 0.6 and a unit normal.
+    // so each link has q = 0.4 (distance from the fluid node to the surface).
     preprocessing::CylinderIndicator indicator({2.0, 2.0, 0.0}, 0.6, 2, 0.0);
     preprocessing::LinkDetector<Lattice> detector(
         flags, indicator, nx, ny, 1, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0});

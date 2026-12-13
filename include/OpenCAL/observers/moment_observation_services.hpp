@@ -47,6 +47,10 @@ public:
         if (!macro_view_)
             macro_view_ = std::make_unique<view_t>(*macro_state_);
 
+        // A device run keeps the authoritative layer on the GPU; observers read
+        // host memory, so ask the engine to publish it first.
+        engine_.sync_to_host();
+
         auto cur = engine_.current_view();
         const auto &force = engine_.body_force();
         for (core::Index n = 0; n < nodes_; ++n) {
@@ -73,11 +77,13 @@ public:
 
     double kinetic_energy() const override
     {
+        engine_.sync_to_host();
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
     void write_spectrum(std::ostream& out, core::Index step) const override
     {
+        engine_.sync_to_host();
         opencal::observers::moment::write_spectrum(
             engine_.current_view(), nx_, ny_, nz_, dim_, step, out);
     }
@@ -86,6 +92,24 @@ public:
     {
         std::array<core::real_t, 3> out{0, 0, 0};
         const auto& total = engine_.force().total();
+        for (int d = 0; d < Engine::dim; ++d)
+            out[static_cast<std::size_t>(d)] = total[static_cast<std::size_t>(d)];
+        return out;
+    }
+
+    std::array<core::real_t, 3> wall_force_pressure() const override
+    {
+        std::array<core::real_t, 3> out{0, 0, 0};
+        const auto& total = engine_.force().pressure();
+        for (int d = 0; d < Engine::dim; ++d)
+            out[static_cast<std::size_t>(d)] = total[static_cast<std::size_t>(d)];
+        return out;
+    }
+
+    std::array<core::real_t, 3> wall_force_viscous() const override
+    {
+        std::array<core::real_t, 3> out{0, 0, 0};
+        const auto& total = engine_.force().viscous();
         for (int d = 0; d < Engine::dim; ++d)
             out[static_cast<std::size_t>(d)] = total[static_cast<std::size_t>(d)];
         return out;

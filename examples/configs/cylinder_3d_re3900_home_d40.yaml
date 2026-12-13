@@ -1,0 +1,89 @@
+# 3D 圆柱绕流 Re = 3900 — D_lat = 40 分辨率变体（纯 HOME，无 SGS）
+#
+# 目的：把 D=32 的「Cd 1.5、Cl_rms 0.35–0.8」与文献（Cd 0.98、Cl_rms 0.15）的差距
+# 归因。已有证据：
+#   D_lat=16（0.9M 点，span 3D）→ step 6000–7000 的 Cd ≈ 1.87–1.89，Cl ≈ ±1.2，
+#   脱落过早且过强；
+#   D_lat=32（9.6M 点，y=6D）→ 同区间 Cd ≈ 0.91–0.96，统计稳态 Cd ≈ 1.5，Cl_rms 0.35–0.54。
+#   y 从 6D 放宽到 10D 只让 Cd 降约 8%（step 6000：0.906 → 0.832），
+#   说明横向阻塞不是主因，主因是分辨率不足（数值耗散把有效 Re 拉低、
+#   把小尺度抹平，涡脱落过度相干）。
+# 因此本算例把节点预算全部投到分辨率：D_lat 32 → 40（+25%），
+# 保留 DNS 常用的展向 πD≈3D，横向 6D，x 12D（上游 4D、下游 8D）。
+#
+# 网格 481×241×121 = 13.8M 节点，约 3.5 GB，6 GB 卡可容纳（基线 16.4M 占 5.4 GB）。
+#
+# 单位：L0 = 圆柱直径 D = 1.0，dx = 1/40。
+#   U_lat = 0.05, Re = 3900 → nu_lat = 5.1282e-4，tau ≈ 0.501538
+
+Domain:
+  Resolution: 40
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 3900.0
+  ReLength: 1.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  # 一个涡脱落周期 ≈ D/(St*U) = 40/(0.21*0.05) ≈ 3800 步，40000 步 ≈ 10 个周期。
+  MaxSteps: 40000
+  Backend: "Cuda"
+  Threads: 8
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 20000
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      # 格点单位迎风面积：D_lat * nz = 40 * 120 = 4800
+      ref_area: 4800.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 1000
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 6.0, 3.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [11.975, 0.0, 0.0]
+      max: [12.0, 6.0, 3.0]
+    boundary: "ConvectiveOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  # height 0 → 无限长圆柱，贯穿整个展向周期域。
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [4.0, 3.0, 1.5]
+      radius: 0.5
+      axis: "z"
+      height: 0.0
+    boundary: "BounceBack"

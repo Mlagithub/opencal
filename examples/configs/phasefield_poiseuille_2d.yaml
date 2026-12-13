@@ -11,10 +11,9 @@ Domain:
 
 Physics:
   Model: "PhaseField"
-  Nu: 0.1
+  Re: 50.0           # nu_lat = 0.05*100/50 = 0.1
   BodyForce: [8e-5, 0, 0]
   PhaseField:
-    Formulation: "ZhanChaiShi2022"
     Equation: "AllenCahn"
     beta: 0.00005        # Increased interface width (W ~ 7.75 lu)
     kappa: 0.0015
@@ -36,7 +35,6 @@ Execution:
     - type: "PointProbe"
       interval: 5000
       output_path: "probe_center.csv"
-      probe_point: [0.05, 0.5, 0.0]
   Backend: "CpuOmp"
 
 Zones:

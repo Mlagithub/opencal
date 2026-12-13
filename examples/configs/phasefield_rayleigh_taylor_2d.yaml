@@ -15,7 +15,6 @@ Physics:
   Re: 3000
   gravity: [0.0, -0.02, 0.0]
   PhaseField:
-    Formulation: "ZhanChaiShi2022"
     Equation: "CahnHilliard"
     beta: 0.001
     kappa: 0.008       # W = sqrt(2×0.008/0.001) = 4.0 lu
@@ -33,7 +32,6 @@ Execution:
     - type: "PointProbe"
       interval: 500
       output_path: "probe_interface.csv"
-      probe_point: [0.5, 0.5, 0.0]
   Backend: "CpuOmp"
 
 Zones:

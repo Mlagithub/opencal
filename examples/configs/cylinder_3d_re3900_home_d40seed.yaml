@@ -1,0 +1,95 @@
+# 3D 圆柱绕流 Re = 3900 — D_lat = 40 + 展向种子（纯 HOME，无 SGS）
+#
+# 目的：在「带展向种子」这一支上单独检验分辨率。已有证据（D_lat = 32、
+# y = 10D、z = 3D、带种子）后 50%/25% 窗口 Cd = 1.313/1.345、Cl_rms = 0.19/0.23、
+# St = 0.22/0.19；无种子的同网格被钉死在展向不变（准二维）状态，Cd 涨到 1.51。
+# 剩下约 35% 的阻力偏差最可能来自分辨率：球体 Re=100 在 D=32 上高估 7%
+# （1.167 vs 文献 1.09），D=24 圆柱给 1.43、D=32 给 1.35（粗网格阻力更高）。
+#
+# 域按 D 缩放：x 11D（上游 4D、下游 7D）、y 10D（阻塞 10%，与 D=32 基线相同，
+# 便于一对一比较）、z 2D。
+#   D=24 扫描已证明下游 12D 与 20D 的结果完全一致（Cd 1.432 vs 1.432），
+#   所以下游不必留长，节点预算投给分辨率与横向。
+#
+# 节点预算：6 GB 卡实测上限约 17M 点（16.4M 占 5.4 GB），本算例
+#   441 × 401 × 81 = 14.3M，约 4.8 GB。
+#
+# 单位：L0 = 圆柱直径 D = 1.0，dx = 1/40，D_lat = 40。
+#   U_lat = 0.05, Re = 3900 → nu_lat = U*D/Re = 5.1282e-4，tau ≈ 0.501538
+
+Domain:
+  Resolution: 40
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 3900.0
+  ReLength: 1.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  # 展向正弦种子（u_y += A sin(k_z z)，u_z += 0.5 A sin(k_z z)）给出流向涡量。
+  # k_z = 2π/2 = 3.14159，对应展向盒长一个波长。
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+  perturbation_amplitude_z: 1.0e-3
+  perturbation_wavenumber_z: 3.14159265
+
+Execution:
+  # 一个涡脱落周期 ≈ D/(St*U) = 40/(0.20*0.05) ≈ 4000 步；40000 步 ≈ 10 个周期。
+  MaxSteps: 40000
+  Backend: "Cuda"
+  Threads: 8
+  Observers:
+    # 14.3M 点、10 个分量的 VTI 单张约 1.1 GB，只取 2 个相位。
+    - type: "FieldSnapshot"
+      interval: 20000
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      # 格点单位迎风面积：D_lat * nz = 40 * 80 = 3200
+      ref_area: 3200.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 1000
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 10.0, 2.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [10.975, 0.0, 0.0]
+      max: [11.0, 10.0, 2.0]
+    boundary: "ConvectiveOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  # height 0 → 无限长圆柱，贯穿整个展向周期域。
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [4.0, 5.0, 1.0]
+      radius: 0.5
+      axis: "z"
+      height: 0.0
+    boundary: "BounceBack"

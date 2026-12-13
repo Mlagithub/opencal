@@ -195,8 +195,13 @@ TEST(CapabilityMatrix, BackendMatrix) {
     }
     EXPECT_TRUE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
                         "None", BackendKind::Cuda));
-    EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D2Q9, "BGK",
-                         "None", BackendKind::Cuda));
+    // GPU S1：Moment 的 BGK / CentralMoment 走设备内核，Cumulant 仍被拒绝。
+    EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D2Q9, "BGK",
+                        "None", BackendKind::Cuda));
+    EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
+                        "CentralMoment", "None", BackendKind::Cuda));
+    EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
+                         "Cumulant", "None", BackendKind::Cuda));
     EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
                          "Smagorinsky", BackendKind::Cuda));
     EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",

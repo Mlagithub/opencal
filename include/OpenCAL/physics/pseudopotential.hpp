@@ -52,7 +52,6 @@ namespace opencal
             G_ = core::get_val_or<double>(pv, "G", -5.0);
             gravity_ = core::get_val_or<double>(pv, "gravity", -5e-6);
             eos_type_ = core::get_val_or<std::string>(pv, "EOS", "ShanChen");
-            tau_ = core::get_val_or<double>(pv, "tau", 0.8);
 
             // ---- Detect density range from Materials --------------------------
             double mat_rho_min = 1e30, mat_rho_max = -1e30;
@@ -128,8 +127,15 @@ namespace opencal
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
             const preprocessing::DistanceField * /*sdf*/) const override
         {
+            ASSERT_ENSURE(spec.units.resolved(), ConfigValidationFailed,
+                          "Physics.Re",
+                          "Pseudopotential: Physics.Re is required — tau is "
+                          "derived from the shared unit system");
+            OPENCAL_INFO("Pseudopotential: tau=", spec.units.tau(),
+                         " (derived from Re=", spec.units.Re, ")");
+
             auto& d = *blocks.at("fluid");
-            d.tau = static_cast<core::real_t>(tau_);
+            d.tau = static_cast<core::real_t>(spec.units.tau());
             auto &pdfs = d.pdf_view<Lattice>();
             auto &macro = *d.macro_view;
             // Use PdfView dimensions — spec.grid is the immutable global domain
@@ -221,7 +227,6 @@ namespace opencal
 
     private:
         double G_ = -5.0, gravity_ = -5e-6;
-        double tau_ = 0.8;
         double rho_init_ = 1.0;
         std::string eos_type_ = "ShanChen";
         mutable std::optional<double> wall_psi_;

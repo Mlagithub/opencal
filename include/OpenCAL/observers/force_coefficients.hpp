@@ -23,7 +23,8 @@ public:
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval,
-                      {"ForceX","ForceY","ForceZ","Cd","Cl","Cs"});
+                      {"ForceX","ForceY","ForceZ","Cd","Cl","Cs",
+                       "Cd_p","Cd_v"});
 
         // Moment exposes the committed wall force directly; PDF samples the
         // momentum exchange on the boundary nodes instead.
@@ -35,6 +36,10 @@ public:
 
         core::real_t ref_vel = static_cast<core::real_t>(
             core::get_val_or<double>(args.config, "ref_velocity", 1.0));
+        // Both the accumulated wall force and this area are in lattice units, so
+        // Cd = F / (0.5 rho U^2 A) is dimensionless without a dx conversion.
+        // Passing a physical area silently scales every coefficient by dx^-2
+        // (for a 16-cell diameter that is a factor of 256).
         core::real_t ref_area = static_cast<core::real_t>(
             core::get_val_or<double>(args.config, "ref_area", 1.0));
         q_ = 0.5 * core::RHO_0 * ref_vel * ref_vel * ref_area;
@@ -105,7 +110,28 @@ protected:
         core::real_t Cl = fl / q_;
         core::real_t Cs = F[2] / q_;
 
-        return {F[0], F[1], F[2], Cd, Cl, Cs};
+        // 壁面力按「平衡态 / 非平衡态」拆开：前者是压力阻力，后者是粘性阻力
+        // （近壁解析不足时台阶壁面剪切会虚高，这一列用来区分两种机制）。
+        core::real_t Cdp = 0;
+        core::real_t Cdv = 0;
+        if (moment_ != nullptr) {
+            const auto fp = moment_->wall_force_pressure();
+            const auto fv = moment_->wall_force_viscous();
+            core::real_t fdp = fp[0] * flow_dir_[0];
+            core::real_t fdv = fv[0] * flow_dir_[0];
+            if constexpr (Lattice::D >= 2) {
+                fdp += fp[1] * flow_dir_[1];
+                fdv += fv[1] * flow_dir_[1];
+            }
+            if constexpr (Lattice::D >= 3) {
+                fdp += fp[2] * flow_dir_[2];
+                fdv += fv[2] * flow_dir_[2];
+            }
+            Cdp = fdp / q_;
+            Cdv = fdv / q_;
+        }
+
+        return {F[0], F[1], F[2], Cd, Cl, Cs, Cdp, Cdv};
     }
 
 private:

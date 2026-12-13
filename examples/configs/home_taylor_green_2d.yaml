@@ -18,8 +18,9 @@ Physics:
   ReconstructionOrder: 2
   Dynamics: "CentralMoment"
   Re: 100.0
-  # Domain.Size/Physics.L0 only set the lattice spacing (dx = L0/Resolution);
-  # the moment backend computes nu = U0 * (N/2pi) / Re in lattice units.
+  # Taylor-Green 的 Re 按扰动波长 N/(2*pi) 定义；Physics.ReLength 是
+  # Re 所依据的物理长度，因此取 L0/(2*pi) = 1/(2*pi)。
+  ReLength: 0.15915494309189535
   L0: 1.0
   LatticeVelocity: 0.05
 

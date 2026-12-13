@@ -1,0 +1,69 @@
+# 绕球算例：PDF 表示交叉校验（同一几何、同一 Re=100）
+#
+# 目的：确认 sphere_3d_home.yaml（矩表示 / CentralMoment / order 3）算出的
+# Cd ≈ 1.29 是离散误差，而不是矩内核的问题 —— 换一条完全独立的代码路径
+# （PDF + BGK + 一阶平衡态）跑同一算例，两者应落在几个百分点内。
+#
+# Re 是唯一粘度输入，nu/tau 由 Config::units 推导（见 core/unit_system.hpp）。
+
+Domain:
+  Resolution: 16
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Pdf"
+  Lattice: "D3Q27"
+  Dynamics: "BGK"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  MaxSteps: 1200
+  Backend: "CpuOmp"
+  Threads: 8
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 100000
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      ref_area: 201.06192982974676
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 200
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 6.0, 6.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry: { type: "Box", min: [9.9375, 0.0, 0.0], max: [10.0, 6.0, 6.0] }
+    boundary: "ZeroGradientOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "sphere"
+    geometry:
+      type: "Sphere"
+      center: [3.0, 3.0, 3.0]
+      radius: 0.5
+    boundary: "BounceBack"

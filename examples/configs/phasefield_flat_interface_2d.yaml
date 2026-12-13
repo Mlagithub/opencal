@@ -18,9 +18,8 @@ Domain:
 
 Physics:
   Model: "PhaseField"
-  Nu: 0.1
+  Re: 64.0           # nu_lat = 0.05*128/64 = 0.1
   PhaseField:
-    Formulation: "ZhanChaiShi2022"
     Equation: "AllenCahn"
     beta: 0.0001875    # W=4
     kappa: 0.0015      # σ=0.001
@@ -43,15 +42,12 @@ Execution:
     - type: "PointProbe"
       interval: 200
       output_path: "probe_bottom.csv"
-      probe_point: [0.5, 0.25, 0.0]  # fluid A (φ = −1)
     - type: "PointProbe"
       interval: 200
       output_path: "probe_top.csv"
-      probe_point: [0.5, 0.75, 0.0]  # fluid B (φ = +1)
     - type: "PointProbe"
       interval: 200
       output_path: "probe_interface.csv"
-      probe_point: [0.5, 0.5, 0.0]   # interface (φ ≈ 0)
   Backend: "CpuOmp"
 
 Zones:

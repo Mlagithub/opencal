@@ -1,0 +1,80 @@
+# 圆柱绕流 Re = 100 —— 力系数管线标定（纯 HOME，无 SGS）
+#
+# 目的：在低 Re（二维、定常/弱非定常、文献值高度一致）上用与 Re=3900 算例
+# 完全相同的路径（D3Q27 + Moment + CentralMoment + 3 阶重构 + cut-link
+# 反弹 + ForceCoefficients）测 Cd，确认力的归约/无量纲化没有系统偏差。
+#
+# 文献（2D，无限域）：Re=100 时 Cd = 1.33、St = 0.165（Park et al. 1998;
+#   Shiels et al. 2001; Norberg 2003 综述一致）。阻塞 1/6 会抬高约 2–3%。
+# 参考：球体 D=32 的同类标定（sphere_d32_re100）给 1.167，文献 1.09，即
+#   D=32 的离散误差约 +7%。若这里也得 1.33–1.40，说明管线没问题，
+#   Re=3900 的偏差要归到分辨率/湍流上。
+#
+# 单位：L0 = D = 1.0，dx = 1/32，D_lat = 32。
+#   U_lat = 0.05, Re = 100 → nu_lat = 0.016，tau ≈ 0.548
+
+Domain:
+  Resolution: 32
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 100.0
+  ReLength: 1.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  # 一个脱落周期 ≈ D/(St*U) = 32/(0.165*0.05) ≈ 3900 步，8000 步 ≈ 2 个周期。
+  MaxSteps: 8000
+  Backend: "Cuda"
+  Threads: 8
+  Observers:
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      # 格点单位迎风面积：D_lat * nz = 32 * 64 = 2048
+      ref_area: 2048.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "PerformanceObserver"
+      interval: 1000
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 6.0, 2.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [9.96875, 0.0, 0.0]
+      max: [10.0, 6.0, 2.0]
+    boundary: "ConvectiveOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "cylinder"
+    geometry:
+      type: "Cylinder"
+      center: [3.0, 3.0, 1.0]
+      radius: 0.5
+      axis: "z"
+      height: 0.0
+    boundary: "BounceBack"

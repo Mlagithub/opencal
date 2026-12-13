@@ -65,6 +65,12 @@ public:
      */
     std::vector<CutLink> detect();
 
+    /// Same walk as `detect()`, but periodic axes wrap around and fluid nodes
+    /// sitting on a non-periodic face are skipped (that face belongs to a
+    /// prescribed boundary).  Callers that build the plan for a periodic
+    /// domain must use this overload, otherwise the wrap-around links are lost.
+    std::vector<CutLink> detect(const std::array<bool, 3>& periodic);
+
     /**
      * @brief Enumerate solid/fluid neighbour pairs on a binary solid mask.
      *

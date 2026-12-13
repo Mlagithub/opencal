@@ -229,14 +229,12 @@ if(OPENCAL_ENABLE_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
 
+    # 当前分支里 PDF 侧的 GPU 内核（gpu_memory.cu / gpu_collision.cu /
+    # gpu_shan_chen.cu / gpu_boundary.cu / gpu_*_register.cu / gpu_halo.cu）
+    # 与宿主 API 已经不一致（BasicFieldStorage::size_bytes 已移除等），
+    # 因此暂不参与构建；恢复后把它们加回下面的源列表即可。
     add_library(OpenCAL_Cuda STATIC
-        src/backend/gpu_memory.cu
-        src/backend/gpu_collision.cu
-        src/backend/gpu_shan_chen.cu
-        src/backend/gpu_boundary.cu
-        src/backend/gpu_boundary_register.cu
-        src/backend/gpu_collision_register.cu
-        src/backend/gpu_halo.cu
+        src/backend/moment_kernels.cu
     )
     set_target_properties(OpenCAL_Cuda PROPERTIES 
         CUDA_SEPARABLE_COMPILATION ON
@@ -250,10 +248,11 @@ if(OPENCAL_ENABLE_CUDA)
         CUDA::cudart
     )
     target_compile_definitions(OpenCAL_Cuda PRIVATE OPENCAL_ENABLE_CUDA)
-    target_compile_definitions(OpenCAL++   PRIVATE OPENCAL_ENABLE_CUDA)
-    target_include_directories(OpenCAL++   PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
     message(STATUS "CUDA backend: ENABLED (architectures: ${CMAKE_CUDA_ARCHITECTURES})")
 else()
+    # 宿主库不定义 OPENCAL_ENABLE_CUDA：设备代码只存在于 .cu 里，宿主侧通过
+    # moment_gpu.hpp 的抽象接口调用，未开 CUDA 时由桩返回 nullptr。
+    target_sources(OpenCAL++ PRIVATE src/backend/moment_gpu_stub.cpp)
     message(STATUS "CUDA backend: DISABLED")
 endif()
 

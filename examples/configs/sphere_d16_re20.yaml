@@ -1,0 +1,64 @@
+# 绕球算例：D = 16 格点直径，Re = 20.0（自动生成，见 gen_sphere_matrix.py）
+#   U_lat = 0.05, D_lat = 16, nu_lat = 0.04, dx = 1/16
+#   格点迎风面积 A = pi D^2 / 4 = 201.061930（force 观察者用格点单位）
+
+Domain:
+  Resolution: 16
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 20.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  MaxSteps: 1000
+  Backend: "CpuOmp"
+  Threads: 8
+  Observers:
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      ref_area: 201.061930
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 200
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 6.0, 6.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry: { type: "Box", min: [9.937500, 0.0, 0.0], max: [10.0, 6.0, 6.0] }
+    boundary: "ZeroGradientOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "sphere"
+    geometry:
+      type: "Sphere"
+      center: [3.0, 3.0, 3.0]
+      radius: 0.5
+    boundary: "BounceBack"

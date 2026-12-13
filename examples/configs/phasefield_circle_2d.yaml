@@ -18,16 +18,14 @@ Domain:
 
 Physics:
   Model: "PhaseField"
-  Nu: 0.1
+  Re: 64.0           # nu_lat = 0.05*128/64 = 0.1
   PhaseField:
-    Formulation: "ZhanChaiShi2022"
     Equation: "AllenCahn"
     beta: 0.0001875    # W=4
     kappa: 0.0015      # σ=0.001
     M: 5.0             # optimal for circle (not too stiff)
     theta_eq: 90.0
     consistent_flux: false
-    debug_no_force: true   # disables surface tension force for isolation
 
 Execution:
   MaxSteps: 2000
@@ -44,15 +42,12 @@ Execution:
     - type: "PointProbe"
       interval: 200
       output_path: "probe_center.csv"
-      probe_point: [0.5, 0.5, 0.0]   # droplet center (φ = −1, high ρ)
     - type: "PointProbe"
       interval: 200
       output_path: "probe_corner.csv"
-      probe_point: [0.1, 0.1, 0.0]   # corner (φ = +1, low ρ)
     - type: "PointProbe"
       interval: 200
       output_path: "probe_interface.csv"
-      probe_point: [0.75, 0.5, 0.0]  # right edge of droplet (φ ≈ 0)
   Backend: "CpuOmp"
 
 Zones:

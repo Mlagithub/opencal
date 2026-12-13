@@ -37,6 +37,18 @@ public:
     /// Total wall force over every zone, already reduced across ranks.
     /// Components beyond the lattice dimension are zero.
     virtual std::array<core::real_t, 3> wall_force() const = 0;
+
+    /// Equilibrium part of the wall force (pressure drag).
+    virtual std::array<core::real_t, 3> wall_force_pressure() const
+    {
+        return {core::real_t(0), core::real_t(0), core::real_t(0)};
+    }
+
+    /// Non-equilibrium part of the wall force (viscous / shear drag).
+    virtual std::array<core::real_t, 3> wall_force_viscous() const
+    {
+        return {core::real_t(0), core::real_t(0), core::real_t(0)};
+    }
 };
 
 /// Capabilities every observer may query.

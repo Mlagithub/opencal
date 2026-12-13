@@ -42,20 +42,17 @@ Execution:
     - type: "ForceCoefficients"
       interval: 50            # ~38 samples per shedding cycle
       output_path: "force_coefficients.csv"
-      flow_dir: [1.0, 0.0, 0.0]
       ref_area: 0.032         # D × L_z = 0.1 × 0.32 = 0.032 m²
       ref_velocity: 0.05
     - type: "StrouhalNumber"
       interval: 50
       output_path: "strouhal.csv"
       ref_length: 0.1
-      ref_velocity: 0.05
       window_size: 6000       # ~3 shedding cycles
     - type: "TimeAveragedField"
       interval: 50
       start_step: 30000       # Start after transient
       output_path: "time_avg/"
-      prefix: "stats_"
 
 Zones:
   # ── Channel walls ──

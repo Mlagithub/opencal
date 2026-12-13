@@ -70,8 +70,15 @@ TEST(CapabilityTable, IllegalCombinationsReportFieldName) {
                     "None", BackendKind::CpuSerial, "Physics.Dynamics");
     EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK",
                     "Smagorinsky", BackendKind::CpuSerial, "Physics.Sgs");
-    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK",
-                    "None", BackendKind::Cuda, "Execution.Backend");
+    // GPU S1：Moment 的 BGK / CentralMoment 有设备内核，Cumulant 仍只在 CPU。
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q19, "BGK", "None",
+                                     BackendKind::Cuda));
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q19, "CentralMoment", "None",
+                                     BackendKind::Cuda));
+    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
+                    "None", BackendKind::Cuda, "Physics.Dynamics");
     EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D2Q9, "MRT", "Wale",
                     BackendKind::Cuda, "Execution.Backend");
     EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D3Q27, "BGK",

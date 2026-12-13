@@ -11,44 +11,54 @@ namespace opencal::preprocessing {
 
 template <typename Lattice>
 std::vector<CutLink> LinkDetector<Lattice>::detect() {
+    return detect({false, false, false});
+}
+
+template <typename Lattice>
+std::vector<CutLink> LinkDetector<Lattice>::detect(
+    const std::array<bool, 3>& periodic) {
     std::vector<CutLink> links;
+    const std::array<core::Index, 3> extent{Nx_, Ny_, Nz_};
 
     for (core::Index idx = 0; idx < ff_.num_nodes(); ++idx) {
         if (ff_.get_flag(idx) != NodeFlag::SOLID_CURVED) continue;
 
         for (int i = 0; i < Lattice::Q; ++i) {
-            // Check neighbor in direction i (from solid TOWARD fluid)
-            core::Index neighbor = 0; // dummy init
-            bool in_bounds = false;
-            if constexpr (Lattice::D == 2) {
-                core::Index x, y;
-                domain::BlockDomain::index_to_coord_static(idx, Nx_, x, y);
-                int nx = static_cast<int>(x) + Lattice::c[i][0];
-                int ny = static_cast<int>(y) + Lattice::c[i][1];
-                if (nx >= 0 && nx < static_cast<int>(Nx_) &&
-                    ny >= 0 && ny < static_cast<int>(Ny_)) {
-                    neighbor = domain::BlockDomain::coord_to_index_static(
-                        static_cast<core::Index>(nx),
-                        static_cast<core::Index>(ny), Nx_);
-                    in_bounds = true;
+            // Neighbour in direction i (from solid TOWARD fluid), wrapping
+            // periodic axes and rejecting non-periodic faces.
+            std::array<int, 3> p{0, 0, 0};
+            core::Index rem = idx;
+            for (int d = 0; d < Lattice::D; ++d) {
+                p[d] = static_cast<int>(rem % extent[d]);
+                rem /= extent[d];
+            }
+
+            bool usable = true;
+            for (int d = 0; d < Lattice::D; ++d) {
+                p[d] += Lattice::c_at(i, d);
+                const int e = static_cast<int>(extent[d]);
+                if (p[d] < 0 || p[d] >= e) {
+                    if (!periodic[d]) {
+                        usable = false;
+                        break;
+                    }
+                    p[d] = (p[d] + e) % e;
                 }
-            } else {
-                core::Index x, y, z;
-                domain::BlockDomain::index_to_coord_static(idx, Nx_, Ny_, x, y, z);
-                int nx = static_cast<int>(x) + Lattice::c[i][0];
-                int ny = static_cast<int>(y) + Lattice::c[i][1];
-                int nz = static_cast<int>(z) + Lattice::c[i][2];
-                if (nx >= 0 && nx < static_cast<int>(Nx_) &&
-                    ny >= 0 && ny < static_cast<int>(Ny_) &&
-                    nz >= 0 && nz < static_cast<int>(Nz_)) {
-                    neighbor = domain::BlockDomain::coord_to_index_static(
-                        static_cast<core::Index>(nx),
-                        static_cast<core::Index>(ny),
-                        static_cast<core::Index>(nz), Nx_, Ny_);
-                    in_bounds = true;
+                // A fluid node on a non-periodic face is written by that face's
+                // boundary condition, not by the wall correction.
+                if (!periodic[d] && (p[d] == 0 || p[d] == e - 1)) {
+                    usable = false;
+                    break;
                 }
             }
-            if (!in_bounds) continue;
+            if (!usable) continue;
+
+            core::Index neighbor = 0;
+            core::Index stride = 1;
+            for (int d = 0; d < Lattice::D; ++d) {
+                neighbor += static_cast<core::Index>(p[d]) * stride;
+                stride *= extent[d];
+            }
             if (ff_.get_flag(neighbor) != NodeFlag::FLUID) continue;
 
             // Cut-link found: wall at idx, fluid at neighbor, direction i
@@ -186,8 +196,11 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
         else                         hi = mid;
     }
 
-    core::real_t dist = (lo + hi) * 0.5f;
-    link.q = dist / link_len;
+    core::real_t dist = (lo + hi) * 0.5f; // wall centre → surface
+    // q is measured from the FLUID node: q -> 1 means the surface sits on the
+    // wall node, q -> 0 means it sits on the fluid node.  That is the quantity
+    // the Bouzidi interpolation and the momentum-exchange moment arm expect.
+    link.q = (link_len - dist) / link_len;
 
     // Normal: gradient of is_inside at surface point
     core::Vector<core::real_t, 3> surf{

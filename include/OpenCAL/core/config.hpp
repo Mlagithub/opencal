@@ -13,6 +13,7 @@
 
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/unit_system.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
 #include <configweave/config.h>
@@ -92,6 +93,9 @@ namespace opencal
         int threads = 0;
         RepresentationKind representation = RepresentationKind::Pdf;
         GridSpec grid;
+        /// Physical ⇄ lattice scaling, resolved once from Physics.* and the
+        /// grid.  Both representations read the same numbers from here.
+        core::UnitSystem units;
         ConvergenceSpec convergence;
         /// Full YAML tree.  Extension points (physics models, initial
         /// conditions, observers, boundaries) read their own parameters from
