@@ -362,17 +362,22 @@ Execution:
   #   interval:    int    (default 100) — sampling period in steps
   #   output_path: string (optional)  — output path under the case output dir
   # Observer-specific keys:
-  #   PointProbe:        probe_idx (lattice node index)
-  #   ForceCoefficients: ref_velocity, ref_area,
+  #   PointProbe:        probe_idx (lattice node index), or x/y/z (node coords)
+  #   LineProbe:         axis (0/1/2), x/y/z (transverse indices),
+  #                      start/end (inclusive range along the axis)
+  #   FlowRate:          axis (0/1/2), pos (index along the axis), face_area
+  #   ForceCoefficients: zones (BounceBack 区域名列表，取力范围),
+  #                      ref_velocity, ref_area,
   #                      flow_dir_x, flow_dir_y, flow_dir_z
+  #   MomentumExchangeForce: zones
   #   StrouhalNumber:    ref_length, ref_vel, window_size
-  #   MassFlowRate:      normal_dir
+  #   MassFlowRate:      normal_dir, plane_pos
   #   CuttingPlane:      plane_axis, plane_pos
   #   TimeAveragedField: start_step
   # Supported observer types (registered via core::Registry):
   #   FieldSnapshot, PerformanceObserver,
-  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe,
-  #   ForceCoefficients, MassFlowRate, StrouhalNumber,
+  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe, LineProbe,
+  #   FlowRate, ForceCoefficients, MassFlowRate, StrouhalNumber,
   #   CuttingPlane, TimeAveragedField
   Observers:
     type: view

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    env:
+      # 强制 cl 输出英文诊断，Ninja 才能解析 /showIncludes 建立头文件依赖，
+      # 否则增量构建会漏掉头文件改动。
+      VSLANG: 1033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 依赖里的 SSH 地址在托管 runner 上无法认证，统一改写为 HTTPS
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=OFF
+          -DOPENCAL_ENABLE_MPI=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Examples smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $exe = Get-ChildItem -Path build -Filter opencal_examples.exe -Recurse |
+                 Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw 'opencal_examples.exe not found' }
+
+          # 每个算例只验证“观测器确实产出了非空数据”，物理判据留给验证清单。
+          # 步数取到观测器间隔的整数倍，否则 CSV 只有表头。
+          $cases = @(
+            @{ cfg = 'examples/flow/tgv_2d_re100.yaml';    csv = 'enstrophy.csv';    steps = 200 },
+            @{ cfg = 'examples/flow/cavity_2d_re100.yaml'; csv = 'centerline_u.csv'; steps = 1000 },
+            @{ cfg = 'examples/flow/channel_2d_re10.yaml'; csv = 'profile_u.csv';    steps = 1000 }
+          )
+
+          foreach ($case in $cases) {
+            $out = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileNameWithoutExtension($case.cfg))
+            & $exe --config $case.cfg --output-dir $out `
+                   --set Execution.MaxSteps=$($case.steps) --set Execution.Backend=CpuOmp
+            if ($LASTEXITCODE -ne 0) { throw "simulation failed: $($case.cfg)" }
+
+            $csv = Join-Path $out $case.csv
+            if (-not (Test-Path -LiteralPath $csv)) { throw "missing $($case.csv) for $($case.cfg)" }
+            if ((Get-Content -LiteralPath $csv).Count -lt 2) { throw "empty $($case.csv) for $($case.cfg)" }
+          }

@@ -49,18 +49,23 @@ public:
 
     void process(core::Index step, int parity) const final {
         if (step % interval_ != 0) return;
-
-        auto values = compute(step, parity);
-        if (out_.is_open()) {
-            out_ << step;
-            for (auto v : values) {
-                out_ << "," << v;
-            }
-            out_ << "\n";
-        }
+        if (!out_.is_open()) return;
+        write_rows(step, parity);
     }
 
 protected:
+    /// Emits the sample(s) of one step.  Observers whose sample spans several
+    /// rows (a line or a plane) override this; the default writes one row built
+    /// from compute().
+    virtual void write_rows(core::Index step, int parity) const {
+        auto values = compute(step, parity);
+        out_ << step;
+        for (auto v : values) {
+            out_ << "," << v;
+        }
+        out_ << "\n";
+    }
+
     /// Deferred initialisation — opens the CSV file and writes the header.
     /// Called from subclass configure() implementations.
     void configure_csv(const std::string& filepath, core::Index interval,

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/flag_field.hpp>
 
 #include <array>
 #include <vector>
@@ -30,39 +33,45 @@ struct ForceSnapshot {
 };
 
 /**
- * @brief Sample momentum exchange from a PDF field view.
+ * @brief Sample the momentum exchanged with a wall from a PDF field view.
  *
- * The distribution store lays components out parity-major: component
- * `parity * Q + q`.  `Lattice` supplies the opposite direction and the
- * discrete velocity, which belong to the discretisation rather than the
- * storage.  The component pointers are hoisted out of the node loop because
- * a view resolves a component through a function pointer.
+ * Halfway bounce-back leaves the reflected population `f_i` on the wall node
+ * for every direction `i` that faces a fluid node.  That population carries
+ * momentum away from the wall, while its counterpart arrived from the fluid,
+ * so the momentum the wall gains is `-2 * c_i * f_i`.
+ *
+ * Only directions with a fluid neighbour may be included: summing over all
+ * directions without that filter cancels identically, because the sum of
+ * `c_i * f_i` and the same sum with reversed directions are equal and opposite.
  */
 template <typename Lattice>
 ForceSnapshot sample_momentum_exchange(
     const domain::AnyFieldView& view,
-    core::span<const core::Index> boundary_nodes,
+    const domain::FlagField& flags,
+    core::Index nx, core::Index ny, core::Index nz,
+    core::span<const core::Index> wall_nodes,
     int parity)
 {
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
 
-    std::array<const core::real_t*, Q> forward{};
-    std::array<const core::real_t*, Q> backward{};
-    for (int i = 0; i < Q; ++i) {
-        forward[i] = view.data(parity * Q + i);
-        backward[i] = view.data(parity * Q + Lattice::opp[i]);
-    }
+    std::array<const core::real_t*, Q> outgoing{};
+    for (int i = 0; i < Q; ++i)
+        outgoing[i] = view.data(parity * Q + i);
 
     ForceSnapshot snapshot;
-    snapshot.node_force.reserve(boundary_nodes.size());
+    snapshot.node_force.reserve(wall_nodes.size());
 
-    for (const core::Index idx : boundary_nodes) {
+    for (const core::Index idx : wall_nodes) {
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {
-            const core::real_t diff = forward[i][idx] + backward[i][idx];
+            const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
+                idx, i, nx, ny, nz);
+            if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
+                continue;
+            const core::real_t f = outgoing[i][idx];
             for (int d = 0; d < D; ++d)
-                force[d] += diff * static_cast<core::real_t>(Lattice::c[i][d]);
+                force[d] -= 2.0 * f * static_cast<core::real_t>(Lattice::c[i][d]);
         }
         snapshot.node_force.push_back(force);
     }

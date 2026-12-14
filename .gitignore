@@ -17,6 +17,8 @@
 !CMakePresets.json
 !mkdocs.yml
 !AGENT.md
+!.github/
+!.github/**
 
 # ── 源码树 ───────────────────────────────────────────────────────────
 !include/

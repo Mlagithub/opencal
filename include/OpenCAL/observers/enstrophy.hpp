@@ -3,6 +3,7 @@
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -13,10 +14,14 @@
 
 namespace opencal::observers {
 
+/// Enstrophy 0.5 * sum |omega|^2 over interior nodes, in lattice units.
+///
+/// A single-layer field is treated as two-dimensional: its z derivatives are
+/// zero, so only the out-of-plane vorticity contributes.
+core::real_t enstrophy_of(const domain::MacroFieldView& macro);
+
 /**
  * @brief Monitors total enstrophy E = 1/2 * integral(|omega|^2) dV.
- *
- * For 2D: omega = dv/dx - du/dy. Computed via central differences.
  *
  * Output CSV: Step, Enstrophy
  */

@@ -22,6 +22,21 @@ Execution:
   Observers:
     - type: "FieldSnapshot"
       interval: 1000
+    # Ghia 的对照量：竖直中线的 u 与水平中线的 v（节点索引，网格 101×101）
+    - type: "LineProbe"
+      interval: 1000
+      output_path: "centerline_u.csv"
+      axis: 1
+      x: 50
+      start: 1
+      end: 99
+    - type: "LineProbe"
+      interval: 1000
+      output_path: "centerline_v.csv"
+      axis: 0
+      y: 50
+      start: 1
+      end: 99
     - type: "PerformanceObserver"
       interval: 1000
       output_path: "perf.csv"

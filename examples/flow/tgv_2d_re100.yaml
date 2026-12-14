@@ -33,6 +33,10 @@ Execution:
     - type: "KineticEnergy"
       interval: 50
       output_path: "kinetic_energy.csv"
+    # 耗散率 dE/dt = -2ν·Enstrophy，用于对照解析衰减
+    - type: "Enstrophy"
+      interval: 50
+      output_path: "enstrophy.csv"
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"

@@ -26,6 +26,27 @@ Execution:
     - type: "KineticEnergy"
       interval: 200
       output_path: "kinetic_energy.csv"
+    # Schäfer–Turek 的对照量：阻力/升力系数与过圆柱中心的剖面
+    # ref_area 取格子面积（直径 20 格 × 单位展长），与壁面力的格子单位一致
+    - type: "ForceCoefficients"
+      interval: 100
+      output_path: "force_coeffs.csv"
+      zones: ["cylinder"]
+      ref_velocity: 0.05
+      ref_area: 20.0
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "LineProbe"
+      interval: 100
+      output_path: "profile_u.csv"
+      axis: 1
+      x: 50
+    - type: "LineProbe"
+      interval: 100
+      output_path: "profile_v.csv"
+      axis: 0
+      y: 50
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"

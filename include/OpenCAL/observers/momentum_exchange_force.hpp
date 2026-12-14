@@ -6,6 +6,7 @@
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <algorithm>
 #include <optional>
 #include <vector>
 #include <string>
@@ -29,15 +30,44 @@ public:
             view_.emplace(state.field_view());
         }
 
-        // Collect boundary indices from BounceBack zones
-        boundary_indices_.clear();
-        for (const auto &zd : args.prep.zones) {
-            if (zd.boundary_kind == "BounceBack") {
-                auto indices = args.idx_lists.get_nodes(zd.flag_type);
-                boundary_indices_.insert(boundary_indices_.end(),
-                                         indices.begin(), indices.end());
+        flags_ = args.sim.flag_field.get();
+        ASSERT_ENSURE(flags_ != nullptr, InvalidArgument, "MomentumExchangeForce",
+                      "MomentumExchangeForce needs the node flag field");
+        nx_ = args.sim.nx;
+        ny_ = args.sim.ny;
+        nz_ = args.sim.nz;
+
+        // Collect boundary indices from BounceBack zones.  Zones are named
+        // explicitly because a channel's own walls would otherwise dominate the
+        // measured force.
+        std::vector<std::string> zone_filter;
+        if (auto zones = args.config.lookup("zones")) {
+            if (auto array = zones->array_view()) {
+                for (std::size_t k = 0; k < array->size(); ++k) {
+                    if (auto item = zones->at(k))
+                        zone_filter.push_back(core::get_val_or<std::string>(
+                            item.value(), std::string{}));
+                }
             }
         }
+
+        boundary_indices_.clear();
+        for (std::size_t zi = 0; zi < args.prep.zones.size(); ++zi) {
+            const auto &zd = args.prep.zones[zi];
+            if (zd.boundary_kind != "BounceBack")
+                continue;
+            if (!zone_filter.empty() &&
+                std::find(zone_filter.begin(), zone_filter.end(), zd.name) ==
+                    zone_filter.end())
+                continue;
+            for (auto idx : args.idx_lists.get_nodes(zd.flag_type)) {
+                if (args.prep.material_ids[idx] == static_cast<int16_t>(zi))
+                    boundary_indices_.push_back(idx);
+            }
+        }
+        ASSERT_ENSURE(!boundary_indices_.empty(), InvalidArgument,
+                      "MomentumExchangeForce",
+                      "no BounceBack zone matches the requested zones");
     }
 
 protected:
@@ -46,7 +76,7 @@ protected:
             return {0.0, 0.0, 0.0};
 
         auto snapshot = sample_momentum_exchange<Lattice>(
-            *view_,
+            *view_, *flags_, nx_, ny_, nz_,
             core::span<const core::Index>(boundary_indices_.data(),
                                           boundary_indices_.size()),
             parity);
@@ -58,6 +88,8 @@ protected:
 
 private:
     std::optional<domain::AnyFieldView> view_;
+    const domain::FlagField* flags_ = nullptr;
+    core::Index nx_ = 0, ny_ = 0, nz_ = 1;
     std::vector<core::Index> boundary_indices_;
 };
 

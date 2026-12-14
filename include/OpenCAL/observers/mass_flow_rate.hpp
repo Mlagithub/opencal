@@ -1,9 +1,11 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -13,21 +15,15 @@
 
 namespace opencal::observers {
 
+/// Mass flow through a grid-aligned plane, counting fluid nodes only.
+///
+/// `normal_dir` names the velocity component that crosses the plane and is
+/// also the plane axis; `plane_pos` selects the plane along that axis.
 class MassFlowRate : public CsvTimeSeriesObserver {
 public:
     MassFlowRate() = default;
 
-    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
-    {
-        configure_csv(std::string(args.output_path), args.interval, {"MassFlowRate"});
-        if (!args.sim.distributions.empty())
-            macro_ = args.sim.distributions[0].macro_field();
-        if (args.sim.flag_field)
-            flag_field_ = args.sim.flag_field.get();
-        normal_dir_ = static_cast<int>(
-            core::get_val_or<int64_t>(args.config, "normal_dir", int64_t(0)));
-        // plane_nodes_ populated externally from zone data
-    }
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;

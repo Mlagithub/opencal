@@ -1,41 +1,40 @@
 #pragma once
 
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <optional>
 #include <vector>
 #include <string>
-#include <sstream>
 
 namespace opencal::observers {
 
 /**
- * @brief Samples macroscopic values along a line of grid points.
+ * @brief Samples macroscopic values along a grid-aligned segment.
  *
- * Writes a CSV with columns: Step, Idx0_rho, Idx0_ux, Idx0_uy, Idx1_rho, ...
+ * One CSV row per node and sample step, columns:
+ * Step, X, Y, Z, rho, ux, uy, uz — the layout downstream profile extraction
+ * reads.
  */
 class LineProbe : public CsvTimeSeriesObserver {
 public:
     LineProbe() = default;
 
-    void configure_impl(const pipeline::ObserverFactoryArgs& args) override
-    {
-        // line_nodes_ must be populated externally before configure() is called
-        configure_csv(std::string(args.output_path), args.interval,
-                      build_columns(line_nodes_.size()), false);
-        if (!args.sim.distributions.empty())
-            macro_ = args.sim.distributions[0].macro_field();
-    }
+    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
+
+    core::Index num_line_nodes() const { return line_nodes_.size(); }
 
 protected:
+    /// Flat (rho, ux, uy) triples in line order.
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
-private:
-    static std::vector<std::string> build_columns(size_t n);
+    void write_rows(core::Index step, int parity) const override;
 
+private:
     std::optional<domain::MacroFieldView> macro_;
     std::vector<core::Index> line_nodes_;
 };

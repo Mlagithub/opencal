@@ -7,6 +7,7 @@
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <algorithm>
 #include <optional>
 #include <vector>
 #include <string>
@@ -32,6 +33,12 @@ public:
         if (moment_ == nullptr && !args.sim.distributions.empty()) {
             auto state = args.sim.distributions[0].pdf_state<Lattice>();
             view_.emplace(state.field_view());
+            flags_ = args.sim.flag_field.get();
+            ASSERT_ENSURE(flags_ != nullptr, InvalidArgument, "ForceCoefficients",
+                          "ForceCoefficients needs the node flag field");
+            nx_ = args.sim.nx;
+            ny_ = args.sim.ny;
+            nz_ = args.sim.nz;
         }
 
         core::real_t ref_vel = static_cast<core::real_t>(
@@ -54,16 +61,40 @@ public:
         if constexpr (Lattice::D >= 2) flow_dir_[1] = flow_dir_y;
         if constexpr (Lattice::D >= 3) flow_dir_[2] = flow_dir_z;
 
-        // Collect boundary indices from BounceBack zones
-        boundary_indices_.clear();
-        if (moment_ == nullptr) {
-            for (const auto &zd : args.prep.zones) {
-                if (zd.boundary_kind == "BounceBack") {
-                    auto indices = args.idx_lists.get_nodes(zd.flag_type);
-                    boundary_indices_.insert(boundary_indices_.end(),
-                                             indices.begin(), indices.end());
+        // Collect boundary indices from BounceBack zones.  A channel also has
+        // no-slip walls, whose friction is one to two orders of magnitude above
+        // the body drag, so the zone names must be able to single out the body.
+        std::vector<std::string> zone_filter;
+        if (auto zones = args.config.lookup("zones")) {
+            if (auto array = zones->array_view()) {
+                for (std::size_t k = 0; k < array->size(); ++k) {
+                    if (auto item = zones->at(k))
+                        zone_filter.push_back(core::get_val_or<std::string>(
+                            item.value(), std::string{}));
                 }
             }
+        }
+
+        boundary_indices_.clear();
+        if (moment_ == nullptr) {
+            for (std::size_t zi = 0; zi < args.prep.zones.size(); ++zi) {
+                const auto &zd = args.prep.zones[zi];
+                if (zd.boundary_kind != "BounceBack")
+                    continue;
+                if (!zone_filter.empty() &&
+                    std::find(zone_filter.begin(), zone_filter.end(), zd.name) ==
+                        zone_filter.end())
+                    continue;
+                for (auto idx : args.idx_lists.get_nodes(zd.flag_type)) {
+                    // Every BounceBack zone shares one NodeFlag, so the zone a
+                    // node belongs to can only be recovered from its zone id.
+                    if (args.prep.material_ids[idx] == static_cast<int16_t>(zi))
+                        boundary_indices_.push_back(idx);
+                }
+            }
+            ASSERT_ENSURE(!boundary_indices_.empty(), InvalidArgument,
+                          "ForceCoefficients",
+                          "no BounceBack zone matches the requested zones");
         }
     }
 
@@ -85,7 +116,7 @@ protected:
                 return {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
             auto snapshot = sample_momentum_exchange<Lattice>(
-                *view_,
+                *view_, *flags_, nx_, ny_, nz_,
                 core::span<const core::Index>(boundary_indices_.data(),
                                               boundary_indices_.size()),
                 parity);
@@ -137,6 +168,8 @@ protected:
 private:
     const observers::IMomentServices* moment_ = nullptr;
     std::optional<domain::AnyFieldView> view_;
+    const domain::FlagField* flags_ = nullptr;
+    core::Index nx_ = 0, ny_ = 0, nz_ = 1;
     std::vector<core::Index> boundary_indices_;
     core::Vector<core::real_t, Lattice::D> flow_dir_{};
     core::real_t q_ = 1.0;
