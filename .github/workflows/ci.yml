@@ -71,7 +71,7 @@ jobs:
             if ((Get-Content -LiteralPath $csv).Count -lt 2) { throw "empty $($case.csv) for $($case.cfg)" }
           }
 
-      # 冒烟只证明观测器有输出；这一层才判定物理量是否对得上解析解与文献。
+      # 冒烟只证明观测器有输出；这一层才判定物理量是否对得上解析解或基准参考值。
       - name: Verification gates
         run: |
           python -m pip install --quiet pyyaml

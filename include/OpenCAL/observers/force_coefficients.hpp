@@ -148,8 +148,7 @@ class ForceCoefficients : public CsvTimeSeriesObserver {
 public:
     ForceCoefficients() = default;
 
-    /// Two-phase init: extracts the field view, boundary_indices, flow_dir,
-    /// reference parameters from args.
+    /// 分布视图与壁面索引要等装配完成才拿得到，所以采样侧的初始化放在这里。
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval,

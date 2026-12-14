@@ -1,12 +1,12 @@
-# P0 验证门禁清单
+# 验证门禁清单
 #
-# tier A：解析解、守恒、长时稳定——不依赖文献，属于“算得对不对”的底线。
-# tier B：对文献基准（Ghia / Schäfer–Turek / 球绕流）与网格收敛阶。
+# 判据分两组：解析解、守恒与长时稳定性（不依赖外部基准值），以及基准参考值
+# 与网格收敛阶。
 #
-# 每个 case 的 metric 在 tools/verify.py 里实现，物理公式只存在那一处；
+# 每个 case 的 metric 是门禁脚本里的一个函数，物理公式只存在那一处；
 # 这里只写算例、覆盖项和数值判据。
 cases:
-  # ── tier A ───────────────────────────────────────────────────────
+  # ── 解析解 / 守恒 / 长时稳定 ──────────────────────────────────────
   - name: tgv_decay
     tier: A
     config: examples/flow/tgv_2d_re100.yaml
@@ -66,7 +66,7 @@ cases:
     checks:
       - { field: mass_rel_diff, op: "abs<=", limit: 0.005, what: "进出口质量通量守恒" }
 
-  # ── tier B ───────────────────────────────────────────────────────
+  # ── 基准参考值 / 网格收敛阶 ──────────────────────────────────────
   - name: cavity_ghia
     tier: B
     config: examples/flow/cavity_2d_re100.yaml
@@ -144,19 +144,19 @@ cases:
 
   - name: st_cylinder_2d1
     tier: B
-    config: examples/flow/st_channel_2d_re20.yaml
+    config: examples/flow/cylinder_2d_re20.yaml
     timeout: 1800
     overrides:
       Execution.Backend: CpuOmp
     metric: st_cylinder
     checks:
-      - { field: cd_rel_err, op: "abs<=", limit: 0.08, what: "ST 2D-1 阻力系数 Cd" }
-      - { field: dp_rel_err, op: "abs<=", limit: 0.12, what: "ST 2D-1 圆柱前后压差" }
-      - { field: cl_abs_err, op: "abs<=", limit: 0.05, what: "ST 2D-1 升力系数 Cl" }
+      - { field: cd_rel_err, op: "abs<=", limit: 0.08, what: "2D 圆柱（Re=20）阻力系数 Cd" }
+      - { field: dp_rel_err, op: "abs<=", limit: 0.12, what: "2D 圆柱（Re=20）前后压差 Δp" }
+      - { field: cl_abs_err, op: "abs<=", limit: 0.05, what: "2D 圆柱（Re=20）升力系数 Cl" }
 
   - name: st_cylinder_2d2
     tier: B
-    config: examples/flow/st_channel_2d_re100.yaml
+    config: examples/flow/cylinder_2d_re100.yaml
     timeout: 1800
     overrides:
       Execution.Backend: CpuOmp
@@ -164,11 +164,11 @@ cases:
     checks:
       # St 对分辨率不敏感，实测 0.293（参考 0.30）；Cd 只作为报告项输出，
       # D=20 的台阶壁面会把阻力与升力幅值抬高，不适合当判据。
-      - { field: st_rel_err, op: "abs<=", limit: 0.05, what: "ST 2D-2 斯特劳哈尔数 St" }
+      - { field: st_rel_err, op: "abs<=", limit: 0.05, what: "2D 圆柱（Re=100）斯特劳哈尔数 St" }
 
   - name: st_cylinder_refine
     tier: B
-    config: examples/flow/st_channel_2d_re20.yaml
+    config: examples/flow/cylinder_2d_re20.yaml
     timeout: 2400
     overrides:
       Execution.Backend: CpuOmp

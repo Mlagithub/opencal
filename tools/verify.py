@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""P0 验证门禁：运行算例、抽取物理量、与解析解/文献值比对。
+"""验证门禁：运行算例、抽取物理量、与解析解或基准参考值比对。
 
-解析解由本文件的公式给出；文献数据放在 tests/reference/*.csv，首行用
+解析解由本文件的公式给出；参考数据放在 tests/reference/*.csv，首行用
 `# source:` 记录出处。门禁清单在 tools/verification/cases.yaml。
 
 Usage:
     python tools/verify.py                 # 跑全部门禁
-    python tools/verify.py --tier A        # 只跑 A 级
+    python tools/verify.py --tier A        # 按清单的 tier 字段过滤
     python tools/verify.py --case tgv_decay --keep-runs
     python tools/verify.py --report verify_report.md
 """
@@ -349,7 +349,7 @@ def lid_velocity(cfg: dict) -> float:
 
 
 def ghia_deviation(cfg: dict, out_dir: Path) -> dict[str, float]:
-    """一套网格的中线剖面与 Ghia et al. (1982) Re=100 表的偏差。"""
+    """一套网格的中线剖面与 Re=100 方腔基准表的偏差。"""
     resolution = int(cfg["Domain"]["Resolution"])
     lid = lid_velocity(cfg)
 
@@ -376,7 +376,7 @@ def ghia_deviation(cfg: dict, out_dir: Path) -> dict[str, float]:
 
 
 def cavity_refinement(ctx: Ctx) -> dict[str, float]:
-    """最粗与最细两套网格的 Ghia 偏差，以及加密带来的下降阶。
+    """最粗与最细两套网格的基准偏差，以及加密带来的下降阶。
 
     方腔顶盖角点使解带奇性，收敛阶低于 2；这里只要求误差确实随加密下降。
     """
@@ -409,7 +409,7 @@ def sphere_force(ctx: Ctx) -> dict[str, float]:
 
 
 def st_cylinder(ctx: Ctx) -> dict[str, float]:
-    """Schäfer–Turek 2D-1：Cd / Cl / Δp 对文献值。
+    """2D 绕圆柱槽道流（Re=20）：Cd / Cl / Δp 对基准值的偏差。
 
     Δp 由两个 PointProbe 的格子密度换算回 SI：p = (ρ - 1)·cs²·dx²/dt²，
     dt 沿用 core/unit_system 的约定 dt = dx·u_lb/U0。
@@ -482,9 +482,9 @@ def sphere_refinement(ctx: Ctx) -> dict[str, float]:
 
 
 def st_shedding(ctx: Ctx) -> dict[str, float]:
-    """ST 2D-2：由升力序列估计的 St（端到端验证 StrouhalNumber 观察器）。"""
+    """2D 绕圆柱槽道流（Re=100）：由升力序列估计 St。"""
     st = mean(column(tail(read_rows(ctx.out() / "strouhal.csv")), "StrouhalNumber"))
-    reference = 0.30  # Schäfer–Turek 1996，2D-2
+    reference = 0.30  # Re=100 脱落算例的基准 St
     stats = force_statistics(ctx, "force_coeffs.csv")
     return {**stats, "st": st, "st_reference": reference,
             "st_rel_err": abs(st - reference) / reference}
@@ -596,7 +596,7 @@ def print_report(checks: list[CheckResult], total_seconds: float) -> None:
 
 
 def write_markdown(checks: list[CheckResult], path: Path, total_seconds: float) -> None:
-    lines = ["# OpenCAL P0 验证报告", "",
+    lines = ["# OpenCAL 验证报告", "",
              f"共 {len(checks)} 项判据，耗时 {total_seconds:.1f}s。", "",
              "| 结果 | 门禁 | 指标 | 实测 | 判据 |", "|---|---|---|---|---|"]
     for check in checks:

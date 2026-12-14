@@ -1,7 +1,12 @@
-# 2D Cylinder Flow — Re = 20
+# 2D 绕圆柱的槽道流（Re = 20，定常）
 #
-# L0 auto-detected from cylinder zone (2 × radius = 0.1 m).
-# Resolution: 20 cells across cylinder diameter.
+# 几何：槽道 2.2 x 0.41，圆柱圆心 (0.2, 0.2)，直径 0.1，平均入口速度 0.2 m/s。
+# 细网格参考解：Cd = 5.5795，Cl = 0.0106，圆柱前后压差 Δp = 0.1175。
+#
+# L0 由圆柱直径自动取（2 × radius = 0.1 m），Resolution = 20 给出 D_lat = 20；
+# 包围率 0.244 会把 Cd 抬高几个百分点，因此参考值只用来量相对误差。
+# 入口用抛物线剖面：zone 的 velocity 是平均速度，Condition 按剖面放大到峰值。
+# 出口定压：入口强制流量时，出口没有密度基准会让域内平均密度一直漂移。
 
 Domain:
   Resolution: 20
@@ -9,27 +14,18 @@ Domain:
 Physics:
   Model: "IsothermalFlow"
   Re: 20.0
+  L0: 0.1
   LatticeVelocity: 0.05
+  # 平均入口速度的物理值：只用于把格子单位换算回 SI（dt = dx·u_lb/U0）
+  ReferenceVelocity: 0.2
 
 Execution:
-  MaxSteps: 10000
+  MaxSteps: 20000
   Convergence:
-    Enabled: true
-    Tolerance: 1e-2
-    Interval: 100
-    Mode: "Statistics"
-    Factor: 0.3
-    Warmup: 100
+    Enabled: false
   Observers:
-    - type: "FieldSnapshot"
-      interval: 1000
-    - type: "KineticEnergy"
-      interval: 200
-      output_path: "kinetic_energy.csv"
-    # Schäfer–Turek 的对照量：阻力/升力系数与过圆柱中心的剖面
-    # ref_area 取格子面积（直径 20 格 × 单位展长），与壁面力的格子单位一致
     - type: "ForceCoefficients"
-      interval: 100
+      interval: 50
       output_path: "force_coeffs.csv"
       zones: ["cylinder"]
       ref_velocity: 0.05
@@ -37,67 +33,73 @@ Execution:
       flow_dir_x: 1.0
       flow_dir_y: 0.0
       flow_dir_z: 0.0
+    # Δp 的两个测点：圆心前后各一个直径处，各退一格避开圆柱体素
+    - type: "PointProbe"
+      interval: 50
+      output_path: "pressure_front.csv"
+      x: 29
+      y: 40
+      z: 0
+    - type: "PointProbe"
+      interval: 50
+      output_path: "pressure_rear.csv"
+      x: 51
+      y: 40
+      z: 0
+    # 圆柱中心线上游的速度剖面，用于确认入口抛物线已经展开
     - type: "LineProbe"
-      interval: 100
-      output_path: "profile_u.csv"
+      interval: 500
+      output_path: "profile_inlet.csv"
       axis: 1
-      x: 50
-    - type: "LineProbe"
-      interval: 100
-      output_path: "profile_v.csv"
-      axis: 0
-      y: 50
-    # 进出口质量通量守恒：VelocityInlet / ConvectiveOutflow 的闭合误差
+      x: 10
+    # 进出口通量：入口强制速度、出口定压，两者的差就是域的净增质量
     - type: "MassFlowRate"
       interval: 100
       output_path: "mass_inlet.csv"
       normal_dir: 0
-      plane_pos: 20
+      plane_pos: 1
     - type: "MassFlowRate"
       interval: 100
       output_path: "mass_outlet.csv"
       normal_dir: 0
-      plane_pos: 380
+      plane_pos: 439
+    - type: "KineticEnergy"
+      interval: 500
+      output_path: "kinetic_energy.csv"
     - type: "PerformanceObserver"
-      interval: 100
+      interval: 500
       output_path: "perf.csv"
   Backend: "CpuOmp"
 
 Zones:
-  - name: "west_face"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [2.2, 0.0, 0.0] }
     boundary: "BounceBack"
-  - name: "east_face"
-    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 0.5, 0.0] }
-    boundary: "BounceBack"
-  - name: "south_face"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [2.0, 0.0, 0.0] }
-    boundary: "BounceBack"
-  - name: "north_face"
-    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [2.0, 0.5, 0.0] }
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0.0, 0.41, 0.0], max: [2.2, 0.41, 0.0] }
     boundary: "BounceBack"
 
   - name: "cylinder"
     geometry:
       type: "Cylinder"
-      center: [0.25, 0.25, 0.0]
+      center: [0.2, 0.2, 0.0]
       radius: 0.05
       axis: "z"
       height: 0.0
     boundary: "BounceBack"
 
   - name: "inlet"
-    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.41, 0.0] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
     wall_axis: 0
     wall_dir: 1
-    # 余弦爬升：阶跃入口会在进出口之间激起声学驻波，通量统计就失去意义
-    profile: { ramp_steps: 4000 }
+    profile: { kind: "parabolic", axis: 1, ramp_steps: 6000 }
 
   - name: "outlet"
-    # 定压出口：没有密度基准时速度入口会一直往域里灌质量（实测 2.9% 通量差）
-    geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 0.5, 0.0] }
+    # 定压出口：把出口密度钉在 1，连续性反过来定出口速度，进出口通量才闭合。
+    # 零梯度/对流出口没有密度基准，速度入口 + 这种出口会一直往域里灌质量。
+    geometry: { type: "Box", min: [2.2, 0.0, 0.0], max: [2.2, 0.41, 0.0] }
     boundary: "PressureOutlet"
     density: 1.0
     wall_axis: 0
