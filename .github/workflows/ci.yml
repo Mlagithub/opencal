@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # 开发分支都叫 dev/*，因此不限定分支名，避免推送开发分支时 CI 不触发
   push:
-    branches: [master, main]
   pull_request:
   workflow_dispatch:
 
