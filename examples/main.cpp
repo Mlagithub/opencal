@@ -1,5 +1,4 @@
 #include <OpenCAL/OpenCAL.hpp>
-// force recompile dummy 3
 #include <filesystem>
 
 int main(int argc, char* argv[]) {
@@ -13,7 +12,7 @@ int main(int argc, char* argv[]) {
 
     try {
         paramweave::Parameter params;
-        params.load(args.config_path());
+        params.load(args.config_path(), args.overrides());
 
         // Derive case name from config filename (strip .yaml and directory prefix)
         std::string config_path = args.config_path();

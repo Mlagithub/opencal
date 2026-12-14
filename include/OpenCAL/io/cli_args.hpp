@@ -24,9 +24,8 @@ namespace opencal::io {
  * Usage:
  * @code
  *   CliArgs args(argc, argv);
- *   LBMConfig cfg;
- *   cfg.load(args.config_path());
- *   cfg.apply_overrides(args.overrides());   // --set key=value
+ *   paramweave::Parameter params;
+ *   params.load(args.config_path(), args.overrides());
  *   std::filesystem::create_directories(args.output_dir());
  * @endcode
  */
