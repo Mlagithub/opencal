@@ -39,3 +39,42 @@ for (int i = 0; i < n; ++i) sum += a[i];
 // 否则不同设备间的归约结果无法逐位复现。
 for (int i = 0; i < n; ++i) sum += a[i];
 ```
+
+## 算例配置命名与目录规范
+
+本规范适用于 `examples/` 下所有新增或重命名的算例配置。
+
+### 1. 目录按物理域划分
+
+```
+examples/<physics>/<geometry>_<dim>_re<Re>[_<dynamics>][_<sgs>][_<wall>].yaml
+```
+
+一级目录为物理域：`flow/`、`thermal/`、`multiphase/`，不设其他旁路目录。同一物理域内存在互不兼容的模型族时，在该域下再按模型族分一层，例如 `multiphase/pseudopotential/` 与 `multiphase/phasefield/`。
+
+### 2. 文件名只编码算例身份
+
+token 顺序固定，全小写，下划线分隔：
+
+| token | 取值 |
+|---|---|
+| `geometry` | `flow/` 用 `cavity` `channel` `cylinder` `sphere` `tgv` `step` `airfoil` `oscillator`（`poiseuille` 归入 `channel`）；其余物理域用各自的几何或场景词，如 `bubble_rise` `dam_break` `circle_droplet` `square_drop` `flat_interface` `droplet_spreading` `rayleigh_taylor` `rayleigh_benard` |
+| `dim` | `2d` 或 `3d`，必选 |
+| `re` | 驱动流动的无量纲数：等温或相场用 `re100` `re3900` `re8e5`（整数，或尾数加指数，不带正号与小数）；热对流改用 `ra1e5` |
+| `dynamics` | `bgk`（默认省略）、`trt`、`mrt`、`cm`、`cumulant` |
+| `sgs` | `smag`、`wale`；无亚格子模型时省略 |
+| `wall` | `bb`（默认省略）、`ibb`、`cl`、`ibm` |
+
+碰撞算子、亚格子模型与壁面处理会改变物理结果，属于算例身份的一部分，必须进文件名。
+
+### 3. 禁止写入文件名的信息
+
+表示方式（`home` / `pdf`）、网格分辨率（`d16` / `d24`）、域尺寸与展向长度（`long` / `short` / `z4d` / `y16d`）、扰动种子、以及 `calib` / `turb` / `test` / `new` / `old` / `v2` / 日期 / 机器名 / 人名等过程性标签。
+
+这些是单次计算的输入，应通过验证清单的覆盖参数承载；写进文件名会让同一物理算例随每次扫描复制出多份配置，且无法被 runner 统一驱动。
+
+### 4. 约束
+
+- 一个文件只对应一个物理算例；同一算例的不同分辨率、域尺寸、种子必须由覆盖参数生成，不新增文件。
+- 不符合本规范的配置直接删除，不为单次实验保留旁路目录。
+- 文件名同时决定运行时的算例名与输出目录名，改名必须同步 `tools/run_all_examples.py` 中的算例键、已有基线目录与文档中的复现命令。

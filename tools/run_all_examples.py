@@ -19,19 +19,19 @@ from pathlib import Path
 
 EXAMPLES = {
     # ---- 稳态流：检查收敛 ----
-    "cavity_2d": {
+    "cavity_2d_re100": {
         "steps": 2000,
         "checks": {
             "converged_before": 2000,        # Trend mode with Factor=0.3
         }
     },
-    "poiseuille_2d": {
+    "channel_2d_re10": {
         "steps": 3000,
         "checks": {
             "no_crash": True,               # 体积力驱动流，发展极慢，禁用收敛
         }
     },
-    "rayleigh_benard_2d": {
+    "rayleigh_benard_2d_ra1e5": {
         "steps": 2000,
         "checks": {
             "may_diverge": True,          # Boussinesq热对流存在数值失稳，发散是已知问题
@@ -40,26 +40,26 @@ EXAMPLES = {
     },
 
     # ---- 非定常流：不检查收敛，用物理量或稳定性验证 ----
-    "cylinder_2d": {
+    "cylinder_2d_re20": {
         "steps": 2000,
         "checks": {
             "cd_range": (0.0, 5.0),         # 早期发展 Cd 可能很小
             "no_crash": True,
         }
     },
-    "cylinder_2d_ibb": {
+    "cylinder_2d_re20_ibb": {
         "steps": 500,
         "checks": {
             "no_crash": True,               # IBM 计算昂贵，仅查不崩溃
         }
     },
-    "cylinder_3d_turb": {
+    "cylinder_3d_re3900_smag": {
         "steps": 200,
         "checks": {
             "no_crash": True,                # 3D 圆柱，MaxSteps=200 快速检查
         }
     },
-    "taylor_green_2d": {
+    "tgv_2d_re100": {
         "steps": 500,
         "checks": {
             "ke_decay": True,                # 动能应单调衰减
@@ -68,11 +68,11 @@ EXAMPLES = {
     },
 
     # ---- 瞬态演化流：仅检查不崩溃 ----
-    "dam_break_2d": {
+    "dam_break_2d_re125": {
         "steps": 2000,
         "checks": {"no_crash": True}
     },
-    "bubble_rise_2d": {
+    "bubble_rise_2d_re75": {
         "steps": 2000,
         "checks": {"no_crash": True}
     },
@@ -205,14 +205,23 @@ def is_ke_monotonic_decay(log: str) -> bool:
 
 def run_one(name: str, config: dict, quick: bool = False) -> tuple:
     """运行单个示例。返回 (passed: bool, details: str, log: str)"""
-    bin_dir = Path(__file__).parent.parent / "build" / "bin"
-    exe = bin_dir / (name + (".exe" if sys.platform == "win32" else ""))
-    config_yaml = bin_dir / f"{name}.yaml"
+    root = Path(__file__).parent.parent
+    bin_dir = root / "build" / "bin"
+    exe_name = "opencal_examples" + (".exe" if sys.platform == "win32" else "")
+    exe = next((p for p in (bin_dir / exe_name, bin_dir / "examples" / exe_name) if p.exists()), None)
+    if exe is None:
+        return False, f"MISSING_EXE: {bin_dir / exe_name}", ""
 
-    if not exe.exists():
-        return False, f"MISSING_EXE: {exe}", ""
-    if not config_yaml.exists():
-        return False, f"MISSING_CONFIG: {config_yaml}", ""
+    config_candidates = (
+        root / "examples" / "flow" / f"{name}.yaml",
+        root / "examples" / "thermal" / f"{name}.yaml",
+        root / "examples" / "multiphase" / "pseudopotential" / f"{name}.yaml",
+        root / "examples" / "multiphase" / "phasefield" / f"{name}.yaml",
+        root / "examples" / f"{name}.yaml",
+    )
+    config_yaml = next((p for p in config_candidates if p.exists()), None)
+    if config_yaml is None:
+        return False, f"MISSING_CONFIG: {config_candidates[0]}", ""
 
     # 创建专用输出目录
     test_run_dir = Path(__file__).parent.parent / "build" / "test_runs" / name

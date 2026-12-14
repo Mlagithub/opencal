@@ -81,7 +81,7 @@ sequenceDiagram
     participant IR as apply_interactions
     participant SBB as ModelBoundaryBuilder
 
-    User->>Main: ./opencal --config cavity_2d.yaml
+    User->>Main: ./opencal --config examples/flow/cavity_2d_re100.yaml
     Main->>Main: CliArgs 解析
     Main->>Main: ParamWeave::load(yaml) + schema 校验
 
@@ -252,7 +252,7 @@ err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
 ```mermaid
 graph LR
     subgraph Config["1️⃣ 配置层"]
-        YAML["cavity_2d.yaml<br/>Physics.Model: IsothermalFlow<br/>Physics.Re: 100<br/>Domain.Resolution: 128"]
+        YAML["examples/flow/cavity_2d_re100.yaml<br/>Physics.Model: IsothermalFlow<br/>Physics.Re: 100<br/>Domain.Resolution: 128"]
     end
 
     subgraph Cold["2️⃣ 冷路径产物（常驻内存）"]
