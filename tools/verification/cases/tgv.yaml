@@ -1,4 +1,4 @@
-# 二维 Taylor–Green 涡：动能的衰减率有解析值，不需要外部基准数据。
+# Taylor–Green 涡（二维与三维）：动能的衰减率有解析值，不需要外部基准数据。
 #
 # 衰减判据只拟合跳过前 10% 声学调整期之后的指数段；长时运行判据要求 30000 步
 # 内动能非负、不回升且已衰减到初值的 1e-9 以下，用来发现格式在高波数上的失稳。
@@ -26,3 +26,13 @@ cases:
       - { field: energy_min, op: ">=", limit: 0.0, what: "长时运行动能非负" }
       - { field: max_relative_increase, op: "<=", limit: 1.0e-3, what: "长时运行动能不回升" }
       - { field: energy_final_ratio, op: "<=", limit: 1.0e-9, what: "30000 步后涡已衰减殆尽" }
+
+  # 三维 TGV：把二维只覆盖得到的面内耗散扩到三个方向，用来验证 D3Q27 +
+  # 中心矩这条 3D 输运路径的衰减率。解析值同样只由 nu 与 k² 给出。
+  - name: tgv_3d_decay
+    tier: A
+    config: examples/flow/tgv_3d_re100.yaml
+    timeout: 600
+    metric: tgv_decay
+    checks:
+      - { field: rate_rel_err, op: "abs<=", limit: 0.02, what: "3D TGV 衰减率对解析值" }

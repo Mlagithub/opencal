@@ -84,15 +84,21 @@ def l2(values: list[float]) -> float:
     return math.sqrt(sum(v * v for v in values))
 
 
-def linear_slope(xs: list[float], ys: list[float]) -> float:
-    """最小二乘斜率，用于 ln(E) 的指数衰减拟合。"""
+def linear_fit(xs: list[float], ys: list[float]) -> tuple[float, float]:
+    """最小二乘直线，返回 (斜率, 截距)。"""
     n = len(xs)
     mx = sum(xs) / n
     my = sum(ys) / n
     sxx = sum((x - mx) ** 2 for x in xs)
     if sxx == 0.0:
-        raise GateError("拟合区间内步数全相同")
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+        raise GateError("拟合区间内自变量全相同")
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    return slope, my - slope * mx
+
+
+def linear_slope(xs: list[float], ys: list[float]) -> float:
+    """最小二乘斜率，用于 ln(E) 的指数衰减拟合。"""
+    return linear_fit(xs, ys)[0]
 
 
 def interpolate(points: list[tuple[float, float]], x: float) -> float:
@@ -151,6 +157,7 @@ class Lattice:
     resolution: int
     nx: int
     ny: int
+    nz: int
     nu: float
     l0: float
 
@@ -162,6 +169,15 @@ class Lattice:
     def ky(self) -> float:
         return TWO_PI / self.ny
 
+    @property
+    def kz(self) -> float:
+        return TWO_PI / self.nz
+
+    @property
+    def wave_number_sq(self) -> float:
+        """TGV 的 k²：第三方向没有厚度时只累加面内的两个方向。"""
+        return self.kx**2 + self.ky**2 + (self.kz**2 if self.nz > 1 else 0.0)
+
 
 def lattice_of(cfg: dict) -> Lattice:
     domain = cfg.get("Domain", {})
@@ -169,14 +185,17 @@ def lattice_of(cfg: dict) -> Lattice:
     resolution = int(domain["Resolution"])
     size = domain.get("Size")
     if size:
-        nx_lat = int(round(float(size[0]) / (float(physics["L0"]) / resolution)))
-        ny_lat = int(round(float(size[1]) / (float(physics["L0"]) / resolution)))
+        dx = float(physics["L0"]) / resolution
+        nx_lat = int(round(float(size[0]) / dx))
+        ny_lat = int(round(float(size[1]) / dx))
+        nz_lat = int(round(float(size[2]) / dx)) if len(size) > 2 and float(size[2]) > 0.0 else 1
     else:
         nx_lat = resolution
         ny_lat = resolution
+        nz_lat = 1
     l0 = float(physics["L0"])
     nu = float(physics.get("LatticeVelocity", 0.05)) * resolution / float(physics["Re"])
-    return Lattice(resolution=resolution, nx=nx_lat, ny=ny_lat, nu=nu, l0=l0)
+    return Lattice(resolution=resolution, nx=nx_lat, ny=ny_lat, nz=nz_lat, nu=nu, l0=l0)
 
 
 # ── 运行 ────────────────────────────────────────────────────────────
@@ -269,7 +288,7 @@ def tgv_decay(ctx: Ctx) -> dict[str, float]:
         raise GateError("动能在拟合区间内出现非正值")
     fitted = -linear_slope(steps[begin:], log_e)
 
-    analytic = 2.0 * lattice.nu * (lattice.kx**2 + lattice.ky**2)
+    analytic = 2.0 * lattice.nu * lattice.wave_number_sq
     return {
         "decay_rate": fitted,
         "analytic_rate": analytic,
@@ -318,6 +337,28 @@ def poiseuille_profile(ctx: Ctx) -> dict[str, float]:
         "peak_rel_err": abs(max(ux) - peak) / peak,
         "peak_u": max(ux),
         "analytic_peak_u": peak,
+    }
+
+
+def couette_profile(ctx: Ctx) -> dict[str, float]:
+    """上壁拖动的稳态剖面：必须是直线，斜率由壁面速度差与间距给出。
+
+    半格反弹把壁面放在首末流体节点之外半格处，所以壁面间距等于首末节点的
+    索引差加一；Re 不影响稳态解，这条判据与粘度无关。
+    """
+    u_wall = lid_velocity(ctx.cfg())
+    rows = last_step_rows(read_rows(ctx.out() / "profile_u.csv"))
+    ys = [float(row["Y"]) for row in rows]
+    ux = column(rows, "ux")
+
+    slope, intercept = linear_fit(ys, ux)
+    height = ys[-1] - ys[0] + 1.0
+    residual = max(abs(u - (slope * y + intercept)) for y, u in zip(ys, ux))
+    return {
+        "linearity_rel_err": residual / u_wall,
+        "slope_rel_err": abs(slope * height - u_wall) / u_wall,
+        "u_bottom": ux[0],
+        "u_top": ux[-1],
     }
 
 
@@ -496,6 +537,7 @@ METRICS = {
     "tgv_decay": tgv_decay,
     "tgv_stability": tgv_stability,
     "poiseuille_profile": poiseuille_profile,
+    "couette_profile": couette_profile,
     "flux_balance": flux_balance,
     "mass_balance": mass_balance,
     "cavity_refinement": cavity_refinement,

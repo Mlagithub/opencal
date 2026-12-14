@@ -1,0 +1,42 @@
+# 三维 Taylor–Green 涡：动能按 exp(-2ν·3k²t) 衰减，k = 2π/N。
+#
+# Re 按域长定义（L = 1），所以 nu_lat = u_lat·N/Re。u0 取 0.01 而不是
+# LatticeVelocity 的 0.05：三维初始场的三个分量幅值不等（1, 1/2, 1/2），
+# 出了线性区以后能量衰减会偏离指数律约 10%，压低幅值才能让这条判据只测粘性。
+#
+# 这个算例补的是 3D 输运路径（D3Q27 + Moment + 中心矩），二维的 TGV 只能覆盖
+# 面内耗散，看不到 27 方向核在三个方向上的对称性。
+
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 1.0]
+  Periodic: ["x", "y", "z"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.01
+
+Execution:
+  MaxSteps: 1000
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "KineticEnergy"
+      interval: 20
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 500
+      output_path: "perf.csv"
+  Backend: "CpuOmp"
+
+Zones: []

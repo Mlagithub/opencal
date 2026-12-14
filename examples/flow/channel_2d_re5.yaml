@@ -1,0 +1,50 @@
+# 二维 Couette 流：上壁以 U 匀速拖动，下壁静止，x 方向周期。
+#
+# 稳态剖面是直线 u(y) = U·(y - y_bottom)/(y_top - y_bottom)，与 Re 无关，
+# 所以判据只检查两件事：剖面是否真的是直线，以及壁面速度差是否被完整传成
+# 剪切。Re 取 5 只是选一个粘度合适的数（nu_lat = u_lat·H/Re），不参与判据。
+#
+# 上下壁是两排固体节点，半格反弹把壁面放在节点之间，因此流体行是 1..ny-2，
+# 壁面间距等于流体行数。
+
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 5.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.0, 0.0, 0.0]
+
+Execution:
+  MaxSteps: 20000
+  Convergence:
+    Enabled: false
+  Observers:
+    # 竖直方向整列速度：稳态 Couette 的剖面就是这条线
+    - type: "LineProbe"
+      interval: 1000
+      output_path: "profile_u.csv"
+      axis: 1
+      x: 32
+      start: 1
+      end: 63
+    - type: "PerformanceObserver"
+      interval: 2000
+      output_path: "perf.csv"
+  Backend: "CpuOmp"
+
+Zones:
+  - name: "bottom_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.0, 0.0] }
+    boundary: "BounceBack"
+  - name: "top_wall"
+    geometry: { type: "Box", min: [0.0, 1.0, 0.0], max: [1.0, 1.0, 0.0] }
+    boundary: "MovingWall"
+    velocity: [0.05, 0.0, 0.0]
