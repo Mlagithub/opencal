@@ -12,7 +12,8 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    # windows-latest 已切到不带 VS 2022 的镜像，生成器名要与镜像里的 VS 匹配
+    runs-on: windows-2022
     env:
       # 强制 cl 输出英文诊断，Ninja 才能解析 /showIncludes 建立头文件依赖，
       # 否则增量构建会漏掉头文件改动。
