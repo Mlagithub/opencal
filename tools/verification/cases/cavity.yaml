@@ -1,0 +1,40 @@
+# 顶盖驱动的二维方腔：竖直与水平中线的速度剖面与基准表比对。
+#
+# 顶盖角点让解带奇性，收敛阶低于 2，所以判据是"两套网格（N=50/N=100）的绝对
+# 误差都进 5% 且误差确实随加密下降"，而不是要求某个固定的阶。
+# 中线探针按格子索引寻址，加密后必须同步移动，并让步数与网格成比例以对齐
+# 同一物理时刻。
+cases:
+  - name: cavity_ghia
+    tier: B
+    config: examples/flow/cavity_2d_re100.yaml
+    timeout: 1800
+    overrides:
+      Execution.Convergence.Enabled: false
+      Execution.Backend: CpuOmp
+    runs:
+      - name: n50
+        overrides:
+          Domain.Resolution: 50
+          Execution.MaxSteps: 10000
+          "Execution.Observers[1].x": 25
+          "Execution.Observers[1].start": 1
+          "Execution.Observers[1].end": 49
+          "Execution.Observers[2].y": 25
+          "Execution.Observers[2].start": 1
+          "Execution.Observers[2].end": 49
+      - name: n100
+        overrides:
+          Domain.Resolution: 100
+          Execution.MaxSteps: 20000
+          "Execution.Observers[1].x": 50
+          "Execution.Observers[1].start": 1
+          "Execution.Observers[1].end": 99
+          "Execution.Observers[2].y": 50
+          "Execution.Observers[2].start": 1
+          "Execution.Observers[2].end": 99
+    metric: cavity_refinement
+    checks:
+      - { field: u_max_abs_err, op: "abs<=", limit: 0.05, what: "方腔 N=100 竖直中线 u 对基准表" }
+      - { field: v_max_abs_err, op: "abs<=", limit: 0.05, what: "方腔 N=100 水平中线 v 对基准表" }
+      - { field: order_u, op: ">=", limit: 0.5, what: "方腔加密后 u 误差下降阶" }

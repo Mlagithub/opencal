@@ -1,0 +1,70 @@
+# 二维圆柱绕流：槽道 2.2 x 0.41、圆柱 D = 0.1，Re 与分辨率由覆盖项切换。
+#
+# 台阶壁面把圆柱表面积钉在格子尺度上，Cd 的误差主要来自这里而不是体积误差：
+# 加密到 D=40 仍有 2.8%，所以阻力判据按相对误差给到 5%~8%，升力幅值只作为
+# 报告项输出。分流判据（进出口通量与前后压差）在 D=20 上已经能进 1%~3%。
+cases:
+  - name: cylinder_mass
+    tier: A
+    config: examples/flow/cylinder_2d_re20.yaml
+    timeout: 900
+    overrides:
+      Execution.MaxSteps: 12000
+      Execution.Backend: CpuOmp
+      Execution.Convergence.Enabled: false
+    metric: mass_balance
+    checks:
+      - { field: mass_rel_diff, op: "abs<=", limit: 0.005, what: "进出口质量通量守恒" }
+
+  - name: st_cylinder_2d1
+    tier: B
+    config: examples/flow/cylinder_2d_re20.yaml
+    timeout: 1800
+    overrides:
+      Execution.Backend: CpuOmp
+    metric: st_cylinder
+    checks:
+      - { field: cd_rel_err, op: "abs<=", limit: 0.08, what: "2D 圆柱（Re=20）阻力系数 Cd" }
+      - { field: dp_rel_err, op: "abs<=", limit: 0.12, what: "2D 圆柱（Re=20）前后压差 Δp" }
+      - { field: cl_abs_err, op: "abs<=", limit: 0.05, what: "2D 圆柱（Re=20）升力系数 Cl" }
+
+  - name: st_cylinder_2d2
+    tier: B
+    config: examples/flow/cylinder_2d_re100.yaml
+    timeout: 1800
+    overrides:
+      Execution.Backend: CpuOmp
+    metric: st_shedding
+    checks:
+      # St 对分辨率不敏感，实测 0.293（参考 0.30）；Cd 只作为报告项输出，
+      # D=20 的台阶壁面会把阻力与升力幅值抬高，不适合当判据。
+      - { field: st_rel_err, op: "abs<=", limit: 0.05, what: "2D 圆柱（Re=100）斯特劳哈尔数 St" }
+
+  - name: st_cylinder_refine
+    tier: B
+    config: examples/flow/cylinder_2d_re20.yaml
+    timeout: 2400
+    overrides:
+      Execution.Backend: CpuOmp
+    runs:
+      - name: d20
+        overrides: {}
+      - name: d40
+        overrides:
+          Domain.Resolution: 40
+          Execution.MaxSteps: 40000
+          # 探针与参考面积都按格子单位寻址，分辨率翻倍必须同步翻倍
+          "Execution.Observers[0].ref_area": 40.0
+          "Execution.Observers[1].x": 58
+          "Execution.Observers[1].y": 80
+          "Execution.Observers[2].x": 102
+          "Execution.Observers[2].y": 80
+          "Execution.Observers[3].x": 20
+          "Execution.Observers[5].plane_pos": 879
+    metric: st_refinement
+    # 实测：D=20 误差 3.6%、D=40 误差 2.8%，order 只有 0.35 —— 台阶壁面把圆柱
+    # 表面积误差钉住了，加密主要减小体积误差而不是台阶面积，所以两个都要进 5%，
+    # order 只作为参考输出（写进报告，不当作判据）。
+    checks:
+      - { field: cd_coarse_rel_err, op: "abs<=", limit: 0.05, what: "D=20 圆柱 Cd 相对误差" }
+      - { field: cd_fine_rel_err, op: "abs<=", limit: 0.05, what: "D=40 圆柱 Cd 相对误差" }

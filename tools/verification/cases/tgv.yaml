@@ -1,0 +1,28 @@
+# 二维 Taylor–Green 涡：动能的衰减率有解析值，不需要外部基准数据。
+#
+# 衰减判据只拟合跳过前 10% 声学调整期之后的指数段；长时运行判据要求 30000 步
+# 内动能非负、不回升且已衰减到初值的 1e-9 以下，用来发现格式在高波数上的失稳。
+cases:
+  - name: tgv_decay
+    tier: A
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    overrides:
+      Execution.MaxSteps: 2000
+      Execution.Backend: CpuOmp
+    metric: tgv_decay
+    checks:
+      - { field: rate_rel_err, op: "abs<=", limit: 0.005, what: "TGV 衰减率对解析值" }
+
+  - name: tgv_long_run
+    tier: A
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 600
+    overrides:
+      Execution.MaxSteps: 30000
+      Execution.Backend: CpuOmp
+    metric: tgv_stability
+    checks:
+      - { field: energy_min, op: ">=", limit: 0.0, what: "长时运行动能非负" }
+      - { field: max_relative_increase, op: "<=", limit: 1.0e-3, what: "长时运行动能不回升" }
+      - { field: energy_final_ratio, op: "<=", limit: 1.0e-9, what: "30000 步后涡已衰减殆尽" }

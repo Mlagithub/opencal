@@ -2,10 +2,12 @@
 """验证门禁：运行算例、抽取物理量、与解析解或基准参考值比对。
 
 解析解由本文件的公式给出；参考数据放在 tests/reference/*.csv，首行用
-`# source:` 记录出处。门禁清单在 tools/verification/cases.yaml。
+`# source:` 记录出处。清单入口是 tools/verification/cases.yaml，各算例族
+分文件放在 tools/verification/cases/。
 
 Usage:
     python tools/verify.py                 # 跑全部门禁
+    python tools/verify.py --list          # 只打印清单与判据
     python tools/verify.py --tier A        # 按清单的 tier 字段过滤
     python tools/verify.py --case tgv_decay --keep-runs
     python tools/verify.py --report verify_report.md
@@ -514,6 +516,30 @@ OPS = {
 # ── 门禁执行 ────────────────────────────────────────────────────────
 
 
+def load_cases() -> list[dict]:
+    """按入口清单的 include 顺序拼出全部算例。"""
+    entry = yaml.safe_load(MANIFEST.read_text(encoding="utf-8")) or {}
+    cases: list[dict] = []
+    for relative in entry.get("include", []):
+        path = MANIFEST.parent / relative
+        if not path.exists():
+            raise GateError(f"清单入口引用的文件不存在：{relative}")
+        cases.extend((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("cases", []))
+    if not cases:
+        raise GateError(f"{MANIFEST.name} 没有加载到任何算例")
+    return cases
+
+
+def print_list(cases: list[dict]) -> None:
+    """打印全部判据，便于横向比较各族容差。"""
+    width = max((len(check["field"]) for case in cases for check in case["checks"]), default=10)
+    for case in cases:
+        print(f"{case['name']}  (tier {case.get('tier', '-')})  {case['config']}")
+        for check in case["checks"]:
+            limit = f"{check.get('op', 'abs<=')} {format_value(float(check['limit']))}"
+            print(f"    {check['field']:<{width}}  {limit:<16}  {check.get('what', '')}")
+
+
 @dataclass
 class CheckResult:
     case: str
@@ -613,15 +639,12 @@ def main() -> int:
     parser.add_argument("--build-dir", default="build", help="构建目录（默认 build）")
     parser.add_argument("--tier", default="all", help="只跑某一级：A / B / all")
     parser.add_argument("--case", action="append", help="只跑指定门禁（可重复）")
+    parser.add_argument("--list", action="store_true", help="只打印清单与判据，不运行")
     parser.add_argument("--report", help="把结果写成 markdown 文件")
     parser.add_argument("--keep-runs", action="store_true", help="保留算例输出目录")
     args = parser.parse_args()
 
-    exe = find_executable(ROOT / args.build_dir)
-    run_root = ROOT / args.build_dir / "verify_runs"
-    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-    cases = manifest["cases"]
-
+    cases = load_cases()
     if args.tier != "all":
         cases = [case for case in cases if case.get("tier") == args.tier]
     if args.case:
@@ -630,6 +653,12 @@ def main() -> int:
     if not cases:
         print("没有匹配的门禁", file=sys.stderr)
         return 2
+    if args.list:
+        print_list(cases)
+        return 0
+
+    exe = find_executable(ROOT / args.build_dir)
+    run_root = ROOT / args.build_dir / "verify_runs"
 
     all_checks: list[CheckResult] = []
     failures = 0

@@ -1,0 +1,28 @@
+# 体积力驱动的二维槽道：剖面对解析解，两个截面的流量必须一致。
+#
+# 稳态剖面 u(y) = F/(2ν)·(y-1/2)·(H-(y-1/2)) 只依赖体积力与粘度，所以两条判据
+# 都能由本仓库的公式直接给出；通量一致性用 1e-6 的绝对门限，是因为不可压
+# 约束下它应当逐位保持，放宽反而会掩盖边界实现里的质量泄漏。
+cases:
+  - name: channel_poiseuille
+    tier: A
+    config: examples/flow/channel_2d_re10.yaml
+    timeout: 900
+    overrides:
+      Execution.MaxSteps: 40000
+      Execution.Backend: CpuOmp
+    metric: poiseuille_profile
+    checks:
+      - { field: profile_l2_rel_err, op: "abs<=", limit: 0.03, what: "Poiseuille 剖面相对 L2" }
+      - { field: peak_rel_err, op: "abs<=", limit: 0.02, what: "Poiseuille 峰值速度" }
+
+  - name: channel_flux
+    tier: A
+    config: examples/flow/channel_2d_re10.yaml
+    timeout: 600
+    overrides:
+      Execution.MaxSteps: 5000
+      Execution.Backend: CpuOmp
+    metric: flux_balance
+    checks:
+      - { field: flux_rel_diff, op: "abs<=", limit: 1.0e-6, what: "两个 x 截面流量一致" }

@@ -1,0 +1,42 @@
+# 三维绕球（Re = 20 与 Re = 8e5 不加门禁）：Cd 与网格收敛。
+#
+# 容差来源（Re=20，参考 Cd=2.72）：
+#   D=16 台阶壁面（本门禁配置） +8.4%
+#   D=16 CurvedWall                +7.1%
+#   D=24 台阶壁面                  +7.5%
+# 加密与曲壁都只挪动 1~2 个百分点，说明 ~6.5% 是这套离散化在 Re=20 的精度地板
+# （已排除有效粘度、力测量、横截面阻塞、几何半格偏移）。12% 是回归上限：
+# 真的坏了（边界/力/单位）会偏出几十个百分点，而不是一两个点。
+cases:
+  - name: sphere_re20
+    tier: B
+    config: examples/flow/sphere_3d_re20.yaml
+    timeout: 1800
+    overrides:
+      Execution.MaxSteps: 2000
+    metric: sphere_force
+    checks:
+      - { field: cd_rel_err, op: "abs<=", limit: 0.12, what: "球绕流 Cd（Re=20）" }
+
+  - name: sphere_refine
+    tier: B
+    config: examples/flow/sphere_3d_re20.yaml
+    timeout: 5400
+    runs:
+      # 两套网格对齐同一物理时刻：格子时间步随 dx 缩放，步数按分辨率成比例
+      - name: d16
+        overrides:
+          Execution.MaxSteps: 2000
+      - name: d24
+        overrides:
+          Domain.Resolution: 24
+          Execution.MaxSteps: 3000
+          # 迎风面积按格子单位：pi D_lat^2 / 4
+          "Execution.Observers[0].ref_area": 452.3893421169302
+    metric: sphere_refinement
+    # 球绕流的 Cd 误差随加密几乎不降（D=16 +8.4%、D=24 +7.5%）：台阶球面把表面
+    # 积分误差钉住，加密主要减小体积误差。这正是不把球绕流门禁收紧到 5% 的理由，
+    # 所以判两套网格的绝对误差都进 12%，order 只作为参考输出。
+    checks:
+      - { field: cd_coarse_rel_err, op: "abs<=", limit: 0.12, what: "D=16 球 Cd 相对误差" }
+      - { field: cd_fine_rel_err, op: "abs<=", limit: 0.12, what: "D=24 球 Cd 相对误差" }
