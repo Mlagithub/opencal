@@ -326,12 +326,13 @@ namespace opencal::boundaries::moment
             const core::real_t q =
                 std::clamp(link.q, core::real_t(1e-6), core::real_t(1));
 
-            core::real_t feq_opp = core::real_t(0);
-            core::real_t neq_opp = core::real_t(0);
-            kernel.post_parts(cur, target, op, feq_opp, neq_opp);
             const core::real_t f_opp = kernel.reconstruct_post(cur, target, op);
+            // 压力的唯一载体是平衡态里的各向同性项 w*rho。平衡态其余部分
+            // （rho*u*u 一类）是动量通量，在曲面上不会正负抵消，把它们算进
+            // 压力会让压差阻力虚高数倍。
+            const core::real_t feq_iso = lattice::w_at(op) * cur.rho(target);
             core::real_t bounced = core::real_t(0);
-            core::real_t bounced_eq = core::real_t(0);
+            core::real_t bounced_p = core::real_t(0);
 
             if (q < core::real_t(0.5))
             {
@@ -340,30 +341,29 @@ namespace opencal::boundaries::moment
                 // more step along the link, away from the wall.
                 core::Index ff = 0;
                 core::real_t f_opp_ff = f_opp;
-                core::real_t feq_opp_ff = feq_opp;
-                core::real_t neq_opp_ff = neq_opp;
+                core::real_t feq_iso_ff = feq_iso;
                 if (detail::step(kernel, target, i, +1, ff) && !solid[ff])
                 {
-                    kernel.post_parts(cur, ff, op, feq_opp_ff, neq_opp_ff);
                     f_opp_ff = kernel.reconstruct_post(cur, ff, op);
+                    feq_iso_ff = lattice::w_at(op) * cur.rho(ff);
                 }
 
                 bounced = core::real_t(2) * q * f_opp +
                           (core::real_t(1) - core::real_t(2) * q) * f_opp_ff;
-                bounced_eq = core::real_t(2) * q * feq_opp +
-                             (core::real_t(1) - core::real_t(2) * q) * feq_opp_ff;
+                bounced_p = core::real_t(2) * q * feq_iso +
+                            (core::real_t(1) - core::real_t(2) * q) * feq_iso_ff;
             }
             else
             {
-                core::real_t feq_i = core::real_t(0);
-                core::real_t neq_i = core::real_t(0);
-                kernel.post_parts(cur, target, i, feq_i, neq_i);
                 const core::real_t f_i = kernel.reconstruct_post(cur, target, i);
+                const core::real_t feq_iso_i =
+                    lattice::w_at(i) * cur.rho(target);
                 const core::real_t inv_2q = core::real_t(1) / (core::real_t(2) * q);
                 bounced = inv_2q * f_opp +
                           (core::real_t(2) * q - core::real_t(1)) * inv_2q * f_i;
-                bounced_eq = inv_2q * feq_opp +
-                             (core::real_t(2) * q - core::real_t(1)) * inv_2q * feq_i;
+                bounced_p = (feq_iso + (core::real_t(2) * q - core::real_t(1)) *
+                                            feq_iso_i) *
+                            inv_2q;
             }
 
             // A moving wall adds an extra momentum flux to the reflected
@@ -396,11 +396,11 @@ namespace opencal::boundaries::moment
 
             // Momentum exchange is the incident plus the reflected flux.  At
             // q = 1/2 the two are equal, recovering the staircase 2 f result;
-            // away from the midpoint they differ.  The equilibrium part is
-            // reported as pressure and the rest, which carries the relaxed
-            // stress and any wall motion, as viscous.
+            // away from the midpoint they differ.  Only the isotropic part of
+            // the equilibrium is pressure; everything else (momentum flux,
+            // relaxed stress, wall motion) is reported as viscous.
             const core::real_t flux = bounced + f_opp;
-            const core::real_t flux_p = bounced_eq + feq_opp;
+            const core::real_t flux_p = bounced_p + feq_iso;
             const core::real_t flux_v = flux - flux_p;
             const int zone = link.zone_id;
 

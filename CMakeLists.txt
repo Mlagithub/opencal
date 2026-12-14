@@ -109,7 +109,6 @@ add_library(OpenCAL++ STATIC
     src/observers/flow_rate.cpp
     src/observers/point_probe.cpp
     src/observers/line_probe.cpp
-    src/observers/strouhal_number.cpp
     src/observers/convergence_monitor.cpp
     src/observers/statistics_convergence_monitor.cpp
     src/domain/domain_decomposer.cpp

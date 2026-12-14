@@ -37,6 +37,12 @@ Execution:
     - type: "Enstrophy"
       interval: 50
       output_path: "enstrophy.csv"
+    # 固定横向索引的流向剖面：网格收敛阶由它对照解析解
+    - type: "LineProbe"
+      interval: 10
+      output_path: "profile_u.csv"
+      axis: 0
+      y: 4
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"

@@ -5,6 +5,10 @@
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
+#include <OpenCAL/observers/strouhal_number.hpp>
+#include <OpenCAL/observers/time_averaged_field.hpp>
+#include <OpenCAL/observers/cutting_plane.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
 
 #include <cmath>
 #include <vector>
@@ -185,6 +189,122 @@ TEST(Enstrophy, EveryInteriorLayerContributesInThreeDimensions) {
     const real_t interior_z = static_cast<real_t>(NZ - 2);
     EXPECT_NEAR(opencal::observers::enstrophy_of(macro),
                 0.5 * 4.0 * omega * omega * interior_xy * interior_z, 1e-9);
+}
+
+// ── Strouhal 估计 ────────────────────────────────────────────────────
+
+TEST(ObserverStrouhal, EstimateRecoversKnownSheddingPeriod) {
+    // 周期 400 步的正弦升力，参考长度 20、参考速度 0.05
+    // → St = L/(U·T) = 20/(0.05·400) = 1.0
+    std::vector<std::pair<Index, real_t>> samples;
+    constexpr real_t TWO_PI = 6.28318530717958647692;
+    for (Index step = 0; step <= 2400; step += 20)
+        samples.emplace_back(step, std::sin(TWO_PI * static_cast<real_t>(step) / 400.0));
+
+    const real_t st = opencal::observers::StrouhalNumber<
+        opencal::core::lattice::D2Q9>::estimate(samples, 20.0, 0.05);
+    EXPECT_NEAR(st, 1.0, 1e-3);
+}
+
+TEST(ObserverStrouhal, EstimateNeedsEnoughCrossings) {
+    // 只有两个样本时不构成一个周期，估计量必须给 0 而不是乱猜
+    std::vector<std::pair<Index, real_t>> samples{{0, 1.0}, {10, -1.0}};
+    EXPECT_EQ(opencal::observers::StrouhalNumber<
+                  opencal::core::lattice::D2Q9>::estimate(samples, 20.0, 0.05), 0.0);
+}
+
+} // namespace
+
+namespace opencal::observers {
+
+/// 绕过 configure（它需要整套装配），直接摆好状态驱动被测试的统计核心。
+class TimeAveragedFieldTestAccess {
+public:
+    static void prime(TimeAveragedField& observer, MacroFieldView macro) {
+        observer.macro_ = macro;
+        observer.num_nodes_ = macro.nx() * macro.ny() * macro.nz();
+        observer.start_step_ = 0;
+        observer.allocate_accumulators();
+    }
+    static std::vector<real_t> sample(const TimeAveragedField& observer, Index step) {
+        return observer.compute(step, 0);
+    }
+};
+
+class CuttingPlaneTestAccess {
+public:
+    static void prime(CuttingPlane& observer, MacroFieldView macro) {
+        observer.macro_ = macro;
+        observer.build_indices();
+    }
+    static void set_axis(CuttingPlane& observer, int axis, Index pos) {
+        observer.plane_axis_ = axis;
+        observer.plane_pos_ = pos;
+    }
+    static std::vector<real_t> sample(const CuttingPlane& observer) {
+        return observer.compute(0, 0);
+    }
+};
+
+} // namespace opencal::observers
+
+namespace {
+
+/// 力矩表示没有常驻宏观场，观测器每一步都要重新取；这里直接给视图。
+TEST(ObserverTimeAverage, MeanAndReynoldsStressFromThreeSamples) {
+    constexpr Index NX = 2, NY = 2, NZ = 1;
+    TestField field(NX, NY, NZ);
+    auto macro = view_of(field, NX, NY, NZ);
+
+    opencal::observers::TimeAveragedField observer;
+    opencal::observers::TimeAveragedFieldTestAccess::prime(observer, macro);
+
+    // ux = 1, 3, 3：均值 7/3，离差平方和 8/3 → 方差 4/3、k = 2/3
+    std::vector<std::vector<real_t>> rows;
+    for (real_t value : {1.0, 3.0, 3.0}) {
+        for (Index i = 0; i < field.num_nodes(); ++i)
+            field.ux[i] = value;
+        rows.push_back(
+            opencal::observers::TimeAveragedFieldTestAccess::sample(observer, 0));
+    }
+
+    const auto nodes = static_cast<real_t>(field.num_nodes());
+    EXPECT_EQ(observer.sample_count(), 3u);
+
+    // 第二个样本之后：方差 2、k = 1/节点，最大应力 2/(n-1) = 2
+    EXPECT_NEAR(rows[1][0], 1.0 * nodes, 1e-9);
+    EXPECT_NEAR(rows[1][1], 2.0, 1e-9);
+    EXPECT_NEAR(rows[1][2], 2.0, 1e-12);
+
+    // 第三个样本之后：方差 4/3、k = 2/3/节点，最大应力 (8/3)/2 = 4/3
+    EXPECT_NEAR(rows[2][0], (2.0 / 3.0) * nodes, 1e-9);
+    EXPECT_NEAR(rows[2][1], 4.0 / 3.0, 1e-9);
+    EXPECT_NEAR(rows[2][2], 3.0, 1e-12);
+}
+
+TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
+    constexpr Index NX = 3, NY = 4, NZ = 2;
+    TestField field(NX, NY, NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        field.rho[i] = 1.0;
+        field.ux[i] = static_cast<real_t>(i % NX);
+        field.uy[i] = 0.0;
+        field.uz[i] = 0.0;
+    }
+    auto macro = view_of(field, NX, NY, NZ);
+
+    opencal::observers::CuttingPlane observer;
+    opencal::observers::CuttingPlaneTestAccess::prime(observer, macro);
+    EXPECT_EQ(observer.num_plane_nodes(), NX * NY); // 默认 axis=2
+
+    // 位置越界时钳到最后一层，而不是越界访问
+    opencal::observers::CuttingPlaneTestAccess::set_axis(observer, 0, 99);
+    opencal::observers::CuttingPlaneTestAccess::prime(observer, macro);
+    EXPECT_EQ(observer.num_plane_nodes(), NY * NZ);
+
+    const auto row = opencal::observers::CuttingPlaneTestAccess::sample(observer);
+    EXPECT_NEAR(row[0], 1.0, 1e-12);       // 平均密度
+    EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
 }
 
 } // namespace

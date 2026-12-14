@@ -1,0 +1,7 @@
+# source: 标准阻力曲线汇编（Clift, Grace & Weber 1978），刚性球该曲线与
+#         Schiller-Naumann 关联式在 Re<=300 内相差 <2%
+Re,Cd
+20,2.72
+50,1.57
+100,1.09
+300,0.65

@@ -59,7 +59,8 @@ PreprocessingResult PreprocessingPipeline::execute() {
             zs.material_name,
             zs.indicator,       // preserve for CurvedWall / LinkDetector
             domain_min_,        // needed by LinkDetector
-            dx_                 // needed by LinkDetector
+            dx_,                // needed by LinkDetector
+            zs.profile
         });
     }
 

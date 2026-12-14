@@ -37,6 +37,10 @@ struct BoundarySpec {
     BoundaryRole role = BoundaryRole::Other;
     std::vector<PatchNode> patch;
     std::array<core::real_t, 3> velocity{0, 0, 0};
+    /// 逐节点速度，与 patch 同序；空表示每个节点都用 velocity。
+    std::vector<std::array<core::real_t, 3>> node_velocity;
+    /// 入口速度的爬升步数（0 = 无斜坡）。
+    int ramp_steps = 0;
     core::real_t rho = 1;
     core::real_t coefficient = 1;
     int axis = 0;

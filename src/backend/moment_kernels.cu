@@ -961,15 +961,18 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
         real_t neq_opp = real_t(0);
         post_value_parts<Lattice, ORDER3>(terms, op, feq_opp, neq_opp);
         const real_t f_opp = feq_opp + neq_opp;
+        // 压力的唯一载体是平衡态里的各向同性项 w*rho；平衡态其余部分是
+        // 动量通量，在曲面上不会抵消，算进压力会让压差阻力虚高。
+        const real_t feq_iso = static_cast<real_t>(Lattice::w_at(op)) * rho_c;
 
         real_t bounced = real_t(0);
-        real_t bounced_eq = real_t(0);
+        real_t bounced_p = real_t(0);
         if (q < real_t(0.5))
         {
             // 壁面比中点更靠近目标点：与沿 link 再走一步的那一层做线性混合。
             // 这一步可能走出非周期面，那时 CPU 保留 f_opp，设备同样保留。
             real_t f_opp_ff = f_opp;
-            real_t feq_opp_ff = feq_opp;
+            real_t feq_iso_ff = feq_iso;
             Index ff = 0;
             const bool stepped =
                 step_forward(gx, gy, gz, Lattice::c_at(i, 0),
@@ -991,17 +994,19 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
                     pi_ff[c] = pi_post[static_cast<Index>(c) * stride + ff];
 
                 real_t neq_opp_ff = real_t(0);
+                real_t feq_tmp_ff = real_t(0);
                 const DeviceTerms<D> terms_ff =
                     make_node_terms<D, ORDER3>(rho_ff, u_ff, pi_ff);
-                post_value_parts<Lattice, ORDER3>(terms_ff, op, feq_opp_ff,
+                post_value_parts<Lattice, ORDER3>(terms_ff, op, feq_tmp_ff,
                                                   neq_opp_ff);
-                f_opp_ff = feq_opp_ff + neq_opp_ff;
+                f_opp_ff = feq_tmp_ff + neq_opp_ff;
+                feq_iso_ff = static_cast<real_t>(Lattice::w_at(op)) * rho_ff;
             }
 
             bounced = real_t(2) * q * f_opp +
                       (real_t(1) - real_t(2) * q) * f_opp_ff;
-            bounced_eq = real_t(2) * q * feq_opp +
-                         (real_t(1) - real_t(2) * q) * feq_opp_ff;
+            bounced_p = real_t(2) * q * feq_iso +
+                        (real_t(1) - real_t(2) * q) * feq_iso_ff;
         }
         else
         {
@@ -1009,11 +1014,12 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
             real_t neq_i = real_t(0);
             post_value_parts<Lattice, ORDER3>(terms, i, feq_i, neq_i);
             const real_t f_i = feq_i + neq_i;
+            const real_t feq_iso_i = static_cast<real_t>(Lattice::w_at(i)) * rho_c;
             const real_t inv_2q = real_t(1) / (real_t(2) * q);
             bounced = inv_2q * f_opp +
                       (real_t(2) * q - real_t(1)) * inv_2q * f_i;
-            bounced_eq = inv_2q * feq_opp +
-                         (real_t(2) * q - real_t(1)) * inv_2q * feq_i;
+            bounced_p = (feq_iso + (real_t(2) * q - real_t(1)) * feq_iso_i) *
+                        inv_2q;
         }
 
         // 移动壁：link 方向由壁指向流体，所以入射方向是它的反向。速度为零的
@@ -1067,9 +1073,10 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
                             u1[a] * u1[b]);
 
         // 动量交换 = 入射 + 反射。q = 1/2 时两者相等，退化成阶梯壁的 2f；
-        // 平衡态部分报成压力，其余（松弛应力与壁面运动）报成粘性。
+        // 只有平衡态的各向同性部分是压力，其余（动量通量、松弛应力与壁面
+        // 运动）一律报成粘性。
         const real_t flux = bounced + f_opp;
-        const real_t flux_p = bounced_eq + feq_opp;
+        const real_t flux_p = bounced_p + feq_iso;
         const real_t flux_v = flux - flux_p;
 
         real_t fvec[3] = {real_t(0), real_t(0), real_t(0)};

@@ -4,6 +4,7 @@
 namespace opencal::observers {
 
 std::vector<core::real_t> Enstrophy::compute(core::Index /*step*/, int /*parity*/) const {
+    refresh_macro_view(services_, macro_);
     return {enstrophy_of(*macro_)};
 }
 

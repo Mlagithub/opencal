@@ -38,10 +38,17 @@ private:
 
     void build_indices();
 
-    std::optional<domain::MacroFieldView> macro_;
+    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
+    mutable std::optional<domain::MacroFieldView> macro_;
+    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
+    const IObservationServices* services_ = nullptr;
     int plane_axis_ = 2;
     core::Index plane_pos_ = 0;
     std::vector<core::Index> plane_indices_;
+
+    /// 单测要直接驱动切片逻辑：configure 需要整套装配，而这里要验证的
+    /// 是节点选择（含位置钳制）与切面统计。
+    friend class CuttingPlaneTestAccess;
 };
 
 } // namespace opencal::observers

@@ -10,6 +10,7 @@
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 
@@ -131,6 +132,7 @@ void Observation::compile(
         // dispatch stays here; builders never branch on observer types.
         if (!observer &&
             (entry.type == "ForceCoefficients" ||
+             entry.type == "StrouhalNumber" ||
              entry.type == "MomentumExchangeForce" ||
              entry.type == "MomentumExchange"))
         {
@@ -142,6 +144,9 @@ void Observation::compile(
                         if (entry.type == "ForceCoefficients")
                             observer =
                                 std::make_shared<observers::ForceCoefficients<L>>();
+                        else if (entry.type == "StrouhalNumber")
+                            observer =
+                                std::make_shared<observers::StrouhalNumber<L>>();
                         else
                             observer = std::make_shared<
                                 observers::MomentumExchangeForce<L>>();

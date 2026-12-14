@@ -247,3 +247,89 @@ TEST(MomentKernel, ForceSplitAndZoneSumsAreConsistent)
     for (int d = 0; d < 3; ++d)
         EXPECT_NEAR(zone_sum[d], total[d], 1e-12);
 }
+
+/// 壁面力的压力部分只能取平衡态里的各向同性项 w·rho，与速度无关；否则
+/// 曲面上的 rho*u*u 会混进压差阻力，把它放大数倍。
+TEST(MomentKernel, PressureSplitIgnoresVelocityTerms)
+{
+    using L = core::lattice::D3Q19;
+    const int nx = 8, ny = 6, nz = 5;
+    const int sx = 3;
+    const Index n3 = static_cast<Index>(nx) * ny * nz;
+
+    auto idx3 = [&](int x, int y, int z) {
+        return static_cast<Index>((z * ny + y) * nx + x);
+    };
+
+    std::vector<std::uint8_t> solid(n3, 0);
+    for (int z = 1; z < nz - 1; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+            solid[idx3(sx, y, z)] = 1;
+
+    // 一片法向为 x 的平面壁：每条 link 从壁指向 +x 的流体节点
+    std::vector<core::SurfaceData> links;
+    for (int z = 1; z < nz - 1; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+        {
+            core::SurfaceData link;
+            link.wall_idx = idx3(sx, y, z);
+            link.fluid_idx = idx3(sx + 1, y, z);
+            link.direction = 1;
+            link.q = 0.5;
+            link.zone_id = 0;
+            links.push_back(link);
+        }
+
+    opencal::dynamics::relaxation::MomentRelaxationKernel<L>::Grid g;
+    g.nx = nx;
+    g.ny = ny;
+    g.nz = nz;
+    g.periodic = {true, true, true};
+
+    auto split_for = [&](core::real_t ux) {
+        opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t> storage(n3);
+        auto init = [&](opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v) {
+            for (Index n = 0; n < n3; ++n)
+            {
+                v.set_rho(n, 1.0);
+                v.set_u(n, 0, ux);
+                v.set_u(n, 1, 0.0);
+                v.set_u(n, 2, 0.0);
+                for (int c = 0; c < 6; ++c)
+                    v.set_pi(n, c, 0.0);
+            }
+        };
+        init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.current()));
+        init(opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t>(storage.next()));
+
+        opencal::dynamics::relaxation::MomentRelaxationKernel<L> kern(g, solid, 1.9);
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> cur(storage.current());
+        opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> nxt(storage.next());
+        std::vector<std::array<core::real_t, 3>> zone_wall_velocity;
+        opencal::boundaries::moment::WallForceSink<3> sink;
+        sink.reset();
+        kern.stage_i_collide(cur);
+        kern.stage_ii_gather(cur, nxt, kern.interior_nodes());
+        opencal::boundaries::moment::apply_cut_link_wall(
+            kern, cur, nxt, links, solid, zone_wall_velocity, sink);
+        return std::array<core::real_t, 6>{sink.total.pressure[0],
+                                          sink.total.pressure[1],
+                                          sink.total.pressure[2],
+                                          sink.total.viscous[0],
+                                          sink.total.force[0],
+                                          sink.total.force[1]};
+    };
+
+    const auto still = split_for(0.0);
+    const auto moving = split_for(0.03);
+
+    // 密度相同，压力部分必须与速度场无关
+    EXPECT_NEAR(still[0], moving[0], kRoundoff);
+    EXPECT_NEAR(still[1], moving[1], kRoundoff);
+    // 每条 link 贡献 2·w·rho，方向沿 link 反向（-x）
+    const core::real_t expected =
+        -core::real_t(2) * L::w_at(1) * static_cast<core::real_t>(links.size());
+    EXPECT_NEAR(still[0], expected, kRoundoff);
+    // 分解仍须与总量自洽
+    EXPECT_NEAR(moving[0] + moving[3], moving[4], kRoundoff);
+}

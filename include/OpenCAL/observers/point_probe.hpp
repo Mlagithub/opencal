@@ -32,7 +32,10 @@ protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    std::optional<domain::MacroFieldView> macro_;
+    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
+    mutable std::optional<domain::MacroFieldView> macro_;
+    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
+    const IObservationServices* services_ = nullptr;
     core::Index probe_idx_ = 0;
 };
 

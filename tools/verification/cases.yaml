@@ -1,0 +1,161 @@
+# P0 验证门禁清单
+#
+# tier A：解析解、守恒、长时稳定——不依赖文献，属于“算得对不对”的底线。
+# tier B：对文献基准（Ghia / Schäfer–Turek / 球绕流）与网格收敛阶。
+#
+# 每个 case 的 metric 在 tools/verify.py 里实现，物理公式只存在那一处；
+# 这里只写算例、覆盖项和数值判据。
+cases:
+  # ── tier A ───────────────────────────────────────────────────────
+  - name: tgv_decay
+    tier: A
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    overrides:
+      Execution.MaxSteps: 2000
+      Execution.Backend: CpuOmp
+    metric: tgv_decay
+    checks:
+      - { field: rate_rel_err, op: "abs<=", limit: 0.005, what: "TGV 衰减率对解析值" }
+
+  - name: tgv_long_run
+    tier: A
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 600
+    overrides:
+      Execution.MaxSteps: 30000
+      Execution.Backend: CpuOmp
+    metric: tgv_stability
+    checks:
+      - { field: energy_min, op: ">=", limit: 0.0, what: "长时运行动能非负" }
+      - { field: max_relative_increase, op: "<=", limit: 1.0e-3, what: "长时运行动能不回升" }
+      - { field: energy_final_ratio, op: "<=", limit: 1.0e-9, what: "30000 步后涡已衰减殆尽" }
+
+  - name: channel_poiseuille
+    tier: A
+    config: examples/flow/channel_2d_re10.yaml
+    timeout: 900
+    overrides:
+      Execution.MaxSteps: 40000
+      Execution.Backend: CpuOmp
+    metric: poiseuille_profile
+    checks:
+      - { field: profile_l2_rel_err, op: "abs<=", limit: 0.03, what: "Poiseuille 剖面相对 L2" }
+      - { field: peak_rel_err, op: "abs<=", limit: 0.02, what: "Poiseuille 峰值速度" }
+
+  - name: channel_flux
+    tier: A
+    config: examples/flow/channel_2d_re10.yaml
+    timeout: 600
+    overrides:
+      Execution.MaxSteps: 5000
+      Execution.Backend: CpuOmp
+    metric: flux_balance
+    checks:
+      - { field: flux_rel_diff, op: "abs<=", limit: 1.0e-6, what: "两个 x 截面流量一致" }
+
+  - name: cylinder_mass
+    tier: A
+    config: examples/flow/cylinder_2d_re20.yaml
+    timeout: 900
+    overrides:
+      Execution.MaxSteps: 12000
+      Execution.Backend: CpuOmp
+      Execution.Convergence.Enabled: false
+    metric: mass_balance
+    checks:
+      - { field: mass_rel_diff, op: "abs<=", limit: 0.005, what: "进出口质量通量守恒" }
+
+  # ── tier B ───────────────────────────────────────────────────────
+  - name: cavity_ghia
+    tier: B
+    config: examples/flow/cavity_2d_re100.yaml
+    timeout: 1800
+    overrides:
+      Execution.Convergence.Enabled: false
+      Execution.Backend: CpuOmp
+    runs:
+      # 中线探针按索引寻址，加密后必须同步移动；步数随网格翻倍以保持同一物理时刻
+      - name: n50
+        overrides:
+          Domain.Resolution: 50
+          Execution.MaxSteps: 10000
+          "Execution.Observers[1].x": 25
+          "Execution.Observers[1].start": 1
+          "Execution.Observers[1].end": 49
+          "Execution.Observers[2].y": 25
+          "Execution.Observers[2].start": 1
+          "Execution.Observers[2].end": 49
+      - name: n100
+        overrides:
+          Domain.Resolution: 100
+          Execution.MaxSteps: 20000
+          "Execution.Observers[1].x": 50
+          "Execution.Observers[1].start": 1
+          "Execution.Observers[1].end": 99
+          "Execution.Observers[2].y": 50
+          "Execution.Observers[2].start": 1
+          "Execution.Observers[2].end": 99
+    metric: cavity_refinement
+    checks:
+      - { field: u_max_abs_err, op: "abs<=", limit: 0.05, what: "方腔 N=100 竖直中线 u 对 Ghia" }
+      - { field: v_max_abs_err, op: "abs<=", limit: 0.05, what: "方腔 N=100 水平中线 v 对 Ghia" }
+      - { field: order_u, op: ">=", limit: 0.5, what: "方腔加密后 u 误差下降阶" }
+
+  - name: sphere_re20
+    tier: B
+    config: examples/flow/sphere_3d_re20.yaml
+    timeout: 1800
+    overrides:
+      Execution.MaxSteps: 2000
+    metric: sphere_force
+    # 容差来源（Re=20，参考 Cd=2.72）：
+    #   D=16 台阶壁面（本门禁配置） +8.4%
+    #   D=16 CurvedWall                +7.1%
+    #   D=24 台阶壁面                  +7.5%
+    # 加密与曲壁都只挪动 1~2 个百分点，说明 ~6.5% 是这套离散化在 Re=20 的精度地板
+    # （已排除有效粘度、力测量、横截面阻塞、几何半格偏移）。12% 是回归上限：
+    # 真的坏了（边界/力/单位）会偏出几十个百分点，而不是一两个点。
+    checks:
+      - { field: cd_rel_err, op: "abs<=", limit: 0.12, what: "球绕流 Cd（Re=20）" }
+
+  - name: st_cylinder_2d1
+    tier: B
+    config: examples/flow/st_channel_2d_re20.yaml
+    timeout: 1800
+    overrides:
+      Execution.Backend: CpuOmp
+    metric: st_cylinder
+    checks:
+      - { field: cd_rel_err, op: "abs<=", limit: 0.08, what: "ST 2D-1 阻力系数 Cd" }
+      - { field: dp_rel_err, op: "abs<=", limit: 0.12, what: "ST 2D-1 圆柱前后压差" }
+      - { field: cl_abs_err, op: "abs<=", limit: 0.05, what: "ST 2D-1 升力系数 Cl" }
+
+  - name: st_cylinder_refine
+    tier: B
+    config: examples/flow/st_channel_2d_re20.yaml
+    timeout: 2400
+    overrides:
+      Execution.Backend: CpuOmp
+    runs:
+      - name: d20
+        overrides: {}
+      - name: d40
+        overrides:
+          Domain.Resolution: 40
+          Execution.MaxSteps: 40000
+          # 探针与参考面积都按格子单位寻址，分辨率翻倍必须同步翻倍
+          "Execution.Observers[0].ref_area": 40.0
+          "Execution.Observers[1].x": 58
+          "Execution.Observers[1].y": 80
+          "Execution.Observers[2].x": 102
+          "Execution.Observers[2].y": 80
+          "Execution.Observers[3].x": 20
+          "Execution.Observers[5].plane_pos": 879
+    metric: st_refinement
+    # 实测：D=20 误差 3.6%、D=40 误差 2.8%，order 只有 0.35 —— 台阶壁面把圆柱
+    # 表面积误差钉住了，加密主要减小体积误差而不是台阶面积，所以两个都要进 5%，
+    # order 只作为参考输出（写进报告，不当作判据）。
+    checks:
+      - { field: cd_coarse_rel_err, op: "abs<=", limit: 0.05, what: "D=20 圆柱 Cd 相对误差" }
+      - { field: cd_fine_rel_err, op: "abs<=", limit: 0.05, what: "D=40 圆柱 Cd 相对误差" }

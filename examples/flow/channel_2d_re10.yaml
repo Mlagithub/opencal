@@ -37,9 +37,14 @@ Execution:
     # 沿流向的流量守恒检查（x 方向周期，截面通量应恒定）
     - type: "FlowRate"
       interval: 1000
-      output_path: "flow_rate.csv"
+      output_path: "flux_a.csv"
       axis: 0
       pos: 10
+    - type: "FlowRate"
+      interval: 1000
+      output_path: "flux_b.csv"
+      axis: 0
+      pos: 40
     - type: "PerformanceObserver"
       interval: 1000
       output_path: "perf.csv"

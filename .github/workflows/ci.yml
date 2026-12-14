@@ -70,3 +70,16 @@ jobs:
             if (-not (Test-Path -LiteralPath $csv)) { throw "missing $($case.csv) for $($case.cfg)" }
             if ((Get-Content -LiteralPath $csv).Count -lt 2) { throw "empty $($case.csv) for $($case.cfg)" }
           }
+
+      # 冒烟只证明观测器有输出；这一层才判定物理量是否对得上解析解与文献。
+      - name: Verification gates
+        run: |
+          python -m pip install --quiet pyyaml
+          python tools/verify.py --build-dir build --report verification_report.md
+
+      - name: Upload verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-report
+          path: verification_report.md

@@ -9,8 +9,12 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
+    services_ = &args.services;
     if (!args.sim.distributions.empty())
         macro_ = args.sim.distributions[0].macro_field();
+    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
+    if (!macro_.has_value())
+        macro_ = args.services.macro(0);
 
     start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
@@ -37,6 +41,7 @@ void TimeAveragedField::finalize() const {
 }
 
 std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*parity*/) const {
+    refresh_macro_view(services_, macro_);
     if (step < start_step_ || !macro_) {
         return {0.0, 0.0, 0.0};
     }

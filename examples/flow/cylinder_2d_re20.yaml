@@ -47,10 +47,21 @@ Execution:
       output_path: "profile_v.csv"
       axis: 0
       y: 50
+    # 进出口质量通量守恒：VelocityInlet / ConvectiveOutflow 的闭合误差
+    - type: "MassFlowRate"
+      interval: 100
+      output_path: "mass_inlet.csv"
+      normal_dir: 0
+      plane_pos: 20
+    - type: "MassFlowRate"
+      interval: 100
+      output_path: "mass_outlet.csv"
+      normal_dir: 0
+      plane_pos: 380
     - type: "PerformanceObserver"
       interval: 100
       output_path: "perf.csv"
-  Backend: "Cuda"
+  Backend: "CpuOmp"
 
 Zones:
   - name: "west_face"
@@ -79,9 +90,15 @@ Zones:
     geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 0.5, 0.0] }
     boundary: "VelocityInlet"
     velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+    # 余弦爬升：阶跃入口会在进出口之间激起声学驻波，通量统计就失去意义
+    profile: { ramp_steps: 4000 }
 
   - name: "outlet"
+    # 定压出口：没有密度基准时速度入口会一直往域里灌质量（实测 2.9% 通量差）
     geometry: { type: "Box", min: [2.0, 0.0, 0.0], max: [2.0, 0.5, 0.0] }
-    boundary: "ConvectiveOutflow"
+    boundary: "PressureOutlet"
+    density: 1.0
     wall_axis: 0
     wall_dir: -1

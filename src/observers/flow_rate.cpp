@@ -5,8 +5,12 @@ namespace opencal::observers {
 
 void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
+    services_ = &args.services;
     if (!args.sim.distributions.empty())
         macro_ = args.sim.distributions[0].macro_field();
+    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
+    if (!macro_.has_value())
+        macro_ = args.services.macro(0);
     ASSERT_ENSURE(macro_.has_value(), InvalidArgument, "FlowRate",
                   "FlowRate requires a macroscopic field view");
 
@@ -30,9 +34,13 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index /*step*/,
                                                     int /*parity*/) const
 {
     core::real_t mass_flow = 0.0, vol_flow = 0.0;
+    std::optional<domain::MacroFieldView> live;
+    if (services_ != nullptr)
+        live = services_->macro(0);
+    const domain::MacroFieldView& view = live.has_value() ? *live : *macro_;
     for (auto idx : face_nodes_) {
-        const core::real_t rho = macro_->rho(idx);
-        const core::Vector<core::real_t, 3> u = macro_->template velocity<3>(idx);
+        const core::real_t rho = view.rho(idx);
+        const core::Vector<core::real_t, 3> u = view.template velocity<3>(idx);
         const core::real_t un =
             u[0] * normal_[0] + u[1] * normal_[1] + u[2] * normal_[2];
         mass_flow += rho * un * face_area_;

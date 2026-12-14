@@ -22,6 +22,20 @@ namespace opencal::preprocessing {
 // =============================================================================
 
 /**
+ * @brief 入口速度剖面：把 zone 的均匀速度换成沿某个轴的分布。
+ *
+ * 剖面存在 zone 上而不是条件上，因为“沿哪个轴变化”是几何信息，两个表示
+ * 的入口条件都需要同一份描述。`kind` 为空表示不启用（均匀入口）。
+ */
+struct InletProfile {
+    std::string kind;   ///< "" | "parabolic"
+    int axis = 1;       ///< 速度沿哪个轴变化
+    /// 入口速度的爬升步数：0 = 一开始就是目标速度。阶跃入口会在
+    /// 入口/出口之间激发出驻波，斜坡让声学瞬态小到可以忽略。
+    int ramp_steps = 0;
+};
+
+/**
  * @brief Metadata describing one geometric zone for boundary condition creation.
  *
  * Produced by PreprocessingPipeline and consumed by SimulationBuilder.
@@ -41,6 +55,7 @@ struct ZoneDescriptor {
     std::shared_ptr<IGeometryIndicator> indicator;  ///< Geometry indicator (for CurvedWall / LinkDetector)
     core::Vector<core::real_t, 3> domain_min{};    ///< Physical domain origin (for LinkDetector)
     core::Vector<core::real_t, 3> dx{};            ///< Grid spacing (for LinkDetector)
+    InletProfile profile;                          ///< 入口速度剖面（仅 VelocityInlet 使用）
 };
 
 // =============================================================================
@@ -135,10 +150,11 @@ public:
         int wall_dir = 1,
         int wall_axis = 0,
         core::real_t temperature = 0.0,
-        const std::string& material_name = "")
+        const std::string& material_name = "",
+        InletProfile profile = {})
     {
         zones_.push_back({name, std::move(indicator), flag_type,
-                          boundary_kind, velocity, density, wall_dir, wall_axis, temperature, material_name});
+                          boundary_kind, velocity, density, wall_dir, wall_axis, temperature, material_name, profile});
         return *this;
     }
 
@@ -171,6 +187,7 @@ private:
         int wall_axis = 0;
         core::real_t temperature = 0.0;
         std::string material_name;
+        InletProfile profile;
     };
     std::vector<ZoneSpec> zones_;
 };

@@ -1,0 +1,6 @@
+# source: Schäfer & Turek (1996), "Benchmark computations of laminar flow around
+#         a cylinder", Notes on Numerical Fluid Mechanics 52, pp. 547-566.
+#         2D-1 定常算例（Re = 20，基于平均入口速度与圆柱直径）的细网格参考值。
+#         表中缺列（-）表示该量在定常算例里没有定义。
+Re,Cd,Cl,dp
+20,5.5795,0.0106,0.1175

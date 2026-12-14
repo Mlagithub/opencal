@@ -1,12 +1,14 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <vector>
+#include <cmath>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
@@ -59,19 +61,32 @@ public:
                      const domain::FlagField& flag_field,
                      core::span<const core::Index> indices,
                      const preprocessing::ZoneDescriptor& zd,
-                     core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+                     core::Index Nx, core::Index Ny, core::Index Nz)
         : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
           indices_(indices.begin(), indices.end()),
           u_target_{},
-          wall_dir_(zd.wall_dir), wall_axis_(zd.wall_axis)
+          wall_dir_(zd.wall_dir), wall_axis_(zd.wall_axis),
+          ramp_steps_(zd.profile.ramp_steps)
     {
         for (int d = 0; d < Lattice::D && d < 3; ++d)
             u_target_[d] = static_cast<core::real_t>(zd.velocity[d]);
+
+        // 剖面在构造期展开成逐节点速度：入口节点集合在编译后不再变化，
+        // 每步重算剖面只会给内层循环多加一次查表。
+        const auto factors = opencal::boundaries::inlet_profile_factors(
+            zd.profile, indices, Nx, Ny, Nz, Lattice::D);
+        if (!factors.empty()) {
+            node_u_.resize(indices_.size(), u_target_);
+            for (std::size_t i = 0; i < indices_.size(); ++i)
+                for (int d = 0; d < Lattice::D; ++d)
+                    node_u_[i][d] = u_target_[d] * factors[i];
+        }
     }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const core::real_t ramp = ramped_fraction(static_cast<core::Index>(context.step));
         // Precompute the "gather" direction to reach the adjacent interior node.
         // From the inlet node, the interior is one step in wall_dir along wall_axis.
         int interior_dir = -1;
@@ -98,7 +113,11 @@ public:
         if (interior_dir < 0)
             return;
 
-        for (core::Index idx : indices_) {
+        for (std::size_t k = 0; k < indices_.size(); ++k) {
+            const core::Index idx = indices_[k];
+            const auto& u_node =
+                node_u_.empty() ? scaled(u_target_, ramp)
+                                : scaled(node_u_[k], ramp);
             // Find adjacent interior fluid node
             auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
                 idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
@@ -113,7 +132,7 @@ public:
 
             // NEE: f_i(inlet) = f_i^eq(rho, u_target) + (f_i(adj) - f_i^eq(adj))
             for (int i = 0; i < Lattice::Q; ++i) {
-                core::real_t feq_boundary = dynamics::compute_feq<Lattice>(i, rho, u_target_);
+                core::real_t feq_boundary = dynamics::compute_feq<Lattice>(i, rho, u_node);
 
                 auto u_adj = macro_.template velocity<Lattice::D>(adj);
                 core::real_t feq_adj = dynamics::compute_feq<Lattice>(i, rho_adj, u_adj);
@@ -125,18 +144,43 @@ public:
 
             // Store macroscopic state at the inlet
             macro_.rho(idx) = rho;
-            macro_.template set_velocity<Lattice::D>(idx, u_target_);
+            macro_.template set_velocity<Lattice::D>(idx, u_node);
         }
     }
 
 private:
+    /// 目标速度按斜坡缩放；无斜坡时 ramp == 1，结果等于原值。
+    static core::Vector<core::real_t, Lattice::D>
+    scaled(const core::Vector<core::real_t, Lattice::D>& u, core::real_t ramp) {
+        core::Vector<core::real_t, Lattice::D> out = u;
+        for (int d = 0; d < Lattice::D; ++d)
+            out[d] = u[d] * ramp;
+        return out;
+    }
+
+    /// 余弦斜坡：两端一阶导为零，所以阶跃不再激起进出口之间的声学驻波。
+    core::real_t ramped_fraction(core::Index step) const {
+        if (ramp_steps_ <= 0)
+            return 1;
+        if (step >= static_cast<core::Index>(ramp_steps_))
+            return 1;
+        const auto s = static_cast<core::real_t>(step) /
+                       static_cast<core::real_t>(ramp_steps_);
+        return core::real_t(0.5) *
+               (core::real_t(1) - std::cos(core::real_t(3.14159265358979323846) * s));
+    }
+
     opencal::representation::pdf::PdfView<Lattice>& pdfs_;
     opencal::representation::pdf::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::Vector<core::real_t, Lattice::D> u_target_;
+    /// 剖面入口的逐节点速度，与 indices_ 同序；空表示均匀入口。
+    std::vector<core::Vector<core::real_t, Lattice::D>> node_u_;
     int wall_dir_;
     int wall_axis_;
+    /// 0 表示入口速度不爬升，第一步就是目标速度。
+    int ramp_steps_ = 0;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

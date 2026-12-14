@@ -6,8 +6,12 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval, build_columns(), false);
 
+    services_ = &args.services;
     if (!args.sim.distributions.empty())
         macro_ = args.sim.distributions[0].macro_field();
+    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
+    if (!macro_.has_value())
+        macro_ = args.services.macro(0);
 
     plane_axis_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));
@@ -20,6 +24,7 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
 
 std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*parity*/) const
 {
+    refresh_macro_view(services_, macro_);
     core::real_t avg_rho = 0, max_u = 0;
     for (core::Index idx : plane_indices_) {
         avg_rho += macro_->rho(idx);
@@ -33,6 +38,8 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*pari
 }
 
 void CuttingPlane::build_indices() {
+    // 重新配置（或单测里换轴）时必须重建，否则节点会累加。
+    plane_indices_.clear();
     if (plane_axis_ == 0) {
         core::Index ix = std::min(plane_pos_, macro_->nx() - 1);
         for (core::Index iz = 0; iz < macro_->nz(); ++iz)

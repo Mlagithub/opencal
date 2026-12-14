@@ -7,12 +7,13 @@ namespace opencal::core {
 /**
  * @brief Per-call inputs for a boundary condition.
  *
- * A distribution boundary only needs the parity it should fill.  A
- * representation that needs views or step metadata supplies its own context
- * type as the template argument below.
+ * A distribution boundary needs the parity it should fill and, for time
+ * dependent conditions (a ramped inflow), the step it is being applied at.
+ * A representation that needs views carries its own context type.
  */
 struct BoundaryContext {
     int parity = 0;
+    std::uint64_t step = 0;
 };
 
 /**

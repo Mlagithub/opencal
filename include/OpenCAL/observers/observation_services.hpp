@@ -71,4 +71,18 @@ public:
 /// Neutral fallback used before a representation installs its services.
 class EmptyObservationServices final : public IObservationServices {};
 
+/// 取当前步的宏观场，就地刷新缓存。
+///
+/// PDF 的宏观场由装配层每步原地更新，配置阶段拿到的视图一直有效；力矩表示
+/// 没有常驻宏观场，services 只在被调用时把当前层算进自己的缓冲区，所以采样
+/// 阶段必须重新取一次，否则会一直读初始时刻的数据。
+inline void refresh_macro_view(const IObservationServices *services,
+                               std::optional<domain::MacroFieldView> &cached)
+{
+    if (services == nullptr)
+        return;
+    if (auto live = services->macro(0))
+        cached = live;
+}
+
 } // namespace opencal::observers

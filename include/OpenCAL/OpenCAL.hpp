@@ -83,7 +83,7 @@
 #include "boundaries/pdf/periodic/periodic.hpp"
 #include "boundaries/pdf/inlet_outlet/velocity_inlet/nee.hpp"
 #include "boundaries/pdf/inlet_outlet/pressure_bc/zou_he.hpp"
-#include "boundaries/pdf/inlet_outlet/pressure_bc/anti_bounce_back.hpp"
+#include "boundaries/pdf/inlet_outlet/pressure_bc/pressure_outlet.hpp"
 #include "boundaries/pdf/inlet_outlet/outflow/convective_outflow.hpp"
 #include "boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp"
 #include "boundaries/pdf/inlet_outlet/velocity_inlet/equilibrium_bc.hpp"

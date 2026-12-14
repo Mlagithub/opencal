@@ -1,0 +1,64 @@
+# 绕球算例（宽横截面变体）：用于检查 6D 横截面周期边界的阵列阻塞效应
+#   D_lat = 16, Re = 20.0, dx = 1/16, 横截面 10 x 10（原算例为 6 x 6）
+#   其余参数与 sphere_3d_re20.yaml 完全一致，只放宽横向周期长度
+
+Domain:
+  Resolution: 16
+  Periodic: ["y-axis", "z-axis"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 20.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-4
+  perturbation_wavenumber: 0.1
+
+Execution:
+  MaxSteps: 1200
+  Backend: "CpuOmp"
+  Threads: 8
+  Observers:
+    - type: "ForceCoefficients"
+      interval: 20
+      output_path: "forces.csv"
+      ref_velocity: 0.05
+      ref_area: 201.061930
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 200
+      output_path: "perf.csv"
+
+Zones:
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.0, 10.0, 10.0] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  - name: "outlet"
+    geometry: { type: "Box", min: [9.937500, 0.0, 0.0], max: [10.0, 10.0, 10.0] }
+    boundary: "ZeroGradientOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  - name: "sphere"
+    geometry:
+      type: "Sphere"
+      center: [3.0, 5.0, 5.0]
+      radius: 0.5
+    boundary: "BounceBack"

@@ -5,8 +5,12 @@ namespace opencal::observers {
 
 void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
+    services_ = &args.services;
     if (!args.sim.distributions.empty())
         macro_ = args.sim.distributions[0].macro_field();
+    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
+    if (!macro_.has_value())
+        macro_ = args.services.macro(0);
     ASSERT_ENSURE(macro_.has_value(), InvalidArgument, "MassFlowRate",
                   "MassFlowRate requires a macroscopic field view");
     if (args.sim.flag_field)
@@ -26,6 +30,7 @@ void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
 std::vector<core::real_t> MassFlowRate::compute(core::Index /*step*/,
                                                 int /*parity*/) const
 {
+    refresh_macro_view(services_, macro_);
     core::real_t mfr = 0.0;
 
     for (core::Index idx : plane_nodes_) {

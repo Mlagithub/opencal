@@ -96,7 +96,9 @@ namespace opencal
             return NodeFlag::INLET_PRESSURE;
         if (bk == "ZeroGradientOutlet" ||
             bk == "ConvectiveOutlet" ||
-            bk == "ConvectiveOutflow")
+            bk == "ConvectiveOutflow" ||
+            bk == "Pressure_AntiBB" ||
+            bk == "PressureOutlet")
             return NodeFlag::OUTLET;
         if (bk == "Symmetry")
             return NodeFlag::SYMMETRY;
@@ -106,7 +108,8 @@ namespace opencal
     }
 
     static void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
-                                      cfg::View zones_view)
+                                      cfg::View zones_view,
+                                      BackendKind backend)
     {
         auto arr = zones_view.array_view();
         if (!arr)
@@ -132,6 +135,32 @@ namespace opencal
             int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
             int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
             std::string material_name = core::get_val_or<std::string>(zv.value(), "material", std::string{});
+
+            // 入口速度剖面：在配置边界一次性校验，设备后端没有逐节点入口，
+            // 静默忽略会让“抛物入口”算成均匀入口。
+            preprocessing::InletProfile profile;
+            if (auto pv = zv->subobj("profile"))
+            {
+                profile.kind = core::get_val_or<std::string>(pv.value(), "kind", std::string{});
+                profile.axis = core::get_val_or<int>(pv.value(), "axis", 1);
+                profile.ramp_steps = core::get_val_or<int>(pv.value(), "ramp_steps", 0);
+            }
+            if (!profile.kind.empty())
+            {
+                ASSERT_ENSURE(profile.kind == "parabolic", ConfigValidationFailed,
+                              "Zones.profile",
+                              "zone '" + name + "' has unknown inlet profile '" + profile.kind + "'");
+                ASSERT_ENSURE(profile.axis >= 0 && profile.axis <= 2, ConfigValidationFailed,
+                              "Zones.profile",
+                              "zone '" + name + "' profile axis must be 0, 1 or 2");
+            }
+            if (!profile.kind.empty() || profile.ramp_steps > 0)
+            {
+                ASSERT_ENSURE(backend != BackendKind::Cuda, ConfigValidationFailed,
+                              "Zones.profile",
+                              "zone '" + name + "' prescribes an inlet velocity profile, "
+                              "which the device backend does not implement; use CpuSerial/CpuOmp");
+            }
 
             auto geom = zv->subobj("geometry");
             if (!geom)
@@ -171,7 +200,7 @@ namespace opencal
                 ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
             }
             if (ind)
-                pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name);
+                pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name, profile);
         }
     }
 
@@ -263,7 +292,7 @@ namespace opencal
             preprocessing::PreprocessingPipeline pp;
             pp.set_domain(ctx.Nx, ctx.Ny, ctx.Nz, s.grid.domain_min, s.grid.dx);
             if (auto zv = ctx.root.subobj("Zones"))
-                add_zones_to_pipeline(pp, *zv);
+                add_zones_to_pipeline(pp, *zv, s.backend);
             ctx.prep = pp.execute();
 
             OPENCAL_INFO("Preprocessing: fluid=",

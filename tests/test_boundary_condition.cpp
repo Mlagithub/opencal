@@ -163,5 +163,51 @@ TEST(BoundaryCondition, ZonePatchSharesDonorRules) {
     EXPECT_EQ(spec.patch.size(), 3u);
 }
 
+TEST(BoundaryCondition, InletProfileSpansPatchAndKeepsMean) {
+    // 剖面范围取 patch 在剖面轴上的跨度：两端接近 0、中心 1.5 倍，
+    // 平均系数回到 1，这样 zone 里的 velocity 仍然是平均入口速度。
+    preprocessing::InletProfile profile;
+    profile.kind = "parabolic";
+    profile.axis = 1;
+
+    const core::Index nx = 4, ny = 9;
+    std::vector<core::Index> nodes;
+    for (core::Index y = 0; y < ny; ++y)
+        nodes.push_back(y * nx); // x = 0 的整条入口
+
+    const core::span<const core::Index> span(nodes.data(), nodes.size());
+    const auto factors = boundaries::inlet_profile_factors(
+        profile, span, nx, ny, 1, 2);
+    EXPECT_EQ(factors.size(), nodes.size());
+    if (factors.size() != nodes.size())
+        return;
+
+    const core::real_t expected_end = 6.0 * (0.5 / 9.0) * (1.0 - 0.5 / 9.0);
+    EXPECT_NEAR(factors.front(), expected_end, 1e-12);
+    EXPECT_NEAR(factors.back(), expected_end, 1e-12);
+    EXPECT_NEAR(factors[4], 1.5, 1e-12);
+
+    core::real_t sum = 0;
+    for (const auto factor : factors)
+        sum += factor;
+    EXPECT_NEAR(sum / static_cast<core::real_t>(factors.size()), 1.0, 0.01);
+
+    // 均匀入口：没有系数，条件继续用 zone 的单一速度。
+    preprocessing::InletProfile uniform;
+    EXPECT_TRUE(boundaries::inlet_profile_factors(
+                    uniform, span, nx, ny, 1, 2).empty());
+
+    // make_boundary_spec 把系数展开成逐节点速度，与 patch 同序。
+    preprocessing::ZoneDescriptor zone;
+    zone.velocity = {0.05, 0.0, 0.0};
+    zone.profile = profile;
+    const auto spec = boundaries::make_boundary_spec(zone, span, nx, ny, 1, 2, 3);
+    EXPECT_EQ(spec.node_velocity.size(), spec.patch.size());
+    if (spec.node_velocity.size() != spec.patch.size())
+        return;
+    EXPECT_NEAR(spec.node_velocity[4][0], 0.075, 1e-12);
+    EXPECT_NEAR(spec.node_velocity[0][0], 0.05 * expected_end, 1e-12);
+}
+
 } // namespace
 } // namespace opencal

@@ -52,7 +52,10 @@ private:
     void write_reynolds_stress() const;
     void write_mean_density() const;
 
-    std::optional<domain::MacroFieldView> macro_;
+    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
+    mutable std::optional<domain::MacroFieldView> macro_;
+    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
+    const IObservationServices* services_ = nullptr;
     core::Index num_nodes_ = 0;
     core::Index start_step_ = 0;
     std::string prefix_;
@@ -64,6 +67,9 @@ private:
     mutable std::vector<core::real_t> Ruu_, Rvv_, Rww_, Ruv_, Ruw_, Rvw_;
 
     mutable core::Index sample_count_ = 0;
+
+    /// 单测要直接驱动统计核心：configure 需要整套装配，而这里要验证的只是公式。
+    friend class TimeAveragedFieldTestAccess;
 };
 
 } // namespace opencal::observers

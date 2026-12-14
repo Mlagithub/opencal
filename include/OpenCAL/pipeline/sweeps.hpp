@@ -58,12 +58,13 @@ public:
             condition)
         : condition_(std::move(condition)) {}
 
-    void execute(int current_parity, core::Index /*step*/) override {
+    void execute(int current_parity, core::Index step) override {
         if (!condition_)
             return;
         condition_->apply(StepStage::ApplyBoundary,
                           core::span<const core::Index>{},
-                          core::BoundaryContext{current_parity});
+                          core::BoundaryContext{current_parity,
+                                                static_cast<std::uint64_t>(step)});
     }
 
 private:

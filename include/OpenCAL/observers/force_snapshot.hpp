@@ -79,4 +79,54 @@ ForceSnapshot sample_momentum_exchange(
     return snapshot;
 }
 
+/**
+ * @brief Sample the equilibrium (pressure) share of the momentum exchange.
+ *
+ * The split mirrors the moment engine's: the isotropic equilibrium population
+ * `w_i·rho` carries the static pressure while everything else is shear.  Using
+ * the same definition in both representations keeps `Cd_p + Cd_v` comparable
+ * across backends; without it the decomposition is only available on moment.
+ *
+ * The wall is at rest, so the equilibrium population reduces to `w_i·rho` and
+ * the wall density is the zeroth moment of the populations stored there.
+ */
+template <typename Lattice>
+ForceSnapshot sample_momentum_exchange_pressure(
+    const domain::AnyFieldView& view,
+    const domain::FlagField& flags,
+    core::Index nx, core::Index ny, core::Index nz,
+    core::span<const core::Index> wall_nodes,
+    int parity)
+{
+    constexpr int Q = Lattice::Q;
+    constexpr int D = Lattice::D;
+
+    std::array<const core::real_t*, Q> populations{};
+    for (int i = 0; i < Q; ++i)
+        populations[i] = view.data(parity * Q + i);
+
+    ForceSnapshot snapshot;
+    snapshot.node_force.reserve(wall_nodes.size());
+
+    for (const core::Index idx : wall_nodes) {
+        core::real_t rho = 0;
+        for (int i = 0; i < Q; ++i)
+            rho += populations[i][idx];
+
+        core::Vector<core::real_t, 3> force{};
+        for (int i = 0; i < Q; ++i) {
+            const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
+                idx, i, nx, ny, nz);
+            if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
+                continue;
+            const core::real_t feq = Lattice::w_at(i) * rho;
+            for (int d = 0; d < D; ++d)
+                force[d] -= 2.0 * feq * static_cast<core::real_t>(Lattice::c[i][d]);
+        }
+        snapshot.node_force.push_back(force);
+    }
+
+    return snapshot;
+}
+
 } // namespace opencal::observers

@@ -26,6 +26,9 @@ protected:
 
 private:
     std::optional<domain::MacroFieldView> macro_;
+    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场，只有 services
+    /// 能在每次调用时现算一份。
+    const IObservationServices* services_ = nullptr;
     std::vector<core::Index> face_nodes_;
     core::Vector<core::real_t, 3> normal_{1, 0, 0};
     core::real_t face_area_ = 1.0;

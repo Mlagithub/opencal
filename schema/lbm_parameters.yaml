@@ -432,6 +432,8 @@ InitialCondition:
 #       ZeroGradientOutlet  — zero-gradient outflow (copy from interior)
 #       ConvectiveOutlet    — convective outflow (vortex-friendly)
 #       ConvectiveOutflow   — alias for ConvectiveOutlet
+#       PressureOutlet      — 定压出口（密度校正）：给速度入口一个密度基准，
+#                             否则速度入口 + 被动出口会让平均密度一直漂移
 #       Symmetry            — symmetry / slip boundary
 #       Periodic            — periodic boundary (usually handled via with_periodic)
 #
@@ -465,9 +467,18 @@ InitialCondition:
 #   velocity  : [vx, vy, vz]  (core::real_t array, optional)
 #     Target velocity for MovingWall, VelocityInlet.
 #     Required when boundary is MovingWall or VelocityInlet.
+#     有 profile 时它表示入口平均速度（剖面会按 1.5 倍峰值重新分布）。
+#
+#   profile   : object (optional)
+#     VelocityInlet 的入口形状，两个键都可省略：
+#       kind       : "parabolic" — 沿 axis 的抛物线剖面，两端为 0、中心 1.5 倍，
+#                    范围取 patch 在该轴上的实际跨度；省略 = 均匀入口
+#       axis       : int（默认 1）— 速度沿哪个轴变化
+#       ramp_steps : int（默认 0）— 入口速度的余弦爬升步数。阶跃入口会在
+#                    进出口之间激起声学驻波，通量/阻力统计会一直振荡
 #
 #   density   : core::real_t (optional, default 1.0)
-#     Target density for PressureInlet boundary.
+#     Target density for PressureInlet / PressureOutlet boundary.
 #
 #   wall_dir  : int (optional, default 1)
 #     Direction from boundary node toward interior (+1 or -1 along wall_axis).

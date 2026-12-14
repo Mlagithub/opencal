@@ -4,8 +4,12 @@ namespace opencal::observers {
 
 void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
+    services_ = &args.services;
     if (!args.sim.distributions.empty())
         macro_ = args.sim.distributions[0].macro_field();
+    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
+    if (!macro_.has_value())
+        macro_ = args.services.macro(0);
     ASSERT_ENSURE(macro_.has_value(), InvalidArgument, "LineProbe",
                   "LineProbe requires a macroscopic field view");
 
@@ -30,12 +34,19 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
                                              int /*parity*/) const
 {
+    // 力矩表示的宏观场是采样时现算的，每步都必须重新取，不能只靠配置阶段
+    // 存下来的那份视图。
+    std::optional<domain::MacroFieldView> live;
+    if (services_ != nullptr)
+        live = services_->macro(0);
+    const domain::MacroFieldView& view = live.has_value() ? *live : *macro_;
+
     std::vector<core::real_t> vals;
     vals.reserve(line_nodes_.size() * 3);
     for (auto idx : line_nodes_) {
-        vals.push_back(macro_->rho(idx));
-        vals.push_back(macro_->ux(idx));
-        vals.push_back(macro_->uy(idx));
+        vals.push_back(view.rho(idx));
+        vals.push_back(view.ux(idx));
+        vals.push_back(view.uy(idx));
     }
     return vals;
 }
