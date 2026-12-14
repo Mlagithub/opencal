@@ -29,8 +29,19 @@ $sdk = "10.0.26100.0"
 if (Test-Path $msvc) {
     $env:INCLUDE = "$msvc\include;$sdkRoot\Include\$sdk\ucrt;$sdkRoot\Include\$sdk\um;$sdkRoot\Include\$sdk\shared;$sdkRoot\Include\$sdk\winrt"
     $env:LIB = "$msvc\lib\x64;$sdkRoot\Lib\$sdk\ucrt\x64;$sdkRoot\Lib\$sdk\um\x64"
-    $env:PATH = "$msvc\bin\Hostx64\x64;$env:PATH"
+    # rc.exe / mt.exe 在 SDK 的 bin 下，配置阶段要能找到它们
+    $env:PATH = "$msvc\bin\Hostx64\x64;$sdkRoot\bin\$sdk\x64;$env:PATH"
 }
+
+# MS-MPI 的 SDK 不在 Windows SDK 里：find_package(MPI) 只认这两个目录，
+# mpiexec 又装在另一个路径下，ctest 跑多进程用例时要能找到它
+$mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
+$mpiBin = "C:\Program Files\Microsoft MPI\Bin"
+if (Test-Path $mpiSdk) {
+    $env:INCLUDE = "$env:INCLUDE;$mpiSdk\Include"
+    $env:LIB = "$env:LIB;$mpiSdk\Lib\x64"
+}
+if (Test-Path $mpiBin) { $env:PATH = "$env:PATH;$mpiBin" }
 
 $root = Split-Path -Parent $PSScriptRoot
 

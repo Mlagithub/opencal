@@ -78,3 +78,55 @@ token 顺序固定，全小写，下划线分隔：
 - 一个文件只对应一个物理算例；同一算例的不同分辨率、域尺寸、种子必须由覆盖参数生成，不新增文件。
 - 不符合本规范的配置直接删除，不为单次实验保留旁路目录。
 - 文件名同时决定运行时的算例名与输出目录名，改名必须同步 `tools/run_all_examples.py` 中的算例键、已有基线目录与文档中的复现命令。
+
+## 构建环境
+
+所有构建目录都是 Ninja + `Release` + double 精度。路径按本机实际安装写死，不依赖 vcvars。
+
+| 组件 | 路径 / 版本 |
+|---|---|
+| CMake | `D:\app\cmake-3.26.2-windows-x86_64\bin\cmake.exe` |
+| Ninja | `C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe` |
+| MSVC（CPU 构建） | `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231`，cl 19.51 |
+| MSVC（CUDA 构建） | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207`，cl 19.44 |
+| Windows SDK | `C:\Program Files (x86)\Windows Kits\10`，版本 `10.0.26100.0`（`rc.exe` / `mt.exe` 在其 `bin\x64` 下） |
+| CUDA | `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.5`，nvcc 12.5.82 |
+| GPU | RTX 2060 6 GB，`CMAKE_CUDA_ARCHITECTURES=75` |
+| MPI 运行 | `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` |
+| MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
+
+已有构建目录：`build-ci`（CPU，CUDA/MPI 关闭，跑 ctest）、`build_cuda`（CUDA 开、MPI 关、arch 75）、`build_cuda_f32`（CUDA + float）、`build_f32`（CPU + float）。
+
+五条硬约束：
+
+- **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。
+- **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
+- **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
+- **`VSLANG=1033` 必须设置**，否则中文 locale 下 Ninja 读不到 `注意: 包含文件:`，改头文件不会触发重编。
+- **不要在 CUDA 构建里用 `tools/build.ps1`**：它固定指向 14.51 工具链，只适用于 CPU 构建。
+
+CPU 构建：
+
+```powershell
+.\tools\build.ps1                              # build-ci 增量构建 + ctest
+.\tools\build.ps1 -BuildDir build -Configure    # 首次配置
+```
+
+CUDA 构建（首次配置一次，之后 `cmake --build build_cuda` 即可）：
+
+```powershell
+$msvc = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
+$sdk  = "C:\Program Files (x86)\Windows Kits\10"; $v = "10.0.26100.0"
+$env:VSLANG = "1033"
+$env:INCLUDE = "$msvc\include;$sdk\Include\$v\ucrt;$sdk\Include\$v\um;$sdk\Include\$v\shared;$sdk\Include\$v\winrt"
+$env:LIB = "$msvc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64"
+$env:PATH = "$msvc\bin\Hostx64\x64;$sdk\bin\$v\x64;$env:PATH"
+cmake -S . -B build_cuda -G Ninja `
+  -DCMAKE_MAKE_PROGRAM="C:/PROGRA~1/MIB055~1/18/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe" `
+  -DCMAKE_C_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
+  -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
+  -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=OFF `
+  -DCMAKE_CUDA_ARCHITECTURES=75
+```
+
+编译器路径必须用正斜杠，反斜杠会被 CMake 当成转义写进 `CMakeCCompiler.cmake` 而配置失败。
