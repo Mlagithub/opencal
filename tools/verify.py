@@ -444,19 +444,20 @@ def st_cylinder(ctx: Ctx) -> dict[str, float]:
     }
 
 
-def st_refinement(ctx: Ctx) -> dict[str, float]:
-    """ST 圆柱两套网格上 Cd 误差的收敛阶。
+def refinement_order(ctx: Ctx, reference: str, filename: str) -> dict[str, float]:
+    """两套网格上 Cd 误差的收敛阶。
 
     e ∝ h^p，分辨率翻倍等于 h 减半，所以 p = ln(e_粗/e_细)/ln2。
-    同时给出两套网格的绝对误差：两个都很差的误差也可能「有阶」。
+    同时给出两套网格的绝对误差：两个都很差的误差也可能「有阶」，所以
+    门禁判绝对误差，order 只作为参考输出。
     """
-    table = load_reference("st_cylinder_2d")
+    table = load_reference(reference)
     reynolds = float(ctx.cfg(0)["Physics"]["Re"])
     cd_reference = interpolate(table["Cd"], reynolds)
 
     errors = []
     for index in range(len(ctx.runs)):
-        rows = tail(read_rows(ctx.out(index) / "force_coeffs.csv"))
+        rows = tail(read_rows(ctx.out(index) / filename))
         errors.append(abs(mean(column(rows, "Cd")) - cd_reference) / cd_reference)
 
     if len(errors) < 2:
@@ -472,6 +473,23 @@ def st_refinement(ctx: Ctx) -> dict[str, float]:
     }
 
 
+def st_refinement(ctx: Ctx) -> dict[str, float]:
+    return refinement_order(ctx, "st_cylinder_2d", "force_coeffs.csv")
+
+
+def sphere_refinement(ctx: Ctx) -> dict[str, float]:
+    return refinement_order(ctx, "sphere_drag", "forces.csv")
+
+
+def st_shedding(ctx: Ctx) -> dict[str, float]:
+    """ST 2D-2：由升力序列估计的 St（端到端验证 StrouhalNumber 观察器）。"""
+    st = mean(column(tail(read_rows(ctx.out() / "strouhal.csv")), "StrouhalNumber"))
+    reference = 0.30  # Schäfer–Turek 1996，2D-2
+    stats = force_statistics(ctx, "force_coeffs.csv")
+    return {**stats, "st": st, "st_reference": reference,
+            "st_rel_err": abs(st - reference) / reference}
+
+
 METRICS = {
     "tgv_decay": tgv_decay,
     "tgv_stability": tgv_stability,
@@ -480,7 +498,9 @@ METRICS = {
     "mass_balance": mass_balance,
     "cavity_refinement": cavity_refinement,
     "sphere_force": sphere_force,
+    "sphere_refinement": sphere_refinement,
     "st_cylinder": st_cylinder,
+    "st_shedding": st_shedding,
     "st_refinement": st_refinement,
 }
 
