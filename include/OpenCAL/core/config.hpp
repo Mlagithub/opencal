@@ -84,6 +84,23 @@ namespace opencal
             config;
     };
 
+    /// Periodic restart snapshots of the run state.
+    ///
+    /// A snapshot is complete only when it carries every evolving buffer; the
+    /// scalar accumulators inside observers are not part of it, so a resumed
+    /// run starts its own output series at the restart step.
+    struct CheckpointSpec
+    {
+        bool enabled = false;
+        /// Restore the newest snapshot in `directory` before the first step.
+        bool restart = false;
+        core::Index interval = 1000;
+        /// Snapshots kept on disk; older ones are deleted after a new write.
+        int keep = 3;
+        /// Relative paths resolve under the run's output directory.
+        std::string directory = "checkpoints";
+    };
+
     struct Config
     {
         std::string name;
@@ -97,6 +114,7 @@ namespace opencal
         /// grid.  Both representations read the same numbers from here.
         core::UnitSystem units;
         ConvergenceSpec convergence;
+        CheckpointSpec checkpoint;
         /// Full YAML tree.  Extension points (physics models, initial
         /// conditions, observers, boundaries) read their own parameters from
         /// it instead of a mirrored struct.

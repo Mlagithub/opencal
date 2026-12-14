@@ -222,9 +222,12 @@ def find_executable(build_dir: Path) -> Path:
 
 
 def run_simulation(
-    exe: Path, cfg_path: Path, out_dir: Path, overrides: dict, timeout: float
+    exe: Path, cfg_path: Path, out_dir: Path, overrides: dict, timeout: float,
+    fresh: bool = True,
 ) -> RunResult:
-    if out_dir.exists():
+    """`fresh=False` keeps the directory, which is how a resumed phase finds
+    the snapshot written by the phase before it."""
+    if fresh and out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -533,6 +536,61 @@ def st_shedding(ctx: Ctx) -> dict[str, float]:
             "st_rel_err": abs(st - reference) / reference}
 
 
+def restart_consistency(ctx: Ctx) -> dict[str, float]:
+    """续算门禁：从快照恢复后的序列必须与不中断运行的同一段逐步一致。
+
+    不比较第 0 步之前的输出（续算进程从快照步重新开始写自己的 CSV），
+    只比较重叠步的标量序列，并检查续算确实从快照步起步、最终步数与原运行
+    一致。动能只反映宏观量；Enstrophy 依赖速度梯度，用来确认分布函数本身
+    也被完整恢复。
+    """
+    series = {
+        "energy": ("kinetic_energy.csv", "KineticEnergy"),
+        "enstrophy": ("enstrophy.csv", "Enstrophy"),
+    }
+
+    energy_reference = {
+        int(float(row["Step"])): float(row["KineticEnergy"])
+        for row in read_rows(ctx.out(0) / "kinetic_energy.csv")
+    }
+    energy_resumed = {
+        int(float(row["Step"])): float(row["KineticEnergy"])
+        for row in read_rows(ctx.out(1) / "kinetic_energy.csv")
+    }
+    if not energy_resumed:
+        raise GateError("续算没有产出动能序列")
+    first = min(energy_resumed)
+    if first == 0:
+        raise GateError("续算从第 0 步开始，说明没有读到快照")
+
+    values: dict[str, float] = {}
+    for name, (filename, column_name) in series.items():
+        reference_path = ctx.out(0) / filename
+        resumed_path = ctx.out(1) / filename
+        if not reference_path.exists() or not resumed_path.exists():
+            continue
+        reference = {int(float(row["Step"])): float(row[column_name])
+                     for row in read_rows(reference_path)}
+        resumed = {int(float(row["Step"])): float(row[column_name])
+                   for row in read_rows(resumed_path)}
+        common = sorted(set(reference) & set(resumed))
+        if len(common) < 2:
+            raise GateError(f"参考运行与续算在 {filename} 上的重叠步不足两行")
+        scale = max(abs(reference[step]) for step in common)
+        if scale == 0.0:
+            raise GateError(f"{filename} 在重叠区间内全为 0")
+        values[f"{name}_rel_diff"] = max(
+            abs(resumed[step] - reference[step]) for step in common) / scale
+
+    return {
+        "restart_step": float(first),
+        "overlap_samples": float(len(set(energy_reference) & set(energy_resumed))),
+        "max_series_rel_diff": max(values.values()),
+        "final_step_gap": float(abs(max(energy_resumed) - max(energy_reference))),
+        **values,
+    }
+
+
 METRICS = {
     "tgv_decay": tgv_decay,
     "tgv_stability": tgv_stability,
@@ -546,6 +604,7 @@ METRICS = {
     "st_cylinder": st_cylinder,
     "st_shedding": st_shedding,
     "st_refinement": st_refinement,
+    "restart_consistency": restart_consistency,
 }
 
 OPS = {
@@ -606,10 +665,21 @@ def run_case(case: dict, exe: Path, keep: bool, run_root: Path) -> list[CheckRes
     for spec in run_specs:
         overrides = dict(common)
         overrides.update(spec.get("overrides", {}) or {})
-        results.append(run_simulation(
-            exe, config, run_root / case["name"] / spec["name"],
-            overrides, float(case.get("timeout", 600)),
-        ))
+        out_dir = run_root / case["name"] / spec["name"]
+        result = run_simulation(
+            exe, config, out_dir, overrides, float(case.get("timeout", 600)),
+        )
+        # A "resume" block runs the same case a second time in the same
+        # directory, so the second process finds the snapshots of the first.
+        resume = spec.get("resume")
+        if resume:
+            resumed = dict(overrides)
+            resumed.update(resume)
+            result = run_simulation(
+                exe, config, out_dir, resumed,
+                float(case.get("timeout", 600)), fresh=False,
+            )
+        results.append(result)
     elapsed = time.time() - started
 
     metric = METRICS[case["metric"]]

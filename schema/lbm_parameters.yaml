@@ -356,6 +356,43 @@ Execution:
       type: string
       required: false
       description: "CSV file for convergence history (relative paths resolve under the case output directory). Defaults: residual.csv for Absolute/Trend, no file for Statistics unless set"
+  # ── Restart snapshots ──
+  Checkpoint:
+    Enabled:
+      type: bool
+      required: false
+      default: false
+      description: Write periodic restart snapshots of the run state
+    Restart:
+      type: bool
+      required: false
+      default: false
+      description: >
+        Restore the newest snapshot from Directory before the first step and
+        continue up to MaxSteps.  When no snapshot exists the run starts from
+        step 0 with a warning.
+    Interval:
+      type: int64
+      required: false
+      default: 1000
+      min: 1
+      description: Steps between snapshots
+    Keep:
+      type: int64
+      required: false
+      default: 3
+      min: 0
+      description: Snapshots kept on disk (0 = keep every snapshot)
+    Directory:
+      type: string
+      required: false
+      default: "checkpoints"
+      description: >
+        Snapshot directory; a relative path resolves under the run's output
+        directory.  A snapshot holds the distribution payloads, the
+        macroscopic field, the force field, the advected scalar fields, the
+        flag field and the step/parity clock.  Observers' internal Series are
+        not part of it, so a resumed run restarts their output series.
   # ── In-situ observers ──
   # Array of observer specifications.  Each entry is an object with:
   #   type:        string (required)  — registered observer class name
@@ -463,6 +500,18 @@ InitialCondition:
 #       origin: [ox, oy, oz] — a point on the plane (core::real_t array)
 #       normal: [nx, ny, nz] — outward-pointing normal (core::real_t array)
 #       (Plane indicators have infinite extent and are skipped by compute_grid)
+#
+#     STL:
+#       type: "STL"
+#       file: "path/to/solid.stl" — binary STL whose bounding box sizes the
+#                                    domain; nodes inside the closed surface
+#                                    become this zone's flag.  Relative paths
+#                                    resolve against the working directory.
+#       translate: [dx, dy, dz] — optional rigid offset in metres (default 0)
+#       (The mesh must be watertight: interior classification uses even-odd
+#        ray casting, so a hole lets the fluid leak into the solid.  Nodes
+#        within half a lattice cell of the surface are flagged as well, so
+#        parts thinner than one cell survive the voxelization.)
 #
 #   velocity  : [vx, vy, vz]  (core::real_t array, optional)
 #     Target velocity for MovingWall, VelocityInlet.

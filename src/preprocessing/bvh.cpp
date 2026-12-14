@@ -4,6 +4,110 @@
 
 namespace opencal::preprocessing {
 
+namespace {
+
+/// Squared distance from a point to an axis-aligned box (0 when inside).
+core::real_t point_aabb_sq_dist(const core::Vector<core::real_t, 3>& p,
+                                const core::Vector<core::real_t, 3>& bmin,
+                                const core::Vector<core::real_t, 3>& bmax) {
+    core::real_t d2 = 0.0f;
+    for (int d = 0; d < 3; ++d) {
+        if (p[d] < bmin[d]) {
+            const core::real_t delta = bmin[d] - p[d];
+            d2 += delta * delta;
+        } else if (p[d] > bmax[d]) {
+            const core::real_t delta = p[d] - bmax[d];
+            d2 += delta * delta;
+        }
+    }
+    return d2;
+}
+
+/// Squared distance from a point to a triangle (closest point on its face).
+core::real_t point_triangle_sq_dist(const core::Vector<core::real_t, 3>& p,
+                                    const Triangle& tri) {
+    const auto& a = tri.v1;
+    const auto& b = tri.v2;
+    const auto& c = tri.v3;
+    const auto ab = b - a;
+    const auto ac = c - a;
+    const auto ap = p - a;
+    const core::real_t d1 = ab.dot(ap);
+    const core::real_t d2 = ac.dot(ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) return ap.dot(ap);
+
+    const auto bp = p - b;
+    const core::real_t d3 = ab.dot(bp);
+    const core::real_t d4 = ac.dot(bp);
+    if (d3 >= 0.0f && d4 <= d3) return bp.dot(bp);
+
+    const core::real_t vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const core::real_t v = d1 / (d1 - d3);
+        const auto q = a + ab * v;
+        return (p - q).dot(p - q);
+    }
+
+    const auto cp = p - c;
+    const core::real_t d5 = ab.dot(cp);
+    const core::real_t d6 = ac.dot(cp);
+    if (d6 >= 0.0f && d5 <= d6) return cp.dot(cp);
+
+    const core::real_t vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        const core::real_t w = d2 / (d2 - d6);
+        const auto q = a + ac * w;
+        return (p - q).dot(p - q);
+    }
+
+    const core::real_t va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        const core::real_t w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        const auto q = b + (c - b) * w;
+        return (p - q).dot(p - q);
+    }
+
+    const core::real_t denom = 1.0f / (va + vb + vc);
+    const core::real_t v = vb * denom;
+    const core::real_t w = vc * denom;
+    const auto q = a + ab * v + ac * w;
+    return (p - q).dot(p - q);
+}
+
+void near_node(const std::vector<BVH::Node>& nodes,
+               const std::vector<Triangle>& tris,
+               const std::vector<int>& tri_indices, int idx,
+               const core::Vector<core::real_t, 3>& point,
+               core::real_t radius_sq, bool& hit) {
+    if (hit) return;
+    const auto& node = nodes[static_cast<size_t>(idx)];
+    if (point_aabb_sq_dist(point, node.bmin, node.bmax) > radius_sq) return;
+
+    if (node.left < 0) {
+        for (int i = 0; i < node.tri_count; ++i) {
+            const auto& tri = tris[static_cast<size_t>(tri_indices[static_cast<size_t>(node.tri_start + i)])];
+            if (point_triangle_sq_dist(point, tri) <= radius_sq) {
+                hit = true;
+                return;
+            }
+        }
+        return;
+    }
+
+    near_node(nodes, tris, tri_indices, node.left, point, radius_sq, hit);
+    near_node(nodes, tris, tri_indices, node.right, point, radius_sq, hit);
+}
+
+} // namespace
+
+bool BVH::near(const core::Vector<core::real_t, 3>& point,
+               core::real_t radius) const {
+    if (nodes_.empty() || radius <= 0.0f) return false;
+    bool hit = false;
+    near_node(nodes_, tris_, tri_indices_, 0, point, radius * radius, hit);
+    return hit;
+}
+
 BVH::BVH(const std::vector<Triangle>& triangles, int max_leaf) {
     tris_ = triangles;
     tri_indices_.resize(tris_.size());

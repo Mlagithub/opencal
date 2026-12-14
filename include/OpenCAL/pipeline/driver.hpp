@@ -84,6 +84,19 @@ public:
         pre_observer_cb_ = std::move(cb);
     }
 
+    /// Distribution data is fetched only for observers that declare they need
+    /// it: the transfer is far larger than the macroscopic field.
+    void set_pdf_fetch_callback(std::function<void()> cb) {
+        pdf_fetch_cb_ = std::move(cb);
+    }
+    void enable_pdf_fetch(bool enabled = true) { pdf_fetch_enabled_ = enabled; }
+
+    /// Publish a clock restored from a snapshot without running a step.
+    void set_clock(core::Index step, int parity) {
+        step_ = step;
+        parity_ = parity;
+    }
+
     /// Executes one step of `scheme`, publishes the committed result and
     /// evaluates the termination decision.
     StepOutcome execute_step(core::IStepScheme& scheme);
@@ -126,6 +139,8 @@ private:
     std::vector<std::shared_ptr<core::IObserver>> observers_;
     PerformanceRegistry perf_registry_;
     std::function<void()> pre_observer_cb_;
+    std::function<void()> pdf_fetch_cb_;
+    bool pdf_fetch_enabled_ = false;
     core::Index step_ = 0;
     int parity_ = 0;
 };

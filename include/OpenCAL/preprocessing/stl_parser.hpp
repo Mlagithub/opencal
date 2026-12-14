@@ -27,4 +27,23 @@ public:
     static STLGeometry parse_binary(const std::string& filename);
 };
 
+/**
+ * @brief Shift a parsed solid by `offset`.
+ *
+ * Meshes are authored in their own coordinate frame; placing one in a domain
+ * must move the vertices and the cached bounds together, or voxelization and
+ * grid sizing would disagree about where the solid is.
+ */
+inline void translate(STLGeometry& geometry,
+                      const core::Vector<core::real_t, 3>& offset)
+{
+    for (auto& triangle : geometry.triangles) {
+        triangle.v1 += offset;
+        triangle.v2 += offset;
+        triangle.v3 += offset;
+    }
+    geometry.min_bound += offset;
+    geometry.max_bound += offset;
+}
+
 } // namespace opencal::preprocessing

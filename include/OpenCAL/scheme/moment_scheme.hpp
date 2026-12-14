@@ -273,6 +273,16 @@ namespace opencal::scheme {
 
         std::uint64_t step_index() const { return step_; }
 
+        /// Overwrite the published counter when a snapshot supplies it.
+        void set_step(std::uint64_t step) { step_ = step; }
+
+        /// The host layers were rewritten, so a device backend must re-upload.
+        void mark_host_dirty()
+        {
+            if (gpu_)
+                gpu_host_dirty_ = true;
+        }
+
         core::real_t omega() const { return omega_; }
 
         /// Runtime switch of the node-local execution policy.  The time loop,
@@ -946,6 +956,13 @@ public:
     int current_parity() const override {
         return engine_->storage().current_index();
     }
+
+    void set_clock(core::Index step, int parity) override {
+        engine_->set_step(static_cast<std::uint64_t>(step));
+        engine_->storage().set_current_index(parity);
+    }
+
+    void state_restored() override { engine_->mark_host_dirty(); }
 
     void execute(StepStage stage,
                  core::span<const core::Index> nodes,

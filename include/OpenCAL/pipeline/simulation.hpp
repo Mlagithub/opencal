@@ -70,6 +70,13 @@ namespace opencal
         /// initialize() + advance until Execution.MaxSteps or a stop.
         void run();
 
+        /// Write a snapshot of the committed state at the current step.
+        bool save_checkpoint();
+
+        /// Restore the newest snapshot and publish its clock; the next step
+        /// continues from the file instead of starting at zero.
+        bool restore_checkpoint();
+
         /// Compiled state.  Intended for read-only inspection.
         SimulationAssembly &assembly()
         {

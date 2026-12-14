@@ -710,6 +710,15 @@ static void compile_gpu_setup(CompileContext& ctx)
                 OPENCAL_TRACE("GPU: pre-observer D2H — macros_dirty=", any_dirty,
                              " fetched=", any_fetched);
             });
+
+        // The distribution payload is fetched only when an observer declares
+        // that it reads it; a snapshot writer is the case that does.
+        sim.driver->set_pdf_fetch_callback(
+            [gpu_collision_sweeps = ctx.gpu_collision_sweeps]() {
+                for (auto& sw : gpu_collision_sweeps)
+                    if (sw)
+                        sw->fetch_policy().fetch_pdf_if_needed();
+            });
     }
 #endif // OPENCAL_ENABLE_CUDA
 }

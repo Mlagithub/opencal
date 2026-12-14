@@ -344,6 +344,28 @@ namespace opencal
                 }
             }
         }
+
+        if (auto ck = root_view.lookup("Execution.Checkpoint"))
+        {
+            const auto &value = ck.value();
+            config.checkpoint.enabled =
+                core::get_val_or<bool>(value, "Enabled", false);
+            config.checkpoint.restart =
+                core::get_val_or<bool>(value, "Restart", false);
+            config.checkpoint.interval = static_cast<core::Index>(
+                core::get_val_or<int64_t>(value, "Interval", 1000));
+            config.checkpoint.keep = static_cast<int>(
+                core::get_val_or<int64_t>(value, "Keep", 3));
+            config.checkpoint.directory =
+                core::get_val_or<std::string>(value, "Directory", "checkpoints");
+
+            ASSERT_ENSURE(config.checkpoint.interval > 0, ConfigValidationFailed,
+                          "Execution.Checkpoint.Interval",
+                          "checkpoint interval must be at least one step");
+            ASSERT_ENSURE(config.checkpoint.keep >= 0, ConfigValidationFailed,
+                          "Execution.Checkpoint.Keep",
+                          "checkpoint Keep must not be negative");
+        }
     }
 
     Config Config::setup(cfg::View root_view, const std::string &name)

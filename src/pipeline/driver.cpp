@@ -53,9 +53,16 @@ void Driver::notify_observers(core::Index step, int parity)
         pre_observer_cb_();
     }
 
+    bool pdf_fetched = false;
     for (auto& obs : observers_) {
-        if (obs->should_execute(step))
-            obs->process(step, parity);
+        if (!obs->should_execute(step))
+            continue;
+        if (!pdf_fetched && pdf_fetch_enabled_ && pdf_fetch_cb_ &&
+            obs->needs_host_pdf()) {
+            pdf_fetch_cb_();
+            pdf_fetched = true;
+        }
+        obs->process(step, parity);
     }
 }
 

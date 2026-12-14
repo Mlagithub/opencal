@@ -11,6 +11,7 @@
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 
@@ -63,6 +64,10 @@ namespace opencal
                 {
                     core::real_t vmin_z = 1e30f, vmax_z = -1e30f;
                     bool has_geometry = false;
+                    // A triangle mesh is a 3D solid regardless of its extent
+                    // along z; re-reading the file here just to measure it
+                    // would parse a large mesh twice before compilation.
+                    bool has_mesh = false;
                     for (size_t i = 0; i < zones_arr->size(); ++i)
                     {
                         auto zv = zones_obj->at(i);
@@ -104,8 +109,12 @@ namespace opencal
                             vmin_z = std::min(vmin_z, c[2] - h * 0.5f);
                             vmax_z = std::max(vmax_z, c[2] + h * 0.5f);
                         }
+                        else if (*gt == "STL")
+                        {
+                            has_mesh = true;
+                        }
                     }
-                    if (has_geometry && (vmax_z - vmin_z) > 1e-6f)
+                    if ((has_geometry && (vmax_z - vmin_z) > 1e-6f) || has_mesh)
                         is_3d = true;
                 }
             }
@@ -185,12 +194,34 @@ namespace opencal
 
         sim.compile();
 
+        // Restore before the initial observation so the first output row and
+        // every later step start from the snapshot's clock.
+        if (sim.config_.checkpoint.restart)
+        {
+            if (sim.restore_checkpoint())
+                OPENCAL_INFO("Restarted from checkpoint at step ",
+                             static_cast<long long>(
+                                 sim.assembly_->driver->current_step()));
+            else
+                OPENCAL_WARN("Execution.Checkpoint.Restart is set but no usable "
+                             "checkpoint was found; starting from step 0");
+        }
+
         // Publish the committed initial state so interval observers record
         // step 0 exactly once.
         auto &assembly = *sim.assembly_;
         if (assembly.scheme)
             assembly.driver->observe_initial(assembly.scheme->step_index(),
                                              assembly.scheme->current_parity());
+
+        if (sim.config_.checkpoint.enabled)
+        {
+            assembly.driver->enable_pdf_fetch();
+            assembly.driver->add_observer(
+                std::make_shared<pipeline::CheckpointObserver>(
+                    assembly, sim.config_.checkpoint, sim.output_dir_),
+                sim.config_.checkpoint.interval);
+        }
 
         sim.timer_.start();
         return sim;
@@ -253,6 +284,29 @@ namespace opencal
             if (!step())
                 return false;
         }
+        return true;
+    }
+
+    bool Simulation::save_checkpoint()
+    {
+        if (!assembly_ || !assembly_->driver)
+            return false;
+        return pipeline::save_checkpoint(
+            *assembly_, assembly_->driver->current_step(),
+            assembly_->driver->current_parity(), config_.checkpoint,
+            output_dir_);
+    }
+
+    bool Simulation::restore_checkpoint()
+    {
+        if (!assembly_)
+            return false;
+        pipeline::CheckpointSummary summary;
+        if (!pipeline::restore_checkpoint(*assembly_, config_.checkpoint,
+                                          output_dir_, summary))
+            return false;
+        pipeline::publish_restored_state(*assembly_, summary.step,
+                                         summary.parity);
         return true;
     }
 

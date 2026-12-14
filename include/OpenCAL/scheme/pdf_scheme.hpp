@@ -115,6 +115,9 @@ public:
     bool step_completed() const override { return last_step_committed_; }
     core::Index step_index() const override { return time_step_.step(); }
     int current_parity() const override { return time_step_.parity(); }
+    void set_clock(core::Index step, int parity) override {
+        time_step_.set_step(step, parity);
+    }
     std::uint64_t last_error_mask() const override { return last_error_mask_; }
 
     // =========================================================================

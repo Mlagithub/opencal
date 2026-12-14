@@ -87,19 +87,39 @@ CheckpointManager::CheckpointManager(std::string checkpoint_dir, int keep_count)
 bool CheckpointManager::save(core::Index step, const ICheckpointCodec &codec)
 {
     const std::string fname = checkpoint_path(step);
-    std::ofstream out(fname, std::ios::binary);
-    if (!out.is_open())
+    // Write beside the target and rename: a crash mid-write must not leave a
+    // truncated file that the next restore would pick as the newest snapshot.
+    const std::string tmp = fname + ".tmp";
     {
-        OPENCAL_ERROR("CheckpointManager: cannot write ", fname);
-        return false;
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out.is_open())
+        {
+            OPENCAL_ERROR("CheckpointManager: cannot write ", tmp);
+            return false;
+        }
+
+        codec.write(out);
+        out.flush();
+
+        if (!out.good())
+        {
+            OPENCAL_ERROR("CheckpointManager: stream error while writing ", tmp,
+                          " — discarded");
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
     }
 
-    codec.write(out);
-
-    if (!out.good())
+    std::error_code ec;
+    std::filesystem::remove(fname, ec);
+    std::filesystem::rename(tmp, fname, ec);
+    if (ec)
     {
-        OPENCAL_ERROR("CheckpointManager: stream error while writing ", fname,
-                      " — checkpoint may be corrupt");
+        OPENCAL_ERROR("CheckpointManager: cannot publish ", fname, ": ",
+                      ec.message());
+        std::filesystem::remove(tmp, ec);
         return false;
     }
 

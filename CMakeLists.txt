@@ -79,6 +79,7 @@ add_library(OpenCAL++ STATIC
     src/io/cli_args.cpp
     src/core/config.cpp
     src/pipeline/compile_case.cpp
+    src/pipeline/checkpoint.cpp
     src/pipeline/observation.cpp
     src/pipeline/convergence_builder.cpp
     src/pipeline/driver.cpp

@@ -1,6 +1,8 @@
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <fstream>
 #include <algorithm>
+#include <cstdint>
+#include <string>
 #include <OpenCAL/io/logger.hpp>
 
 namespace opencal::preprocessing {
@@ -16,6 +18,22 @@ STLGeometry STLParser::parse_binary(const std::string& filename) {
     uint32_t num_triangles = 0;
     file.read(reinterpret_cast<char*>(&num_triangles), sizeof(uint32_t));
     ASSERT_IO_OK(file.good(), filename, "Failed to read number of triangles");
+
+    // ASCII STL starts with "solid" and has no triangle count, so the header
+    // reads as a huge number.  Comparing against the real file size rejects
+    // that and truncated files before allocating for the declared count.
+    const auto data_start = file.tellg();
+    file.seekg(0, std::ios::end);
+    const auto file_size = static_cast<std::uint64_t>(file.tellg());
+    file.seekg(data_start);
+    const std::uint64_t expected_size =
+        84ull + 50ull * static_cast<std::uint64_t>(num_triangles);
+    ASSERT_ENSURE(file_size >= expected_size, InvalidArgument, filename,
+                  "binary STL declares " + std::to_string(num_triangles) +
+                      " triangles (" + std::to_string(expected_size) +
+                      " bytes) but the file holds " +
+                      std::to_string(file_size) +
+                      " bytes; it is truncated or ASCII");
 
     STLGeometry geom;
     geom.triangles.reserve(num_triangles);

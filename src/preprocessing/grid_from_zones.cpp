@@ -1,4 +1,5 @@
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
+#include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <cmath>
@@ -84,6 +85,22 @@ GridSpec compute_grid(cfg::View zones_view, int64_t resolution, double L0_phys) 
             core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
             update_bounds({c[0] - r, c[1] - r, c[2] - r},
                           {c[0] + r, c[1] + r, c[2] + r});
+        } else if (*gt == "STL") {
+            // 网格的包围盒就是该 zone 的几何范围；读一次文件即可，
+            // 与编译阶段建立 BVH 的解析互不影响。
+            const std::string file = core::get_val_or<std::string>(
+                geom.value(), "file", std::string{});
+            if (file.empty())
+                continue;
+            const auto stl = STLParser::parse_binary(file);
+            if (stl.triangles.empty())
+                continue;
+            auto placed = stl;
+            const auto offset = core::get_vec_or<core::real_t, 3>(
+                geom.value(), "translate");
+            if (offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f)
+                translate(placed, offset);
+            update_bounds(placed.min_bound, placed.max_bound);
         }
     }
 

@@ -56,10 +56,18 @@ public:
                    core::real_t& out_t,
                    Triangle& out_tri) const;
 
-    /// Total number of BVH nodes.
-    size_t node_count() const { return nodes_.size(); }
+    /**
+     * @brief True when any triangle lies within `radius` of `point`.
+     *
+     * Cheaper than a nearest-distance query because it stops at the first
+     * triangle inside the sphere; used to keep solids thinner than one lattice
+     * cell present in the geometry.
+     */
+    bool near(const core::Vector<core::real_t, 3>& point,
+              core::real_t radius) const;
 
-    /// Total number of triangles.
+    /// Total number of BVH nodes.
+    size_t node_count() const { return nodes_.size(); }    /// Total number of triangles.
     size_t triangle_count() const { return tris_.size(); }
 
 private:

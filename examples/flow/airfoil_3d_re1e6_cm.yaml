@@ -1,0 +1,132 @@
+# 全机外流（CRM 机身+机翼，Re = 1e6）
+#
+# 几何：aircraft.stl 是水密闭合曲面，坐标单位米，范围
+#   x ∈ [2.35, 66.73]（机身轴向，长约 64.4 m）
+#   y ∈ [-29.46, 29.46]（翼展 58.9 m）
+#   z ∈ [2.31, 8.76]（机身高约 6.4 m）
+# 该网格体积约 45 MB，不随仓库分发；运行前把它放在仓库根目录（或改
+# geometry.file 指向实际路径）。
+# 网格文件所在的坐标系不是计算域坐标系，因此用 translate 把飞机搬到域的
+# 中部：x 平移 25.65 后机头在 28 m（上游约 4 倍平均气动弦长），机尾在
+# 92 m（下游到出口还有约 10 倍弦长）；y 平移到翼展中心 58 m；z 平移到
+# 31.5 m。平移后四周的远场距离都约为 4 倍弦长。
+#
+# 单位：L0 = ReLength = 平均气动弦长 7 m。Domain.Resolution = 9 表示
+# dx = 7/9 ≈ 0.778 m，弦长占 9 个格子。这是全机量级外流能在一张
+# 6 GB 显卡上跑起来的最小规模；边界层本身远未解析，结果用于看整体
+# 尾迹形态与稳定性，不用来标定气动力。
+#   nu_lat = u_lat · (ReLength/dx) / Re = 0.05 × 9 / 1e6 = 4.5e-7
+#   tau = 0.5 + 3·nu_lat ≈ 0.5000014
+# 黏性几乎为零：分布函数表示的 BGK/TRT 在这个 tau 下会被非平衡态放大，
+# 因此用力矩表示 + 中心矩碰撞，它在近不可压极限下对高 Re 更稳；力矩表示
+# 也是设备后端唯一实现了入口/出口补丁的表示。
+#
+# 已知限制：设备后端的力矩表示只有速度入口 + 零梯度/对流出口，没有定压
+# 出口，域内密度没有基准。实测 8000 步后全场密度落在 0.87 附近、来流
+# 方向平均速度约 0.10（入口仍钉在 1 和 0.05），相当于这条“风洞”把流量
+# 放大了约两倍。若需要严格守恒的流量与 Re，改用分布函数表示 + 定压出口
+# 在 CPU 上跑（该组合慢一个量级，本机约 1 MLUPS）。
+#
+# 计算域：0 ≤ x ≤ 163.34，0 ≤ y ≤ 115.9，0 ≤ z ≤ 63.2（由 Zones 的包围盒
+# 给出），离散后为 211 × 150 × 82 ≈ 2.6M 个节点。入口给均匀来流，出口
+# 用对流出口，四个侧面取无滑移墙充当风洞壁：它们距机体约 4 倍弦长，
+# 壁面剪切对机体的影响小于网格分辨率本身。
+
+Domain:
+  Resolution: 9
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 1.0e6
+  ReLength: 7.0
+  L0: 7.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.05, 0.0, 0.0]
+  perturbation_amplitude: 1.0e-5
+  perturbation_wavenumber: 0.1
+
+Execution:
+  # 8000 步约等于来流穿过整个计算域两个来回：尾迹基本成形，但还没有
+  # 进入统计定常。要更长的统计窗口直接改 MaxSteps 或 --set 覆盖。
+  MaxSteps: 8000
+  Backend: "Cuda"
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "Enstrophy"
+      interval: 200
+      output_path: "enstrophy.csv"
+    # 参考量都用格子单位：参考面积取机翼参考面积 191.4 m² 除以 dx²，
+    # 参考速度取来流格子速度，这样 Cd/Cl 与格子单位下的冲量一致。
+    - type: "ForceCoefficients"
+      interval: 50
+      output_path: "forces.csv"
+      zones: ["aircraft"]
+      ref_velocity: 0.05
+      ref_area: 316.4
+      flow_dir_x: 1.0
+      flow_dir_y: 0.0
+      flow_dir_z: 0.0
+    - type: "StrouhalNumber"
+      interval: 50
+      output_path: "strouhal.csv"
+      ref_length: 9.0
+      ref_vel: 0.05
+      window_size: 400
+    # 场快照每次写出约 80 MB，只留首尾两张用于看整体流态。
+    - type: "FieldSnapshot"
+      interval: 4000
+    - type: "PerformanceObserver"
+      interval: 200
+      output_path: "perf.csv"
+
+Zones:
+  # 四个侧面：无滑移远场壁。先注册，好让入口/出口在角线上覆盖它们。
+  - name: "farfield_y_min"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [163.34, 0.2, 63.2] }
+    boundary: "BounceBack"
+  - name: "farfield_y_max"
+    geometry: { type: "Box", min: [0.0, 115.5, 0.0], max: [163.34, 115.9, 63.2] }
+    boundary: "BounceBack"
+  - name: "farfield_z_min"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [163.34, 115.9, 0.2] }
+    boundary: "BounceBack"
+  - name: "farfield_z_max"
+    geometry: { type: "Box", min: [0.0, 0.0, 62.5], max: [163.34, 115.9, 63.2] }
+    boundary: "BounceBack"
+
+  # 入口厚度取 0.2 m（约 1/4 格），只覆盖 x = 0 那一层节点。
+  - name: "inlet"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [0.2, 115.9, 63.2] }
+    boundary: "VelocityInlet"
+    velocity: [0.05, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+
+  # 出口落在最后一个节点之前：域尾节点在 x ≈ 163.33。
+  - name: "outlet"
+    geometry: { type: "Box", min: [162.9, 0.0, 0.0], max: [163.34, 115.9, 63.2] }
+    boundary: "ConvectiveOutlet"
+    wall_axis: 0
+    wall_dir: -1
+
+  # 飞机实体：三角面朝外、无孔。内部节点按奇偶射线法判为固体，另外把距
+  # 表面半个格子以内的节点也判为固体——机翼、尾翼的厚度不到一个格子，
+  # 只按内部判据会把它们整片丢掉。
+  # 相对路径从进程工作目录解析（本仓库根目录下的 aircraft.stl）。
+  - name: "aircraft"
+    geometry:
+      type: "STL"
+      file: "aircraft.stl"
+      translate: [25.65, 58.0, 26.4]
+    boundary: "BounceBack"

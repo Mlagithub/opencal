@@ -158,17 +158,27 @@ public:
  *
  * The BVH is built once at construction so node classification and link
  * detection stay O(log M) per query instead of scanning every triangle.
+ *
+ * `shell_radius` adds nodes within that distance of the surface.  A lattice
+ * cell spans one dx, so a wing or fin thinner than a cell contains no sample
+ * point: interior marking alone would delete it from the geometry.  The shell
+ * keeps such parts as a one-cell-thick wall.
  */
 class MeshIndicator : public IGeometryIndicator {
 public:
-    explicit MeshIndicator(const std::vector<Triangle>& tris) : bvh_(tris) {}
+    explicit MeshIndicator(const std::vector<Triangle>& tris,
+                           core::real_t shell_radius = 0.0f)
+        : bvh_(tris), shell_radius_(shell_radius) {}
 
     bool is_inside(const core::Vector<core::real_t, 3>& p) const override {
+        if (shell_radius_ > 0.0f && bvh_.near(p, shell_radius_))
+            return true;
         return Voxelizer(bvh_).is_inside(p);
     }
 
 private:
     BVH bvh_;
+    core::real_t shell_radius_ = 0.0f;
 };
 
 // =============================================================================

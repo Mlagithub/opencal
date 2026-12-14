@@ -38,6 +38,7 @@
 #include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
+#include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -109,7 +110,8 @@ namespace opencal
 
     static void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
                                       cfg::View zones_view,
-                                      BackendKind backend)
+                                      BackendKind backend,
+                                      core::real_t dx)
     {
         auto arr = zones_view.array_view();
         if (!arr)
@@ -198,6 +200,28 @@ namespace opencal
                 auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
                 core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                 ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
+            }
+            else if (*gt == "STL")
+            {
+                const std::string file = core::get_val_or<std::string>(
+                    geom.value(), "file", std::string{});
+                ASSERT_ENSURE(!file.empty(), ConfigValidationFailed,
+                              "Zones.geometry.file",
+                              "zone '" + name +
+                                  "' uses geometry type STL but names no file");
+                auto stl = preprocessing::STLParser::parse_binary(file);
+                ASSERT_ENSURE(!stl.triangles.empty(), ConfigValidationFailed,
+                              "Zones.geometry.file",
+                              "zone '" + name + "' STL '" + file +
+                                  "' contains no triangles");
+                const auto offset = core::get_vec_or<core::real_t, 3>(
+                    geom.value(), "translate");
+                if (offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f)
+                    preprocessing::translate(stl, offset);
+                // 半格厚的外壳：机翼、尾翼厚度常常小于一个格子，只按内部
+                // 判据会把它们整个丢掉，外流场就只剩机身。
+                ind = std::make_shared<preprocessing::MeshIndicator>(
+                    stl.triangles, 0.5f * dx);
             }
             if (ind)
                 pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name, profile);
@@ -292,7 +316,7 @@ namespace opencal
             preprocessing::PreprocessingPipeline pp;
             pp.set_domain(ctx.Nx, ctx.Ny, ctx.Nz, s.grid.domain_min, s.grid.dx);
             if (auto zv = ctx.root.subobj("Zones"))
-                add_zones_to_pipeline(pp, *zv, s.backend);
+                add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
             ctx.prep = pp.execute();
 
             OPENCAL_INFO("Preprocessing: fluid=",

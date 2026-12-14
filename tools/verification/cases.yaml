@@ -8,3 +8,4 @@ include:
   - cases/cavity.yaml
   - cases/cylinder.yaml
   - cases/sphere.yaml
+  - cases/checkpoint.yaml

@@ -77,6 +77,15 @@ public:
     /// sweep loop.
     virtual int current_parity() const { return 0; }
 
+    /// Overwrite the step counter and parity after a restart snapshot was
+    /// restored, so the next step continues from the file instead of replaying
+    /// the steps that produced it.
+    virtual void set_clock(core::Index /*step*/, int /*parity*/) {}
+
+    /// Called after a restore wrote the host state; a device backend must
+    /// re-upload before its next step reads the state.
+    virtual void state_restored() {}
+
     /// Stability mask produced by the most recent step.  Drivers that run the
     /// scheme through sweeps read it from the sweep, so a scheme forwarding
     /// its collision operator's mask must override this.

@@ -72,6 +72,10 @@ public:
     static DeviceFieldStorage from_host(const domain::FieldStorage& src,
                                         int device_id, cudaStream_t stream = 0);
     void copy_to_host(domain::FieldStorage& dst, cudaStream_t stream = 0) const;
+    /// Overwrite this device buffer from a host field with the same layout.
+    void copy_from_host(const domain::FieldStorage& src, cudaStream_t stream = 0);
+    /// Same, for a host buffer that is not a FieldStorage (scalar views).
+    void copy_from_host(const core::real_t* src, core::Index num_nodes);
     void copy_to_peer(DeviceFieldStorage& dst, cudaStream_t stream = 0) const;
 
     core::real_t*       data()       { return ptr_; }

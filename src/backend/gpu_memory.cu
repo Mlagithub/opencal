@@ -107,6 +107,37 @@ void DeviceFieldStorage::copy_to_host(domain::FieldStorage& dst,
         "DeviceFieldStorage::copy_to_host/cudaMemcpyAsync");
 }
 
+void DeviceFieldStorage::copy_from_host(const domain::FieldStorage& src,
+                                         cudaStream_t stream) {
+    // A restart restores a FieldStorage whose layout was validated against the
+    // device buffer at compile time; a mismatch here would silently reshape it.
+    ASSERT_ENSURE(src.num_nodes() == num_nodes_ &&
+                      src.num_components() == num_components_,
+                  InvalidArgument, "DeviceFieldStorage::copy_from_host",
+                  "host and device layouts differ");
+    OPENCAL_DEBUG("DeviceFieldStorage::copy_from_host: ", size_bytes(),
+                  " bytes H→D to GPU ", device_id_);
+    OPENCAL_CUDA_CHECK(cudaSetDevice(device_id_),
+                       "DeviceFieldStorage::copy_from_host/cudaSetDevice");
+    OPENCAL_CUDA_CHECK(
+        cudaMemcpyAsync(ptr_, src.data(), size_bytes(),
+                        cudaMemcpyHostToDevice, stream),
+        "DeviceFieldStorage::copy_from_host/cudaMemcpyAsync");
+}
+
+void DeviceFieldStorage::copy_from_host(const core::real_t* src,
+                                         core::Index num_nodes) {
+    ASSERT_ENSURE(src != nullptr && num_nodes == num_nodes_ &&
+                      num_components_ == 1,
+                  InvalidArgument, "DeviceFieldStorage::copy_from_host",
+                  "scalar copy needs one device component of the same length");
+    OPENCAL_CUDA_CHECK(cudaSetDevice(device_id_),
+                       "DeviceFieldStorage::copy_from_host/cudaSetDevice");
+    OPENCAL_CUDA_CHECK(
+        cudaMemcpy(ptr_, src, size_bytes(), cudaMemcpyHostToDevice),
+        "DeviceFieldStorage::copy_from_host/cudaMemcpy");
+}
+
 void DeviceFieldStorage::copy_to_peer(DeviceFieldStorage& dst,
                                        cudaStream_t stream) const {
     OPENCAL_DEBUG("DeviceFieldStorage::copy_to_peer: ", size_bytes(),

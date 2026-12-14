@@ -1,0 +1,61 @@
+# 断点续算：同一个进程先跑到中途写快照，再由第二个进程从最新快照续算，
+# 重叠步的动能必须与一次跑完的参考运行一致。
+#
+# 判据只比较重叠段：续算进程会重建观测器，CSV 从快照步重新开始写，快照
+# 之前那段输出本来就不存在。容差 1e-5 留给 CSV 的十进制位数，而不是留给
+# 物理差异——恢复后的状态与不中断运行应当逐位相同。
+cases:
+  - name: tgv_restart
+    tier: A
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    overrides:
+      Domain.Resolution: 32
+      Execution.Backend: CpuOmp
+    runs:
+      - name: reference
+        overrides:
+          Execution.MaxSteps: 400
+      - name: resumed
+        overrides:
+          Execution.MaxSteps: 200
+          Execution.Checkpoint.Enabled: true
+          Execution.Checkpoint.Interval: 50
+          Execution.Checkpoint.Keep: 2
+        resume:
+          Execution.MaxSteps: 400
+          Execution.Checkpoint.Restart: true
+    metric: restart_consistency
+    checks:
+      - { field: restart_step, op: ">=", limit: 200, what: "续算从快照步起步" }
+      - { field: max_series_rel_diff, op: "<=", limit: 1.0e-5, what: "续算重叠段标量序列与原运行一致" }
+      - { field: enstrophy_rel_diff, op: "<=", limit: 1.0e-5, what: "速度梯度序列（分布函数）一致" }
+      - { field: final_step_gap, op: "<=", limit: 0.0, what: "续算与原运行结束在同一步" }
+
+  # 力矩表示的快照是另一条序列化路径（rho/u 与二阶矩、双层缓冲），
+  # 同样要求续算重叠段逐位一致。
+  - name: tgv_restart_moment
+    tier: A
+    config: examples/flow/tgv_3d_re100.yaml
+    timeout: 300
+    overrides:
+      Domain.Resolution: 16
+      Execution.Backend: CpuOmp
+    runs:
+      - name: reference
+        overrides:
+          Execution.MaxSteps: 200
+      - name: resumed
+        overrides:
+          Execution.MaxSteps: 100
+          Execution.Checkpoint.Enabled: true
+          Execution.Checkpoint.Interval: 50
+          Execution.Checkpoint.Keep: 2
+        resume:
+          Execution.MaxSteps: 200
+          Execution.Checkpoint.Restart: true
+    metric: restart_consistency
+    checks:
+      - { field: restart_step, op: ">=", limit: 100, what: "力矩续算从快照步起步" }
+      - { field: max_series_rel_diff, op: "<=", limit: 1.0e-5, what: "力矩续算重叠段动能与原运行一致" }
+      - { field: final_step_gap, op: "<=", limit: 0.0, what: "力矩续算与原运行结束在同一步" }

@@ -114,6 +114,38 @@ TEST(GeometryBuilder, MeshIndicatorClassifiesBoxInterior) {
     EXPECT_FALSE(indicator.is_inside(Vec3{9.0, 4.0, 0.0}));
 }
 
+TEST(GeometryBuilder, TranslationMovesMeshAndBounds) {
+    opencal::preprocessing::STLGeometry mesh;
+    mesh.triangles = make_box_triangles();
+    mesh.min_bound = Vec3{BOX_MIN[0], BOX_MIN[1], BOX_MIN[2]};
+    mesh.max_bound = Vec3{BOX_MAX[0], BOX_MAX[1], BOX_MAX[2]};
+
+    const Vec3 offset{3.3, -2.2, 4.7};
+    opencal::preprocessing::translate(mesh, offset);
+
+    // Bounds must move with the vertices; grid sizing reads them, so a stale
+    // box would size the domain at the mesh's original position.
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(mesh.min_bound[d], BOX_MIN[d] + offset[d], 1e-9);
+        EXPECT_NEAR(mesh.max_bound[d], BOX_MAX[d] + offset[d], 1e-9);
+    }
+
+    constexpr opencal::core::Index N = 12;
+    const auto mesh_geom = opencal::preprocessing::build_geometry_from_mesh(
+        mesh.triangles, N, N, N);
+
+    const opencal::preprocessing::BoxIndicator box(
+        Vec3{BOX_MIN[0] + offset[0], BOX_MIN[1] + offset[1], BOX_MIN[2] + offset[2]},
+        Vec3{BOX_MAX[0] + offset[0], BOX_MAX[1] + offset[1], BOX_MAX[2] + offset[2]});
+    const auto box_geom = opencal::preprocessing::build_geometry(box, N, N, N);
+
+    for (opencal::core::Index n = 0; n < mesh_geom.flags.num_nodes(); ++n) {
+        EXPECT_EQ(mesh_geom.flags.get_flag(n) != opencal::NodeFlag::FLUID,
+                  box_geom.flags.get_flag(n) != opencal::NodeFlag::FLUID)
+            << "node " << n;
+    }
+}
+
 TEST(GeometryBuilder, StlMatchesAnalyticBoxGeometry) {
     const std::string path = write_box_stl();
     EXPECT_FALSE(path.empty());
