@@ -21,6 +21,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -31,7 +32,10 @@ namespace opencal::pipeline
     {
 
         constexpr std::uint64_t kMagic = 0x00504B434C41434FULL; // "OCALCKP\0"
-        constexpr std::uint32_t kVersion = 1;
+        /// 版本 2：快照以块为单位。版本 1 是“每 rank 恰好一块”的旧格式，
+        /// 读取时仍然接受，便于单块运行恢复旧文件。
+        constexpr std::uint32_t kVersion = 2;
+        constexpr std::uint32_t kLegacyVersion = 1;
         constexpr std::uint64_t kHashOffset = 1469598103934665603ULL;
 
         std::uint64_t& hash_step(std::uint64_t &hash)
@@ -201,58 +205,11 @@ namespace opencal::pipeline
                 d.moment_storage);
         }
 
-    } // namespace
+        // ── 块级记录：块是快照的单位，一个 rank 可能持有多块 ──────────────
 
-    std::string checkpoint_directory(const CheckpointSpec &spec,
-                                     const std::string &output_dir)
-    {
-        std::filesystem::path dir(spec.directory);
-        if (dir.is_relative())
-            dir = std::filesystem::path(output_dir) / dir;
-        return dir.string();
-    }
-
-    // ========================================================================
-    //  AssemblyCheckpointCodec
-    // ========================================================================
-
-    AssemblyCheckpointCodec::AssemblyCheckpointCodec(SimulationAssembly &sim,
-                                                     core::Index step,
-                                                     int parity)
-        : sim_(sim)
-    {
-        summary_.step = step;
-        summary_.parity = parity;
-    }
-
-    RepresentationKind AssemblyCheckpointCodec::representation() const
-    {
-        for (const auto &d : sim_.block().distributions)
-            if (d.representation == RepresentationKind::Moment)
-                return RepresentationKind::Moment;
-        return RepresentationKind::Pdf;
-    }
-
-    void AssemblyCheckpointCodec::write(std::ostream &out) const
-    {
-        Writer writer(out);
-
-        auto &mpi = communication::MpiGuard::instance();
-
-        writer.value(kMagic);
-        writer.value(kVersion);
-        writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
-        writer.value(static_cast<std::uint64_t>(summary_.step));
-        writer.value(static_cast<std::int32_t>(summary_.parity));
-        writer.value(static_cast<std::uint32_t>(
-            sim_.block().distributions.size()));
-        writer.value(static_cast<std::uint64_t>(sim_.block().nx));
-        writer.value(static_cast<std::uint64_t>(sim_.block().ny));
-        writer.value(static_cast<std::uint64_t>(sim_.block().nz));
-        writer.value(static_cast<std::uint32_t>(mpi.rank()));
-        writer.value(static_cast<std::uint32_t>(mpi.size()));
-
-        for (const auto &d : sim_.block().distributions)
+        void write_distribution(Writer &writer,
+                                const SimulationAssembly::Distribution &d,
+                                core::Index num_nodes)
         {
             const std::string name = storage_name(d);
             writer.value(static_cast<std::uint32_t>(name.size()));
@@ -291,7 +248,7 @@ namespace opencal::pipeline
                     writer.value(static_cast<std::uint32_t>(scalar.size()));
                     writer.bytes(scalar.data(), scalar.size());
                     writer.reals(d.scalar_views.at(scalar).data(),
-                                 static_cast<std::size_t>(sim_.block().num_nodes()));
+                                 static_cast<std::size_t>(num_nodes));
                 }
             }
             else
@@ -333,20 +290,208 @@ namespace opencal::pipeline
             }
         }
 
-        if (sim_.block().flag_field)
+        void read_distribution(Reader &reader,
+                               SimulationAssembly::Distribution &d,
+                               core::Index num_nodes)
         {
-            const core::Index n = sim_.block().flag_field->num_nodes();
-            writer.value(static_cast<std::uint64_t>(n));
-            std::vector<std::uint8_t> flags(static_cast<std::size_t>(n));
-            for (core::Index i = 0; i < n; ++i)
-                flags[static_cast<std::size_t>(i)] =
-                    static_cast<std::uint8_t>(sim_.block().flag_field->get_flag(i));
-            writer.bytes(flags.data(), flags.size());
+            const auto name_size = reader.value<std::uint32_t>();
+            std::string name(name_size, '\0');
+            reader.bytes(name.data(), name.size());
+            const auto lattice = reader.value<std::uint32_t>();
+            const auto representation =
+                static_cast<RepresentationKind>(reader.value<std::uint8_t>());
+            const bool has_macro = reader.value<std::uint8_t>() != 0;
+            const bool has_force = reader.value<std::uint8_t>() != 0;
+            (void)reader.value<std::uint8_t>();
+            (void)reader.value<std::uint8_t>();
+            const auto n_scalars = reader.value<std::uint32_t>();
+
+            if (name != storage_name(d))
+                throw std::runtime_error("checkpoint: distribution '" + name +
+                                         "' does not exist in this case");
+            if (lattice != static_cast<std::uint32_t>(d.lattice_tag))
+                throw std::runtime_error("checkpoint: lattice mismatch for '" +
+                                         name + "'");
+            if (representation != d.representation)
+                throw std::runtime_error("checkpoint: representation mismatch for '" +
+                                         name + "'");
+
+            if (representation == RepresentationKind::Pdf)
+            {
+                const std::uint64_t nodes = reader.value<std::uint64_t>();
+                const std::uint64_t padded = reader.value<std::uint64_t>();
+                const std::uint32_t components = reader.value<std::uint32_t>();
+
+                auto &pdfs = *d.pdf_storage();
+                if (nodes != pdfs.num_nodes() || padded != pdfs.padded_nodes() ||
+                    components != pdfs.num_components())
+                    throw std::runtime_error(
+                        "checkpoint: layout mismatch for distribution '" + name +
+                        "'");
+                read_components(reader, pdfs);
+
+                if (has_macro)
+                {
+                    if (!d.macro_storage)
+                        throw std::runtime_error(
+                            "checkpoint: case has no macro field for '" + name +
+                            "'");
+                    read_components(reader, *d.macro_storage);
+                }
+                if (has_force)
+                {
+                    if (!d.force_storage)
+                        throw std::runtime_error(
+                            "checkpoint: case has no force field for '" + name +
+                            "'");
+                    read_components(reader, *d.force_storage);
+                }
+
+                if (n_scalars != d.scalar_views.size())
+                    throw std::runtime_error(
+                        "checkpoint: scalar field count mismatch for '" + name +
+                        "'");
+                for (std::uint32_t s = 0; s < n_scalars; ++s)
+                {
+                    const auto scalar_size = reader.value<std::uint32_t>();
+                    std::string scalar(scalar_size, '\0');
+                    reader.bytes(scalar.data(), scalar.size());
+                    auto it = d.scalar_views.find(scalar);
+                    if (it == d.scalar_views.end())
+                        throw std::runtime_error(
+                            "checkpoint: unknown scalar field '" + scalar + "'");
+                    reader.reals(it->second.data(),
+                                 static_cast<std::size_t>(num_nodes));
+                }
+            }
+            else
+            {
+                read_moment_state(reader, d, name);
+            }
         }
-        else
+
+        void write_block(Writer &writer,
+                         const SimulationAssembly::BlockState &blk)
         {
-            writer.value(static_cast<std::uint64_t>(0));
+            writer.value(static_cast<std::uint32_t>(blk.block_id()));
+            writer.value(static_cast<std::uint64_t>(blk.nx));
+            writer.value(static_cast<std::uint64_t>(blk.ny));
+            writer.value(static_cast<std::uint64_t>(blk.nz));
+            writer.value(
+                static_cast<std::uint32_t>(blk.distributions.size()));
+            for (const auto &d : blk.distributions)
+                write_distribution(writer, d, blk.num_nodes());
+
+            if (blk.flag_field)
+            {
+                const core::Index n = blk.flag_field->num_nodes();
+                writer.value(static_cast<std::uint64_t>(n));
+                std::vector<std::uint8_t> flags(static_cast<std::size_t>(n));
+                for (core::Index i = 0; i < n; ++i)
+                    flags[static_cast<std::size_t>(i)] =
+                        static_cast<std::uint8_t>(blk.flag_field->get_flag(i));
+                writer.bytes(flags.data(), flags.size());
+            }
+            else
+            {
+                writer.value(static_cast<std::uint64_t>(0));
+            }
         }
+
+        void read_block_body(Reader &reader,
+                             SimulationAssembly::BlockState &blk)
+        {
+            const std::uint64_t nx = reader.value<std::uint64_t>();
+            const std::uint64_t ny = reader.value<std::uint64_t>();
+            const std::uint64_t nz = reader.value<std::uint64_t>();
+            const std::uint32_t n_dist = reader.value<std::uint32_t>();
+
+            if (nx != blk.nx || ny != blk.ny || nz != blk.nz)
+                throw std::runtime_error(
+                    "checkpoint: grid extent mismatch for block " +
+                    std::to_string(blk.block_id()));
+            if (n_dist != blk.distributions.size())
+                throw std::runtime_error(
+                    "checkpoint: distribution count mismatch for block " +
+                    std::to_string(blk.block_id()) + " (file=" +
+                    std::to_string(n_dist) + ", case=" +
+                    std::to_string(blk.distributions.size()) + ")");
+
+            for (auto &d : blk.distributions)
+                read_distribution(reader, d, blk.num_nodes());
+
+            const std::uint64_t n_flags = reader.value<std::uint64_t>();
+            if (blk.flag_field)
+            {
+                if (n_flags != blk.flag_field->num_nodes())
+                    throw std::runtime_error("checkpoint: flag count mismatch");
+                std::vector<std::uint8_t> flags(static_cast<std::size_t>(n_flags));
+                reader.bytes(flags.data(), flags.size());
+                for (core::Index i = 0; i < blk.flag_field->num_nodes(); ++i)
+                    blk.flag_field->set_flag(
+                        i,
+                        static_cast<NodeFlag>(flags[static_cast<std::size_t>(i)]));
+            }
+            else
+            {
+                std::vector<std::uint8_t> ignored(static_cast<std::size_t>(n_flags));
+                if (!ignored.empty())
+                    reader.bytes(ignored.data(), ignored.size());
+            }
+        }
+
+    } // namespace
+
+    std::string checkpoint_directory(const CheckpointSpec &spec,
+                                     const std::string &output_dir)
+    {
+        std::filesystem::path dir(spec.directory);
+        if (dir.is_relative())
+            dir = std::filesystem::path(output_dir) / dir;
+        return dir.string();
+    }
+
+    // ========================================================================
+    //  AssemblyCheckpointCodec
+    // ========================================================================
+
+    AssemblyCheckpointCodec::AssemblyCheckpointCodec(SimulationAssembly &sim,
+                                                     core::Index step,
+                                                     int parity)
+        : sim_(sim)
+    {
+        summary_.step = step;
+        summary_.parity = parity;
+    }
+
+    RepresentationKind AssemblyCheckpointCodec::representation() const
+    {
+        for (const auto &blk : sim_.blocks)
+            for (const auto &d : blk.distributions)
+                if (d.representation == RepresentationKind::Moment)
+                    return RepresentationKind::Moment;
+        return RepresentationKind::Pdf;
+    }
+
+    void AssemblyCheckpointCodec::write(std::ostream &out) const
+    {
+        Writer writer(out);
+
+        auto &mpi = communication::MpiGuard::instance();
+
+        writer.value(kMagic);
+        writer.value(kVersion);
+        writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+        writer.value(static_cast<std::uint64_t>(summary_.step));
+        writer.value(static_cast<std::int32_t>(summary_.parity));
+        writer.value(static_cast<std::uint32_t>(sim_.blocks.size()));
+        writer.value(static_cast<std::uint32_t>(mpi.rank()));
+        writer.value(static_cast<std::uint32_t>(mpi.size()));
+
+        // 每块一条独立记录：尺寸、分布与标志场都只在本块内有意义，写成一条
+        // rank 级记录会让第二块覆盖第一块。
+        for (const auto &blk : sim_.blocks)
+            write_block(writer, blk);
 
         writer.trailer(writer.checksum());
     }
@@ -360,7 +505,7 @@ namespace opencal::pipeline
             throw std::runtime_error("checkpoint: bad magic");
 
         const std::uint32_t version = reader.value<std::uint32_t>();
-        if (version != kVersion)
+        if (version != kVersion && version != kLegacyVersion)
             throw std::runtime_error("checkpoint: unsupported version " +
                                      std::to_string(version));
 
@@ -371,9 +516,65 @@ namespace opencal::pipeline
                 std::to_string(real_size) + " bytes, build=" +
                 std::to_string(sizeof(core::real_t)) + " bytes)");
 
+        // 版本 2：每块一条记录，按块号恢复。
+        if (version == kVersion)
+        {
+            const core::Index step = static_cast<core::Index>(
+                reader.value<std::uint64_t>());
+            const int parity = static_cast<int>(reader.value<std::int32_t>());
+            const std::uint32_t n_blocks = reader.value<std::uint32_t>();
+            const std::uint32_t rank = reader.value<std::uint32_t>();
+            const std::uint32_t size = reader.value<std::uint32_t>();
+
+            auto &mpi = communication::MpiGuard::instance();
+            if (mpi.enabled() && size != static_cast<std::uint32_t>(mpi.size()))
+                OPENCAL_WARN("Checkpoint: MPI size mismatch (file=", size,
+                             ", run=", mpi.size(),
+                             ") — the restored blocks may not match this decomposition");
+            (void)rank;
+
+            if (n_blocks != sim_.blocks.size())
+                throw std::runtime_error(
+                    "checkpoint: block count mismatch (file=" +
+                    std::to_string(n_blocks) + ", case=" +
+                    std::to_string(sim_.blocks.size()) + ")");
+
+            std::unordered_map<core::Index, SimulationAssembly::BlockState *>
+                by_id;
+            for (auto &blk : sim_.blocks)
+                by_id[blk.block_id()] = &blk;
+
+            for (std::uint32_t b = 0; b < n_blocks; ++b)
+            {
+                const auto file_id =
+                    static_cast<core::Index>(reader.value<std::uint32_t>());
+                auto it = by_id.find(file_id);
+                if (it == by_id.end())
+                    throw std::runtime_error(
+                        "checkpoint: block " + std::to_string(file_id) +
+                        " in the file is not owned by this rank");
+                read_block_body(reader, *it->second);
+            }
+
+            const std::uint64_t stored = reader.trailer();
+            if (stored != reader.checksum())
+                throw std::runtime_error("checkpoint: checksum mismatch");
+
+            summary_.step = step;
+            summary_.parity = parity;
+            return;
+        }
+
         const core::Index step = static_cast<core::Index>(
             reader.value<std::uint64_t>());
         const int parity = static_cast<int>(reader.value<std::int32_t>());
+        // 版本 1 的快照没有块号，只对应“本 rank 恰好一块”的算例。
+        if (sim_.blocks.size() != 1)
+            throw std::runtime_error(
+                "checkpoint: a version-1 snapshot holds one block, but this "
+                "case owns " + std::to_string(sim_.blocks.size()));
+        auto &blk = sim_.blocks.front();
+
         const std::uint32_t n_dist = reader.value<std::uint32_t>();
         const std::uint64_t nx = reader.value<std::uint64_t>();
         const std::uint64_t ny = reader.value<std::uint64_t>();
@@ -381,13 +582,13 @@ namespace opencal::pipeline
         const std::uint32_t rank = reader.value<std::uint32_t>();
         const std::uint32_t size = reader.value<std::uint32_t>();
 
-        if (n_dist != sim_.block().distributions.size())
+        if (n_dist != blk.distributions.size())
             throw std::runtime_error(
                 "checkpoint: distribution count mismatch (file=" +
                 std::to_string(n_dist) + ", case=" +
-                std::to_string(sim_.block().distributions.size()) + ")");
-        if (nx != sim_.block().nx || ny != sim_.block().ny ||
-            nz != sim_.block().nz)
+                std::to_string(blk.distributions.size()) + ")");
+        if (nx != blk.nx || ny != blk.ny ||
+            nz != blk.nz)
             throw std::runtime_error("checkpoint: grid extent mismatch");
 
         auto &mpi = communication::MpiGuard::instance();
@@ -397,7 +598,7 @@ namespace opencal::pipeline
                          ") — the restored blocks may not match this decomposition");
         (void)rank;
 
-        for (auto &d : sim_.block().distributions)
+        for (auto &d : blk.distributions)
         {
             const auto name_size = reader.value<std::uint32_t>();
             std::string name(name_size, '\0');
@@ -467,7 +668,7 @@ namespace opencal::pipeline
                         throw std::runtime_error(
                             "checkpoint: unknown scalar field '" + scalar + "'");
                     reader.reals(it->second.data(),
-                                 static_cast<std::size_t>(sim_.block().num_nodes()));
+                                 static_cast<std::size_t>(blk.num_nodes()));
                 }
             }
             else
@@ -477,14 +678,14 @@ namespace opencal::pipeline
         }
 
         const std::uint64_t n_flags = reader.value<std::uint64_t>();
-        if (sim_.block().flag_field)
+        if (blk.flag_field)
         {
-            if (n_flags != sim_.block().flag_field->num_nodes())
+            if (n_flags != blk.flag_field->num_nodes())
                 throw std::runtime_error("checkpoint: flag count mismatch");
             std::vector<std::uint8_t> flags(static_cast<std::size_t>(n_flags));
             reader.bytes(flags.data(), flags.size());
-            for (core::Index i = 0; i < sim_.block().flag_field->num_nodes(); ++i)
-                sim_.block().flag_field->set_flag(
+            for (core::Index i = 0; i < blk.flag_field->num_nodes(); ++i)
+                blk.flag_field->set_flag(
                     i, static_cast<NodeFlag>(flags[static_cast<std::size_t>(i)]));
         }
         else
@@ -554,28 +755,32 @@ namespace opencal::pipeline
         if (sim.device_assemblies.empty())
             return;
         auto &device = sim.device_assemblies.front();
-        auto &host_block = sim.block();
-        const std::size_t count =
-            std::min(device.distributions.size(), host_block.distributions.size());
-        for (std::size_t i = 0; i < count; ++i)
+        // 设备分布按块顺序平铺：块的分布依次接在前一块之后，恢复时按同一
+        // 顺序对齐，不能只看第一块。
+        std::size_t dev_index = 0;
+        for (auto &host_block : sim.blocks)
         {
-            const auto &host = host_block.distributions[i];
-            if (host.representation != RepresentationKind::Pdf || !host.state)
-                continue;
-            auto &dev = device.distributions[i];
-            dev.pdf_storage.copy_from_host(*host.pdf_storage());
-            if (host.macro_storage)
-                dev.macro_storage.copy_from_host(*host.macro_storage);
-            if (host.force_storage && dev.force_storage)
-                dev.force_storage->copy_from_host(*host.force_storage);
-            for (const auto &entry : host.scalar_views)
+            for (const auto &host : host_block.distributions)
             {
-                auto it = dev.scalar_storages.find(entry.first);
-                if (it == dev.scalar_storages.end())
+                if (dev_index >= device.distributions.size())
+                    return;
+                auto &dev = device.distributions[dev_index++];
+                if (host.representation != RepresentationKind::Pdf || !host.state)
                     continue;
-                it->second.copy_from_host(
-                    entry.second.data(),
-                    static_cast<core::Index>(entry.second.num_nodes()));
+                dev.pdf_storage.copy_from_host(*host.pdf_storage());
+                if (host.macro_storage)
+                    dev.macro_storage.copy_from_host(*host.macro_storage);
+                if (host.force_storage && dev.force_storage)
+                    dev.force_storage->copy_from_host(*host.force_storage);
+                for (const auto &entry : host.scalar_views)
+                {
+                    auto it = dev.scalar_storages.find(entry.first);
+                    if (it == dev.scalar_storages.end())
+                        continue;
+                    it->second.copy_from_host(
+                        entry.second.data(),
+                        static_cast<core::Index>(entry.second.num_nodes()));
+                }
             }
         }
 #endif
