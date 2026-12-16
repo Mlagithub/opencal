@@ -18,3 +18,17 @@ using DistributionBoundaryCondition =
     core::IBoundaryCondition<core::BoundaryContext>;
 
 } // namespace opencal::boundaries
+
+// ============================================================================
+//  Registration macro
+// ============================================================================
+//
+//  A distribution condition is keyed by BoundaryKind, so the table it lands in
+//  is addressed by the same value the configuration resolved and the moment and
+//  device registries use.  One line per lattice variant, as before.
+//
+//  OPENCAL_REGISTER_BOUNDARY(Impl, Lat, ArgsTuple, Kind, suffix)
+#define OPENCAL_REGISTER_BOUNDARY(Impl, Lat, ArgsTuple, Kind, suffix)          \
+    OPENCAL_REGISTER_KIND(opencal::BoundaryKind,                               \
+                          opencal::boundaries::DistributionBoundaryCondition,  \
+                          Impl, Lat, ArgsTuple, Kind, suffix)

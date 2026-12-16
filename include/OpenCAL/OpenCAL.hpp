@@ -138,11 +138,9 @@
 #include "backend/gpu_hip.hpp"        // HIP  backend placeholder (future)
 
 // Communication — MPI domain decomposition & halo exchange
-#include "communication/distributed_topology.hpp"
 #include "communication/halo_pack.hpp"
 #include "communication/halo_pack_pdf.hpp"
 #include "communication/halo_pack_moment.hpp"
-#include "communication/halo_exchange.hpp"
 #include "communication/mpi_environment.hpp"
 
 // Observers — in-situ analysis

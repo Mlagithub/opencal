@@ -61,36 +61,36 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER(DistributionBoundaryCondition, ZeroGradientOutlet, core::lattice::D2Q5,
+OPENCAL_REGISTER_BOUNDARY(ZeroGradientOutlet, core::lattice::D2Q5,
                  (opencal::representation::pdf::PdfView<core::lattice::D2Q5>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "ZeroGradientOutlet", zg_d2q5);
-OPENCAL_REGISTER(DistributionBoundaryCondition, ZeroGradientOutlet, core::lattice::D2Q9,
+                 BoundaryKind::ZeroGradientOutlet, zg_d2q5);
+OPENCAL_REGISTER_BOUNDARY(ZeroGradientOutlet, core::lattice::D2Q9,
                  (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "ZeroGradientOutlet", zg_d2q9);
-OPENCAL_REGISTER(DistributionBoundaryCondition, ZeroGradientOutlet, core::lattice::D3Q7,
+                 BoundaryKind::ZeroGradientOutlet, zg_d2q9);
+OPENCAL_REGISTER_BOUNDARY(ZeroGradientOutlet, core::lattice::D3Q7,
                  (opencal::representation::pdf::PdfView<core::lattice::D3Q7>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "ZeroGradientOutlet", zg_d3q7);
-OPENCAL_REGISTER(DistributionBoundaryCondition, ZeroGradientOutlet, core::lattice::D3Q19,
+                 BoundaryKind::ZeroGradientOutlet, zg_d3q7);
+OPENCAL_REGISTER_BOUNDARY(ZeroGradientOutlet, core::lattice::D3Q19,
                  (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "ZeroGradientOutlet", zg_d3q19);
-OPENCAL_REGISTER(DistributionBoundaryCondition, ZeroGradientOutlet, core::lattice::D3Q27,
+                 BoundaryKind::ZeroGradientOutlet, zg_d3q19);
+OPENCAL_REGISTER_BOUNDARY(ZeroGradientOutlet, core::lattice::D3Q27,
                  (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "ZeroGradientOutlet", zg_d3q27);
+                 BoundaryKind::ZeroGradientOutlet, zg_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::outflow

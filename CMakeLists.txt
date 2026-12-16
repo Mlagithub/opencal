@@ -78,6 +78,7 @@ add_library(OpenCAL++ STATIC
     src/io/vtk_xml.cpp
     src/io/cli_args.cpp
     src/core/config.cpp
+    src/boundaries/register_builtins.cpp
     src/pipeline/compile_case.cpp
     src/pipeline/checkpoint.cpp
     src/pipeline/observation.cpp
@@ -121,20 +122,15 @@ add_library(OpenCAL++ STATIC
 )
 
 # MPI sources — always compiled (stub implementations when MPI=OFF).
-# distributed_topology.cpp requires compi headers, so it is MPI-only.
 target_sources(OpenCAL++ PRIVATE
     src/communication/halo_topology_builder.cpp
     src/communication/mpi_environment.cpp
     src/communication/mpi_transport.cpp
     src/communication/halo_pack_cpu.cpp
+    src/communication/gpu_halo_codec.cpp
     src/communication/mpi_halo_exchange.cpp
     src/communication/global_reduce.cpp
 )
-if(OPENCAL_ENABLE_MPI)
-    target_sources(OpenCAL++ PRIVATE
-        src/communication/distributed_topology.cpp
-    )
-endif()
 
 add_custom_target(OpenCAL++_Headers SOURCES ${OPENCAL_HEADERS})
 
@@ -229,11 +225,16 @@ if(OPENCAL_ENABLE_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
 
-    # 当前分支里 PDF 侧的 GPU 内核（gpu_memory.cu / gpu_collision.cu /
-    # gpu_shan_chen.cu / gpu_boundary.cu / gpu_*_register.cu / gpu_halo.cu）
-    # 与宿主 API 已经不一致（BasicFieldStorage::size_bytes 已移除等），
-    # 因此暂不参与构建；恢复后把它们加回下面的源列表即可。
+    # PDF 与 moment 两条设备路径都在这里编译。每个 .cu 都自带 #ifdef 保护，
+    # 因此统一开 CUDA 时一并纳入构建，避免某个文件长期脱离编译而悄悄漂移。
     add_library(OpenCAL_Cuda STATIC
+        src/backend/gpu_memory.cu
+        src/backend/gpu_collision.cu
+        src/backend/gpu_collision_register.cu
+        src/backend/gpu_boundary.cu
+        src/backend/gpu_boundary_register.cu
+        src/backend/gpu_halo.cu
+        src/backend/gpu_shan_chen.cu
         src/backend/moment_kernels.cu
     )
     set_target_properties(OpenCAL_Cuda PROPERTIES 
@@ -248,6 +249,13 @@ if(OPENCAL_ENABLE_CUDA)
         CUDA::cudart
     )
     target_compile_definitions(OpenCAL_Cuda PRIVATE OPENCAL_ENABLE_CUDA)
+
+    # 宿主侧也要看到这个宏：SimulationAssembly / CompileContext / PdfScheme
+    # 的成员在 #ifdef 两边布局不同，只有全工程一致才不会有 ODR 与布局漂移。
+    # cudart 的头与库随之进入 OpenCAL++ 的公开依赖，宿主 TU 才能包含
+    # cuda_runtime.h 并调用 cudaMalloc / cudaMemcpy 这类 C API。
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_CUDA)
+    target_link_libraries(OpenCAL++ PUBLIC CUDA::cudart)
     message(STATUS "CUDA backend: ENABLED (architectures: ${CMAKE_CUDA_ARCHITECTURES})")
 else()
     # 宿主库不定义 OPENCAL_ENABLE_CUDA：设备代码只存在于 .cu 里，宿主侧通过

@@ -49,7 +49,9 @@ public:
 
     void process(core::Index step, int parity) const final {
         if (step % interval_ != 0) return;
-        if (!out_.is_open()) return;
+        // 归约型观测的 compute() 内部就是一次 Allreduce：每个 rank 都必须进去，
+        // 否则根 rank 会永久等在归约上。非根 rank 只是不写文件。
+        if (!out_.is_open() && !is_global_reduced_) return;
         write_rows(step, parity);
     }
 
@@ -59,6 +61,7 @@ protected:
     /// from compute().
     virtual void write_rows(core::Index step, int parity) const {
         auto values = compute(step, parity);
+        if (!out_.is_open()) return;
         out_ << step;
         for (auto v : values) {
             out_ << "," << v;

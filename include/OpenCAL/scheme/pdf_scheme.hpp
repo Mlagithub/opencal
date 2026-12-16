@@ -301,8 +301,12 @@ public:
         context.offsets = offsets_;
         context.channels = channels_;
         collision_op_->relax(pdfs_, indices, context);
-        err_mask_ = collision_op_->last_error_mask();
+        // 一个 step 会跑 inner、outer 两批；累计而不是覆盖，否则后一批会把
+        // 前一批发现的失败抹掉（mask 在 Reconstruct 阶段统一清零）。
+        err_mask_ |= collision_op_->last_error_mask();
     }
+
+    void reset_error_mask() override { err_mask_ = 0; }
 
     void collide_one(core::Index idx, int current_parity) {
         const core::Index arr[1] = {idx};

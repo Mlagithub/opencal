@@ -18,9 +18,14 @@ public:
     {
         constexpr double kPi = 3.14159265358979323846;
         const double u0 = core::get_val_or<double>(ctx.params, "u0", 0.05);
-        const double kx = 2.0 * kPi / static_cast<double>(ctx.nx);
-        const double ky = 2.0 * kPi / static_cast<double>(ctx.ny);
-        const double kz = 2.0 * kPi / static_cast<double>(ctx.nz);
+        // 波长按整个域算：MPI 下每块只拿到一部分格点，用本块尺寸会让各块
+        // 取样到不同波长的场。
+        const auto dn_x = ctx.domain_nx > 0 ? ctx.domain_nx : ctx.nx;
+        const auto dn_y = ctx.domain_ny > 0 ? ctx.domain_ny : ctx.ny;
+        const auto dn_z = ctx.domain_nz > 0 ? ctx.domain_nz : ctx.nz;
+        const double kx = 2.0 * kPi / static_cast<double>(dn_x);
+        const double ky = 2.0 * kPi / static_cast<double>(dn_y);
+        const double kz = 2.0 * kPi / static_cast<double>(dn_z);
 
         for (core::Index z = 0; z < ctx.nz; ++z)
             for (core::Index y = 0; y < ctx.ny; ++y)

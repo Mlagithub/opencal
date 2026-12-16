@@ -19,6 +19,9 @@ namespace opencal::core {
 class IStabilitySweep : public ISweep {
 public:
     virtual std::uint64_t last_error_mask() const = 0;
+
+    /// Called once per step, before the phase that can raise the mask.
+    virtual void reset_error_mask() {}
 };
 
 } // namespace opencal::core

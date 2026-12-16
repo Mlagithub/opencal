@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
 #include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
@@ -34,6 +35,29 @@ struct CountingCondition final : core::IBoundaryCondition<core::BoundaryContext>
         last = stage;
     }
 };
+
+TEST(BoundaryCondition, NameCatalogueResolvesAliasesToTheSameKind) {
+    // A zone name has exactly one meaning: an alternate spelling must land on
+    // the canonical kind, otherwise two code paths can interpret one name
+    // differently.
+    using namespace opencal::boundaries;
+
+    EXPECT_EQ(parse_boundary_kind("ConvectiveOutlet"), BoundaryKind::ConvectiveOutlet);
+    EXPECT_EQ(parse_boundary_kind("ConvectiveOutflow"), BoundaryKind::ConvectiveOutlet);
+
+    EXPECT_EQ(parse_boundary_kind("PressureOutlet"), BoundaryKind::PressureOutlet);
+    EXPECT_EQ(parse_boundary_kind("Pressure_AntiBB"), BoundaryKind::PressureOutlet);
+
+    EXPECT_EQ(parse_boundary_kind("VelocityInlet"), BoundaryKind::VelocityInlet);
+    EXPECT_EQ(parse_boundary_kind("VelocityInlet_NEE"), BoundaryKind::NeeVelocityInlet);
+
+    EXPECT_STREQ(boundary_kind_name(BoundaryKind::ConvectiveOutlet),
+                 "ConvectiveOutlet");
+
+    // No implementation exists for this spelling, so it must be rejected rather
+    // than silently mapped onto an outlet.
+    EXPECT_THROW(parse_boundary_kind("PressureInlet"), std::invalid_argument);
+}
 
 TEST(BoundaryCondition, DistributionSweepUsesGenericCondition) {
     auto condition = std::make_unique<CountingCondition>();

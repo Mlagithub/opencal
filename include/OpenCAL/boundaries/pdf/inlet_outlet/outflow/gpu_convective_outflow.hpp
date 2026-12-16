@@ -71,11 +71,11 @@ void launch_gpu_convective_outflow(const backend::GpuBoundaryLaunchArgs& args, c
 
 // ── Self-registration ────────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_GPU_BOUNDARY("ConvectiveOutflow", D2Q9,  co_d2q9,
+OPENCAL_REGISTER_GPU_BOUNDARY(ConvectiveOutlet, D2Q9,  co_d2q9,
     opencal::boundaries::pdf::inlet_outlet::outflow::launch_gpu_convective_outflow<opencal::core::lattice::D2Q9>);
-OPENCAL_REGISTER_GPU_BOUNDARY("ConvectiveOutflow", D3Q19, co_d3q19,
+OPENCAL_REGISTER_GPU_BOUNDARY(ConvectiveOutlet, D3Q19, co_d3q19,
     opencal::boundaries::pdf::inlet_outlet::outflow::launch_gpu_convective_outflow<opencal::core::lattice::D3Q19>);
-OPENCAL_REGISTER_GPU_BOUNDARY("ConvectiveOutflow", D3Q27, co_d3q27,
+OPENCAL_REGISTER_GPU_BOUNDARY(ConvectiveOutlet, D3Q27, co_d3q27,
     opencal::boundaries::pdf::inlet_outlet::outflow::launch_gpu_convective_outflow<opencal::core::lattice::D3Q27>);
 // NOLINTEND(cert-err58-cpp)
 

@@ -163,13 +163,8 @@ struct ChannelStorage {
     OPENCAL_HOST_DEVICE const core::real_t* macro_uz_ptr(int h)  const { return macros_uz_[h]; }
 
     // ═════════════════════════════════════════════════════════════════
-    //  GPU conversion
+    //  Storage
     // ═════════════════════════════════════════════════════════════════
-#ifdef OPENCAL_ENABLE_CUDA
-    struct DeviceExtraData to_device() const;
-#endif
-
-    // ── Storage (public for DeviceExtraData construction) ────────────
     const core::real_t* scalars_in_[MAX_SCALARS] = {};
     core::real_t*       scalars_out_[MAX_SCALARS] = {};
     const core::real_t* macros_rho_[MAX_MACROS] = {};

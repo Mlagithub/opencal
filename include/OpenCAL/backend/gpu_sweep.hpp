@@ -10,6 +10,7 @@
 //  contains zero virtual function calls.
 
 #include <OpenCAL/interfaces/ISweep.hpp>
+#include <OpenCAL/interfaces/IStabilitySweep.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 
@@ -17,6 +18,7 @@
 #include <cuda_runtime.h>
 #endif
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -74,13 +76,13 @@ struct GpuDataFetchPolicy {
 //  GpuCollisionSweep
 // ============================================================================
 
-class GpuCollisionSweep : public core::ISweep {
+class GpuCollisionSweep : public core::IStabilitySweep {
 public:
     /// A type-erased kernel launcher for one GPU.
     /// Invoked as launcher(parity, stream) per time step.
     using KernelLauncher = std::function<void(int parity, void* stream)>;
 
-    GpuCollisionSweep() = default;
+    GpuCollisionSweep() : last_error_(std::make_shared<std::uint64_t>(0)) {}
 
     ~GpuCollisionSweep() {
 #ifdef OPENCAL_ENABLE_CUDA
@@ -100,6 +102,7 @@ public:
         , streams_(std::move(other.streams_))
         , scheme_(std::move(other.scheme_))
         , syncable_(other.syncable_)
+        , last_error_(std::move(other.last_error_))
     {
         other.streams_.clear();  // prevent double-free in moved-from destructor
         other.syncable_ = nullptr;
@@ -115,6 +118,7 @@ public:
             streams_ = std::move(other.streams_);
             scheme_ = std::move(other.scheme_);
             syncable_ = other.syncable_;
+            last_error_ = std::move(other.last_error_);
             other.streams_.clear();
             other.syncable_ = nullptr;
         }
@@ -172,6 +176,20 @@ public:
     GpuDataFetchPolicy& fetch_policy() { return fetch_policy_; }
     const GpuDataFetchPolicy& fetch_policy() const { return fetch_policy_; }
 
+    /// 设备侧发散标志的宿主落点。launcher 在同步后把 mask 写进来，scheme 在
+    /// 提交点（Swap）读它，与宿主碰撞算子走同一条失败路径。
+    std::shared_ptr<std::uint64_t> error_slot() const { return last_error_; }
+
+    // ── IStabilitySweep ─────────────────────────────────────────────────
+
+    std::uint64_t last_error_mask() const override {
+        return last_error_ ? *last_error_ : 0;
+    }
+
+    void reset_error_mask() override {
+        if (last_error_) *last_error_ = 0;
+    }
+
 private:
     std::vector<KernelLauncher> launchers_;
     std::vector<void*>          streams_;
@@ -179,6 +197,7 @@ private:
     IDeviceSyncable* syncable_ = nullptr;  // cached, may be null
     std::function<void()> param_uploader_; // re-uploads DeviceDynamics params
     GpuDataFetchPolicy fetch_policy_;      // on-demand D2H state + callbacks
+    std::shared_ptr<std::uint64_t> last_error_;  // host mirror of the device mask
 };
 
 } // namespace opencal::backend

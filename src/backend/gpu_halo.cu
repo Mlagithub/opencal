@@ -1,20 +1,22 @@
 // ============================================================================
-//  gpu_halo.cu — GPU halo pack / unpack kernel implementations
+//  gpu_halo.cu — GPU halo pack / unpack kernels and their launch wrappers
 // ============================================================================
 //
-//  NOTE: This file intentionally lacks host-callable dispatch wrappers.
-//  The pack/unpack kernels are launched from GpuHaloExchange (halo_exchange.hpp).
-//  cudaGetLastError() checks belong in the caller after <<<>>> launches.
+//  内核只做“按面节点列表把 Q 个值搬进/搬出连续缓冲”，通信本身在宿主侧走
+//  MPI。wrapper 用格子标签手动分派，因为这个文件不能引入宿主配置层头文件。
 
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/communication/halo_pack.hpp>
-#include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 
 namespace opencal::communication {
+
+namespace {
+constexpr int kThreads = 256;
+}
 
 // ============================================================================
 //  launch_pack_halo_kernel
@@ -31,14 +33,14 @@ __global__ void launch_pack_halo_kernel(
     int                 parity)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= N_face) return;
+    if (idx >= static_cast<int>(N_face)) return;
 
     core::Index local_idx = d_send_map[idx];
-    // Coalesced read: consecutive threads read from consecutive
-    // d_send_map entries → scatter-gather through the SoA layout.
+    int n = static_cast<int>(N_face);
+    // SoA 布局与宿主 codec 相同：[q][face_node]；parity 选的是双缓冲里的一半。
     int base = parity * Q * static_cast<int>(N_total);
     for (int q = 0; q < Q; ++q) {
-        d_send_buf[idx * Q + q] = d_pdfs[base + q * static_cast<int>(N_total) + static_cast<int>(local_idx)];
+        d_send_buf[q * n + idx] = d_pdfs[base + q * static_cast<int>(N_total) + static_cast<int>(local_idx)];
     }
 }
 
@@ -52,19 +54,39 @@ __global__ void launch_unpack_halo_kernel(
     core::Index         N_face,
     const core::real_t* d_recv_buf,
     core::real_t*       d_pdfs,
+    core::real_t*       d_macro,
     core::Index         N_total,
     int                 Q,
     int                 parity)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= N_face) return;
+    if (idx >= static_cast<int>(N_face)) return;
 
     core::Index local_idx = d_recv_map[idx];
-    int base = parity * Q * static_cast<int>(N_total);
+    int n = static_cast<int>(N_face);
+    int total = static_cast<int>(N_total);
+    int base = parity * Q * total;
+
+    core::real_t rho = core::real_t(0);
+    core::real_t u[3] = {core::real_t(0), core::real_t(0), core::real_t(0)};
+
     for (int q = 0; q < Q; ++q) {
-        d_pdfs[base + q * static_cast<int>(N_total) + static_cast<int>(local_idx)]
-            = d_recv_buf[idx * Q + q];
+        const core::real_t fq = d_recv_buf[q * n + idx];
+        d_pdfs[base + q * total + static_cast<int>(local_idx)] = fq;
+        rho += fq;
+        for (int d = 0; d < Lattice::D; ++d)
+            u[d] += fq * static_cast<core::real_t>(Lattice::c_at(q, d));
     }
+
+    if (d_macro == nullptr) return;
+
+    // 与宿主 codec 逐项同义：rho=Σf，u=Σf·c/rho；rho 非正说明收到的数据已经
+    // 不可用，速度置零而不是产生 inf。
+    d_macro[0 * total + static_cast<int>(local_idx)] = rho;
+    const core::real_t inv_rho = (rho > core::real_t(0)) ? (core::real_t(1) / rho)
+                                                         : core::real_t(0);
+    for (int d = 0; d < Lattice::D; ++d)
+        d_macro[(d + 1) * total + static_cast<int>(local_idx)] = u[d] * inv_rho;
 }
 
 // ── Explicit instantiations ────────────────────────────────────────────────
@@ -74,21 +96,88 @@ template __global__ void launch_pack_halo_kernel<core::lattice::D2Q9>(
     core::Index, int, int);
 template __global__ void launch_unpack_halo_kernel<core::lattice::D2Q9>(
     const core::Index*, core::Index, const core::real_t*, core::real_t*,
-    core::Index, int, int);
+    core::real_t*, core::Index, int, int);
 
 template __global__ void launch_pack_halo_kernel<core::lattice::D3Q19>(
     const core::Index*, core::Index, const core::real_t*, core::real_t*,
     core::Index, int, int);
 template __global__ void launch_unpack_halo_kernel<core::lattice::D3Q19>(
     const core::Index*, core::Index, const core::real_t*, core::real_t*,
-    core::Index, int, int);
+    core::real_t*, core::Index, int, int);
 
 template __global__ void launch_pack_halo_kernel<core::lattice::D3Q27>(
     const core::Index*, core::Index, const core::real_t*, core::real_t*,
     core::Index, int, int);
 template __global__ void launch_unpack_halo_kernel<core::lattice::D3Q27>(
     const core::Index*, core::Index, const core::real_t*, core::real_t*,
-    core::Index, int, int);
+    core::real_t*, core::Index, int, int);
+
+// ============================================================================
+//  Host-callable wrappers
+// ============================================================================
+
+bool has_halo_kernel(LatticeTag tag)
+{
+    return tag == LatticeTag::D2Q9 || tag == LatticeTag::D3Q19 ||
+           tag == LatticeTag::D3Q27;
+}
+
+void launch_halo_pack(LatticeTag tag,
+                      const core::Index* d_nodes, core::Index n,
+                      const core::real_t* d_pdfs, core::real_t* d_send,
+                      core::Index n_total, int q, int parity,
+                      cudaStream_t stream)
+{
+    const int blocks = (static_cast<int>(n) + kThreads - 1) / kThreads;
+    switch (tag) {
+    case LatticeTag::D2Q9:
+        launch_pack_halo_kernel<core::lattice::D2Q9>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_pdfs, d_send,
+                                              n_total, q, parity);
+        break;
+    case LatticeTag::D3Q19:
+        launch_pack_halo_kernel<core::lattice::D3Q19>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_pdfs, d_send,
+                                              n_total, q, parity);
+        break;
+    case LatticeTag::D3Q27:
+        launch_pack_halo_kernel<core::lattice::D3Q27>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_pdfs, d_send,
+                                              n_total, q, parity);
+        break;
+    default:
+        break;
+    }
+}
+
+void launch_halo_unpack(LatticeTag tag,
+                        const core::Index* d_nodes, core::Index n,
+                        const core::real_t* d_recv, core::real_t* d_pdfs,
+                        core::real_t* d_macro,
+                        core::Index n_total, int q, int parity,
+                        cudaStream_t stream)
+{
+    const int blocks = (static_cast<int>(n) + kThreads - 1) / kThreads;
+    switch (tag) {
+    case LatticeTag::D2Q9:
+        launch_unpack_halo_kernel<core::lattice::D2Q9>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_recv, d_pdfs,
+                                              d_macro, n_total, q, parity);
+        break;
+    case LatticeTag::D3Q19:
+        launch_unpack_halo_kernel<core::lattice::D3Q19>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_recv, d_pdfs,
+                                              d_macro, n_total, q, parity);
+        break;
+    case LatticeTag::D3Q27:
+        launch_unpack_halo_kernel<core::lattice::D3Q27>
+            <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_recv, d_pdfs,
+                                              d_macro, n_total, q, parity);
+        break;
+    default:
+        break;
+    }
+}
 
 } // namespace opencal::communication
 

@@ -71,11 +71,11 @@ void launch_gpu_anti_bounce_back(const backend::GpuBoundaryLaunchArgs& args, cud
 } // namespace opencal::boundaries::pdf::inlet_outlet::pressure_bc
 
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_GPU_BOUNDARY("Pressure_AntiBB", D2Q9,  pabb_d2q9,
+OPENCAL_REGISTER_GPU_BOUNDARY(PressureOutlet, D2Q9,  pabb_d2q9,
     opencal::boundaries::pdf::inlet_outlet::pressure_bc::launch_gpu_anti_bounce_back<opencal::core::lattice::D2Q9>);
-OPENCAL_REGISTER_GPU_BOUNDARY("Pressure_AntiBB", D3Q19, pabb_d3q19,
+OPENCAL_REGISTER_GPU_BOUNDARY(PressureOutlet, D3Q19, pabb_d3q19,
     opencal::boundaries::pdf::inlet_outlet::pressure_bc::launch_gpu_anti_bounce_back<opencal::core::lattice::D3Q19>);
-OPENCAL_REGISTER_GPU_BOUNDARY("Pressure_AntiBB", D3Q27, pabb_d3q27,
+OPENCAL_REGISTER_GPU_BOUNDARY(PressureOutlet, D3Q27, pabb_d3q27,
     opencal::boundaries::pdf::inlet_outlet::pressure_bc::launch_gpu_anti_bounce_back<opencal::core::lattice::D3Q27>);
 // NOLINTEND(cert-err58-cpp)
 

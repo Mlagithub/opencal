@@ -95,7 +95,7 @@ token 顺序固定，全小写，下划线分隔：
 | MPI 运行 | `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` |
 | MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
 
-已有构建目录：`build-ci`（CPU，CUDA/MPI 关闭，跑 ctest）、`build_cuda`（CUDA 开、MPI 关、arch 75）、`build_cuda_f32`（CUDA + float）、`build_f32`（CPU + float）。
+已有构建目录：`build-ci`（CPU，CUDA/MPI 关闭，跑 ctest）、`build_cuda`（CUDA 开、MPI 关、arch 75）、`build_mpi_cuda`（CUDA + MPI，跑多 rank 对拍）、`build_cuda_f32`（CUDA + float）、`build_f32`（CPU + float）。
 
 五条硬约束：
 
@@ -130,3 +130,28 @@ cmake -S . -B build_cuda -G Ninja `
 ```
 
 编译器路径必须用正斜杠，反斜杠会被 CMake 当成转义写进 `CMakeCCompiler.cmake` 而配置失败。
+
+MPI + CUDA 构建（首次配置一次，`INCLUDE`/`LIB` 要额外加 MS-MPI）：
+
+```powershell
+$mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
+$env:INCLUDE = "$env:INCLUDE;$mpiSdk\Include"
+$env:LIB = "$env:LIB;$mpiSdk\Lib\x64"
+$env:PATH = "C:\Program Files\Microsoft MPI\Bin;$env:PATH"
+cmake -S . -B build_mpi_cuda -G Ninja `
+  -DCMAKE_MAKE_PROGRAM="C:/PROGRA~1/MIB055~1/18/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe" `
+  -DCMAKE_C_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
+  -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
+  -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=ON `
+  -DCMAKE_CUDA_ARCHITECTURES=75
+mpiexec -n 2 build_mpi_cuda\bin\opencal_examples.exe --config case.yaml --output-dir out\run
+```
+
+GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
+
+- **一个 rank 只算一张卡**。域分解只有 MPI 那一套（BlockMap / BlockDomain / IndexLists / halo 拓扑），GPU 只是这个块的计算设备；没有「每节点多卡」的配置项，要多用几张卡就多开 rank。
+- **设备选择是 `rank % device_count`**，rank 数多于卡数时复用（正确但互相争用）。
+- **MPI 交换走设备**：`Execution.Backend=Cuda` 时 halo 由 `GpuHaloPackStrategy` 打包/解包（读设备上的分布函数），宿主缓冲只做传输载体，`Execution.Communication.PdfMode` 只能是 `FullPdf`。
+- 单机多 rank 都落在 device 0（`CMAKE_CUDA_ARCHITECTURES=75`），多卡真机与 GPU-aware MPI 都还没做。
+
+验证多 rank 是否一致：同一算例 `-n 1`（`Blocks=[1,1,1]`）与 `-n 2`（`Blocks=[2,1,1]`）各跑一次，比较 `FieldSnapshot` 的内区（去掉 halo 重叠层）应逐位相同。

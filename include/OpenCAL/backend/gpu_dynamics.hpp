@@ -134,6 +134,17 @@ struct DeviceNeeInletParams {
     core::Index  interior_offset; // signed offset from inlet to interior fluid cell
 };
 
+/// ZeroGradientOutlet device parameters.  The donor cell sits one node inside
+/// the domain along the face normal, so the kernel needs the grid extents to
+/// turn a flat index back into coordinates.
+struct DeviceZeroGradientParams {
+    core::Index nx;
+    core::Index ny;
+    int dir_x;
+    int dir_y;
+    int dir_z;
+};
+
 // ============================================================================
 //  upload helpers (cold path — called during compile())
 // ============================================================================

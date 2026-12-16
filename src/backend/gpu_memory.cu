@@ -86,12 +86,20 @@ DeviceFieldStorage::~DeviceFieldStorage() {
 DeviceFieldStorage DeviceFieldStorage::from_host(const domain::FieldStorage& src,
                                                    int device_id,
                                                    cudaStream_t stream) {
-    OPENCAL_DEBUG("DeviceFieldStorage::from_host: ", src.size_bytes(),
+    // 设备侧按 num_nodes 作为分量步长，宿主若带填充（align > 1）则逐分量的
+    // 起始位置不同，整块 memcpy 会把填充值当成数据。这里拒绝而不是静默搬错。
+    ASSERT_ENSURE(src.padded_nodes() == src.num_nodes(),
+                  InvalidArgument, "DeviceFieldStorage::from_host",
+                  "host storage is padded; the device layout needs one stride");
+    const std::size_t bytes =
+        static_cast<std::size_t>(src.num_nodes()) *
+        static_cast<std::size_t>(src.num_components()) * sizeof(core::real_t);
+    OPENCAL_DEBUG("DeviceFieldStorage::from_host: ", bytes,
                   " bytes H→D to GPU ", device_id);
     DeviceFieldStorage dev(src.num_nodes(), src.num_components(), device_id);
     OPENCAL_CUDA_CHECK(cudaSetDevice(device_id), "DeviceFieldStorage::from_host/cudaSetDevice");
     OPENCAL_CUDA_CHECK(
-        cudaMemcpyAsync(dev.ptr_, src.data(), dev.size_bytes(),
+        cudaMemcpyAsync(dev.ptr_, src.data(), bytes,
                         cudaMemcpyHostToDevice, stream),
         "DeviceFieldStorage::from_host/cudaMemcpyAsync");
     return dev;
@@ -99,6 +107,9 @@ DeviceFieldStorage DeviceFieldStorage::from_host(const domain::FieldStorage& src
 
 void DeviceFieldStorage::copy_to_host(domain::FieldStorage& dst,
                                        cudaStream_t stream) const {
+    ASSERT_ENSURE(dst.padded_nodes() == dst.num_nodes(),
+                  InvalidArgument, "DeviceFieldStorage::copy_to_host",
+                  "host storage is padded; the device layout needs one stride");
     OPENCAL_DEBUG("DeviceFieldStorage::copy_to_host: ", size_bytes(), " bytes D→H from GPU ", device_id_);
     OPENCAL_CUDA_CHECK(cudaSetDevice(device_id_), "DeviceFieldStorage::copy_to_host/cudaSetDevice");
     OPENCAL_CUDA_CHECK(
@@ -112,7 +123,8 @@ void DeviceFieldStorage::copy_from_host(const domain::FieldStorage& src,
     // A restart restores a FieldStorage whose layout was validated against the
     // device buffer at compile time; a mismatch here would silently reshape it.
     ASSERT_ENSURE(src.num_nodes() == num_nodes_ &&
-                      src.num_components() == num_components_,
+                      src.num_components() == num_components_ &&
+                      src.padded_nodes() == src.num_nodes(),
                   InvalidArgument, "DeviceFieldStorage::copy_from_host",
                   "host and device layouts differ");
     OPENCAL_DEBUG("DeviceFieldStorage::copy_from_host: ", size_bytes(),

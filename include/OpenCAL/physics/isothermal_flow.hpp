@@ -113,7 +113,9 @@ namespace opencal
             d.collision_type = dynamics_type_;
 
             auto& pdfs = d.pdf_view<Lattice>();
-            core::Index num_nodes = spec.grid.num_nodes();
+            // 用分布自己的节点数，而不是全局网格：MPI 分解后每个 rank 只持有
+            // 自己那块（含 halo），按全局尺寸填充会写到缓冲之外。
+            const core::Index num_nodes = pdfs.num_nodes();
             core::Vector<core::real_t, Lattice::D> u{};
             core::real_t feq[Lattice::Q];
             for (int q = 0; q < Lattice::Q; ++q)

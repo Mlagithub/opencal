@@ -83,11 +83,11 @@ void launch_gpu_nee_inlet(const backend::GpuBoundaryLaunchArgs& args, cudaStream
 } // namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
 
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_GPU_BOUNDARY("VelocityInlet_NEE", D2Q9,  nee_d2q9,
+OPENCAL_REGISTER_GPU_BOUNDARY(NeeVelocityInlet, D2Q9,  nee_d2q9,
     opencal::boundaries::pdf::inlet_outlet::velocity_inlet::launch_gpu_nee_inlet<opencal::core::lattice::D2Q9>);
-OPENCAL_REGISTER_GPU_BOUNDARY("VelocityInlet_NEE", D3Q19, nee_d3q19,
+OPENCAL_REGISTER_GPU_BOUNDARY(NeeVelocityInlet, D3Q19, nee_d3q19,
     opencal::boundaries::pdf::inlet_outlet::velocity_inlet::launch_gpu_nee_inlet<opencal::core::lattice::D3Q19>);
-OPENCAL_REGISTER_GPU_BOUNDARY("VelocityInlet_NEE", D3Q27, nee_d3q27,
+OPENCAL_REGISTER_GPU_BOUNDARY(NeeVelocityInlet, D3Q27, nee_d3q27,
     opencal::boundaries::pdf::inlet_outlet::velocity_inlet::launch_gpu_nee_inlet<opencal::core::lattice::D3Q27>);
 // NOLINTEND(cert-err58-cpp)
 

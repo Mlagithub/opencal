@@ -27,6 +27,9 @@ struct InitContext
     int dim = 2;
     /// Global origin of this rank in lattice units.  Serial runs use 0.
     double origin_x = 0.0, origin_y = 0.0, origin_z = 0.0;
+    /// 整个域的格点数（不含 halo）。MPI 分解后 nx/ny/nz 只是本块，依赖域尺寸
+    /// 的初始场（波长一类）必须用这里的值，否则各块取样到不同的场。
+    core::Index domain_nx = 0, domain_ny = 0, domain_nz = 1;
     /// 1 = this node may be written by the condition; null means all.
     const std::vector<std::uint8_t> *mask = nullptr;
     /// The condition's own YAML sub-view.

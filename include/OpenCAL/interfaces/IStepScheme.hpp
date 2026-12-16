@@ -90,6 +90,12 @@ public:
     /// scheme through sweeps read it from the sweep, so a scheme forwarding
     /// its collision operator's mask must override this.
     virtual std::uint64_t last_error_mask() const { return 0; }
+
+    /// Clear the mask at the start of a step.  A step runs several node
+    /// batches (inner, then outer); each batch ORs its own findings into the
+    /// mask, so without an explicit per-step reset the last batch would erase
+    /// what the earlier ones found.
+    virtual void reset_error_mask() {}
 };
 
 } // namespace opencal::core

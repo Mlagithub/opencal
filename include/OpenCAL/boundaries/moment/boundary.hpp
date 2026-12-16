@@ -23,6 +23,7 @@
 //  Registering it is one line in register_builtin_boundaries(), so a new
 //  condition costs one file plus one line.
 
+#include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/boundary_spec.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -30,54 +31,15 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace opencal::boundaries::moment
 {
-    inline const char *to_string(BoundaryKind kind)
-    {
-        switch (kind)
-        {
-        case BoundaryKind::VelocityInlet:
-            return "VelocityInlet";
-        case BoundaryKind::ZeroGradientOutlet:
-            return "ZeroGradientOutlet";
-        case BoundaryKind::ConvectiveOutlet:
-            return "ConvectiveOutlet";
-        case BoundaryKind::Symmetry:
-            return "Symmetry";
-        case BoundaryKind::Periodic:
-            return "Periodic";
-        case BoundaryKind::BounceBack:
-            return "BounceBack";
-        case BoundaryKind::MovingWall:
-            return "MovingWall";
-        }
-        return "Unknown";
-    }
-
-    inline BoundaryKind parse_kind(const std::string &name)
-    {
-        if (name == "VelocityInlet")
-            return BoundaryKind::VelocityInlet;
-        if (name == "ZeroGradientOutlet")
-            return BoundaryKind::ZeroGradientOutlet;
-        if (name == "ConvectiveOutlet")
-            return BoundaryKind::ConvectiveOutlet;
-        if (name == "Symmetry")
-            return BoundaryKind::Symmetry;
-        if (name == "Periodic")
-            return BoundaryKind::Periodic;
-        if (name == "BounceBack")
-            return BoundaryKind::BounceBack;
-        if (name == "MovingWall")
-            return BoundaryKind::MovingWall;
-        throw std::invalid_argument("unknown boundary kind: " + name);
-    }
 
     /// One node of a patch.  Shared with the distribution boundary description
     /// so the zone parser and both builders agree on donor/q semantics.
@@ -137,8 +99,9 @@ namespace opencal::boundaries::moment
     using boundary_factory =
         std::unique_ptr<IMomentBoundary<D, MacroT, PiT>> (*)(const BoundarySpec &);
 
-    /// Kind -> factory table.  Conditions are selected by enum in the hot
-    /// assembly and by name when a configuration file names them.
+    /// Kind -> factory table.  The kind is the only selector: a name is
+    /// resolved once by the configuration parser, so a condition added here is
+    /// reachable only through the shared catalogue.
     template <int D, class MacroT, class PiT>
     class BoundaryRegistry
     {
@@ -147,34 +110,26 @@ namespace opencal::boundaries::moment
 
         void add(BoundaryKind kind, boundary_factory<D, MacroT, PiT> make)
         {
-            factories_[static_cast<int>(kind)] = make;
+            factories_[kind] = make;
         }
 
         bool contains(BoundaryKind kind) const
         {
-            return factories_.find(static_cast<int>(kind)) != factories_.end();
+            return factories_.find(kind) != factories_.end();
         }
 
         std::unique_ptr<boundary_t> create(BoundaryKind kind,
                                            const BoundarySpec &spec) const
         {
-            const auto it = factories_.find(static_cast<int>(kind));
+            const auto it = factories_.find(kind);
             if (it == factories_.end())
                 throw std::runtime_error(std::string("unregistered boundary: ") +
-                                         to_string(kind));
+                                         boundaries::boundary_kind_name(kind));
             return it->second(spec);
         }
 
-        std::unique_ptr<boundary_t> create(const std::string &name,
-                                           const BoundarySpec &spec) const
-        {
-            BoundarySpec resolved = spec;
-            resolved.kind = parse_kind(name);
-            return create(resolved.kind, resolved);
-        }
-
     private:
-        std::unordered_map<int, boundary_factory<D, MacroT, PiT>> factories_;
+        std::map<BoundaryKind, boundary_factory<D, MacroT, PiT>> factories_;
     };
 
 } // namespace opencal::boundaries::moment

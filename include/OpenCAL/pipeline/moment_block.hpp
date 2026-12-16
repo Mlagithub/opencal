@@ -126,12 +126,6 @@ namespace opencal::pipeline
             return condition;
         }
 
-        std::shared_ptr<boundary_condition_t> add_boundary(const std::string &name,
-                                                           const BoundarySpec &spec)
-        {
-            return add_boundary(boundaries::moment::parse_kind(name), spec);
-        }
-
         view_t current_view()
         {
             return view_t(storage->current(), storage->macro_params(),

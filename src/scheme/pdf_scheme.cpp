@@ -33,6 +33,11 @@ void PdfScheme::execute(StepStage stage,
     case StepStage::Reconstruct:
         // A step starts committed; Swap is the only stage that can withdraw it.
         last_step_committed_ = true;
+        // 稳定性 mask 按步归零：Update 阶段会跑多个节点批次，各批次只做累计。
+        for (auto& ls : inner_collision_sweeps_)
+            if (ls.stability) ls.stability->reset_error_mask();
+        for (auto& ls : outer_collision_sweeps_)
+            if (ls.stability) ls.stability->reset_error_mask();
         // Clear per-component force fields before any sweep can accumulate.
         for (auto& ff : force_fields_) {
             std::fill_n(ff.fx_data(), ff.num_nodes(), 0.0);

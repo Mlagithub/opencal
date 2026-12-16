@@ -465,7 +465,7 @@ InitialCondition:
 #       MovingWall          — moving no-slip wall (lid-driven cavity)
 #       CurvedWall          — curved solid boundary (uses InterpolatedBB + LinkDetector)
 #       VelocityInlet       — prescribed velocity inlet (NEE method)
-#       PressureInlet       — prescribed pressure inlet (Zou-He / NEE)
+#       VelocityInlet_NEE   — same inlet, pinned to the NEE stencil on every backend
 #       ZeroGradientOutlet  — zero-gradient outflow (copy from interior)
 #       ConvectiveOutlet    — convective outflow (vortex-friendly)
 #       ConvectiveOutflow   — alias for ConvectiveOutlet
@@ -527,7 +527,7 @@ InitialCondition:
 #                    进出口之间激起声学驻波，通量/阻力统计会一直振荡
 #
 #   density   : core::real_t (optional, default 1.0)
-#     Target density for PressureInlet / PressureOutlet boundary.
+#     Target density for PressureOutlet boundary.
 #
 #   wall_dir  : int (optional, default 1)
 #     Direction from boundary node toward interior (+1 or -1 along wall_axis).

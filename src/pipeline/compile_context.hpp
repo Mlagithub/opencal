@@ -22,6 +22,7 @@
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
+#include <OpenCAL/communication/gpu_halo_codec.hpp>
 #endif
 
 namespace opencal
@@ -99,6 +100,9 @@ struct CompileContext {
     std::vector<std::shared_ptr<backend::GpuBoundarySweep>> gpu_boundary_sweeps;
     std::vector<GpuBoundaryDispatch> gpu_boundary_dispatches;
     std::vector<std::shared_ptr<backend::GpuCollisionSweep>> gpu_collision_sweeps;
+    // 设备侧 halo 交换的绑定，索引与分布无关，靠分布地址匹配；只在
+    // MPI + GPU 下被 compile_mpi_halo 消费。
+    std::vector<communication::GpuHaloBinding> gpu_halo_bindings;
 #endif
 };
 

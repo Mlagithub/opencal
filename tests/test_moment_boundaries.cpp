@@ -100,10 +100,10 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
         ASSERT_TRUE(reg.contains(kind));
         auto boundary = reg.create(kind, spec(kind));
         EXPECT_NE(boundary, nullptr);
-        EXPECT_STREQ(boundary->name(), mb::to_string(kind));
+        EXPECT_STREQ(boundary->name(), opencal::boundaries::boundary_kind_name(kind));
     }
 
-    EXPECT_THROW(reg.create("NotAKind", spec(BoundaryKind::Periodic)),
+    EXPECT_THROW(opencal::boundaries::parse_boundary_kind("NotAKind"),
                  std::invalid_argument);
 
     Reg2 empty;

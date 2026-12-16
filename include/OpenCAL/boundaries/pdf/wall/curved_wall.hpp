@@ -67,24 +67,24 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER(DistributionBoundaryCondition, CurvedWall, core::lattice::D2Q9,
+OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D2Q9,
                  (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "CurvedWall", cw_d2q9);
-OPENCAL_REGISTER(DistributionBoundaryCondition, CurvedWall, core::lattice::D3Q19,
+                 BoundaryKind::CurvedWall, cw_d2q9);
+OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D3Q19,
                  (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "CurvedWall", cw_d3q19);
-OPENCAL_REGISTER(DistributionBoundaryCondition, CurvedWall, core::lattice::D3Q27,
+                 BoundaryKind::CurvedWall, cw_d3q19);
+OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D3Q27,
                  (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
                   const domain::FlagField&, core::span<const core::Index>,
                   const preprocessing::ZoneDescriptor&,
                   core::Index, core::Index, core::Index),
-                 "CurvedWall", cw_d3q27);
+                 BoundaryKind::CurvedWall, cw_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::wall

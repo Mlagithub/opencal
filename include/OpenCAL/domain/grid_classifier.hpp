@@ -96,7 +96,11 @@ public:
     //  An outer node has at least one neighbour in {MpiHaloCell, OutOfDomain}.
 
     template <typename Lattice>
-    static void build_inner_outer(Result& result, const GridSpec& grid);
+    /// nx/ny/nz are the *memory* dimensions of the block this rank owns (halo
+    /// included).  Passing the global grid here decodes memory indices with the
+    /// wrong stride, which mostly mislabels MPI halo neighbours as local.
+    static void build_inner_outer(Result& result,
+                                  core::Index nx, core::Index ny, core::Index nz);
 };
 
 // ============================================================================

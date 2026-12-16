@@ -201,6 +201,22 @@ struct FunctionRegistrar {
         _reg_##suffix{                                                          \
             OPENCAL_COMPONENT_REGISTRY(Base, ArgsTuple)::instance(), RegName }
 
+// Keyed components select on an enum instead of a name string.  A miss then
+// means the capability is missing rather than the name being misspelled, which
+// is what lets a configuration be checked against a representation or backend
+// before it runs.
+//
+// OPENCAL_REGISTER_KIND(KeyType, Base, Impl, Lat, ArgsTuple, Kind, suffix)
+#define OPENCAL_REGISTER_KIND(KeyType, Base, Impl, Lat, ArgsTuple, Kind, suffix)\
+    static const opencal::core::Registrar<                                      \
+        opencal::core::Registry<KeyType, std::unique_ptr<Base>,                 \
+                                OPENCAL_UNWRAP(ArgsTuple)>,                     \
+        Impl<Lat>>                                                             \
+        _reg_##suffix{                                                          \
+            opencal::core::Registry<KeyType, std::unique_ptr<Base>,             \
+                                    OPENCAL_UNWRAP(ArgsTuple)>::instance(),     \
+            Kind }
+
 // For types with a default constructor; the observer is configured later.
 #define OPENCAL_REGISTER_OBSERVER(Base, Impl, RegName, suffix)                  \
     static const opencal::core::Registrar<                                      \

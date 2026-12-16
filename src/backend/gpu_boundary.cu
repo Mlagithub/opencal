@@ -151,6 +151,53 @@ __global__ void launch_moving_wall_kernel(
 }
 
 // ============================================================================
+//  launch_zero_gradient_kernel
+// ============================================================================
+//
+//  f_i(node) = f_i(donor)，donor 是沿面法向退一个节点、并夹在域内的那个格子。
+//  与宿主 ZeroGradientOutlet 逐行同义：整条分布直接抄，不做方向筛选。
+
+template <typename Lattice>
+__global__ void launch_zero_gradient_kernel(
+    core::real_t*                     d_pdfs,
+    const core::Index*                d_nodes,
+    core::Index                       N_nodes,
+    core::Index                       N_total,
+    const DeviceZeroGradientParams*   params,
+    int                               parity)
+{
+    int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N_nodes) return;
+
+    const core::Index idx = d_nodes[t];
+    const core::Index nx = params->nx;
+    const core::Index ny = params->ny;
+
+    // 平面索引 -> 坐标 -> 夹紧 -> 平面索引，与宿主用同一套换算。
+    const core::Index z = idx / (nx * ny);
+    const core::Index y = (idx / nx) % ny;
+    const core::Index x = idx % nx;
+
+    auto clamp_axis = [](core::Index v, core::Index n, int dir) -> core::Index {
+        const long long shifted = static_cast<long long>(v) + dir;
+        if (shifted < 0) return 0;
+        if (shifted > static_cast<long long>(n) - 1)
+            return static_cast<core::Index>(n) - 1;
+        return static_cast<core::Index>(shifted);
+    };
+
+    const core::Index donor = clamp_axis(x, nx, params->dir_x) +
+                              clamp_axis(y, ny, params->dir_y) * nx +
+                              clamp_axis(z, N_total / (nx * ny), params->dir_z) * nx * ny;
+
+    const std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
+    for (int i = 0; i < Lattice::Q; ++i) {
+        d_pdfs[base + static_cast<std::size_t>(i) * N_total + idx] =
+            d_pdfs[base + static_cast<std::size_t>(i) * N_total + donor];
+    }
+}
+
+// ============================================================================
 //  launch_gpu_boundary — host-callable boundary dispatch
 // ============================================================================
 
@@ -281,6 +328,16 @@ template __global__ void launch_periodic_kernel<core::lattice::D3Q19>(
     core::real_t*, const core::Index*, core::Index, core::Index, int);
 template __global__ void launch_periodic_kernel<core::lattice::D3Q27>(
     core::real_t*, const core::Index*, core::Index, core::Index, int);
+
+template __global__ void launch_zero_gradient_kernel<core::lattice::D2Q9>(
+    core::real_t*, const core::Index*, core::Index, core::Index,
+    const DeviceZeroGradientParams*, int);
+template __global__ void launch_zero_gradient_kernel<core::lattice::D3Q19>(
+    core::real_t*, const core::Index*, core::Index, core::Index,
+    const DeviceZeroGradientParams*, int);
+template __global__ void launch_zero_gradient_kernel<core::lattice::D3Q27>(
+    core::real_t*, const core::Index*, core::Index, core::Index,
+    const DeviceZeroGradientParams*, int);
 
 } // namespace opencal::backend
 

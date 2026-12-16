@@ -862,12 +862,6 @@ public:
         add_boundary(0, kind, spec);
     }
 
-    void add_boundary(const std::string &name,
-                      const boundaries::moment::BoundarySpec &spec)
-    {
-        add_boundary(0, boundaries::moment::parse_kind(name), spec);
-    }
-
     /// Build one boundary instance and register the two sweeps that share it:
     /// pre-stream in PreCollision, post-stream in Boundary.
     void add_boundary(int block_index, BoundaryKind kind,
@@ -885,7 +879,7 @@ public:
         if (device_handled)
             append_gpu_patches(kind, spec);
 
-        const std::string label = boundaries::moment::to_string(kind);
+        const std::string label = boundaries::boundary_kind_name(kind);
         // PreCollision and Boundary are always supported by this scheme, so a
         // false return would mean the phase table drifted: treat it as an
         // internal error instead of silently dropping a boundary stage.

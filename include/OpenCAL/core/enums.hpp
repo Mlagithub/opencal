@@ -53,15 +53,28 @@ namespace opencal
         Other
     };
 
+    /// Physical condition of a boundary patch.  This is the only identity a
+    /// zone carries: configuration spellings, the distribution registry, the
+    /// moment registry and the device registry all select on these values, so
+    /// a condition cannot be known under one name on one path and another name
+    /// elsewhere.
+    ///
+    /// VelocityInlet and NeeVelocityInlet prescribe the same quantity through
+    /// different reconstruction stencils; they are separate kinds because the
+    /// stencils produce different results and a configuration must be able to
+    /// ask for a specific one.
     enum class BoundaryKind
     {
         VelocityInlet,
+        NeeVelocityInlet,
         ZeroGradientOutlet,
         ConvectiveOutlet,
+        PressureOutlet,
         Symmetry,
         Periodic,
         BounceBack,
         MovingWall,
+        CurvedWall,
     };
 
     /**

@@ -75,6 +75,18 @@ TEST(PdfCollisionOperator, SchemeUsesInjectedOperator) {
     EXPECT_EQ(pull.last_error_mask(), 0x5u);
     EXPECT_FALSE(pull.step_completed());
 
+    // 一个 step 会跑 inner、outer 两批：批次之间是累计，后一批不能抹掉
+    // 前一批发现的失败。清零只发生在每步开始时。
+    raw->mask = 0x2u;
+    pull.collide_and_stream_batch(batch, 0);
+    EXPECT_EQ(pull.last_error_mask(), 0x7u);
+    raw->mask = 0x4u;
+    pull.collide_and_stream_batch(batch, 0);
+    EXPECT_EQ(pull.last_error_mask(), 0x7u);
+
+    pull.reset_error_mask();
+    EXPECT_TRUE(pull.step_completed());
+
     raw->mask = 0u;
     pull.execute(StepStage::Update, batch, 0);
     EXPECT_TRUE(pull.step_completed());

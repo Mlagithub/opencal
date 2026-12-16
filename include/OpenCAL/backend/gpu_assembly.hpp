@@ -51,11 +51,10 @@ struct DeviceAssembly {
     /// CUDA device ordinal (0 … device_count-1)
     int gpu_id = 0;
 
-    /// Primary stream: collision kernel launches, H2D/D2H transfers
+    /// Primary stream: collision kernel launches, H2D/D2H transfers.
+    /// Halo pack/unpack runs here too: it reads and writes the same device
+    /// buffers as the collision, so one stream is what keeps them ordered.
     cudaStream_t compute_stream = nullptr;
-
-    /// Secondary stream: halo pack / unpack (set up by GpuHaloExchange)
-    cudaStream_t halo_stream = nullptr;
 
     /// One DeviceDistribution per LBM distribution (fluid, thermal, …)
     std::vector<DeviceDistribution> distributions;

@@ -8,6 +8,7 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
+#include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <cuda_runtime.h>
@@ -61,6 +62,17 @@ __global__ void launch_periodic_kernel(
     core::Index         N_pairs,
     core::Index         N_total,
     int                 parity);
+
+/// Zero-gradient outlet: every node copies its whole distribution from the
+/// donor one node inside the domain, matching the host implementation.
+template <typename Lattice>
+__global__ void launch_zero_gradient_kernel(
+    core::real_t*                     d_pdfs,
+    const core::Index*                d_nodes,
+    core::Index                       N_nodes,
+    core::Index                       N_total,
+    const DeviceZeroGradientParams*   params,
+    int                               parity);
 
 // ============================================================================
 //  launch_gpu_boundary — host-callable dispatch

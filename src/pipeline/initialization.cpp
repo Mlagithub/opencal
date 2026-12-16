@@ -1,5 +1,6 @@
 #include <OpenCAL/initialization/projector.hpp>
 
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -267,7 +268,28 @@ void apply_initial_conditions(SimulationAssembly &sim,
         ctx.origin_z = config.grid.dx[2] > 0.0
                            ? config.grid.domain_min[2] / config.grid.dx[2]
                            : 0.0;
+        // MPI：初始场按全局坐标取样，否则每个块都从同一相位开始，块之间的
+        // 初值就对不上。块的 global_bounds() 下限已含 halo 偏移，正好等于
+        // 本地索引 0 的全局坐标。
+        if (sim.use_mpi)
+        {
+            const int rank = communication::MpiGuard::instance().rank();
+            for (const auto &blk : sim.mpi_blocks)
+            {
+                if (blk.owner_rank != rank)
+                    continue;
+                const auto bounds = blk.block.global_bounds();
+                ctx.origin_x = static_cast<double>(bounds.x0);
+                ctx.origin_y = static_cast<double>(bounds.y0);
+                ctx.origin_z = static_cast<double>(bounds.z0);
+                break;
+            }
+        }
         ctx.mask = mask_ptr;
+        // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。
+        ctx.domain_nx = sim.use_mpi ? sim.global_domain.Nx : sim.nx;
+        ctx.domain_ny = sim.use_mpi ? sim.global_domain.Ny : sim.ny;
+        ctx.domain_nz = sim.use_mpi ? sim.global_domain.Nz : sim.nz;
         ctx.params = ic_spec.params;
 
         condition->apply(ctx, fields);

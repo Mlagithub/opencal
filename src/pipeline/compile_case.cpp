@@ -28,6 +28,8 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/boundary_kind.hpp>
+#include <OpenCAL/boundaries/register_builtins.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
@@ -49,10 +51,7 @@
 #include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
-#include <OpenCAL/backend/gpu_compiler.hpp>
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
-#include <OpenCAL/communication/distributed_topology.hpp>
-#include <OpenCAL/communication/halo_exchange.hpp>
 #endif
 
 #include "compile_case.hpp"
@@ -81,30 +80,42 @@ namespace opencal
     //  Zone → preprocessing pipeline
     // ============================================================================
 
-    /// Map a YAML boundary_kind string to the corresponding NodeFlag.
-    /// Returns NodeFlag::FLUID for unknown keys.
+    /// Map a zone's boundary name to the node flag the grid classifier expects.
+    /// Returns NodeFlag::FLUID for a name the catalogue does not know; the
+    /// caller turns that into a configuration error, so an unsupported name is
+    /// rejected before any builder runs.
     static NodeFlag map_boundary_kind_to_flag(const std::string &bk)
     {
-        if (bk == "BounceBack")
+        BoundaryKind kind;
+        try
+        {
+            kind = boundaries::parse_boundary_kind(bk);
+        }
+        catch (const std::invalid_argument &)
+        {
+            return NodeFlag::FLUID;
+        }
+
+        switch (kind)
+        {
+        case BoundaryKind::BounceBack:
             return NodeFlag::SOLID_BOUNCE_BACK;
-        if (bk == "CurvedWall")
+        case BoundaryKind::CurvedWall:
             return NodeFlag::SOLID_CURVED;
-        if (bk == "MovingWall")
+        case BoundaryKind::MovingWall:
             return NodeFlag::MOVING_WALL;
-        if (bk == "VelocityInlet")
+        case BoundaryKind::VelocityInlet:
+        case BoundaryKind::NeeVelocityInlet:
             return NodeFlag::INLET_VELOCITY;
-        if (bk == "PressureInlet")
-            return NodeFlag::INLET_PRESSURE;
-        if (bk == "ZeroGradientOutlet" ||
-            bk == "ConvectiveOutlet" ||
-            bk == "ConvectiveOutflow" ||
-            bk == "Pressure_AntiBB" ||
-            bk == "PressureOutlet")
+        case BoundaryKind::ZeroGradientOutlet:
+        case BoundaryKind::ConvectiveOutlet:
+        case BoundaryKind::PressureOutlet:
             return NodeFlag::OUTLET;
-        if (bk == "Symmetry")
+        case BoundaryKind::Symmetry:
             return NodeFlag::SYMMETRY;
-        if (bk == "Periodic")
+        case BoundaryKind::Periodic:
             return NodeFlag::PERIODIC;
+        }
         return NodeFlag::FLUID;
     }
 
@@ -618,6 +629,11 @@ namespace opencal
             .root = config.root,
             .output_dir = output_dir,
             .sim = sim};
+
+        // The built-in boundary tables live in the library; this reference keeps
+        // that translation unit linked so the tables are populated even when the
+        // application does not include the aggregate header.
+        boundaries::ensure_builtin_boundaries_linked();
 
         // Runtime thread selection must precede the first parallel region
         // (preprocessing already uses OpenMP).

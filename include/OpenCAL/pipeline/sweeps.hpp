@@ -37,6 +37,8 @@ public:
 
     std::uint64_t last_error_mask() const override { return scheme_.last_error_mask(); }
 
+    void reset_error_mask() override { scheme_.reset_error_mask(); }
+
 protected:
     core::IStepScheme& scheme_;
     core::span<const core::Index> indices_{};

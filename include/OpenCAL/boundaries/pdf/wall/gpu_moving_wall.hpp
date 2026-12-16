@@ -29,11 +29,11 @@ void launch_gpu_moving_wall(const backend::GpuBoundaryLaunchArgs& args, cudaStre
 } // namespace opencal::boundaries::pdf::wall
 
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_GPU_BOUNDARY("MovingWall", D2Q9,  mw_d2q9,
+OPENCAL_REGISTER_GPU_BOUNDARY(MovingWall, D2Q9,  mw_d2q9,
     opencal::boundaries::pdf::wall::launch_gpu_moving_wall<opencal::core::lattice::D2Q9>);
-OPENCAL_REGISTER_GPU_BOUNDARY("MovingWall", D3Q19, mw_d3q19,
+OPENCAL_REGISTER_GPU_BOUNDARY(MovingWall, D3Q19, mw_d3q19,
     opencal::boundaries::pdf::wall::launch_gpu_moving_wall<opencal::core::lattice::D3Q19>);
-OPENCAL_REGISTER_GPU_BOUNDARY("MovingWall", D3Q27, mw_d3q27,
+OPENCAL_REGISTER_GPU_BOUNDARY(MovingWall, D3Q27, mw_d3q27,
     opencal::boundaries::pdf::wall::launch_gpu_moving_wall<opencal::core::lattice::D3Q27>);
 // NOLINTEND(cert-err58-cpp)
 

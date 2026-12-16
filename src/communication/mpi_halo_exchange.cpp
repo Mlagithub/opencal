@@ -58,21 +58,31 @@ void MpiHaloExchange::init(
             for (auto& codec : codecs_)
                 total_epn += codec->payload_size();
 
-            // Symmetric tag: both sides agree on (lo, hi) block pair and
-            // the Cartesian axis category of this velocity direction.
+            // Symmetric tag: both sides agree on (lo, hi) block pair and on the
+            // shared face, so that a rank's send and its neighbour's recv land on
+            // the same tag.
             auto lo = std::min(blk.block_id(), halo.neighbor_block);
             auto hi = std::max(blk.block_id(), halo.neighbor_block);
-            // Map the Cartesian offset to an axis category (0–6 for
-            // face / edge / corner groups).  Both sides have the same
-            // |dx|,|dy|,|dz| so the category is identical.
+            // 方向要按“从低号块指向高号块”规范化：本块是 +x 时这条消息流向 +x，
+            // 对端是 -x 时同一条消息也流向 +x，于是两侧算出的标识相同。只按
+            // |dx|,|dy|,|dz| 分类不够——两个块互相环绕时 ±x 是同一个对、同一类，
+            // 两条内容不同的消息会拿到同一个 tag，接收端只能按投递顺序匹配，
+            // 结果把对侧的同侧面塞进本侧 ghost。
             auto off = get_lattice_offset(blk.lattice_tag, dir);
-            int ax = (off.dx != 0) ? 1 : 0;
-            int ay = (off.dy != 0) ? 2 : 0;
-            int az = (off.dz != 0) ? 4 : 0;
-            int axis_cat = ax | ay | az;  // 1..7, unique per offset pattern
-            // Tag = pair_id * 8 + axis_cat   (8 categories, < 2^31 for any block count)
-            int tag = static_cast<int>(static_cast<core::Index>(lo * 1000 + hi) * 8
-                                       + axis_cat);
+            int flow[3] = {off.dx, off.dy, off.dz};
+            if (blk.block_id() > halo.neighbor_block) {
+                flow[0] = -flow[0];
+                flow[1] = -flow[1];
+                flow[2] = -flow[2];
+            }
+            int face_bits = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (flow[axis] == 0) continue;
+                face_bits |= (flow[axis] > 0 ? 1 : 2) << (2 * axis);
+            }
+            // Tag = pair_id * 64 + face_bits   (6 bits per signed face pattern)
+            int tag = static_cast<int>(static_cast<core::Index>(lo * 1000 + hi) * 64
+                                       + face_bits);
 
             HaloBuffer buf;
             buf.neighbor_rank = halo.neighbor_rank;

@@ -206,13 +206,12 @@ GridClassifier::Result GridClassifier::classify_points(
 // ============================================================================
 
 template <typename Lattice>
-void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
+void GridClassifier::build_inner_outer(Result& result,
+                                       core::Index alloc_Nx,
+                                       core::Index alloc_Ny,
+                                       core::Index alloc_Nz)
 {
     auto& idx_lists = result.index_lists;
-
-    const core::Index alloc_Nx = grid.alloc_Nx();
-    const core::Index alloc_Ny = grid.alloc_Ny();
-    const core::Index alloc_Nz = grid.alloc_Nz();
 
     const auto& fluid = idx_lists.fluid();
     std::vector<core::Index> inner, outer;
@@ -274,14 +273,14 @@ void GridClassifier::build_inner_outer(Result& result, const GridSpec& grid)
 // ============================================================================
 
 template void GridClassifier::build_inner_outer<core::lattice::D2Q5>(
-    Result&, const GridSpec&);
+    Result&, core::Index, core::Index, core::Index);
 template void GridClassifier::build_inner_outer<core::lattice::D2Q9>(
-    Result&, const GridSpec&);
+    Result&, core::Index, core::Index, core::Index);
 template void GridClassifier::build_inner_outer<core::lattice::D3Q7>(
-    Result&, const GridSpec&);
+    Result&, core::Index, core::Index, core::Index);
 template void GridClassifier::build_inner_outer<core::lattice::D3Q19>(
-    Result&, const GridSpec&);
+    Result&, core::Index, core::Index, core::Index);
 template void GridClassifier::build_inner_outer<core::lattice::D3Q27>(
-    Result&, const GridSpec&);
+    Result&, core::Index, core::Index, core::Index);
 
 } // namespace opencal::domain

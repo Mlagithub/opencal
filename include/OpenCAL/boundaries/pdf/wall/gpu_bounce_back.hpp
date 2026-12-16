@@ -25,11 +25,11 @@ void launch_gpu_bounce_back(const backend::GpuBoundaryLaunchArgs& args, cudaStre
 } // namespace opencal::boundaries::pdf::wall
 
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_GPU_BOUNDARY("BounceBack", D2Q9,  bb_d2q9,
+OPENCAL_REGISTER_GPU_BOUNDARY(BounceBack, D2Q9,  bb_d2q9,
     opencal::boundaries::pdf::wall::launch_gpu_bounce_back<opencal::core::lattice::D2Q9>);
-OPENCAL_REGISTER_GPU_BOUNDARY("BounceBack", D3Q19, bb_d3q19,
+OPENCAL_REGISTER_GPU_BOUNDARY(BounceBack, D3Q19, bb_d3q19,
     opencal::boundaries::pdf::wall::launch_gpu_bounce_back<opencal::core::lattice::D3Q19>);
-OPENCAL_REGISTER_GPU_BOUNDARY("BounceBack", D3Q27, bb_d3q27,
+OPENCAL_REGISTER_GPU_BOUNDARY(BounceBack, D3Q27, bb_d3q27,
     opencal::boundaries::pdf::wall::launch_gpu_bounce_back<opencal::core::lattice::D3Q27>);
 // NOLINTEND(cert-err58-cpp)
 

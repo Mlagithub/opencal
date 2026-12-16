@@ -12,9 +12,9 @@
 
 #include <OpenCAL/boundaries/pdf/wall/gpu_bounce_back.hpp>
 #include <OpenCAL/boundaries/pdf/wall/gpu_moving_wall.hpp>
-#include <OpenCAL/boundaries/pdf/periodic/gpu_periodic.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/gpu_equilibrium_inlet.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/gpu_convective_outflow.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/gpu_zero_gradient.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/pressure_bc/gpu_anti_bounce_back.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/gpu_nee_inlet.hpp>
 

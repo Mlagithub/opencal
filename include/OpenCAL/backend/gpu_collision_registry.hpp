@@ -14,6 +14,7 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
+#include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -42,6 +43,7 @@ struct GpuCollisionLaunchArgs {
     core::Index         N_nodes;
     core::Index         N_stride;
     int                 parity;
+    GpuGatherConfig     gather;        // offsets vs bounds-checked
 };
 
 using GpuCollisionLauncher = void (*)(const GpuCollisionLaunchArgs&, cudaStream_t);
@@ -99,8 +101,6 @@ inline std::size_t gpu_collision_count()
 //  pressure), 256 for D3Q19/D3Q27 — consistent with GPU boundary kernels
 //  and __launch_bounds__(256, 2).
 
-#include <OpenCAL/backend/gpu_collision.cuh>
-
 namespace opencal::backend {
 
 /// Composed collision entry — 统一 6 参数路径,
@@ -112,7 +112,8 @@ inline void launch_composed_collision_entry(const GpuCollisionLaunchArgs& args, 
     launch_composed_collision_kernel<Lattice, ComposedCollision>
         <<<blocks, threads, 0, stream>>>(
             args.d_pdfs, args.d_macro, args.d_force, args.d_params,
-            args.d_err_mask, args.d_indices, args.N_nodes, args.N_stride, args.parity);
+            args.d_err_mask, args.d_indices, args.N_nodes, args.N_stride,
+            args.parity, args.gather);
     cudaError_t launch_err = cudaGetLastError();
     if (launch_err != cudaSuccess) {
         OPENCAL_ERROR("Composed collision kernel launch failed: ",
@@ -140,7 +141,7 @@ inline void launch_composed_collision_entry(const GpuCollisionLaunchArgs& args, 
                 {std::string(Name), opencal::LatticeTag::LatTag}, \
                 opencal::backend::GpuCollisionEntry{ \
                     Name, opencal::LatticeTag::LatTag, Launcher, \
-                    opencal::backend::GpuCollisionParamType::ParamType}); \
+                    opencal::GpuCollisionParamType::ParamType}); \
             return true; \
         }(); \
     }

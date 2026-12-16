@@ -201,8 +201,13 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         if (zd.boundary_kind.empty())
             continue;
 
-        if (zd.boundary_kind == "BounceBack" || zd.boundary_kind == "MovingWall" ||
-            zd.boundary_kind == "CurvedWall")
+        // Resolved once here; the registry below selects on the kind, so the
+        // moment side and the distribution side cannot disagree on what a zone
+        // name means.
+        const BoundaryKind kind = boundaries::parse_boundary_kind(zd.boundary_kind);
+
+        if (kind == BoundaryKind::BounceBack || kind == BoundaryKind::MovingWall ||
+            kind == BoundaryKind::CurvedWall)
             continue; // handled by cut links / the wall stage
 
         // 设备内核实现了入口与两种出口（写下一层的补丁节点）；其余面条件
@@ -210,9 +215,9 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         // 才是权威，混用只会得到过期数据，所以在挂载时显式拒绝。
         ASSERT_ENSURE(
             spec.backend != BackendKind::Cuda ||
-                zd.boundary_kind == "VelocityInlet" ||
-                zd.boundary_kind == "ZeroGradientOutlet" ||
-                zd.boundary_kind == "ConvectiveOutlet",
+                kind == BoundaryKind::VelocityInlet ||
+                kind == BoundaryKind::ZeroGradientOutlet ||
+                kind == BoundaryKind::ConvectiveOutlet,
             ConfigValidationFailed, "Execution.Backend",
             "zone '" + zd.name + "' uses boundary '" + zd.boundary_kind +
                 "', which the device moment backend does not implement; use "
@@ -230,7 +235,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
 
         try
         {
-            moment_scheme->add_boundary(zd.boundary_kind, bspec);
+            moment_scheme->add_boundary(kind, bspec);
         }
         catch (const std::exception &error)
         {

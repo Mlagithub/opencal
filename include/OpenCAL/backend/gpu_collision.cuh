@@ -26,6 +26,30 @@ static constexpr uint64_t GPU_ERR_NAN_DENSITY       = 1ULL << 1;
 static constexpr uint64_t GPU_ERR_MACH_EXCEEDED     = 1ULL << 2;
 
 // ============================================================================
+//  GpuGatherConfig — how a kernel turns a node into its Q neighbour indices
+// ============================================================================
+//
+//  内侧节点用 __constant__ 里的 gather 偏移（一次加法）；外侧节点贴着数组
+//  边界，必须按坐标回绕或在越界方向退化成半程反弹，与宿主
+//  gather_then_collapse 的无偏移路径逐行同义。两套语义放在同一个核里，
+//  由启动参数选择，避免两份碰撞代码各自演化。
+
+struct GpuGatherConfig {
+    enum Mode : int {
+        Offsets = 0,        ///< idx + d_gather_offset（要求 Q 个邻居都在数组内）
+        BoundsChecked = 1,  ///< 坐标回绕 + 越界方向半程反弹
+    };
+
+    core::Index nx = 1;
+    core::Index ny = 1;
+    core::Index nz = 1;
+    int per_x = 0;
+    int per_y = 0;
+    int per_z = 0;
+    int mode = Offsets;
+};
+
+// ============================================================================
 //  Composed collision kernel (unified 6-param combinator path)
 // ============================================================================
 //
@@ -48,7 +72,8 @@ launch_composed_collision_kernel(
     const core::Index*  d_indices,
     core::Index         N_nodes,
     core::Index         N_stride,
-    int                 parity);
+    int                 parity,
+    GpuGatherConfig     gather);
 
 // ============================================================================
 //  launch_gpu_collision — host-callable kernel dispatch
@@ -66,6 +91,7 @@ void launch_gpu_collision(
     core::Index            N_nodes,
     core::Index            N_stride,
     int                    parity,
+    GpuGatherConfig        gather,
     cudaStream_t           stream);
 
 } // namespace opencal::backend
