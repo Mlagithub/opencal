@@ -52,6 +52,7 @@ GridClassifier::Result GridClassifier::classify_points(
     result.num_periodic_ghosts = 0;
     result.num_mpi_halos       = 0;
     result.num_out_of_domain   = 0;
+    result.num_physical_envelopes = 0;
 
     // ── Single pass over every allocated node ──────────────────────────
     for (core::Index mem_idx = 0; mem_idx < alloc_N; ++mem_idx) {
@@ -160,11 +161,12 @@ GridClassifier::Result GridClassifier::classify_points(
         }
 
         if (!in_global) {
-            // MPI padding node — add to IndexLists as SOLID_BOUNCE_BACK
-            result.point_classes[mem_idx] = PointClass::OutOfDomain;
-            result.num_out_of_domain++;
-            result.flag_field.set_flag(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
-            result.index_lists.add_node(mem_idx, NodeFlag::SOLID_BOUNCE_BACK);
+            // 物理域外的包络：这一面是本块的物理边界，没有任何 rank 会发送
+            // 这块数据。它不进 IndexLists（否则会被当成边界条件的作用对象），
+            // 也不填充；碰撞拉取时按“不可用邻居”走壁面闭合。
+            result.point_classes[mem_idx] = PointClass::PhysicalEnvelope;
+            result.num_physical_envelopes++;
+            result.flag_field.set_flag(mem_idx, NodeFlag::PHYSICAL_ENVELOPE);
         } else if (in_mpi_halo) {
             result.point_classes[mem_idx] = PointClass::MpiHaloCell;
             result.num_mpi_halos++;
@@ -195,6 +197,7 @@ GridClassifier::Result GridClassifier::classify_points(
                  result.index_lists.fluid().size(), " fluid, ",
                  result.num_periodic_ghosts, " periodic_ghost, ",
                  result.num_mpi_halos, " mpi_halo, ",
+                 result.num_physical_envelopes, " physical_envelope, ",
                  result.num_out_of_domain, " out_of_domain  (",
                  alloc_N, " total allocated nodes)");
 

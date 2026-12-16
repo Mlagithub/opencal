@@ -76,8 +76,6 @@ struct CompileContext {
     std::vector<core::Index> ghost_sync_map;
     std::vector<PointClass> point_classes;
 
-    std::vector<core::Index> mpi_physical_boundaries;
-
     // Material data owned by the compile transaction, moved into the assembly
     // when compilation finishes.
     std::vector<int16_t> material_ids;

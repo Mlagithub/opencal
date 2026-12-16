@@ -47,6 +47,9 @@ struct GpuGatherConfig {
     int per_y = 0;
     int per_z = 0;
     int mode = Offsets;
+    /// 标志场（设备指针）。BoundsChecked 分支用它识别物理面包络：包络没有
+    /// 发送方，读到它等于读到一块无人更新的内存，必须与越界一样走壁面闭合。
+    const uint8_t* flags = nullptr;
 };
 
 // ============================================================================

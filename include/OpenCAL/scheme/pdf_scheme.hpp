@@ -74,6 +74,10 @@ public:
 
     /// Node-local execution policy used by the collision batch.
     virtual void set_backend(BackendKind /*kind*/) {}
+
+    /// 标志场：碰撞拉取要用它区分“可用邻居”和“物理面包络”。包络格点没有
+    /// 发送方，读它等于读一块没人更新的内存，必须按壁面闭合处理。
+    virtual void set_flag_field(const domain::FlagField* /*flags*/) {}
 };
 
 /**
@@ -300,6 +304,7 @@ public:
         context.force_field = force_field_;
         context.offsets = offsets_;
         context.channels = channels_;
+        context.flag_field = flag_field_;
         collision_op_->relax(pdfs_, indices, context);
         // 一个 step 会跑 inner、outer 两批；累计而不是覆盖，否则后一批会把
         // 前一批发现的失败抹掉（mask 在 Reconstruct 阶段统一清零）。
@@ -335,6 +340,10 @@ public:
         if (auto* config =
                 dynamic_cast<dynamics::IPdfCollisionConfig*>(collision_op_.get()))
             config->set_advection_macro_handle(handle);
+    }
+
+    void set_flag_field(const domain::FlagField* flags) override {
+        flag_field_ = flags;
     }
 
     void set_source_mobility(core::real_t mobility) override {
@@ -393,6 +402,7 @@ private:
     const domain::ForceView* force_field_ = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
     const dynamics::ChannelStorage* channels_ = nullptr;
+    const domain::FlagField* flag_field_ = nullptr;
     BackendKind backend_ = BackendKind::CpuSerial;
     std::uint64_t err_mask_ = 0;
 };

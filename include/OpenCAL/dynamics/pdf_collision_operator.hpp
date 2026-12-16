@@ -29,6 +29,8 @@ struct PdfCollisionContext {
     const domain::ForceView* force_field = nullptr;
     const domain::NeighborOffsets<Lattice>* offsets = nullptr;
     const ChannelStorage* channels = nullptr;
+    /// 标志场，用于区分可用邻居与物理面包络（包络没有发送方）。
+    const domain::FlagField* flag_field = nullptr;
 };
 
 /**
@@ -89,7 +91,8 @@ public:
                     const auto force = node_force(idx);
                     relaxation::gather_then_collapse<Lattice>(
                         view, macro_, idx, context.parity,
-                        collision_, local, force, context.channels);
+                        collision_, local, force, context.channels,
+                        context.flag_field);
                     return local;
                 });
         }

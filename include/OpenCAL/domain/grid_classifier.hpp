@@ -11,7 +11,8 @@
 //
 //  Stage 1 (classify_points) is non-templated and determines the PointClass
 //  of every memory index: InteriorPhysical | PeriodicGhost | MpiHaloCell |
-//  OutOfDomain.  It also populates the ghost_sync_map for periodic wrapping.
+//  OutOfDomain | PhysicalEnvelope.  It also populates the ghost_sync_map for
+//  periodic wrapping.
 //
 //  Stage 2 (build_inner_outer<Lattice>) is templated and runs a neighbour
 //  check over the FLUID list produced by Stage 1, consulting the point_classes
@@ -34,7 +35,8 @@ namespace opencal::domain {
 
 /// True for node classes whose neighbours are not locally computable.
 inline bool is_non_local(PointClass pc) {
-    return pc == PointClass::MpiHaloCell || pc == PointClass::OutOfDomain;
+    return pc == PointClass::MpiHaloCell || pc == PointClass::OutOfDomain ||
+           pc == PointClass::PhysicalEnvelope;
 }
 
 // ============================================================================
@@ -69,6 +71,7 @@ public:
         core::Index num_periodic_ghosts = 0;
         core::Index num_mpi_halos       = 0;
         core::Index num_out_of_domain   = 0;
+        core::Index num_physical_envelopes = 0;
     };
 
     // =========================================================================
@@ -93,7 +96,8 @@ public:
     // =========================================================================
     //
     //  An inner node has all Q neighbours in {InteriorPhysical, PeriodicGhost}.
-    //  An outer node has at least one neighbour in {MpiHaloCell, OutOfDomain}.
+    //  An outer node has at least one neighbour in {MpiHaloCell, OutOfDomain,
+    //  PhysicalEnvelope}.
 
     template <typename Lattice>
     /// nx/ny/nz are the *memory* dimensions of the block this rank owns (halo
@@ -101,47 +105,6 @@ public:
     /// wrong stride, which mostly mislabels MPI halo neighbours as local.
     static void build_inner_outer(Result& result,
                                   core::Index nx, core::Index ny, core::Index nz);
-};
-
-// ============================================================================
-//  OutOfDomainFillSweep — fills OutOfDomain cells from adjacent fluid neighbors
-// ============================================================================
-//
-//  In MPI-decomposed simulations, padding cells that fall outside the global
-//  physical domain (PointClass::OutOfDomain) must be filled after collision
-//  so that outer nodes have valid neighbor data.  This sweep copies the PDF
-//  from each adjacent FLUID neighbor using the bounce-back pattern.
-//
-//  Registered as a post-collision sweep by Simulation::compile().
-
-template <typename Lattice>
-class OutOfDomainFillSweep : public core::ISweep {
-public:
-    OutOfDomainFillSweep(opencal::representation::pdf::PdfView<Lattice> pdfs,
-                         core::span<const core::Index> ghost_cells,
-                         std::shared_ptr<const FlagField> flag_field)
-        : pdfs_(std::move(pdfs)),
-          ghost_cells_(ghost_cells.begin(), ghost_cells.end()),
-          flag_field_(std::move(flag_field)) {}
-
-    void execute(int current_parity, core::Index) override {
-        int next_parity = 1 - current_parity;
-        for (core::Index idx : ghost_cells_) {
-            for (int q = 0; q < Lattice::Q; ++q) {
-                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, q, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
-                if (opt_neighbor && flag_field_->get_flag(*opt_neighbor) == NodeFlag::FLUID) {
-                    pdfs_.f(idx, q, next_parity) = pdfs_.f(*opt_neighbor, Lattice::opp[q], next_parity);
-                }
-            }
-        }
-    }
-
-private:
-    opencal::representation::pdf::PdfView<Lattice> pdfs_;
-    std::vector<core::Index> ghost_cells_;
-    std::shared_ptr<const FlagField> flag_field_;
 };
 
 } // namespace opencal::domain

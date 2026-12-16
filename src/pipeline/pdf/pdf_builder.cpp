@@ -172,38 +172,10 @@ static void compile_classify_and_build(CompileContext& ctx)
     ctx.ghost_sync_map = std::move(classify_result.ghost_sync_map);
     ctx.point_classes  = std::move(classify_result.point_classes);
 
-    // ── MPI: Register physical-boundary halo sweeps ──
-    // OutOfDomainFillSweep fills ghost cells on physical (non-MPI)
-    // boundaries by copying from adjacent FLUID neighbours.  Must run
-    // after sim.flag_field is set (above) and after distributions exist.
-#ifdef OPENCAL_ENABLE_MPI
-    if (ctx.use_mpi) {
-        ctx.mpi_physical_boundaries.clear();
-        for (core::Index idx = 0; idx < ctx.num_nodes; ++idx) {
-            if (ctx.point_classes[idx] == PointClass::OutOfDomain) {
-                ctx.mpi_physical_boundaries.push_back(idx);
-            }
-        }
-
-        if (!ctx.mpi_physical_boundaries.empty()) {
-            OPENCAL_INFO_ALL("MPI: registering OutOfDomainFillSweep for ",
-                             ctx.mpi_physical_boundaries.size(),
-                             " physical boundary halo cells");
-            for (auto& d : sim.distributions) {
-                dispatch_by_lattice(d.lattice_tag, [&](auto lat) {
-                    using L = typename decltype(lat)::type;
-                    auto sweep = std::make_shared<domain::OutOfDomainFillSweep<L>>(
-                        d.template pdf_view<L>(),
-                        core::span<const core::Index>(ctx.mpi_physical_boundaries.data(), ctx.mpi_physical_boundaries.size()),
-                        sim.flag_field
-                    );
-                    register_sweep(ctx, SweepPhase::PostCollision,
-                                   std::move(sweep), "out_of_domain_fill");
-                });
-            }
-        }
-    }
-#endif
+    // 物理面包络不需要、也不能被填充：它没有发送方，唯一正确的用法是在碰撞
+    // 拉取时按壁面闭合处理。曾经用“从相邻流体单元抄一份”的启发式填充补齐它，
+    // 但那条规则与单 rank 的数组边界反弹在边/角上不等价，于是同一个算例在
+    // 1 rank 与 2 rank 下走两套离散。
 }
 
 // ═══ 5. Assembly base ═══ (was after GridClassifier; now before — no dependency on it)
@@ -640,6 +612,9 @@ static void compile_gpu_setup(CompileContext& ctx)
             gather_cfg.mode = backend::GpuGatherConfig::Offsets;
             auto gather_outer_cfg = gather_cfg;
             gather_outer_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
+            // 物理面包络的设备标志：外侧点拉取它时必须按壁面闭合，和宿主路径
+            // 用同一份判据。
+            gather_outer_cfg.flags = d_flags;
 
             // 一步里只有最后启动的那个内核负责同步并把发散标志读回宿主，
             // 否则同一份 mask 会被读两次、同一步被同步两遍。
@@ -883,8 +858,11 @@ static void compile_collision_sweeps(CompileContext& ctx)
         }
 
         // Configure the collision operator from YAML (body force, SGS constants).
-        if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get()))
+        if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get())) {
             pdf->configure(ctx.model.physics_config());
+            // 碰撞拉取要靠标志场识别物理面包络；必须在任何一步执行前绑定。
+            pdf->set_flag_field(sim.flag_field.get());
+        }
 
         if (!d.engine)
             continue;

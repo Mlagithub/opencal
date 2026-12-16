@@ -525,6 +525,18 @@ namespace opencal
                     }
                     else
                     {
+                        // 状态装配目前是“每 rank 一份”：下游只消费 blocks[0]。
+                        // 多于一个块时其余的会静默消失，跑出一个缺块的场——
+                        // 宁可在装配期硬失败。
+                        ASSERT_ENSURE(
+                            ctx.local_domain.blocks.size() == 1,
+                            ConfigValidationFailed, "Execution.Blocks",
+                            "rank " + std::to_string(mpi.rank()) + " owns " +
+                                std::to_string(ctx.local_domain.blocks.size()) +
+                                " blocks, but this build assembles exactly one block "
+                                "per rank; reduce Execution.Blocks or run with at "
+                                "least one rank per block");
+
                         ctx.my_block_info = ctx.local_domain.blocks[0];
 
                         auto bd = ctx.my_block_info.block;

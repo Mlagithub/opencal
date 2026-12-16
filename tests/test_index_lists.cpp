@@ -4,8 +4,10 @@
 using namespace opencal;
 
 TEST(IndexListsTest, NodeFlagCount) {
-    EXPECT_EQ(static_cast<size_t>(NodeFlag::COUNT), 9);
-    EXPECT_EQ(domain::IndexLists::NUM_FLAGS, 9);
+    // PHYSICAL_ENVELOPE 也是标志之一，即使它从不进入任何 IndexLists 桶：
+    // 索引桶的容量由 COUNT 推出，标志集合变了这里必须跟着变。
+    EXPECT_EQ(static_cast<size_t>(NodeFlag::COUNT), 10);
+    EXPECT_EQ(domain::IndexLists::NUM_FLAGS, 10);
 }
 
 TEST(IndexListsTest, AddAndRetrieve) {

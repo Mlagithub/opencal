@@ -13,6 +13,7 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/constants.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
@@ -100,8 +101,14 @@ launch_composed_collision_kernel(
                     static_cast<core::Index>(tx) +
                     static_cast<core::Index>(ty) * nx +
                     static_cast<core::Index>(tz) * nx * ny;
-                f_in[i] = d_pdfs[cur_base + static_cast<std::size_t>(i) * N_stride + nei];
-            } else {
+                if (gather.flags != nullptr &&
+                    static_cast<int>(gather.flags[nei]) ==
+                        static_cast<int>(NodeFlag::PHYSICAL_ENVELOPE))
+                    in_range = false;
+                else
+                    f_in[i] = d_pdfs[cur_base + static_cast<std::size_t>(i) * N_stride + nei];
+            }
+            if (!in_range) {
                 f_in[i] = d_pdfs[cur_base +
                                  static_cast<std::size_t>(Lattice::opp_at(i)) * N_stride + idx];
             }

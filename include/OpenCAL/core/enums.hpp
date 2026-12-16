@@ -135,6 +135,11 @@ namespace opencal
         SYMMETRY = 7, ///< Free-slip / symmetry plane (specular reflection)
         PERIODIC = 8, ///< Periodic boundary (modulo indexing)
 
+        // --- Domain envelope ---
+        /// 物理域外侧的一层包络。它没有发送方，永远不被填充，也不能当作
+        /// 可用邻居读取；碰撞拉取时与“越出数组”走同一条壁面闭合。
+        PHYSICAL_ENVELOPE = 9,
+
         // --- Sentinel ---
         /// Must be the last enumerator; defines the number of distinct flag types.
         COUNT
@@ -161,6 +166,11 @@ namespace opencal
         /// Outside the global domain (corner padding in MPI decompositions,
         /// or outside a non-periodic boundary).  Flagged SOLID_BOUNCE_BACK.
         OutOfDomain = 3,
+
+        /// 物理面包络：落在物理域之外、没有任何 rank 会发送它。与
+        /// OutOfDomain 的区别是它有明确的物理含义（这一面是本块的物理边界），
+        /// 因此可以据此选择壁面闭合，而不是把它当成一块待填充的垃圾内存。
+        PhysicalEnvelope = 4,
     };
 
     // ============================================================================

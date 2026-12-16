@@ -6,6 +6,7 @@
 #include <OpenCAL/core/config.hpp>
 #include <array>
 #include <cassert>
+#include <cstdint>
 #include <optional>
 
 namespace opencal::domain {
@@ -106,6 +107,41 @@ public:
     bool per_x() const { return per_x_; }
     bool per_y() const { return per_y_; }
     bool per_z() const { return per_z_; }
+
+    // =========================================================================
+    //  Face roles — the six faces, each either Communication or Physical
+    // =========================================================================
+
+    /// 这一面究竟“和另一个块/自己相接”还是“物理域的边”。
+    /// 拓扑只回答“有没有邻居块”，而“物理域的边”在每个 rank 上都独立成立，
+    /// 所以角色必须显式记录：周期面即使没有跨 rank 邻居（单块周期域）也是
+    /// 通信面，只是发送方是自己；物理面永远不会有发送方。
+    enum class FaceRole : std::uint8_t { Physical = 0, Communication = 1 };
+
+    static constexpr int face_index(int axis, int side) {
+        return axis * 2 + (side > 0 ? 1 : 0);
+    }
+
+    FaceRole face_role(int axis, int side) const {
+        const std::uint8_t bit =
+            static_cast<std::uint8_t>(1u << face_index(axis, side));
+        return (face_comm_mask_ & bit) ? FaceRole::Communication
+                                       : FaceRole::Physical;
+    }
+
+    bool is_communication_face(int axis, int side) const {
+        return face_role(axis, side) == FaceRole::Communication;
+    }
+
+    void set_face_role(int axis, int side, FaceRole role) {
+        const std::uint8_t bit =
+            static_cast<std::uint8_t>(1u << face_index(axis, side));
+        if (role == FaceRole::Communication)
+            face_comm_mask_ = static_cast<std::uint8_t>(face_comm_mask_ | bit);
+        else
+            face_comm_mask_ = static_cast<std::uint8_t>(face_comm_mask_ &
+                                                      static_cast<std::uint8_t>(~bit));
+    }
 
     // =========================================================================
     //  Interior node ranges (physical nodes, excluding halo)
@@ -405,6 +441,9 @@ private:
     core::Index off_x_ = 0, off_y_ = 0, off_z_ = 0;
     int         level_ = 0;
     bool        per_x_ = false, per_y_ = false, per_z_ = false;
+    /// 六面各自的角色，位序见 face_index()。默认 Physical：没有任何邻居信息
+    /// 时把边界当成物理域边，比当成通信面安全（不会等一个永远不来的消息）。
+    std::uint8_t face_comm_mask_ = 0;
 };
 
 // =============================================================================

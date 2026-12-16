@@ -172,7 +172,8 @@ inline void gather_then_collapse_custom(
     const Collapse& collapse,
     std::uint64_t& err_mask,
     const core::Vector<core::real_t, Lattice::D>& force = {},
-    const ChannelStorage* extra = nullptr)
+    const ChannelStorage* extra = nullptr,
+    const domain::FlagField* flag_field = nullptr)
 {
     constexpr int Q = Lattice::Q;
 
@@ -189,7 +190,15 @@ inline void gather_then_collapse_custom(
         auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
             idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
 
-        if (opt_neighbor) {
+        // 可用邻居 = 在数组内、且不是物理面包络。包络格点落在物理域之外，
+        // 没有任何 rank 会发送它；把它当邻居读等于读一块无人更新的内存。
+        // 越界与包络因此走同一条壁面闭合，单 rank 与多 rank 才能逐位同义。
+        const bool usable =
+            opt_neighbor &&
+            !(flag_field &&
+              flag_field->get_flag(*opt_neighbor) == NodeFlag::PHYSICAL_ENVELOPE);
+
+        if (usable) {
             f_in[i] = pdfs.f(*opt_neighbor, i, parity);
         } else {
             // Half-way bounce-back fallback for domain boundaries.
@@ -216,14 +225,15 @@ inline void gather_then_collapse(
     const RelaxOp& relax_op,
     uint64_t& err_mask,
     const core::Vector<core::real_t, Lattice::D>& force = {},
-    const ChannelStorage* extra = nullptr)
+    const ChannelStorage* extra = nullptr,
+    const domain::FlagField* flag_field = nullptr)
 {
     gather_then_collapse_custom<Lattice>(
         pdfs, idx, parity,
         FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
         FluidGuardPolicy<Lattice, RelaxOp>{},
         FluidCollapse<Lattice, RelaxOp>{relax_op},
-        err_mask, force, extra);
+        err_mask, force, extra, flag_field);
 }
 
 // ============================================================================

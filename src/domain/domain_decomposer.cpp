@@ -63,6 +63,18 @@ BlockForest DomainDecomposer::generate_uniform(
     std::vector<BlockInfo> infos;
     infos.reserve(static_cast<std::size_t>(Bx * By * Bz));
 
+    // 面角色：只有“和另一个块相接”或“周期回绕”的面上才有可用邻居。
+    // 分解轴上处于全局两端且非周期的那一面是物理域边，永远不会有发送方。
+    auto face_role_of = [](bool decomposed, bool at_edge, bool periodic) {
+        using FaceRole = BlockDomain::FaceRole;
+        if (!decomposed)
+            return periodic ? FaceRole::Communication : FaceRole::Physical;
+        if (!at_edge)
+            return FaceRole::Communication;
+        return periodic ? FaceRole::Communication : FaceRole::Physical;
+    };
+
+
     for (int bz = 0; bz < Bz; ++bz) {
         BlockInfo bi_z;
         compute_axis_partition(global_Nz, Bz, bz, bi_z.offset_z, bi_z.inner_Nz);
@@ -92,6 +104,12 @@ BlockForest DomainDecomposer::generate_uniform(
                 auto block = std::make_shared<BlockDomain>(
                     block_id, local_Nx, local_Ny, local_Nz, hx, hy, hz);
                 block->set_periodicity(spec.per_x, spec.per_y, spec.per_z);
+                block->set_face_role(0, -1, face_role_of(Bx > 1, bx == 0, spec.per_x));
+                block->set_face_role(0, +1, face_role_of(Bx > 1, bx == Bx - 1, spec.per_x));
+                block->set_face_role(1, -1, face_role_of(By > 1, by == 0, spec.per_y));
+                block->set_face_role(1, +1, face_role_of(By > 1, by == By - 1, spec.per_y));
+                block->set_face_role(2, -1, face_role_of(Bz > 1, bz == 0, spec.per_z));
+                block->set_face_role(2, +1, face_role_of(Bz > 1, bz == Bz - 1, spec.per_z));
                 forest.add_block(block);
                 forest.set_global_offset(block_id,
                     bi.offset_x, bi.offset_y, bi.offset_z);
@@ -125,12 +143,16 @@ BlockForest DomainDecomposer::generate_uniform(
                     if (off.dx == 0 && off.dy == 0 && off.dz == 0)
                         continue;  // rest particle — no neighbour
 
-                    // Check if this direction crosses at least one decomposed block boundary.
-                    // If not, it represents a step within/along a non-decomposed dimension,
-                    // which is not a block-level boundary.
+                    // Check if this direction crosses at least one block boundary.
+                    // 周期轴即使只有一个块，方向也会离开本块再从对侧回来：这
+                    // 种自映射必须记成邻居，否则“没有邻居”就无法区分物理面
+                    // 与周期面，下游只能靠猜。
                     bool crosses = (Bx > 1 && off.dx != 0) ||
                                    (By > 1 && off.dy != 0) ||
-                                   (Bz > 1 && off.dz != 0);
+                                   (Bz > 1 && off.dz != 0) ||
+                                   (spec.per_x && off.dx != 0) ||
+                                   (spec.per_y && off.dy != 0) ||
+                                   (spec.per_z && off.dz != 0);
                     if (!crosses)
                         continue;
 

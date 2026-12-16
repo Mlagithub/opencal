@@ -393,6 +393,52 @@ TEST(HaloTopologyBuilder, PeriodicBlockWrapping)
     EXPECT_EQ(forest.get_neighbor_block(0, 3), static_cast<core::Index>(-1)); // +Y
 }
 
+TEST(DomainDecomposer, FaceRoleDistinguishesPhysicalFromCommunication)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    spec.halo_radius = 1;
+    spec.per_x = false;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+    const auto* b0 = forest.get_block(0);
+    const auto* b1 = forest.get_block(1);
+    ASSERT_TRUE(b0 != nullptr);
+    ASSERT_TRUE(b1 != nullptr);
+
+    // 分解轴：内部那一面是通信面，全局两端是物理面。
+    EXPECT_FALSE(b0->is_communication_face(0, -1));
+    EXPECT_TRUE(b0->is_communication_face(0, +1));
+    EXPECT_TRUE(b1->is_communication_face(0, -1));
+    EXPECT_FALSE(b1->is_communication_face(0, +1));
+
+    // 未分解轴：没有 halo，也没有发送方，两侧都是物理面。
+    EXPECT_FALSE(b0->is_communication_face(1, -1));
+    EXPECT_FALSE(b0->is_communication_face(1, +1));
+}
+
+TEST(DomainDecomposer, SingleBlockPeriodicAxisIsSelfMapped)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {1, 1, 1};
+    spec.per_x = true;
+
+    auto forest = domain::DomainDecomposer::generate_uniform(20, 10, 10, spec);
+
+    // 周期轴只有一块时，方向离开本块后会从对侧回到同一块。必须记成自映射，
+    // 否则“没有邻居块”既可能是物理面也可能是周期面，下游只能靠猜。
+    EXPECT_EQ(forest.get_neighbor_block(0, 1), 0); // +X → 自己
+    EXPECT_EQ(forest.get_neighbor_block(0, 2), 0); // -X → 自己
+    EXPECT_EQ(forest.get_neighbor_block(0, 3),
+              static_cast<core::Index>(-1)); // +Y 是物理面
+
+    const auto* b = forest.get_block(0);
+    ASSERT_TRUE(b != nullptr);
+    EXPECT_TRUE(b->is_communication_face(0, -1));
+    EXPECT_TRUE(b->is_communication_face(0, +1));
+    EXPECT_FALSE(b->is_communication_face(1, +1));
+}
+
 TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
 {
     // 2×2 block decomposition — tests edge/corner halo detection
