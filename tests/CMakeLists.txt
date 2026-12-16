@@ -5,6 +5,7 @@ add_executable(opencal_tests
     test_block.cpp
     test_storage_precision.cpp
     test_step_schedule.cpp
+    test_driver_observer_gating.cpp
     test_model_definition.cpp
     test_moment_scheme.cpp
     test_scheme_factory.cpp

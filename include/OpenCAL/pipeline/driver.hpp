@@ -79,7 +79,10 @@ public:
 
     /// GPU backends install a copy here and the driver calls it before an
     /// observer reads host state, so on-demand D2H transfers happen in one
-    /// place instead of inside each observer.
+    /// place instead of inside each observer.  The callback is invoked only on
+    /// steps where at least one scheduled observer declares
+    /// needs_host_macro(), so an observer set that reads no host macro never
+    /// pays for the transfer.
     void set_pre_observer_callback(std::function<void()> cb) {
         pre_observer_cb_ = std::move(cb);
     }

@@ -65,6 +65,8 @@ public:
 
     /// Return true if this observer needs host-side macro fields (rho, u)
     /// to be up-to-date before process() is called.
+    /// The driver evaluates this for the observers scheduled on a step and
+    /// runs the pre-observer host fetch only if one of them asks for it.
     /// Default: true (conservative — works with CPU and GPU backends).
     virtual bool needs_host_macro() const { return true; }
 
