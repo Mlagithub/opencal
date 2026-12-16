@@ -3,17 +3,18 @@
 //  convergence_monitor.hpp — steady-state residual of the macro velocity
 // ============================================================================
 //
-//  Representation-neutral: the monitor pulls a fresh MacroFieldView from a
-//  caller-supplied source, so the same implementation serves the PDF and
+//  Representation-neutral: the monitor pulls one fresh MacroFieldView per block
+//  from caller-supplied samples, so the same implementation serves the PDF and
 //  moment schemes.
 //
 //  Residual definition (relative L2 change of the velocity vector):
 //
 //    R_L2 = sqrt( Σ |u^n - u^{n-k}|² / Σ |u^n|² )
 //
-//  summed over the sampled (fluid) nodes.  The comparison uses the previous
-//  check, whose stride is a multiple of the two-layer update parity.  A
-//  max-norm variant is computed in the same pass and reported as a diagnostic:
+//  summed over the sampled (fluid) nodes of every block this rank owns.  The
+//  comparison uses the previous check, whose stride is a multiple of the
+//  two-layer update parity.  A max-norm variant is computed in the same pass
+//  and reported as a diagnostic:
 //
 //    R_Linf = max |u^n - u^{n-k}| / max( max |u^n|, ε )
 //
@@ -35,25 +36,30 @@
 
 namespace opencal::observers {
 
-/// Fresh macro state for the next residual sample.  Returning nullopt means
-/// the representation cannot provide a field at this step.
-using MacroSource = std::function<std::optional<domain::MacroFieldView>()>;
+/// 一块在本步的宏观采样输入。
+///
+/// 分解把同一个物理场拆到多块、多 rank 上，所以「收敛残差」必须按块累加再
+/// 归约：拿单独一块代表全局会把其他块的贡献丢掉。视图指向模拟的活动缓冲区，
+/// 只在本次采样内有效，不能跨步保存。
+struct MacroSample {
+    /// 本块本步的宏观场；返回 nullopt 表示该块拿不到场，本次采样作废。
+    std::function<std::optional<domain::MacroFieldView>()> view;
+    /// 本块参与统计的本地下标；空表示整个视图。
+    std::vector<core::Index> nodes;
+};
 
 class ConvergenceMonitor : public ObserverBase {
 public:
     enum class Mode { Absolute, Trend };
 
-    /// @param source    Pulls the current macro view on every check
+    /// @param samples   每块的宏观场入口与本块采样节点
     /// @param interval  Check convergence every N steps
     /// @param tolerance Normalized L2 residual threshold for convergence
-    /// @param fluid_nodes Nodes to include; empty means the whole view
-    ConvergenceMonitor(MacroSource source,
+    ConvergenceMonitor(std::vector<MacroSample> samples,
                        core::Index interval = 100,
-                       core::real_t tolerance = 1e-6,
-                       core::span<const core::Index> fluid_nodes = {})
-        : ObserverBase(interval), source_(std::move(source)),
-          tolerance_(tolerance),
-          fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end())
+                       core::real_t tolerance = 1e-6)
+        : ObserverBase(interval), samples_(std::move(samples)),
+          tolerance_(tolerance)
     {
     }
 
@@ -99,13 +105,15 @@ public:
     void set_csv_output(const std::string& path);
 
 private:
-    /// Write the current velocity field into the flat buffer.
-    void snapshot_velocity(const domain::MacroFieldView& view,
-                           core::real_t* buf, std::size_t count) const;
+    /// 取本步所有块的宏观场；任一块拿不到就返回空（局部和不能代表全局）。
+    std::optional<std::vector<domain::MacroFieldView>> sample_views() const;
 
-    MacroSource source_;
+    /// 本块参与统计的节点数：空表表示整个视图。
+    static std::size_t sampled_count(const MacroSample& sample,
+                                     const domain::MacroFieldView& view);
+
+    std::vector<MacroSample> samples_;
     core::real_t tolerance_;
-    std::vector<core::Index> fluid_nodes_;
 
     mutable std::vector<core::real_t> prev_u_;   // 3 * sampled nodes, flat
     mutable core::real_t residual_ = 1.0;

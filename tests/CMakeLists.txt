@@ -29,6 +29,7 @@ add_executable(opencal_tests
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
+    communication/test_global_reduce.cpp
     dynamics/capability_table_test.cpp
     dynamics/capability_matrix_test.cpp
     dynamics/isothermal_physics_config_test.cpp

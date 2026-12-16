@@ -84,10 +84,17 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
                                              int /*parity*/) const
 {
+    // 每个块只取一次宏观场：样本按块分组，逐样本取会让同一步的宏观场重复
+    // 重建（力矩表示下每次都是一次全网格重算）。
+    std::vector<std::optional<domain::MacroFieldView>> views;
+    views.reserve(targets_.size());
+    for (const auto& target : targets_)
+        views.push_back(live_macro(target, services_));
+
     std::vector<core::real_t> vals;
     vals.reserve(samples_.size() * 3);
     for (const auto& sample : samples_) {
-        const auto view = live_macro(targets_[sample.target], services_);
+        const auto& view = views[sample.target];
         if (!view)
             return {};
         vals.push_back(view->rho(sample.node));

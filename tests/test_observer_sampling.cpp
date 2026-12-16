@@ -4,13 +4,17 @@
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
+#include <OpenCAL/observers/moment_observation_services.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/observers/cutting_plane.hpp>
+#include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace {
@@ -312,6 +316,63 @@ TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     const auto row = opencal::observers::CuttingPlaneTestAccess::sample(observer);
     EXPECT_NEAR(row[0], 1.0, 1e-12);       // 平均密度
     EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
+}
+
+// ── 力矩宏观快照 ─────────────────────────────────────────────────────
+
+/// 力矩表示没有常驻宏观场，快照必须按 (step, parity) 缓存：同一 interval 上
+/// 挂多个采样 observer 时，同一步内的重复调用只重建一次。
+TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
+    using Lattice = opencal::core::lattice::D2Q9;
+    using Engine = opencal::scheme::HOMEEngine<Lattice>;
+
+    constexpr Index NX = 4, NY = 3;
+    constexpr real_t UX = 0.1;
+
+    Engine::grid_t grid;
+    grid.nx = static_cast<int>(NX);
+    grid.ny = static_cast<int>(NY);
+    grid.nz = 1;
+    grid.periodic = {true, true, true};
+
+    const std::vector<std::uint8_t> solid(NX * NY, 0);
+    const std::vector<opencal::core::SurfaceData> links;
+
+    Engine engine(
+        grid,
+        opencal::core::span<const std::uint8_t>(solid.data(), solid.size()),
+        opencal::core::span<const opencal::core::SurfaceData>(links.data(),
+                                                             links.size()),
+        real_t(1.9));
+    engine.initialize([&](int, int, int, auto view, Index idx) {
+        view.set_rho(idx, real_t(1));
+        view.set_u(idx, 0, UX);
+        view.set_u(idx, 1, real_t(0));
+        for (int c = 0; c < opencal::representation::moment::MomentLayout<2>::n_pi;
+             ++c)
+            view.set_pi(idx, c, real_t(0));
+    });
+
+    opencal::observers::moment::MomentObservationServices<Lattice> services(
+        engine, NX * NY, 2, NX, NY, 1);
+
+    const auto first = services.macro(0);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+    EXPECT_NEAR(first->ux(0), UX, 1e-12);
+
+    // 同一个 (step, parity) 再取两次：命中缓存，不再重建。
+    ASSERT_TRUE(services.macro(0).has_value());
+    ASSERT_TRUE(services.macro(0).has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+
+    // 引擎推进后步号变化，快照才失效。
+    engine.set_step(engine.step_index() + 1);
+    const auto next = services.macro(0);
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 2u);
+    EXPECT_NEAR(next->ux(0), UX, 1e-12);
 }
 
 } // namespace

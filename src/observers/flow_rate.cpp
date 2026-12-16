@@ -1,6 +1,8 @@
 #include <OpenCAL/observers/flow_rate.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 
+#include <array>
+
 namespace opencal::observers {
 
 void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
@@ -56,10 +58,11 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index /*step*/,
         }
     }
     // 归约只能在所有块累加完之后做一次：每块各归约会把同一平面的其他块
-    // 重复合计。
-    mass_flow = communication::global_sum(mass_flow);
-    vol_flow = communication::global_sum(vol_flow);
-    return {mass_flow, vol_flow};
+    // 重复合计。两个流量同一算子，打包成一次集合通信。
+    std::array<core::real_t, 2> flows{mass_flow, vol_flow};
+    communication::global_sum_array(
+        core::span<core::real_t>(flows.data(), flows.size()));
+    return {flows[0], flows[1]};
 }
 
 } // namespace opencal::observers

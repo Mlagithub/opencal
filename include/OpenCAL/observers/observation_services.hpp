@@ -59,8 +59,13 @@ public:
     /// Optional moment extension.  Returns nullptr for other representations.
     virtual const IMomentServices* moment() const { return nullptr; }
 
-    /// Common macro view.  Both representations are expected to provide it;
+    /// 本步的宏观快照。Both representations are expected to provide it;
     /// an unavailable block returns std::nullopt.
+    ///
+    /// 同一个仿真步内的多次调用返回同一份数据，实现方负责按步缓存（力矩表示
+    /// 的重建与设备同步因此每步至多一次）。快照只在当前步有效：它指向模拟的
+    /// 活动缓冲区或其私有副本，下一步就会被覆盖，所以调用方不得跨步保存返回
+    /// 的视图，需要跨步留存时必须自己拷出数值。
     virtual std::optional<domain::MacroFieldView>
     macro(std::size_t /*block*/ = 0) const
     {
@@ -70,19 +75,5 @@ public:
 
 /// Neutral fallback used before a representation installs its services.
 class EmptyObservationServices final : public IObservationServices {};
-
-/// 取当前步的宏观场，就地刷新缓存。
-///
-/// PDF 的宏观场由装配层每步原地更新，配置阶段拿到的视图一直有效；力矩表示
-/// 没有常驻宏观场，services 只在被调用时把当前层算进自己的缓冲区，所以采样
-/// 阶段必须重新取一次，否则会一直读初始时刻的数据。
-inline void refresh_macro_view(const IObservationServices *services,
-                               std::optional<domain::MacroFieldView> &cached)
-{
-    if (services == nullptr)
-        return;
-    if (auto live = services->macro(0))
-        cached = live;
-}
 
 } // namespace opencal::observers

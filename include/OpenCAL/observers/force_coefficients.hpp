@@ -9,6 +9,8 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <vector>
 #include <string>
@@ -154,9 +156,17 @@ public:
                 parity);
             pressure += pressure_snapshot.total();
         }
-        // 本 rank 的块先全部累加，再统一归约一次。
-        out.total = communication::global_sum_vec(total);
-        out.pressure = communication::global_sum_vec(pressure);
+        // 本 rank 的块先全部累加，再把 6 个分量打包成一次集合通信：总力与
+        // 压力分量属于同一算子，分开归约会让每样本多一次全局同步。
+        std::array<core::real_t, 6> sums{
+            total[0], total[1], total[2],
+            pressure[0], pressure[1], pressure[2]};
+        communication::global_sum_array(
+            core::span<core::real_t>(sums.data(), sums.size()));
+        for (int d = 0; d < 3; ++d) {
+            out.total[d] = sums[static_cast<std::size_t>(d)];
+            out.pressure[d] = sums[static_cast<std::size_t>(3 + d)];
+        }
         out.has_split = true;
         return out;
     }

@@ -28,6 +28,7 @@
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
@@ -51,6 +52,8 @@
 
 #include "../compile_context.hpp"
 #include "../convergence_builder.hpp"
+
+#include <utility>
 
 namespace opencal {
 namespace {
@@ -1216,27 +1219,15 @@ static void compile_convergence(
     CompileContext& ctx,
     pipeline::Observation& observations)
 {
-    // 收敛判据读取单块的宏观场与流体索引表；未启用时不接触块。
+    // 收敛判据覆盖本 rank 的全部块：每块一份宏观视图与各自的流体节点表。
+    // 只取第一块会在多块分解下漏掉其他块的贡献，残差随分解方式变化。
     if (std::holds_alternative<std::monostate>(ctx.spec.convergence.config))
         return;
 
-    auto& sim = ctx.sim;
-    auto& blk = sim.block();
-
-    core::span<const core::Index> fluid_nodes;
-    if (blk.index_lists) {
-        const auto fluid = blk.index_lists->fluid();
-        fluid_nodes = core::span<const core::Index>(fluid.data(), fluid.size());
-    }
-
-    pipeline::compile_convergence(
-        ctx.spec, ctx.root, sim,
-        [&blk]() -> std::optional<domain::MacroFieldView> {
-            if (blk.distributions.empty() || !blk.distributions[0].macro_view)
-                return std::nullopt;
-            return blk.distributions[0].macro_field();
-        },
-        fluid_nodes, ctx.output_dir, observations);
+    auto samples = observers::make_macro_samples(ctx.sim);
+    pipeline::compile_convergence(ctx.spec, ctx.root, ctx.sim,
+                                  std::move(samples), ctx.output_dir,
+                                  observations);
 }
 
 // ═══ 13. MPI Halo exchange ═══

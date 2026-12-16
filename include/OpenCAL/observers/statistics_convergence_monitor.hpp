@@ -32,24 +32,22 @@ namespace opencal::observers {
  *   - Unsteady vortex shedding: E oscillates,       σ/Ē ≈ const → not converged
  *   - Initial transient:     E monotonically grows, σ/Ē large  → not converged
  *
- * The macro state is pulled from a MacroSource, so the same monitor serves
- * the PDF and moment schemes; only fluid nodes contribute to the energy sum.
+ * The macro state is pulled per block, so the same monitor serves the PDF and
+ * moment schemes: only the fluid nodes of every block this rank owns enter the
+ * energy sum, and one reduction combines all blocks and ranks.
  */
 class StatisticsConvergenceMonitor : public ObserverBase {
 public:
-    /// @param source    Pulls the current macro view on every check
-    /// @param fluid_nodes Span of fluid node indices (empty means all nodes)
+    /// @param samples   每块的宏观场入口与本块采样节点
     /// @param check_interval  Steps between energy evaluations
     /// @param window_size     Number of recent samples in the sliding window
     /// @param tolerance       σ/Ē threshold for convergence
-    StatisticsConvergenceMonitor(MacroSource source,
-                                 core::span<const core::Index> fluid_nodes = {},
+    StatisticsConvergenceMonitor(std::vector<MacroSample> samples,
                                  core::Index check_interval = 100,
                                  core::Index window_size = 10,
                                  core::real_t tolerance = 1e-5,
                                  core::Index warmup_steps = 150)
-        : ObserverBase(check_interval), source_(std::move(source)),
-          fluid_nodes_(fluid_nodes.begin(), fluid_nodes.end()),
+        : ObserverBase(check_interval), samples_(std::move(samples)),
           window_size_(window_size), tolerance_(tolerance),
           warmup_steps_(warmup_steps)
     {}
@@ -78,8 +76,7 @@ public:
     void enable_csv_output(const std::string& path) { csv_file_.open(path); }
 
 private:
-    MacroSource source_;
-    std::vector<core::Index> fluid_nodes_;
+    std::vector<MacroSample> samples_;
     core::Index window_size_;
     core::real_t tolerance_;
     core::Index warmup_steps_;

@@ -290,15 +290,18 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
 
     // Residual / stationarity monitors read the same macro capability the
     // other observers use, so both representations share one definition.
+    // 力矩表示按唯一块编译：整张网格就是一块，采样节点只取内核实际写的
+    // 内部流体节点（固壁与 halo 没有物理速度）。
     {
-        const auto &fluid_nodes = sim->interior_nodes();
         auto services = assembly.observation_services;
-        pipeline::compile_convergence(
-            spec, root, assembly,
-            [services]() { return services->macro(0); },
-            core::span<const core::Index>(fluid_nodes.data(),
-                                          fluid_nodes.size()),
-            output_dir, observations);
+        std::vector<observers::MacroSample> samples;
+        observers::MacroSample sample;
+        sample.view = [services]() { return services->macro(0); };
+        const auto &fluid_nodes = sim->interior_nodes();
+        sample.nodes.assign(fluid_nodes.begin(), fluid_nodes.end());
+        samples.push_back(std::move(sample));
+        pipeline::compile_convergence(spec, root, assembly, std::move(samples),
+                                      output_dir, observations);
     }
 
     OPENCAL_INFO("Moment engine: ", static_cast<long long>(nx), "x",

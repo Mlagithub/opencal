@@ -93,11 +93,15 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*pari
         max_speed = std::max(max_speed, std::sqrt(local_max));
     }
 
-    // 平均值与最大值都是全平面的量：各块先累加，最后各归约一次。
-    rho_sum = communication::global_sum(rho_sum);
-    node_count = communication::global_sum(node_count);
-    max_speed = communication::global_max(max_speed);
+    // 平均值与最大值都是全平面的量：各块先累加，求和量与最大量各一次归约。
+    std::array<core::real_t, 2> sums{rho_sum, node_count};
+    communication::global_sum_array(
+        core::span<core::real_t>(sums.data(), sums.size()));
+    communication::global_max_array(
+        core::span<core::real_t>(&max_speed, 1));
 
+    rho_sum = sums[0];
+    node_count = sums[1];
     const core::real_t avg_rho =
         node_count > 0.0 ? rho_sum / node_count : core::real_t(0);
     return {avg_rho, max_speed};

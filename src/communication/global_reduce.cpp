@@ -8,7 +8,12 @@
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 
+#include <array>
+#include <cstddef>
+
 #ifdef OPENCAL_ENABLE_MPI
+#include <OpenCAL/io/logger.hpp>
+
 #include <compi/compi.h>
 #include <compi/collectives.h>
 #endif
@@ -21,6 +26,29 @@ namespace {
     compi::Context& mpi_ctx() {
         static compi::Context& ctx = compi::Context::for_comm(MPI_COMM_WORLD);
         return ctx;
+    }
+
+    /// 一次归约整段缓冲。
+    ///
+    /// compi 的 allreduce 一定支持标量；是否支持「整段连续缓冲」取决于版本。
+    /// 有 (指针, 数量, 算子) 重载时一次归约全部量，否则退回逐元素归约：结果
+    /// 相同（每个元素仍是同一算子的全局归约），区别只在集合通信次数，所以
+    /// 缺缓冲重载时不要求调用方改代码。
+    template <class T>
+    void allreduce_buffer(T* data, std::size_t count, MPI_Op op)
+    {
+        if constexpr (requires(T* p, int n, MPI_Op o) {
+                          compi::collectives::allreduce(mpi_ctx(), p, n, o);
+                      })
+        {
+            compi::collectives::allreduce(mpi_ctx(), data,
+                                          static_cast<int>(count), op);
+        }
+        else
+        {
+            for (std::size_t i = 0; i < count; ++i)
+                data[i] = compi::collectives::allreduce(mpi_ctx(), data[i], op);
+        }
     }
 }  // anon namespace
 #endif
@@ -43,21 +71,35 @@ core::real_t global_max(core::real_t local_val) {
     return local_val;
 }
 
+void global_sum_array(core::span<core::real_t> values) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled() && !values.empty()) {
+        // 计数日志：每行对应一次 Allreduce，用来核对「每样本归约次数」。
+        OPENCAL_TRACE("global_reduce: SUM count=", values.size());
+        allreduce_buffer(values.data(), values.size(), MPI_SUM);
+    }
+#endif
+    (void)values;
+}
+
+void global_max_array(core::span<core::real_t> values) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled() && !values.empty()) {
+        OPENCAL_TRACE("global_reduce: MAX count=", values.size());
+        allreduce_buffer(values.data(), values.size(), MPI_MAX);
+    }
+#endif
+    (void)values;
+}
+
 core::Vector<core::real_t, 3> global_sum_vec(
     const core::Vector<core::real_t, 3>& local)
 {
-#ifdef OPENCAL_ENABLE_MPI
-    auto& guard = MpiGuard::instance();
-    if (guard.enabled()) {
-        auto& ctx = mpi_ctx();
-        return {
-            compi::collectives::allreduce(ctx, local[0], MPI_SUM),
-            compi::collectives::allreduce(ctx, local[1], MPI_SUM),
-            compi::collectives::allreduce(ctx, local[2], MPI_SUM)
-        };
-    }
-#endif
-    return local;
+    std::array<core::real_t, 3> values{local[0], local[1], local[2]};
+    global_sum_array(core::span<core::real_t>(values.data(), values.size()));
+    return {values[0], values[1], values[2]};
 }
 
 bool global_land(bool local_val) {

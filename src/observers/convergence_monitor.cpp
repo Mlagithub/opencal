@@ -4,6 +4,7 @@
 #include <OpenCAL/io/logger.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -13,6 +14,13 @@ namespace {
 constexpr core::real_t kVelocityDivergenceLimit = 100.0;
 constexpr core::real_t kNormFloor = 1e-30;
 constexpr core::real_t kScaleFloor = 1e-12;
+
+// 打包数组里的槽位：同一算子的量在一次 Allreduce 里一起归约。
+constexpr std::size_t kSumDiffSq = 0;
+constexpr std::size_t kSumVelSq = 1;
+constexpr std::size_t kSumNan = 2;
+constexpr std::size_t kMaxDiff = 0;
+constexpr std::size_t kMaxVel = 1;
 } // namespace
 
 void ConvergenceMonitor::set_csv_output(const std::string& path) {
@@ -21,17 +29,25 @@ void ConvergenceMonitor::set_csv_output(const std::string& path) {
         csv_file_ << "Step,ResidualL2,ResidualLinf,MaxVelocity\n";
 }
 
-void ConvergenceMonitor::snapshot_velocity(
-    const domain::MacroFieldView& view,
-    core::real_t* buf, std::size_t count) const {
-    for (std::size_t i = 0; i < count; ++i) {
-        const core::Index n = fluid_nodes_.empty()
-                                  ? static_cast<core::Index>(i)
-                                  : fluid_nodes_[i];
-        buf[3 * i + 0] = view.ux(n);
-        buf[3 * i + 1] = view.uy(n);
-        buf[3 * i + 2] = view.uz(n);
+std::optional<std::vector<domain::MacroFieldView>>
+ConvergenceMonitor::sample_views() const
+{
+    std::vector<domain::MacroFieldView> views;
+    views.reserve(samples_.size());
+    for (const auto& sample : samples_) {
+        const auto view = sample.view ? sample.view() : std::nullopt;
+        if (!view)
+            return std::nullopt;
+        views.push_back(*view);
     }
+    return views;
+}
+
+std::size_t ConvergenceMonitor::sampled_count(
+    const MacroSample& sample, const domain::MacroFieldView& view)
+{
+    return sample.nodes.empty() ? static_cast<std::size_t>(view.num_nodes())
+                                : sample.nodes.size();
 }
 
 void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
@@ -39,25 +55,20 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
     if (interval_ == 0 || step % interval_ != 0)
         return;
 
-    const auto view = source_ ? source_() : std::nullopt;
-    if (!view)
+    const auto views = sample_views();
+    if (!views)
         return;
 
-    const std::size_t count = fluid_nodes_.empty()
-                                  ? static_cast<std::size_t>(view->num_nodes())
-                                  : fluid_nodes_.size();
+    std::size_t count = 0;
+    for (std::size_t b = 0; b < views->size(); ++b)
+        count += sampled_count(samples_[b], (*views)[b]);
     if (count == 0)
         return;
 
-    // First sample (or a shape change) only establishes the reference.
-    if (prev_u_.size() != 3 * count) {
+    // 块数或节点表变了，参考场里的下标就对不上，只能重建参考。
+    const bool have_reference = prev_u_.size() == 3 * count;
+    if (!have_reference)
         prev_u_.assign(3 * count, core::real_t{0});
-        snapshot_velocity(*view, prev_u_.data(), count);
-        return;
-    }
-
-    // Warmup only suppresses the verdict below; residual sampling, logging and
-    // CSV output keep running from the first comparable sample.
 
     core::real_t diff_sq = 0;
     core::real_t vel_sq = 0;
@@ -65,37 +76,67 @@ void ConvergenceMonitor::process(core::Index step, int /*parity*/) const {
     core::real_t max_vel = 0;
     bool nan_detected = false;
 
-    for (std::size_t i = 0; i < count; ++i) {
-        const core::Index n = fluid_nodes_.empty()
-                                  ? static_cast<core::Index>(i)
-                                  : fluid_nodes_[i];
-        const core::real_t ux = view->ux(n);
-        const core::real_t uy = view->uy(n);
-        const core::real_t uz = view->uz(n);
-        if (std::isnan(ux) || std::isnan(uy) || std::isnan(uz))
-            nan_detected = true;
+    std::size_t slot = 0;
+    for (std::size_t b = 0; b < views->size(); ++b) {
+        const auto& view = (*views)[b];
+        const auto& nodes = samples_[b].nodes;
+        const std::size_t n = sampled_count(samples_[b], view);
+        for (std::size_t i = 0; i < n; ++i, ++slot) {
+            const core::Index idx =
+                nodes.empty() ? static_cast<core::Index>(i) : nodes[i];
+            const core::real_t ux = view.ux(idx);
+            const core::real_t uy = view.uy(idx);
+            const core::real_t uz = view.uz(idx);
 
-        const core::real_t dux = ux - prev_u_[3 * i + 0];
-        const core::real_t duy = uy - prev_u_[3 * i + 1];
-        const core::real_t duz = uz - prev_u_[3 * i + 2];
+            if (!have_reference) {
+                prev_u_[3 * slot + 0] = ux;
+                prev_u_[3 * slot + 1] = uy;
+                prev_u_[3 * slot + 2] = uz;
+                continue;
+            }
 
-        const core::real_t d2 = dux * dux + duy * duy + duz * duz;
-        const core::real_t v2 = ux * ux + uy * uy + uz * uz;
-        diff_sq += d2;
-        vel_sq += v2;
-        max_diff = std::max(max_diff, std::sqrt(d2));
-        max_vel = std::max(max_vel, std::sqrt(v2));
+            if (std::isnan(ux) || std::isnan(uy) || std::isnan(uz))
+                nan_detected = true;
 
-        prev_u_[3 * i + 0] = ux;
-        prev_u_[3 * i + 1] = uy;
-        prev_u_[3 * i + 2] = uz;
+            const core::real_t dux = ux - prev_u_[3 * slot + 0];
+            const core::real_t duy = uy - prev_u_[3 * slot + 1];
+            const core::real_t duz = uz - prev_u_[3 * slot + 2];
+
+            const core::real_t d2 = dux * dux + duy * duy + duz * duz;
+            const core::real_t v2 = ux * ux + uy * uy + uz * uz;
+            diff_sq += d2;
+            vel_sq += v2;
+            max_diff = std::max(max_diff, std::sqrt(d2));
+            max_vel = std::max(max_vel, std::sqrt(v2));
+
+            prev_u_[3 * slot + 0] = ux;
+            prev_u_[3 * slot + 1] = uy;
+            prev_u_[3 * slot + 2] = uz;
+        }
     }
 
-    const core::real_t g_diff_sq = communication::global_sum(diff_sq);
-    const core::real_t g_vel_sq = communication::global_sum(vel_sq);
-    const core::real_t g_max_diff = communication::global_max(max_diff);
-    const core::real_t g_max_vel = communication::global_max(max_vel);
-    const bool g_nan = communication::global_lor(nan_detected);
+    // First sample (or a shape change) only establishes the reference.
+    if (!have_reference)
+        return;
+
+    // Warmup only suppresses the verdict below; residual sampling, logging and
+    // CSV output keep running from the first comparable sample.
+    //
+    // 同一算子的量打包归约：求和量（含 NaN 标志）一次、最大量一次，把每样本
+    // 的集合通信从五次降到两次。
+    std::array<core::real_t, 3> sums{
+        diff_sq, vel_sq, nan_detected ? core::real_t{1} : core::real_t{0}};
+    std::array<core::real_t, 2> maxes{max_diff, max_vel};
+    communication::global_sum_array(
+        core::span<core::real_t>(sums.data(), sums.size()));
+    communication::global_max_array(
+        core::span<core::real_t>(maxes.data(), maxes.size()));
+
+    const core::real_t g_diff_sq = sums[kSumDiffSq];
+    const core::real_t g_vel_sq = sums[kSumVelSq];
+    const core::real_t g_max_diff = maxes[kMaxDiff];
+    const core::real_t g_max_vel = maxes[kMaxVel];
+    const bool g_nan = sums[kSumNan] != core::real_t{0};
 
     residual_ = std::sqrt(g_diff_sq / std::max(g_vel_sq, kNormFloor));
     residual_linf_ = g_max_diff / std::max(g_max_vel, kScaleFloor);

@@ -16,6 +16,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
@@ -23,6 +24,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace opencal::observers {
@@ -89,6 +91,35 @@ live_macro(const SampleTarget &target, const IObservationServices *services)
     if (services != nullptr)
         return services->macro(0);
     return std::nullopt;
+}
+
+/// 收敛监控的每块输入：本块宏观场入口加上本块流体节点表。
+///
+/// 分解把一个物理场拆到多块、多 rank 上，残差必须覆盖本 rank 的全部块，不能
+/// 只拿第一块代表全局。节点表只取本块的流体节点：halo 是相邻块的副本，计入
+/// 会把同一个格子统计两遍，固壁节点也没有物理速度。
+inline std::vector<MacroSample> make_macro_samples(SimulationAssembly &sim)
+{
+    std::vector<MacroSample> samples;
+    samples.reserve(sim.blocks.size());
+    for (auto &blk : sim.blocks)
+    {
+        MacroSample sample;
+        if (!blk.distributions.empty())
+        {
+            const SimulationAssembly::BlockState *block = &blk;
+            sample.view = [block]() -> std::optional<domain::MacroFieldView> {
+                return block->distributions[0].macro_field();
+            };
+        }
+        if (blk.index_lists)
+        {
+            const auto fluid = blk.index_lists->fluid();
+            sample.nodes.assign(fluid.begin(), fluid.end());
+        }
+        samples.push_back(std::move(sample));
+    }
+    return samples;
 }
 
 /// 本地内存下标 → 全局格点坐标。
