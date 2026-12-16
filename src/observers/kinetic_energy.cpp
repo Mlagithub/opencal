@@ -9,20 +9,23 @@ std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*par
     if (moment_ != nullptr)
         return {static_cast<core::real_t>(moment_->kinetic_energy())};
 
-    if (!macro_)
-        return {core::real_t{0}};
-
     core::real_t ek = 0.0;
-
-    for (core::Index i = 0; i < macro_->num_nodes(); ++i) {
-        core::real_t rho = macro_->rho(i);
-        core::real_t ux = macro_->ux(i);
-        core::real_t uy = macro_->uy(i);
-        core::real_t uz = macro_->uz(i);
-
-        ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz);
+    for (const auto& target : targets_) {
+        const auto view = live_macro(target, nullptr);
+        if (!view)
+            continue;
+        // 自有区互不重叠：只累计本块拥有的节点，halo 是相邻块的副本，
+        // 计入就会把边界格子算两遍。
+        for (auto idx : collect_inner_nodes(target)) {
+            const core::real_t rho = view->rho(idx);
+            const core::real_t ux = view->ux(idx);
+            const core::real_t uy = view->uy(idx);
+            const core::real_t uz = view->uz(idx);
+            ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz);
+        }
     }
 
+    // 一次归约覆盖本 rank 的所有块与全部 rank。
     ek = communication::global_sum(ek);
     return {ek};
 }

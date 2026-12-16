@@ -398,8 +398,9 @@ Execution:
   #   type:        string (required)  — registered observer class name
   #   interval:    int    (default 100) — sampling period in steps
   #   output_path: string (optional)  — output path under the case output dir
-  # Observer-specific keys:
-  #   PointProbe:        probe_idx (lattice node index), or x/y/z (node coords)
+  # Observer-specific keys (coordinates are global lattice indices, so the same
+  # case keeps its probe positions under any block decomposition):
+  #   PointProbe:        probe_idx (global flat node index), or x/y/z
   #   LineProbe:         axis (0/1/2), x/y/z (transverse indices),
   #                      start/end (inclusive range along the axis)
   #   FlowRate:          axis (0/1/2), pos (index along the axis), face_area

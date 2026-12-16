@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
@@ -28,8 +29,8 @@ public:
         configure_csv(std::string(args.output_path), args.interval,
                       {"KineticEnergy"});
         moment_ = args.services.moment();
-        if (moment_ == nullptr && !args.sim.block().distributions.empty())
-            macro_ = args.sim.block().distributions[0].macro_field();
+        if (moment_ == nullptr)
+            targets_ = make_sample_targets(args.sim);
     }
 
     bool supports(const IObservationServices& services) const override
@@ -43,7 +44,7 @@ protected:
 private:
     /// Native moment capability, preferred when available.
     const IMomentServices* moment_ = nullptr;
-    std::optional<domain::MacroFieldView> macro_;
+    std::vector<SampleTarget> targets_;
 };
 
 } // namespace opencal::observers

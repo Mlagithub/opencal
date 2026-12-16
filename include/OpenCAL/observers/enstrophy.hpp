@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -20,6 +21,24 @@ namespace opencal::observers {
 /// zero, so only the out-of-plane vorticity contributes.
 core::real_t enstrophy_of(const domain::MacroFieldView& macro);
 
+/// 一块上要参与差分的节点窗口，闭开区间 [x0,x1) 等。
+struct EnstrophyRange {
+    core::Index x0 = 0, x1 = 0;
+    core::Index y0 = 0, y1 = 0;
+    core::Index z0 = 0, z1 = 0;
+};
+
+/// 一块视图上的求和，不含跨 rank 归约：逐块累加后才能只归约一次。
+///
+/// 窗口必须由调用方给出：物理面要跳过最外一格（那一侧的邻居在域外），
+/// 而块与块之间的内部边界不能跳过——那一格在全局域里是内部节点，它的
+/// 邻居就在本块的 halo 里。
+core::real_t enstrophy_sum(const domain::MacroFieldView& macro,
+                           const EnstrophyRange& range);
+
+/// 单视图上的同一求和，按“四周各退一格”的整域口径。
+core::real_t enstrophy_sum(const domain::MacroFieldView& macro);
+
 /**
  * @brief Monitors total enstrophy E = 1/2 * integral(|omega|^2) dV.
  *
@@ -33,20 +52,14 @@ public:
     {
         configure_csv(std::string(args.output_path), args.interval, {"Enstrophy"});
         services_ = &args.services;
-        const auto& blk = args.sim.block();
-        if (!blk.distributions.empty())
-            macro_ = blk.distributions[0].macro_field();
-        // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
-        if (!macro_.has_value())
-            macro_ = args.services.macro(0);
+        targets_ = make_sample_targets(args.sim);
     }
 
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
-    mutable std::optional<domain::MacroFieldView> macro_;
+    std::vector<SampleTarget> targets_;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
 };

@@ -14,7 +14,6 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
@@ -45,7 +44,6 @@ struct ObserverFactoryArgs {
     SimulationAssembly&   sim;
     const Config&         run_config;
     const preprocessing::PreprocessingResult& prep;
-    const domain::IndexLists& idx_lists;
     Driver&               driver;
     /// Representation capabilities.  Common (macro) accessors are always
     /// available; optional extensions (moment) may return nullptr.

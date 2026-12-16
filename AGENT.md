@@ -150,7 +150,7 @@ mpiexec -n 2 build_mpi_cuda\bin\opencal_examples.exe --config case.yaml --output
 GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
 
 - **一个 rank 只算一张卡**。域分解只有 MPI 那一套（BlockMap / BlockDomain / IndexLists / halo 拓扑），GPU 只是这个块的计算设备；没有「每节点多卡」的配置项，要多用几张卡就多开 rank。
-- **一个 rank 可以持有多块**：块的存储、分类、边界、halo、输出都按块进行，rank 只是块的宿主。同 rank 相邻块之间的 ghost 层在内存里直接拷贝（`MpiBlockInfo::local_halos`），不走 MPI。
+- **一个 rank 可以持有多块**：块的存储、分类、边界、halo、输出都按块进行，rank 只是块的宿主。同 rank 相邻块之间的 ghost 层在内存里直接拷贝（`MpiBlockInfo::local_halos`），不走 MPI。观测器同样按块采样：配置里的坐标是全局格点，逐块命中后各自累加，跨 rank 的归约只做一次；逐 rank 的字段文件按块拆分（文件名带块号）。
 - **CUDA 后端要求同 rank 的块尺寸一致**：采集偏移是 rank 级常量表，尺寸不同的块会拿到错误偏移，装配期直接拒绝；宿主后端没有这个限制。
 - **设备选择是 `rank % device_count`**，rank 数多于卡数时复用（正确但互相争用）。
 - **MPI 交换走设备**：`Execution.Backend=Cuda` 时 halo 由 `GpuHaloPackStrategy` 打包/解包（读设备上的分布函数），宿主缓冲只做传输载体，`Execution.Communication.PdfMode` 只能是 `FullPdf`。

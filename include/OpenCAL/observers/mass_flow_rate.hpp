@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
@@ -18,7 +19,8 @@ namespace opencal::observers {
 /// Mass flow through a grid-aligned plane, counting fluid nodes only.
 ///
 /// `normal_dir` names the velocity component that crosses the plane and is
-/// also the plane axis; `plane_pos` selects the plane along that axis.
+/// also the plane axis; `plane_pos` selects the global index along that axis.
+/// 平面跨块时每块统计自己那部分流体节点，最后只做一次全局求和。
 class MassFlowRate : public CsvTimeSeriesObserver {
 public:
     MassFlowRate() = default;
@@ -29,12 +31,9 @@ protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
 private:
-    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
-    mutable std::optional<domain::MacroFieldView> macro_;
+    std::vector<SampleTarget> targets_;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
-    const domain::FlagField* flag_field_ = nullptr;
-    std::vector<core::Index> plane_nodes_;
     int normal_dir_ = 0;
 };
 

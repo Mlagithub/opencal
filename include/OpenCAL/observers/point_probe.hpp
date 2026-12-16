@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
@@ -15,10 +16,12 @@ namespace opencal::observers {
 /**
  * @brief Probes macroscopic values at a single grid node and writes to CSV.
  *
- * The node is addressed either by lattice coordinates (`x`, `y`, `z`) or by the
- * raw `probe_idx`.  Both forms are validated at configuration time: probing a
- * node that does not exist cannot be detected during the run without producing
- * a meaningless series.
+ * The node is addressed either by global lattice coordinates (`x`, `y`, `z`)
+ * or by the global flat `probe_idx`.  Both forms are validated at configuration
+ * time: probing a node that does not exist cannot be detected during the run
+ * without producing a meaningless series.
+ *
+ * 多块时只有真正拥有该点的块会采样，其余块（或 rank）不写这一行。
  */
 class PointProbe : public CsvTimeSeriesObserver {
 public:
@@ -31,9 +34,12 @@ public:
 protected:
     std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
+    void write_rows(core::Index step, int parity) const override;
+
 private:
-    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
-    mutable std::optional<domain::MacroFieldView> macro_;
+    std::vector<SampleTarget> targets_;
+    /// 命中该点的块；为空表示该点不在本 rank 的块里，没有本步的行。
+    const SampleTarget* target_ = nullptr;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
     core::Index probe_idx_ = 0;

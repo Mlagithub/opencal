@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -27,7 +28,8 @@ namespace opencal::observers {
  *   - Turbulent kinetic energy: k = (1/2) R_{alpha alpha}
  *   - Mean pressure:           p_bar = cs^2 rho_bar
  *
- * The observer runs online (no post-processing needed).
+ * The observer runs online (no post-processing needed).  每块各自累计、各自
+ * 输出字段文件（文件名带块号），时间序列里的总量则是全归约后的值。
  */
 class TimeAveragedField : public CsvTimeSeriesObserver {
 public:
@@ -35,7 +37,8 @@ public:
 
     ~TimeAveragedField() override { finalize(); }
 
-    /// Two-phase init: extracts macro, start_step, interval, output_path from args.
+    /// Two-phase init: extracts per-block views, start_step, interval,
+    /// output_path from args.
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
     void finalize() const;
@@ -47,24 +50,26 @@ protected:
     std::vector<core::real_t> compute(core::Index step, int /*parity*/) const override;
 
 private:
+    /// 一块的累加器：只覆盖该块自有区的节点。
+    struct BlockAccumulator {
+        SampleTarget target;
+        std::vector<core::real_t> mean_ux, mean_uy, mean_uz, mean_rho;
+        std::vector<core::real_t> Ruu, Rvv, Rww, Ruv, Ruw, Rvw;
+    };
+
     void allocate_accumulators();
     void write_mean_velocity() const;
     void write_reynolds_stress() const;
     void write_mean_density() const;
 
-    /// 力矩表示的宏观场每次采样现算，所以要就地刷新。
-    mutable std::optional<domain::MacroFieldView> macro_;
+    /// 每块一个文件；单块时块号不进入文件名，避免改变既有输出布局。
+    std::string block_file(std::size_t index, const char* name) const;
+
+    mutable std::vector<BlockAccumulator> accumulators_;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
-    core::Index num_nodes_ = 0;
     core::Index start_step_ = 0;
     std::string prefix_;
-
-    // Running means
-    mutable std::vector<core::real_t> mean_ux_, mean_uy_, mean_uz_, mean_rho_;
-
-    // Reynolds stress accumulators (M2)
-    mutable std::vector<core::real_t> Ruu_, Rvv_, Rww_, Ruv_, Ruw_, Rvw_;
 
     mutable core::Index sample_count_ = 0;
 

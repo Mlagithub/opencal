@@ -12,9 +12,10 @@ PdfObservationServices::PdfObservationServices(SimulationAssembly& sim)
 std::optional<domain::MacroFieldView>
 PdfObservationServices::macro(std::size_t block) const
 {
-    // 单块运行才有“本 rank 的宏观场”这一说；每 rank 多块时，按分布索引取
-    // 宏观量只能覆盖其中一块，宁可报告不可用，也不给出残缺的场。
-    if (sim_.blocks.size() != 1)
+    // 这里回答的是“第一块的第 block 号分布”：能力探测与单块路径只需要一份
+    // 常驻宏观场。每 rank 多块时，要逐块采样的观测器自己遍历 sim.blocks，
+    // 用本块的视图取数，而不是拿这一份去索引别的块。
+    if (sim_.blocks.empty())
         return std::nullopt;
     const auto& dists = sim_.blocks.front().distributions;
     if (block >= dists.size())

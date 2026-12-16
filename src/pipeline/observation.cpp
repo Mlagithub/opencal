@@ -94,13 +94,6 @@ void Observation::compile(
 
     auto& services = ensure_services(sim);
 
-    static const domain::IndexLists kEmptyIndexLists;
-    // 节点索引表只属于一个块；多块时各观测器按块自行遍历，这里不假定唯一块。
-    const domain::IndexLists& idx_lists =
-        (sim.blocks.size() == 1 && sim.blocks.front().index_lists)
-            ? *sim.blocks.front().index_lists
-            : kEmptyIndexLists;
-
     for (const auto& entry : parse_observers(root))
     {
         const core::Index interval = static_cast<core::Index>(
@@ -112,7 +105,7 @@ void Observation::compile(
             resolve_output_path(output_dir, configured, entry.type);
 
         ObserverFactoryArgs fargs{entry.config, interval, out_path, output_dir,
-                                  sim, config, prep, idx_lists,
+                                  sim, config, prep,
                                   *sim.driver, services};
 
         std::shared_ptr<core::IObserver> observer;

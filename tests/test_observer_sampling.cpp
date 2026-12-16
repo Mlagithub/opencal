@@ -221,8 +221,12 @@ namespace opencal::observers {
 class TimeAveragedFieldTestAccess {
 public:
     static void prime(TimeAveragedField& observer, MacroFieldView macro) {
-        observer.macro_ = macro;
-        observer.num_nodes_ = macro.nx() * macro.ny() * macro.nz();
+        SampleTarget target;
+        target.view = macro;
+        target.nodes = collect_inner_nodes(target);
+        observer.accumulators_.clear();
+        observer.accumulators_.push_back(TimeAveragedField::BlockAccumulator{});
+        observer.accumulators_.back().target = std::move(target);
         observer.start_step_ = 0;
         observer.allocate_accumulators();
     }
@@ -234,7 +238,10 @@ public:
 class CuttingPlaneTestAccess {
 public:
     static void prime(CuttingPlane& observer, MacroFieldView macro) {
-        observer.macro_ = macro;
+        SampleTarget target;
+        target.view = macro;
+        observer.targets_.clear();
+        observer.targets_.push_back(std::move(target));
         observer.build_indices();
     }
     static void set_axis(CuttingPlane& observer, int axis, Index pos) {

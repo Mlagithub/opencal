@@ -1,19 +1,15 @@
 #include <OpenCAL/observers/line_probe.hpp>
 
+#include <algorithm>
+#include <array>
+
 namespace opencal::observers {
 
 void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     services_ = &args.services;
-    const auto& blk = args.sim.block();
-    if (!blk.distributions.empty())
-        macro_ = blk.distributions[0].macro_field();
-    // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
-    if (!macro_.has_value())
-        macro_ = args.services.macro(0);
-    ASSERT_ENSURE(macro_.has_value(), InvalidArgument, "LineProbe",
-                  "LineProbe requires a macroscopic field view");
 
+    const auto global = global_dims(args.sim);
     LineSpec spec;
     spec.axis = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "axis", int64_t(1)));
@@ -26,7 +22,60 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
     spec.start = core::get_val_or<int64_t>(args.config, "start", int64_t(-1));
     spec.end = core::get_val_or<int64_t>(args.config, "end", int64_t(-1));
 
-    line_nodes_ = build_line_nodes(*macro_, spec);
+    ASSERT_ENSURE(spec.axis >= 0 && spec.axis < 3, InvalidArgument, "LineProbe",
+                  "axis must be 0, 1 or 2");
+    const core::Index n = global[static_cast<std::size_t>(spec.axis)];
+    ASSERT_ENSURE(n > 0, InvalidArgument, "LineProbe", "line axis has no extent");
+    const core::Index first =
+        spec.start < 0 ? 0 : static_cast<core::Index>(spec.start);
+    const core::Index last =
+        spec.end < 0 ? n - 1 : static_cast<core::Index>(spec.end);
+    ASSERT_ENSURE(first <= last && last < n, InvalidArgument, "LineProbe",
+                  "line range [" + std::to_string(spec.start) + ", " +
+                      std::to_string(spec.end) + ") exceeds axis extent " +
+                      std::to_string(n));
+
+    // 配置坐标是全局格点：分解只改变节点放在哪个块，不改变它的全局坐标。
+    std::array<int, 3> transverse{static_cast<int>(spec.x),
+                                  static_cast<int>(spec.y),
+                                  static_cast<int>(spec.z)};
+    for (int d = 0; d < 3; ++d) {
+        if (d == spec.axis)
+            continue;
+        ASSERT_ENSURE(transverse[static_cast<std::size_t>(d)] >= 0 &&
+                          static_cast<core::Index>(transverse[static_cast<std::size_t>(d)]) <
+                              global[static_cast<std::size_t>(d)],
+                      InvalidArgument, "LineProbe",
+                      "transverse index exceeds axis extent");
+    }
+
+    targets_ = make_sample_targets(args.sim);
+    samples_.clear();
+    for (std::size_t ti = 0; ti < targets_.size(); ++ti) {
+        auto& target = targets_[ti];
+        auto nodes = collect_nodes(target, [&](int gx, int gy, int gz) {
+            const std::array<int, 3> c{gx, gy, gz};
+            const auto axis = static_cast<std::size_t>(spec.axis);
+            if (static_cast<core::Index>(c[axis]) < first ||
+                static_cast<core::Index>(c[axis]) > last)
+                return false;
+            for (std::size_t d = 0; d < 3; ++d)
+                if (static_cast<int>(d) != spec.axis && c[d] != transverse[d])
+                    return false;
+            return true;
+        });
+        for (auto node : nodes) {
+            int gx, gy, gz;
+            target_global_coords(target, node, gx, gy, gz);
+            const std::array<int, 3> c{gx, gy, gz};
+            samples_.push_back({ti, node, c[static_cast<std::size_t>(spec.axis)]});
+        }
+    }
+    // 同一 rank 的多个块各给一段，下游按行序取剖面，所以在这里按轴坐标重排。
+    std::stable_sort(samples_.begin(), samples_.end(),
+                     [](const LineSample& a, const LineSample& b) {
+                         return a.coord < b.coord;
+                     });
 
     configure_csv(std::string(args.output_path), args.interval,
                   {"X", "Y", "Z", "rho", "ux", "uy", "uz"}, false);
@@ -35,33 +84,36 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
                                              int /*parity*/) const
 {
-    // 力矩表示的宏观场是采样时现算的，每步都必须重新取，不能只靠配置阶段
-    // 存下来的那份视图。
-    std::optional<domain::MacroFieldView> live;
-    if (services_ != nullptr)
-        live = services_->macro(0);
-    const domain::MacroFieldView& view = live.has_value() ? *live : *macro_;
-
     std::vector<core::real_t> vals;
-    vals.reserve(line_nodes_.size() * 3);
-    for (auto idx : line_nodes_) {
-        vals.push_back(view.rho(idx));
-        vals.push_back(view.ux(idx));
-        vals.push_back(view.uy(idx));
+    vals.reserve(samples_.size() * 3);
+    for (const auto& sample : samples_) {
+        const auto view = live_macro(targets_[sample.target], services_);
+        if (!view)
+            return {};
+        vals.push_back(view->rho(sample.node));
+        vals.push_back(view->ux(sample.node));
+        vals.push_back(view->uy(sample.node));
     }
     return vals;
 }
 
 void LineProbe::write_rows(core::Index step, int parity) const
 {
-    const auto values = compute(step, parity);
-    const core::Index nx = macro_->nx();
-    const core::Index ny = macro_->ny();
-    for (std::size_t k = 0; k < line_nodes_.size(); ++k) {
-        const core::Index idx = line_nodes_[k];
-        out_ << step << ',' << idx % nx << ',' << (idx / nx) % ny << ','
-             << idx / (nx * ny) << ',' << values[3 * k] << ','
-             << values[3 * k + 1] << ',' << values[3 * k + 2] << '\n';
+    (void)parity;
+    std::size_t current = targets_.size();
+    std::optional<domain::MacroFieldView> view;
+    for (const auto& sample : samples_) {
+        if (sample.target != current) {
+            current = sample.target;
+            view = live_macro(targets_[current], services_);
+        }
+        if (!view)
+            continue;
+        int gx, gy, gz;
+        target_global_coords(targets_[current], sample.node, gx, gy, gz);
+        out_ << step << ',' << gx << ',' << gy << ',' << gz << ','
+             << view->rho(sample.node) << ',' << view->ux(sample.node) << ','
+             << view->uy(sample.node) << '\n';
     }
 }
 

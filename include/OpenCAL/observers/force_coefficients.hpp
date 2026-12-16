@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/force_snapshot.hpp>
 #include <OpenCAL/core/math/vector.hpp>
@@ -35,17 +36,6 @@ class WallForceSampler {
 public:
     void configure(const pipeline::ObserverFactoryArgs& args) {
         moment_ = args.services.moment();
-        if (moment_ == nullptr && !args.sim.block().distributions.empty()) {
-            auto& blk = args.sim.block();
-            auto state = blk.distributions[0].pdf_state<Lattice>();
-            view_.emplace(state.field_view());
-            flags_ = blk.flag_field.get();
-            ASSERT_ENSURE(flags_ != nullptr, InvalidArgument, "WallForceSampler",
-                          "wall force sampling needs the node flag field");
-            nx_ = blk.nx;
-            ny_ = blk.ny;
-            nz_ = blk.nz;
-        }
 
         if constexpr (Lattice::D >= 1)
             flow_dir_[0] = static_cast<core::real_t>(
@@ -71,31 +61,64 @@ public:
             }
         }
 
-        boundary_indices_.clear();
         if (moment_ == nullptr) {
-            for (std::size_t zi = 0; zi < args.prep.zones.size(); ++zi) {
-                const auto &zd = args.prep.zones[zi];
-                if (zd.boundary_kind != "BounceBack")
+            // 每块各有一份分布视图、标志场与节点表：壁面可能落在任意一块
+            // （甚至分属多个 rank），采样必须按块进行。
+            for (auto& blk : args.sim.blocks) {
+                if (blk.distributions.empty())
                     continue;
-                if (!zone_filter.empty() &&
-                    std::find(zone_filter.begin(), zone_filter.end(), zd.name) ==
-                        zone_filter.end())
-                    continue;
-                for (auto idx : args.idx_lists.get_nodes(zd.flag_type)) {
-                    // Every BounceBack zone shares one NodeFlag, so the zone a
-                    // node belongs to can only be recovered from its zone id.
-                    if (args.prep.material_ids[idx] == static_cast<int16_t>(zi))
-                        boundary_indices_.push_back(idx);
+                BlockTarget target;
+                auto state = blk.distributions[0].pdf_state<Lattice>();
+                target.view.emplace(state.field_view());
+                target.flags = blk.flag_field.get();
+                ASSERT_ENSURE(target.flags != nullptr, InvalidArgument,
+                              "WallForceSampler",
+                              "wall force sampling needs the node flag field");
+                target.nx = blk.nx;
+                target.ny = blk.ny;
+                target.nz = blk.nz;
+
+                if (blk.index_lists) {
+                    for (std::size_t zi = 0; zi < args.prep.zones.size(); ++zi) {
+                        const auto &zd = args.prep.zones[zi];
+                        if (zd.boundary_kind != "BounceBack")
+                            continue;
+                        if (!zone_filter.empty() &&
+                            std::find(zone_filter.begin(), zone_filter.end(),
+                                      zd.name) == zone_filter.end())
+                            continue;
+                        for (auto idx : blk.index_lists->get_nodes(zd.flag_type)) {
+                            // Every BounceBack zone may share one NodeFlag, so the
+                            // zone can only be recovered through the material the
+                            // node carries.  Material ids are table indices after
+                            // the material pass, not zone indices.
+                            if (node_in_zone(blk, idx, zd))
+                                target.boundary_indices.push_back(idx);
+                        }
+                    }
                 }
+                blocks_.push_back(std::move(target));
             }
-            ASSERT_ENSURE(!boundary_indices_.empty(), InvalidArgument,
-                          "WallForceSampler",
-                          "no BounceBack zone matches the requested zones");
+
+            // 某些块（或本 rank）可能没有壁面节点，这是合法的；但如果请求的
+            // zone 名根本不存在于 BounceBack 列表里，就是配置错误。
+            if (!zone_filter.empty()) {
+                bool matched = false;
+                for (const auto &zd : args.prep.zones) {
+                    if (zd.boundary_kind != "BounceBack")
+                        continue;
+                    if (std::find(zone_filter.begin(), zone_filter.end(),
+                                  zd.name) != zone_filter.end())
+                        matched = true;
+                }
+                ASSERT_ENSURE(matched, InvalidArgument, "WallForceSampler",
+                              "no BounceBack zone matches the requested zones");
+            }
         }
     }
 
     /// Moment 有力扩展、PDF 有分布视图时才能采样。
-    bool available() const { return moment_ != nullptr || view_.has_value(); }
+    bool available() const { return moment_ != nullptr || !blocks_.empty(); }
 
     WallForceSample sample(int parity) const {
         WallForceSample out;
@@ -110,23 +133,30 @@ public:
             out.has_split = true;
             return out;
         }
-        if (!view_)
-            return out;
 
-        auto snapshot = sample_momentum_exchange<Lattice>(
-            *view_, *flags_, nx_, ny_, nz_,
-            core::span<const core::Index>(boundary_indices_.data(),
-                                          boundary_indices_.size()),
-            parity);
-        out.total = communication::global_sum_vec(snapshot.total());
+        core::Vector<core::real_t, 3> total{};
+        core::Vector<core::real_t, 3> pressure{};
+        for (const auto &target : blocks_) {
+            if (target.boundary_indices.empty() || !target.view)
+                continue;
+            auto snapshot = sample_momentum_exchange<Lattice>(
+                *target.view, *target.flags, target.nx, target.ny, target.nz,
+                core::span<const core::Index>(target.boundary_indices.data(),
+                                              target.boundary_indices.size()),
+                parity);
+            total += snapshot.total();
 
-        // PDF 的分解口径与 Moment 一致：压力只取平衡态各向同性项 w·rho。
-        auto pressure_snapshot = sample_momentum_exchange_pressure<Lattice>(
-            *view_, *flags_, nx_, ny_, nz_,
-            core::span<const core::Index>(boundary_indices_.data(),
-                                          boundary_indices_.size()),
-            parity);
-        out.pressure = communication::global_sum_vec(pressure_snapshot.total());
+            // PDF 的分解口径与 Moment 一致：压力只取平衡态各向同性项 w·rho。
+            auto pressure_snapshot = sample_momentum_exchange_pressure<Lattice>(
+                *target.view, *target.flags, target.nx, target.ny, target.nz,
+                core::span<const core::Index>(target.boundary_indices.data(),
+                                              target.boundary_indices.size()),
+                parity);
+            pressure += pressure_snapshot.total();
+        }
+        // 本 rank 的块先全部累加，再统一归约一次。
+        out.total = communication::global_sum_vec(total);
+        out.pressure = communication::global_sum_vec(pressure);
         out.has_split = true;
         return out;
     }
@@ -136,11 +166,16 @@ public:
     }
 
 private:
+    /// 一块的壁面采样材料：分布视图、标志场、局部尺寸与命中节点。
+    struct BlockTarget {
+        std::optional<domain::AnyFieldView> view;
+        const domain::FlagField* flags = nullptr;
+        core::Index nx = 0, ny = 0, nz = 1;
+        std::vector<core::Index> boundary_indices;
+    };
+
     const observers::IMomentServices* moment_ = nullptr;
-    std::optional<domain::AnyFieldView> view_;
-    const domain::FlagField* flags_ = nullptr;
-    core::Index nx_ = 0, ny_ = 0, nz_ = 1;
-    std::vector<core::Index> boundary_indices_;
+    std::vector<BlockTarget> blocks_;
     core::Vector<core::real_t, Lattice::D> flow_dir_{};
 };
 
