@@ -11,13 +11,13 @@
 //    morton_balancer.hpp  — Morton Z-order sort -> contiguous slicing
 //    metis_balancer.hpp   — graph partitioning via METIS (Phase 4+)
 //
-//  All balancers receive a const BlockForest reference and an optional
-//  FlagField pointer for fluid-node weighting.  They return a
-//  rank -> block_ids mapping.
+//  All balancers receive a const BlockForest reference and a per-block weight
+//  vector.  The weights are supplied by the assembly layer, which is the only
+//  place that can interpret the field data against the block geometry; the
+//  balancers themselves only do assignment arithmetic.
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
 
 #include <vector>
 
@@ -27,6 +27,10 @@ namespace opencal::decomposition {
 //  ILoadBalancer
 // ============================================================================
 
+/// Per-block work estimate, in `forest.blocks()` order.  An empty vector
+/// means every block weighs the same.
+using BlockWeights = std::vector<core::Index>;
+
 class ILoadBalancer {
 public:
     virtual ~ILoadBalancer() = default;
@@ -34,12 +38,12 @@ public:
     /// Assign blocks to MPI ranks.
     /// @param forest      BlockForest with all blocks and adjacency.
     /// @param mpi_size    Total number of MPI ranks.
-    /// @param flag_field  Optional per-node flags (nullptr → count every node).
+    /// @param weights     Per-block work estimate (empty → uniform).
     /// @return rank_to_blocks[rank] = { block_id, ... }
     virtual std::vector<std::vector<core::Index>> assign(
         const domain::BlockForest& forest,
         int mpi_size,
-        const domain::FlagField* flag_field = nullptr) const = 0;
+        const BlockWeights& weights) const = 0;
 };
 
 } // namespace opencal::decomposition

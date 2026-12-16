@@ -20,7 +20,7 @@ public:
     std::vector<std::vector<core::Index>> assign(
         const domain::BlockForest& forest,
         int mpi_size,
-        const domain::FlagField* flag_field = nullptr) const override;
+        const BlockWeights& weights) const override;
 };
 
 } // namespace opencal::decomposition

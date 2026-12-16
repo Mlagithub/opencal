@@ -4,6 +4,7 @@
 
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
@@ -113,6 +114,37 @@ TEST(DomainDecomposer, ThrowsOnInvalidSpec)
 }
 
 // ============================================================================
+//  BlockForest::fluid_node_counts — 全局场与块局部布局的对齐
+// ============================================================================
+
+TEST(BlockForest, FluidNodeCountsAlignGlobalFlagsWithBlockOffsets)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {2, 1, 1};
+    auto forest = domain::DomainDecomposer::generate_uniform(10, 4, 4, spec);
+
+    GridSpec gs;
+    gs.Nx = 10;
+    gs.Ny = 4;
+    gs.Nz = 4;
+    forest.set_global_grid(gs);
+
+    // 右半（全局 x >= 5）整块固体：第二块的流体数必须是 0。
+    // 若权重按块局部下标去读全局场，这里会得到满额，而不是 0。
+    domain::FlagField flags(gs.num_nodes());
+    for (core::Index z = 0; z < gs.Nz; ++z)
+        for (core::Index y = 0; y < gs.Ny; ++y)
+            for (core::Index x = 5; x < gs.Nx; ++x)
+                flags.set_flag(x + gs.Nx * (y + gs.Ny * z),
+                               NodeFlag::SOLID_BOUNCE_BACK);
+
+    const auto counts = forest.fluid_node_counts(flags);
+    ASSERT_EQ(counts.size(), 2u);
+    EXPECT_EQ(counts[0], 5 * 4 * 4);
+    EXPECT_EQ(counts[1], 0);
+}
+
+// ============================================================================
 //  GreedyBalancer
 // ============================================================================
 
@@ -123,7 +155,7 @@ TEST(GreedyBalancer, Assign4Blocks2Ranks)
     auto forest = domain::DomainDecomposer::generate_uniform(100, 10, 10, spec);
 
     decomposition::GreedyBalancer balancer;
-    auto mapping = balancer.assign(forest, 2, nullptr);
+    auto mapping = balancer.assign(forest, 2, {});
 
     EXPECT_EQ(mapping.size(), 2);
     EXPECT_EQ(mapping[0].size() + mapping[1].size(), 4);
@@ -140,7 +172,7 @@ TEST(GreedyBalancer, AllBlocksToOneRank)
     auto forest = domain::DomainDecomposer::generate_uniform(30, 10, 10, spec);
 
     decomposition::GreedyBalancer balancer;
-    auto mapping = balancer.assign(forest, 1, nullptr);
+    auto mapping = balancer.assign(forest, 1, {});
 
     EXPECT_EQ(mapping.size(), 1);
     EXPECT_EQ(mapping[0].size(), 3);
@@ -157,7 +189,7 @@ TEST(MortonBalancer, Assign4Blocks2Ranks_SpatialLocality)
     auto forest = domain::DomainDecomposer::generate_uniform(100, 10, 10, spec);
 
     decomposition::MortonBalancer balancer;
-    auto mapping = balancer.assign(forest, 2, nullptr);
+    auto mapping = balancer.assign(forest, 2, {});
 
     EXPECT_EQ(mapping.size(), 2);
     EXPECT_EQ(mapping[0].size() + mapping[1].size(), 4);
@@ -184,7 +216,7 @@ TEST(MetisBalancer, ThrowsAsStub)
     forest.add_block(0, 10, 10, 10, 1);
 
     decomposition::MetisBalancer balancer;
-    EXPECT_THROW(balancer.assign(forest, 2, nullptr), std::exception);
+    EXPECT_THROW(balancer.assign(forest, 2, {}), std::exception);
 }
 
 // ============================================================================
@@ -544,7 +576,7 @@ TEST(GreedyBalancer, MoreBlocksThanRanks)
     auto forest = domain::DomainDecomposer::generate_uniform(60, 10, 10, spec);
 
     decomposition::GreedyBalancer balancer;
-    auto mapping = balancer.assign(forest, 2, nullptr);
+    auto mapping = balancer.assign(forest, 2, {});
 
     EXPECT_EQ(mapping.size(), 2);
     // 6 identical blocks → 3 each
@@ -563,7 +595,7 @@ TEST(MortonBalancer, SpatialContiguity2D)
     auto forest = domain::DomainDecomposer::generate_uniform(30, 30, 10, spec);
 
     decomposition::MortonBalancer balancer;
-    auto mapping = balancer.assign(forest, 3, nullptr);
+    auto mapping = balancer.assign(forest, 3, {});
 
     EXPECT_EQ(mapping.size(), 3);
     // All 9 blocks assigned

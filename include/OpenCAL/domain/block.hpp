@@ -302,11 +302,6 @@ public:
         return (coord % N + N) % N;
     }
 
-    /// Count FLUID nodes in the interior of a BlockDomain.
-    /// Returns block.num_inner_nodes() when flag_field is nullptr (every node counts).
-    static core::Index count_fluid_nodes(const BlockDomain& block,
-                                         const FlagField* flag_field);
-
     // =========================================================================
     //  Global ↔ local coordinate mapping
     // =========================================================================
@@ -546,33 +541,6 @@ bool BlockDomain::is_inner(core::Index idx) const {
             return false;
     }
     return true;
-}
-
-// ── count_fluid_nodes — shared by GreedyBalancer and MortonBalancer ──
-
-inline core::Index BlockDomain::count_fluid_nodes(
-    const BlockDomain& block, const FlagField* flag_field)
-{
-    if (!flag_field) {
-        return block.num_inner_nodes();
-    }
-
-    core::Index count = 0;
-    core::Index ix0 = block.inner_x_begin();
-    core::Index ix1 = block.inner_x_end();
-    core::Index iy0 = block.inner_y_begin();
-    core::Index iy1 = block.inner_y_end();
-    core::Index iz0 = block.inner_z_begin();
-    core::Index iz1 = block.inner_z_end();
-
-    for (core::Index iz = iz0; iz < iz1; ++iz)
-        for (core::Index iy = iy0; iy < iy1; ++iy)
-            for (core::Index ix = ix0; ix < ix1; ++ix) {
-                core::Index idx = coord_to_index_static(ix, iy, iz, block.nx(), block.ny());
-                if (flag_field->get_flag(idx) == NodeFlag::FLUID)
-                    ++count;
-            }
-    return count;
 }
 
 } // namespace opencal::domain

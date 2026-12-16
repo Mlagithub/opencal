@@ -16,8 +16,6 @@ namespace opencal::decomposition {
 //  Helper: count fluid nodes in a block
 // ============================================================================
 
-// count_fluid_nodes_in_block → BlockDomain::count_fluid_nodes (shared utility)
-
 // ============================================================================
 //  GreedyBalancer::assign
 // ============================================================================
@@ -25,7 +23,7 @@ namespace opencal::decomposition {
 std::vector<std::vector<core::Index>> GreedyBalancer::assign(
     const domain::BlockForest& forest,
     int mpi_size,
-    const domain::FlagField* flag_field) const
+    const BlockWeights& weights) const
 {
     const auto& blocks = forest.blocks();
 
@@ -33,9 +31,9 @@ std::vector<std::vector<core::Index>> GreedyBalancer::assign(
     using WeightedBlock = std::pair<core::Index, core::Index>;  // (id, weight)
     std::vector<WeightedBlock> weighted;
     weighted.reserve(blocks.size());
-    for (auto& b : blocks) {
-        core::Index w = domain::BlockDomain::count_fluid_nodes(*b, flag_field);
-        weighted.emplace_back(b->block_id(), w);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const core::Index w = weights.empty() ? core::Index(1) : weights[i];
+        weighted.emplace_back(blocks[i]->block_id(), w);
     }
 
     // 2. Sort descending by weight (heavy blocks first → reduces fragmentation)

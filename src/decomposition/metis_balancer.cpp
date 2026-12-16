@@ -25,7 +25,7 @@ namespace opencal::decomposition {
 std::vector<std::vector<core::Index>> MetisBalancer::assign(
     const domain::BlockForest& /*forest*/,
     int /*mpi_size*/,
-    const domain::FlagField* /*flag_field*/) const
+    const BlockWeights& /*weights*/) const
 {
     ASSERT_ENSURE(false, FeatureUnavailable, "MetisBalancer is not yet implemented (Phase 4+). Use MortonBalancer or GreedyBalancer instead.");
     return {};

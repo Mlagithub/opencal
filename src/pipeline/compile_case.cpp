@@ -486,8 +486,20 @@ namespace opencal
                         balancer = std::make_unique<decomposition::GreedyBalancer>();
                     }
 
-                    auto rank_to_blocks = balancer->assign(forest, mpi.size(),
-                                                           ctx.use_mpi ? &ctx.prep->flag_field : nullptr);
+                    // 权重由装配层给出：全局标志场按全局下标存储，只有森林
+                    // 同时持有全局尺寸和块偏移，能把两者对齐；balancer 只做
+                    // 分配算术。
+                    const decomposition::BlockWeights block_weights =
+                        ctx.use_mpi ? forest.fluid_node_counts(ctx.prep->flag_field)
+                                    : decomposition::BlockWeights{};
+                    auto rank_to_blocks =
+                        balancer->assign(forest, mpi.size(), block_weights);
+
+                    std::unordered_map<core::Index, core::Index> weight_of;
+                    for (std::size_t i = 0; i < forest.blocks().size(); ++i)
+                        weight_of[forest.blocks()[i]->block_id()] =
+                            block_weights.empty() ? core::Index(1)
+                                                  : block_weights[i];
 
                     // 3. Build communication metadata
                     LatticeTag lattice_tag = ctx.model.primary_lattice();
@@ -521,8 +533,14 @@ namespace opencal
                         for (const auto &info : ctx.local_domain.blocks)
                         {
                             auto bd = info.block;
-                            OPENCAL_INFO_ALL("MPI:   block ",
+                            // 权重与 balancer 同源：日志直接取分配时用的那份，
+                            // 而不是在这里重算一遍。
+                            const core::Index weight =
+                                weight_of.at(info.block_id());
+                            OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), " block ",
                                              static_cast<long long>(info.block_id()),
+                                             " weight ",
+                                             static_cast<long long>(weight),
                                              " local grid ",
                                              static_cast<long long>(bd.nx()), "×",
                                              static_cast<long long>(bd.ny()), "×",

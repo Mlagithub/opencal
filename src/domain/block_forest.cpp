@@ -39,6 +39,35 @@ const GridSpec& BlockForest::global_grid() const {
     return global_->spec;
 }
 
+std::vector<core::Index> BlockForest::fluid_node_counts(
+    const domain::FlagField& global_flags) const
+{
+    const GridSpec& g = global_->spec;
+    std::vector<core::Index> counts;
+    counts.reserve(blocks_.size());
+
+    for (const auto& b : blocks_) {
+        core::Index count = 0;
+        for (core::Index iz = b->inner_z_begin(); iz < b->inner_z_end(); ++iz)
+            for (core::Index iy = b->inner_y_begin(); iy < b->inner_y_end(); ++iy)
+                for (core::Index ix = b->inner_x_begin(); ix < b->inner_x_end(); ++ix) {
+                    int gx = 0, gy = 0, gz = 0;
+                    b->local_to_global(
+                        static_cast<int>(ix - b->inner_x_begin()),
+                        static_cast<int>(iy - b->inner_y_begin()),
+                        static_cast<int>(iz - b->inner_z_begin()), gx, gy, gz);
+                    const core::Index gi =
+                        static_cast<core::Index>(gx) +
+                        g.Nx * (static_cast<core::Index>(gy) +
+                                g.Ny * static_cast<core::Index>(gz));
+                    if (global_flags.get_flag(gi) == NodeFlag::FLUID)
+                        ++count;
+                }
+        counts.push_back(count);
+    }
+    return counts;
+}
+
 core::Index BlockForest::global_Nx() const { return global_->spec.Nx; }
 core::Index BlockForest::global_Ny() const { return global_->spec.Ny; }
 core::Index BlockForest::global_Nz() const { return global_->spec.Nz; }

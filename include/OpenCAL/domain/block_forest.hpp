@@ -89,6 +89,16 @@ public:
     BlockDomain* find_containing(int gi, int gj, int gk, int level = 0);
     const BlockDomain* find_containing(int gi, int gj, int gk, int level = 0) const;
 
+    /**
+     * @brief 每个块的流体节点数，顺序与 blocks() 一致。
+     *
+     * 全局标志场按全局下标存储，块的内部节点按块内下标存储；只有森林同时
+     * 持有全局尺寸和块偏移，能正确对齐两者。调用方（装配层）在自己的上下文
+     * 里做这件事很容易读错区域，所以查询放在这里，balancer 只消费结果。
+     */
+    std::vector<core::Index> fluid_node_counts(
+        const FlagField& global_flags) const;
+
     // =========================================================================
     //  Per-block global offset
     // =========================================================================

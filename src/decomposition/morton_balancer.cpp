@@ -39,8 +39,6 @@ static std::uint64_t morton3(std::uint64_t x, std::uint64_t y, std::uint64_t z)
 //  Fluid-node counting helper
 // ============================================================================
 
-// count_fluid_nodes_in_block → BlockDomain::count_fluid_nodes (shared utility)
-
 // ============================================================================
 //  MortonBalancer::assign
 // ============================================================================
@@ -48,7 +46,7 @@ static std::uint64_t morton3(std::uint64_t x, std::uint64_t y, std::uint64_t z)
 std::vector<std::vector<core::Index>> MortonBalancer::assign(
     const domain::BlockForest& forest,
     int mpi_size,
-    const domain::FlagField* flag_field) const
+    const BlockWeights& weights) const
 {
     const auto& blocks = forest.blocks();
     const std::size_t N = blocks.size();
@@ -83,10 +81,11 @@ std::vector<std::vector<core::Index>> MortonBalancer::assign(
     if (global_max_y == 0) global_max_y = 1;
     if (global_max_z == 0) global_max_z = 1;
 
-    for (auto& b : blocks) {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        auto& b = blocks[i];
         Entry e;
         e.id     = b->block_id();
-        e.weight = domain::BlockDomain::count_fluid_nodes(*b, flag_field);
+        e.weight = weights.empty() ? core::Index(1) : weights[i];
 
         auto off = forest.global_offset(b->block_id());
         // Use the inner-centroid coordinates for Morton encoding.
