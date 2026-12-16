@@ -1,7 +1,157 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 
+#include <charconv>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace opencal::observers {
+
+namespace {
+
+/// 与 std::ostream 默认浮点输出（general，精度 6）相同的数字，但写进预分配
+/// 缓冲：每个值不再触发一次格式化状态机。
+void append_real(std::string& out, core::real_t value)
+{
+    char buf[64];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value,
+                                   std::chars_format::general, 6);
+    out.append(buf, res.ptr);
+}
+
+void append_int(std::string& out, int value)
+{
+    char buf[16];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value);
+    out.append(buf, res.ptr);
+}
+
+void append_csv_prefix(std::string& out, int gx, int gy, int gz)
+{
+    append_int(out, gx);
+    out += ',';
+    append_int(out, gy);
+    out += ',';
+    append_int(out, gz);
+}
+
+/// 一块收尾文件的全部输入：坐标与已冻结的统计量都在这里，任务不再触碰
+/// 累加器或块元数据。
+struct BlockOutput {
+    std::string mean_velocity_path;
+    std::string reynolds_stress_path;
+    std::string mean_density_path;
+
+    std::vector<int> gx, gy, gz;
+    std::vector<core::real_t> mean_ux, mean_uy, mean_uz, mean_rho;
+    std::vector<core::real_t> Ruu, Rvv, Rww, Ruv, Ruw, Rvw;
+    core::real_t inv_n = 0.0;
+
+    std::size_t staged_bytes() const
+    {
+        return (mean_ux.size() + mean_uy.size() + mean_uz.size() +
+                mean_rho.size() + Ruu.size() + Rvv.size() + Rww.size() +
+                Ruv.size() + Ruw.size() + Rvw.size()) *
+               sizeof(core::real_t);
+    }
+
+    static bool write_file(const std::string& path, const std::string& body)
+    {
+        std::ofstream out(path);
+        if (!out.is_open())
+            return false;
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        return out.good();
+    }
+
+    bool write() const
+    {
+        const std::size_t nodes = mean_ux.size();
+
+        std::string velocity;
+        velocity.reserve(32 + nodes * 64);
+        velocity += "x,y,z,ux,uy,uz\n";
+        for (std::size_t i = 0; i < nodes; ++i) {
+            append_csv_prefix(velocity, gx[i], gy[i], gz[i]);
+            velocity += ',';
+            append_real(velocity, mean_ux[i]);
+            velocity += ',';
+            append_real(velocity, mean_uy[i]);
+            velocity += ',';
+            append_real(velocity, mean_uz[i]);
+            velocity += '\n';
+        }
+        if (!write_file(mean_velocity_path, velocity))
+            return false;
+
+        std::string stress;
+        stress.reserve(48 + nodes * 128);
+        stress += "x,y,z,Rxx,Ryy,Rzz,Rxy,Rxz,Ryz,k\n";
+        for (std::size_t i = 0; i < nodes; ++i) {
+            const core::real_t Rxx = Ruu[i] * inv_n;
+            const core::real_t Ryy = Rvv[i] * inv_n;
+            const core::real_t Rzz = Rww[i] * inv_n;
+            const core::real_t Rxy = Ruv[i] * inv_n;
+            const core::real_t Rxz = Ruw[i] * inv_n;
+            const core::real_t Ryz = Rvw[i] * inv_n;
+            const core::real_t k = 0.5 * (Rxx + Ryy + Rzz);
+
+            append_csv_prefix(stress, gx[i], gy[i], gz[i]);
+            stress += ',';
+            append_real(stress, Rxx);
+            stress += ',';
+            append_real(stress, Ryy);
+            stress += ',';
+            append_real(stress, Rzz);
+            stress += ',';
+            append_real(stress, Rxy);
+            stress += ',';
+            append_real(stress, Rxz);
+            stress += ',';
+            append_real(stress, Ryz);
+            stress += ',';
+            append_real(stress, k);
+            stress += '\n';
+        }
+        if (!write_file(reynolds_stress_path, stress))
+            return false;
+
+        constexpr core::real_t cs_sq = 1.0 / 3.0;
+        std::string density;
+        density.reserve(24 + nodes * 48);
+        density += "x,y,z,rho,p\n";
+        for (std::size_t i = 0; i < nodes; ++i) {
+            append_csv_prefix(density, gx[i], gy[i], gz[i]);
+            density += ',';
+            append_real(density, mean_rho[i]);
+            density += ',';
+            append_real(density, cs_sq * mean_rho[i]);
+            density += '\n';
+        }
+        return write_file(mean_density_path, density);
+    }
+};
+
+void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
+                    io::AsyncExportQueue* queue)
+{
+    if (queue == nullptr) {
+        job->write();
+        return;
+    }
+    queue->submit(step, job->staged_bytes(), [job]() {
+        if (!job->write())
+            throw std::runtime_error(
+                "TimeAveragedField: cannot write " +
+                job->mean_velocity_path);
+    });
+}
+
+} // namespace
 
 void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
@@ -10,6 +160,7 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   /*is_global_reduced=*/false);
 
     services_ = &args.services;
+    queue_ = args.sim.io_queue.get();
     start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
@@ -33,19 +184,56 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
     allocate_accumulators();
 }
 
-void TimeAveragedField::finalize() const {
-    if (sample_count_ == 0) return;
-    write_mean_velocity();
-    write_reynolds_stress();
-    write_mean_density();
+void TimeAveragedField::finalize() {
+    if (finalized_) return;
+    finalized_ = true;
+    if (prefix_.empty() || sample_count_ == 0 || accumulators_.empty()) return;
+
+    const core::real_t n = static_cast<core::real_t>(sample_count_);
+    for (std::size_t bi = 0; bi < accumulators_.size(); ++bi) {
+        auto& acc = accumulators_[bi];
+        auto job = std::make_shared<BlockOutput>();
+        job->mean_velocity_path = block_file(bi, "mean_velocity.csv");
+        job->reynolds_stress_path = block_file(bi, "reynolds_stress.csv");
+        job->mean_density_path = block_file(bi, "mean_density.csv");
+        job->inv_n = (n > 1.0) ? (1.0 / (n - 1.0)) : 0.0;
+
+        const std::size_t nodes = acc.target.nodes.size();
+        job->gx.resize(nodes);
+        job->gy.resize(nodes);
+        job->gz.resize(nodes);
+        // 全局坐标在主线程算好：后台任务不读块拓扑，也不需要块一直存活。
+        for (std::size_t k = 0; k < nodes; ++k) {
+            int gx = 0, gy = 0, gz = 0;
+            target_global_coords(acc.target, acc.target.nodes[k], gx, gy, gz);
+            job->gx[k] = gx;
+            job->gy[k] = gy;
+            job->gz[k] = gz;
+        }
+
+        // move 出冻结的累加器：既避免复制整块数据，也让析构阶段无事可做。
+        job->mean_ux = std::move(acc.mean_ux);
+        job->mean_uy = std::move(acc.mean_uy);
+        job->mean_uz = std::move(acc.mean_uz);
+        job->mean_rho = std::move(acc.mean_rho);
+        job->Ruu = std::move(acc.Ruu);
+        job->Rvv = std::move(acc.Rvv);
+        job->Rww = std::move(acc.Rww);
+        job->Ruv = std::move(acc.Ruv);
+        job->Ruw = std::move(acc.Ruw);
+        job->Rvw = std::move(acc.Rvw);
+
+        deliver_output(std::move(job), last_step_, queue_);
+    }
 }
 
 std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*parity*/) const {
-    if (step < start_step_ || accumulators_.empty()) {
+    if (step < start_step_ || accumulators_.empty() || finalized_) {
         return {0.0, 0.0, 0.0};
     }
 
     ++sample_count_;
+    last_step_ = step;
     core::real_t inv_n = 1.0 / static_cast<core::real_t>(sample_count_);
 
     core::real_t total_k = 0.0;
@@ -135,73 +323,6 @@ std::string TimeAveragedField::block_file(std::size_t index, const char* name) c
         base += "block" + std::to_string(block != nullptr ? block->block_id() : 0) + "_";
     }
     return mpi_safe_path(base + name);
-}
-
-void TimeAveragedField::write_mean_velocity() const {
-    if (prefix_.empty()) return;
-    for (std::size_t bi = 0; bi < accumulators_.size(); ++bi) {
-        const auto& acc = accumulators_[bi];
-        std::ofstream out(block_file(bi, "mean_velocity.csv"));
-        if (!out.is_open()) continue;
-
-        out << "x,y,z,ux,uy,uz\n";
-        for (auto idx : acc.target.nodes) {
-            int gx, gy, gz;
-            target_global_coords(acc.target, idx, gx, gy, gz);
-            out << gx << "," << gy << "," << gz << ","
-                << acc.mean_ux[idx] << "," << acc.mean_uy[idx] << ","
-                << acc.mean_uz[idx] << "\n";
-        }
-    }
-}
-
-void TimeAveragedField::write_reynolds_stress() const {
-    if (prefix_.empty()) return;
-    core::real_t n = static_cast<core::real_t>(sample_count_);
-    core::real_t inv_n = (n > 1) ? (1.0 / (n - 1.0)) : 0.0;
-
-    for (std::size_t bi = 0; bi < accumulators_.size(); ++bi) {
-        const auto& acc = accumulators_[bi];
-        std::ofstream out(block_file(bi, "reynolds_stress.csv"));
-        if (!out.is_open()) continue;
-
-        out << "x,y,z,Rxx,Ryy,Rzz,Rxy,Rxz,Ryz,k\n";
-        for (auto idx : acc.target.nodes) {
-            int gx, gy, gz;
-            target_global_coords(acc.target, idx, gx, gy, gz);
-            core::real_t Rxx = acc.Ruu[idx] * inv_n;
-            core::real_t Ryy = acc.Rvv[idx] * inv_n;
-            core::real_t Rzz = acc.Rww[idx] * inv_n;
-            core::real_t Rxy = acc.Ruv[idx] * inv_n;
-            core::real_t Rxz = acc.Ruw[idx] * inv_n;
-            core::real_t Ryz = acc.Rvw[idx] * inv_n;
-            core::real_t k = 0.5 * (Rxx + Ryy + Rzz);
-
-            out << gx << "," << gy << "," << gz << ","
-                << Rxx << "," << Ryy << "," << Rzz << ","
-                << Rxy << "," << Rxz << "," << Ryz << ","
-                << k << "\n";
-        }
-    }
-}
-
-void TimeAveragedField::write_mean_density() const {
-    if (prefix_.empty()) return;
-    constexpr core::real_t cs_sq = 1.0 / 3.0;
-    for (std::size_t bi = 0; bi < accumulators_.size(); ++bi) {
-        const auto& acc = accumulators_[bi];
-        std::ofstream out(block_file(bi, "mean_density.csv"));
-        if (!out.is_open()) continue;
-
-        out << "x,y,z,rho,p\n";
-        for (auto idx : acc.target.nodes) {
-            int gx, gy, gz;
-            target_global_coords(acc.target, idx, gx, gy, gz);
-            out << gx << "," << gy << "," << gz << ","
-                << acc.mean_rho[idx] << ","
-                << cs_sq * acc.mean_rho[idx] << "\n";
-        }
-    }
 }
 
 } // namespace opencal::observers

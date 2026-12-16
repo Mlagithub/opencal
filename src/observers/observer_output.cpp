@@ -1,12 +1,92 @@
 #include <OpenCAL/observers/observer_output.hpp>
 
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/domain/block.hpp>
 
 namespace opencal::observers {
+
+namespace {
+
+/// 与 VtkXmlWriter::set_field_data 相同的数值格式，Step 元数据逐字节不变。
+void set_step_field_data(io::VtkImageSnapshot& snapshot, core::Index step)
+{
+    std::ostringstream oss;
+    oss << std::setprecision(12) << step;
+    snapshot.field_data["Step"] = oss.str();
+}
+
+/// 把字段的分量拷进快照：向量组成为三分量数组，其余组件成为标量。
+/// 分组规则与 VtkXmlWriter::add_field 相同，同步路径与后台路径因此产出
+/// 同一组 DataArray。
+void append_field_arrays(std::vector<io::VtkArrayData>& arrays,
+                         const domain::AnyFieldView& field,
+                         const std::string& prefix)
+{
+    const core::Index nodes = field.num_nodes();
+    std::vector<bool> grouped(
+        static_cast<std::size_t>(field.num_components()), false);
+
+    for (int g = 0; g < field.num_vec_groups(); ++g) {
+        const domain::VecGroupInfo vg = field.vec_group(g);
+        io::VtkArrayData array;
+        array.name = prefix + vg.name;
+        array.components = 3;
+        array.vector = true;
+        array.values.resize(static_cast<std::size_t>(nodes) * 3);
+        const core::real_t* ux = field.data(vg.x_idx);
+        const core::real_t* uy = field.data(vg.y_idx);
+        const core::real_t* uz = (vg.z_idx >= 0) ? field.data(vg.z_idx)
+                                                 : nullptr;
+        for (core::Index i = 0; i < nodes; ++i) {
+            array.values[i * 3 + 0] = ux[i];
+            array.values[i * 3 + 1] = uy[i];
+            array.values[i * 3 + 2] = uz ? uz[i] : core::real_t(0);
+        }
+        grouped[static_cast<std::size_t>(vg.x_idx)] = true;
+        grouped[static_cast<std::size_t>(vg.y_idx)] = true;
+        if (vg.z_idx >= 0)
+            grouped[static_cast<std::size_t>(vg.z_idx)] = true;
+        arrays.push_back(std::move(array));
+    }
+
+    for (int c = 0; c < field.num_components(); ++c) {
+        if (grouped[static_cast<std::size_t>(c)])
+            continue;
+        io::VtkArrayData array;
+        array.name = prefix + field.name(c);
+        array.components = 1;
+        array.vector = false;
+        const core::real_t* src = field.data(c);
+        array.values.assign(src, src + nodes);
+        arrays.push_back(std::move(array));
+    }
+}
+
+/// 交付一份快照：有队列就交给队列（阈值与线程数由队列决定），否则就地写。
+void deliver_snapshot(io::AsyncExportQueue* queue, core::Index step,
+                      std::shared_ptr<io::VtkImageSnapshot> snapshot)
+{
+    if (queue == nullptr) {
+        snapshot->write();
+        return;
+    }
+    queue->submit(step, snapshot->staged_bytes(),
+                  [snapshot]() {
+                      if (!snapshot->write())
+                          // 抛给队列：drain() 会带步号报错并让运行失败。
+                          throw std::runtime_error(
+                              "VTI snapshot write failed: " +
+                              snapshot->filepath);
+                  });
+}
+
+} // namespace
 
 ObserverOutput::ObserverOutput(const std::string& output_dir)
     : output_dir_(output_dir)
@@ -60,14 +140,23 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         fname << "_" << mpi.rank();
     fname << ".vti";
 
-    io::VtkXmlWriter vti(fname.str(), macro.field(),
-                         macro.nx(), macro.ny(), macro.nz(),
-                         dx, dy, dz);
-    for (const auto& field : fields) {
-        vti.add_field(field);
-    }
-    vti.set_field_data("Step", step);
-    return vti.write();
+    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
+    snapshot->filepath = fname.str();
+    snapshot->nx = macro.nx();
+    snapshot->ny = macro.ny();
+    snapshot->nz = macro.nz();
+    snapshot->dx = dx;
+    snapshot->dy = dy;
+    snapshot->dz = dz;
+    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
+    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
+    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+    for (const auto& field : fields)
+        append_field_arrays(snapshot->arrays, field, "");
+    set_step_field_data(*snapshot, step);
+
+    deliver_snapshot(queue_, step, std::move(snapshot));
+    return true;
 }
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
@@ -196,29 +285,40 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
             fname << "_b" << blk.block_id();
         fname << ".vti";
 
-        io::VtkXmlWriter vti(fname.str(), macro->field(),
-                             macro->nx(), macro->ny(), macro->nz(),
-                             dx, dy, dz);
-        for (const auto& f : fields) {
-            vti.add_field(f.view, f.prefix);
-        }
-        vti.set_field_data("Step", step);
+        // 主线程只做 staging：字段拷进快照后，编码与落盘由队列线程完成。
+        auto snapshot = std::make_shared<io::VtkImageSnapshot>();
+        snapshot->filepath = fname.str();
+        snapshot->nx = macro->nx();
+        snapshot->ny = macro->ny();
+        snapshot->nz = macro->nz();
+        snapshot->dx = dx;
+        snapshot->dy = dy;
+        snapshot->dz = dz;
+        snapshot->gnx_max = static_cast<int>(macro->nx()) - 1;
+        snapshot->gny_max = static_cast<int>(macro->ny()) - 1;
+        snapshot->gnz_max = static_cast<int>(macro->nz()) - 1;
+        for (const auto& f : fields)
+            append_field_arrays(snapshot->arrays, f.view, f.prefix);
+        set_step_field_data(*snapshot, step);
 
         // If MPI is enabled, set the global extent of this block
         if (distributed && blk.distributed) {
             auto b = blk.info.block.global_bounds();
             const auto& g0 = sim.mpi_blocks.empty() ? blk.info.block : sim.mpi_blocks[0].block;
             int hx_d = g0.halo_x(), hy_d = g0.halo_y(), hz_d = g0.halo_z();
-            vti.set_global_extent(
-                b.x0, b.y0, b.z0,
-                -hx_d, static_cast<int>(sim.global_domain.Nx) + hx_d - 1,
-                -hy_d, static_cast<int>(sim.global_domain.Ny) + hy_d - 1,
-                -hz_d, static_cast<int>(sim.global_domain.Nz) + hz_d - 1
-            );
+            snapshot->ox = b.x0;
+            snapshot->oy = b.y0;
+            snapshot->oz = b.z0;
+            snapshot->gnx_min = -hx_d;
+            snapshot->gnx_max = static_cast<int>(sim.global_domain.Nx) + hx_d - 1;
+            snapshot->gny_min = -hy_d;
+            snapshot->gny_max = static_cast<int>(sim.global_domain.Ny) + hy_d - 1;
+            snapshot->gnz_min = -hz_d;
+            snapshot->gnz_max = static_cast<int>(sim.global_domain.Nz) + hz_d - 1;
         }
 
-        if (!vti.write())
-            return false;
+        deliver_snapshot(queue_ != nullptr ? queue_ : sim.io_queue.get(), step,
+                         std::move(snapshot));
         wrote_any = true;
     }
 

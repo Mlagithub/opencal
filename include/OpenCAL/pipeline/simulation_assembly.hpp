@@ -32,6 +32,7 @@ namespace opencal::backend {
 }
 #endif
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -422,6 +423,10 @@ namespace opencal
         /// `scheme` so it is destroyed first: moment services borrow the engine
         /// owned by the scheme.
         std::shared_ptr<observers::IObservationServices> observation_services;
+
+        /// 后台写盘队列：观测器只提交已经拷出的数据，运行结束由 run() 统一
+        /// drain。为空表示没有队列（测试或未装配的调用方），此时观察器同步写。
+        std::shared_ptr<io::AsyncExportQueue> io_queue;
 
         // Material system
         MaterialTable material_table;

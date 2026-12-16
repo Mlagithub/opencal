@@ -46,6 +46,13 @@ public:
         observers_.push_back(std::move(observer));
     }
 
+    /// 已注册的观察器（只读）。收尾阶段按接口探测谁需要 finalize，而不是在
+    /// driver 里记住某几个具体观察器类型。
+    const std::vector<std::shared_ptr<core::IObserver>>& observers() const
+    {
+        return observers_;
+    }
+
     /// Stop predicates evaluated after each step attempt.  Kept as a thin
     /// adapter for callers that only have callbacks.
     void set_stop_conditions(std::function<bool()> converged,

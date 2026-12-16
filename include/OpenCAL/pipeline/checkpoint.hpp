@@ -21,6 +21,7 @@
 
 #include <iosfwd>
 #include <string>
+#include <vector>
 
 namespace opencal
 {
@@ -59,6 +60,10 @@ namespace opencal::pipeline
         void write(std::ostream &out) const override;
         void read(std::istream &in) override;
 
+        /// 把整份快照（不含结尾校验和）序列化到内存。主线程调用：后台任务
+        /// 只能持有这份拷贝，不能读模拟的活动缓冲区。
+        void encode(std::vector<char> &body) const;
+
         const CheckpointSummary &summary() const { return summary_; }
 
     private:
@@ -70,6 +75,11 @@ namespace opencal::pipeline
     bool save_checkpoint(SimulationAssembly &sim, core::Index step, int parity,
                          const CheckpointSpec &spec,
                          const std::string &output_dir);
+
+    /// Drop snapshots beyond `spec.keep`.  Lists the checkpoint directory, so it
+    /// must run after every queued snapshot write has been drained.
+    void cleanup_checkpoints(const CheckpointSpec &spec,
+                             const std::string &output_dir);
 
     /// Restore the newest snapshot.  Returns false when none exists or it does
     /// not match the compiled assembly.

@@ -98,11 +98,22 @@ public:
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
-    void write_spectrum(std::ostream& out, core::Index step) const override
+    void stage_spectrum(MomentSpectrumStage& stage) const override
     {
+        // 设备层先同步到主机，否则拷到的是上一步的数据。
         engine_.sync_to_host();
-        opencal::observers::moment::write_spectrum(
-            engine_.current_view(), nx_, ny_, nz_, dim_, step, out);
+        stage.nx = nx_;
+        stage.ny = ny_;
+        stage.nz = nz_;
+        stage.dim = dim_;
+        stage.velocity.resize(
+            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_));
+        auto view = engine_.current_view();
+        for (core::Index i = 0; i < nodes_; ++i)
+            for (int d = 0; d < dim_; ++d)
+                stage.velocity[static_cast<std::size_t>(i) *
+                                   static_cast<std::size_t>(dim_) +
+                               static_cast<std::size_t>(d)] = view.u(i, d);
     }
 
     std::array<core::real_t, 3> wall_force() const override

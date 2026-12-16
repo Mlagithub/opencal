@@ -13,6 +13,7 @@ add_executable(opencal_tests
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_checkpoint_codec.cpp
+    test_async_export.cpp
     test_force_snapshot.cpp
     test_observer_sampling.cpp
     test_link_patch_consistency.cpp

@@ -35,6 +35,15 @@ public:
     /// Write one checkpoint through `codec` at `step`.
     bool save(core::Index step, const ICheckpointCodec& codec);
 
+    /// Write one checkpoint to an explicit path.  Callers that hand the write to a
+    /// background thread resolve the path first: the rank suffix must be decided
+    /// on the main thread, and the worker must not depend on MPI state.
+    bool save_to_path(const std::string& filepath, core::Index step,
+                      const ICheckpointCodec& codec);
+
+    /// File a snapshot of `step` is stored in (rank suffix included).
+    std::string path_for(core::Index step) const;
+
     /// Restore from the newest checkpoint in the directory.
     bool restore(ICheckpointCodec& codec);
 
@@ -44,12 +53,13 @@ public:
     /// List available checkpoint step numbers, sorted ascending.
     std::vector<core::Index> list() const;
 
+    /// Delete snapshots beyond `keep_count`.  Lists the directory, so it must run
+    /// after every pending snapshot write has finished.
+    void cleanup();
+
     const std::string& dir() const { return dir_; }
 
 private:
-    std::string checkpoint_path(core::Index step) const;
-    void cleanup();
-
     std::string dir_;
     int keep_count_;
 };

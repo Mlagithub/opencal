@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
@@ -103,6 +104,13 @@ public:
                             int index_width = 8);
 
     // =========================================================================
+    // Async delivery
+    // =========================================================================
+
+    /// 绑定后台写盘队列。未绑定时快照在调用线程直接写（测试与库调用）。
+    void set_export_queue(io::AsyncExportQueue* queue) { queue_ = queue; }
+
+    // =========================================================================
     // Manifest
     // =========================================================================
 
@@ -125,6 +133,8 @@ private:
 
     std::string output_dir_;
     std::map<std::string, Channel> channels_;
+    /// 快照写盘队列；为空时同步写。
+    io::AsyncExportQueue* queue_ = nullptr;
 };
 
 /// Write the end-of-run manifest for the primary macro block, when present.

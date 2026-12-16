@@ -25,6 +25,18 @@ namespace opencal::observers {
 
 class IObservationServices;
 
+/// 需要收尾输出的观察器（跨步累计量在仿真结束时一次性写出）。
+///
+/// 收尾由仿真在排空 IO 队列之前显式调用：写在析构里无法保证顺序，也无法
+/// 报告失败，还可能发生在输出目录或队列已经销毁之后。
+class IFinalizable {
+public:
+    virtual ~IFinalizable() = default;
+
+    /// 冻结累计量并提交写盘任务；重复调用必须无副作用。
+    virtual void finalize() = 0;
+};
+
 class ObserverBase : public core::IObserver {
 public:
     explicit ObserverBase(core::Index interval = 1) : interval_(interval) {}

@@ -2,124 +2,196 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <fstream>
-#include <string>
-#include <vector>
-#include <queue>
-#include <mutex>
-#include <condition_variable>
-#include <thread>
-#include <functional>
-#include <future>
+
 #include <atomic>
-#include <memory>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace opencal::io {
 
 /**
- * @brief Asynchronous background I/O thread pool for non-blocking export.
+ * @brief 后台写盘队列：主线程只交付已与模拟缓冲区脱钩的数据，写文件在后台完成。
  *
- * Long-running LBM simulations spend significant time writing VTK/CSV files.
- * This thread pool moves I/O to background threads so computation continues
- * without blocking on file writes.  The simulation thread submits work items
- * and continues immediately; the worker thread writes files in the background.
+ * 观测器与检查点都不允许把指向活动模拟缓冲区的视图带进任务：主线程必须先把
+ * 数据拷进任务自有的缓冲区（staging），再提交。队列只执行任务，从不读模拟
+ * 状态，也不做集合通信。
  *
- * Usage:
- * @code
- *   AsyncExportQueue exporter(1);  // 1 background thread
+ * 两个通道：
+ *   - 普通通道（`submit`）：任务写互不相同的文件，完成顺序不影响内容；
+ *   - 保序通道（`submit_ordered`）：单个线程按提交顺序执行，供追加型输出
+ *     （例如能谱的 `Step,Shell,Energy` 行）使用，保证同一输入两次运行的文件
+ *     逐字节相同。
  *
- *   // In main loop:
- *   exporter.submit([&, step]() {
- *       VtkXmlWriter vti("step_" + std::to_string(step) + ".vti", ...);
- *       vti.add_scalar("density", macro.rho_data());
- *       vti.add_vector("velocity", ...);
- *       vti.write();
- *   });
+ * 负载阈值：小于阈值的任务在调用线程同步执行，小 CSV 这类写入不值得付排队
+ * 与唤醒的开销。`num_threads == 0` 表示完全同步：所有任务都在调用线程执行。
  *
- *   // At end of simulation:
- *   exporter.wait_all();  // wait for pending exports
- * @endcode
+ * 失败传播：任务抛出的异常被记录（首个失败及其步号）而不是吞掉；`drain()`
+ * 在主线程打印带步号的 ERROR 并返回 false，调用方据此让运行失败。
  */
 class AsyncExportQueue {
 public:
     /**
-     * @param num_threads  Number of background I/O threads (default 1).
+     * @param num_threads     后台线程数，0 表示同步执行。
+     * @param threshold_bytes 低于此负载的任务在调用线程同步执行。
      */
-    explicit AsyncExportQueue(int num_threads = 1)
-        : stop_(false), pending_(0)
+    explicit AsyncExportQueue(int num_threads = 1,
+                              std::size_t threshold_bytes = 1u << 20)
+        : threshold_(threshold_bytes), async_(num_threads > 0)
     {
-        for (int t = 0; t < num_threads; ++t) {
-            workers_.emplace_back(&AsyncExportQueue::worker_loop, this);
-        }
+        if (!async_)
+            return;
+
+        // 保序通道固定占一个线程；其余线程服务普通通道。num_threads == 1 时
+        // 没有普通线程，普通任务也走保序通道（单线程本身就是 FIFO）。
+        ordered_worker_ = std::thread(&AsyncExportQueue::lane_loop, this, true);
+        for (int t = 1; t < num_threads; ++t)
+            pool_workers_.emplace_back(&AsyncExportQueue::lane_loop, this, false);
     }
 
-    ~AsyncExportQueue() {
+    ~AsyncExportQueue()
+    {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stop_ = true;
         }
-        cv_.notify_all();
-        for (auto& w : workers_) {
-            if (w.joinable()) w.join();
-        }
+        work_cv_.notify_all();
+        for (auto& worker : pool_workers_)
+            if (worker.joinable())
+                worker.join();
+        if (ordered_worker_.joinable())
+            ordered_worker_.join();
     }
+
+    AsyncExportQueue(const AsyncExportQueue&) = delete;
+    AsyncExportQueue& operator=(const AsyncExportQueue&) = delete;
+
+    /// 是否真的在后台执行（`Execution.IOThreads: 0` 为 false）。
+    bool asynchronous() const { return async_; }
 
     /**
-     * @brief Submit a callable for background execution.
-     *
-     * The callable is copied/moved to the worker thread.
-     * Returns immediately; the work executes asynchronously.
+     * @brief 提交一个写盘任务，完成顺序不受约束。
+     * @param step          任务所属步号，失败日志用它定位。
+     * @param payload_bytes staging 数据的字节数，决定是否值得排队。
      */
-    template <typename Func>
-    void submit(Func&& func) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            tasks_.emplace(std::forward<Func>(func));
-            ++pending_;
+    void submit(core::Index step, std::size_t payload_bytes,
+                std::function<void()> task)
+    {
+        enqueue(step, payload_bytes, std::move(task), /*ordered=*/false);
+    }
+
+    /// 提交追加型输出任务：保证按提交顺序执行。
+    void submit_ordered(core::Index step, std::size_t payload_bytes,
+                        std::function<void()> task)
+    {
+        enqueue(step, payload_bytes, std::move(task), /*ordered=*/true);
+    }
+
+    /// 等待全部任务结束；返回 false 表示有任务失败（已打印 ERROR）。
+    bool drain()
+    {
+        if (async_) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_cv_.wait(lock, [this] {
+                return pending_ == 0 && pool_tasks_.empty() &&
+                       ordered_tasks_.empty();
+            });
         }
-        cv_.notify_one();
+        return report();
     }
 
-    /**
-     * @brief Submit and return a future for completion tracking.
-     */
-    template <typename Func>
-    auto submit_with_future(Func&& func) -> std::future<decltype(func())> {
-        auto task = std::make_shared<std::packaged_task<decltype(func())()>>(
-            std::forward<Func>(func));
-        auto future = task->get_future();
-        submit([task]() { (*task)(); });
-        return future;
+    bool failed() const
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        return failed_;
     }
 
-    /// Wait until all pending tasks complete.
-    void wait_all() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        done_cv_.wait(lock, [this] { return pending_ == 0 && tasks_.empty(); });
+    core::Index failure_step() const
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        return failure_step_;
     }
 
-    /// Number of pending (queued or in-flight) tasks.
-    int pending_count() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return pending_;
-    }
+    /// 后台线程执行完的任务数（测试与日志用）。
+    std::uint64_t executed_tasks() const { return executed_.load(); }
+    /// 在调用线程同步执行的任务数。
+    std::uint64_t inline_tasks() const { return inline_.load(); }
+    /// 真正进入队列的任务数。
+    std::uint64_t queued_tasks() const { return queued_.load(); }
 
 private:
-    void worker_loop() {
-        while (true) {
-            std::function<void()> task;
+    using Item = std::pair<core::Index, std::function<void()>>;
+
+    std::queue<Item>& lane(bool ordered)
+    {
+        return ordered ? ordered_tasks_ : pool_tasks_;
+    }
+
+    /// 没有普通通道线程时（单线程或同步模式），普通任务与保序任务共用一条
+    /// FIFO，避免任务提交到无人消费的队列里。
+    bool use_ordered_lane(bool ordered) const
+    {
+        return ordered || pool_workers_.empty();
+    }
+
+    void enqueue(core::Index step, std::size_t payload_bytes,
+                 std::function<void()> task, bool ordered)
+    {
+        if (!task)
+            return;
+
+        if (!async_ || payload_bytes < threshold_) {
+            run_now(step, std::move(task));
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lane(use_ordered_lane(ordered)).emplace(step, std::move(task));
+            ++pending_;
+        }
+        queued_.fetch_add(1);
+        // 两个通道共用一个条件变量：notify_one 可能唤醒另一条通道的线程，
+        // 真正的消费者继续睡，任务就卡在队列里。
+        work_cv_.notify_all();
+    }
+
+    void run_now(core::Index step, std::function<void()> task)
+    {
+        inline_.fetch_add(1);
+        guard(step, std::move(task));
+    }
+
+    void lane_loop(bool ordered)
+    {
+        for (;;) {
+            Item item;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
-                if (stop_ && tasks_.empty()) return;
-                task = std::move(tasks_.front());
-                tasks_.pop();
+                work_cv_.wait(lock, [this, ordered] {
+                    return stop_ || !lane(ordered).empty();
+                });
+                if (lane(ordered).empty()) {
+                    // 只有停止标记且队列已空时才退出：退出前不能丢任务。
+                    if (stop_)
+                        return;
+                    continue;
+                }
+                item = std::move(lane(ordered).front());
+                lane(ordered).pop();
             }
-            try {
-                task();
-            } catch (const std::exception& e) {
-                OPENCAL_ERROR("AsyncExportQueue: task threw: ", e.what());
-            }
+
+            guard(item.first, std::move(item.second));
+            executed_.fetch_add(1);
+
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 --pending_;
@@ -128,13 +200,76 @@ private:
         }
     }
 
-    std::vector<std::thread> workers_;
-    std::queue<std::function<void()>> tasks_;
+    void guard(core::Index step, std::function<void()> task)
+    {
+        try {
+            task();
+        } catch (const std::exception& e) {
+            record_failure(step, e.what());
+        } catch (...) {
+            record_failure(step, "unknown exception");
+        }
+    }
+
+    void record_failure(core::Index step, std::string message)
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        // 只保留首个失败：后续失败通常是同一个根因的连锁反应，覆盖会丢掉
+        // 真正的定位信息。
+        if (failed_)
+            return;
+        failed_ = true;
+        failure_step_ = step;
+        failure_message_ = std::move(message);
+    }
+
+    bool report()
+    {
+        const auto executed = executed_.load();
+        const auto inline_count = inline_.load();
+        const auto queued = queued_.load();
+
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        if (failed_) {
+            OPENCAL_ERROR("AsyncExportQueue: write task at step ",
+                          static_cast<long long>(failure_step_),
+                          " failed: ", failure_message_);
+            return false;
+        }
+
+        const auto threads = async_
+                                 ? static_cast<long long>(pool_workers_.size()) + 1
+                                 : 0;
+        OPENCAL_INFO("AsyncExportQueue: drained ", executed, " background task(s), ",
+                     inline_count, " synchronous write(s), ", queued,
+                     " task(s) queued, threads=", threads);
+        return true;
+    }
+
+    const std::size_t threshold_;
+    const bool async_;
+
+    std::vector<std::thread> pool_workers_;
+    std::thread ordered_worker_;
+
+    std::queue<Item> pool_tasks_;
+    std::queue<Item> ordered_tasks_;
+
     mutable std::mutex mutex_;
-    std::condition_variable cv_;
+    std::condition_variable work_cv_;
     std::condition_variable done_cv_;
-    std::atomic<bool> stop_;
-    int pending_;
+
+    bool stop_ = false;
+    std::size_t pending_ = 0;
+
+    mutable std::mutex error_mutex_;
+    bool failed_ = false;
+    core::Index failure_step_ = 0;
+    std::string failure_message_;
+
+    std::atomic<std::uint64_t> executed_{0};
+    std::atomic<std::uint64_t> inline_{0};
+    std::atomic<std::uint64_t> queued_{0};
 };
 
 } // namespace opencal::io

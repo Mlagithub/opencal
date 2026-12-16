@@ -20,8 +20,19 @@
 #include <cstddef>
 #include <optional>
 #include <ostream>
+#include <vector>
 
 namespace opencal::observers {
+
+/// 能谱计算需要的几何与速度分量。主线程把当前层拷进 `velocity`，后台任务
+/// 只读这份拷贝，不再触碰引擎缓冲区。
+struct MomentSpectrumStage
+{
+    core::Index nx = 0, ny = 0, nz = 1;
+    int dim = 0;
+    /// 节点交错布局：velocity[(z*nx*ny + y*nx + x) * dim + d]。
+    std::vector<core::real_t> velocity;
+};
 
 /// Engine-native quantities that only the moment representation can provide.
 class IMomentServices {
@@ -31,8 +42,9 @@ public:
     /// Total kinetic energy of the committed layer.
     virtual double kinetic_energy() const = 0;
 
-    /// Append one shell-averaged spectrum block.
-    virtual void write_spectrum(std::ostream& out, core::Index step) const = 0;
+    /// 拷出当前步的速度分量（主线程调用）。能量谱的 FFT 与写盘在后台执行，
+    /// 因此这里只负责 staging。
+    virtual void stage_spectrum(MomentSpectrumStage& stage) const = 0;
 
     /// Total wall force over every zone, already reduced across ranks.
     /// Components beyond the lattice dimension are zero.

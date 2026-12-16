@@ -8,7 +8,9 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
@@ -21,6 +23,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <tuple>
 
 namespace opencal
@@ -234,6 +237,11 @@ namespace opencal
         // and moving the Simulation must not invalidate them.
         assembly_ = std::make_shared<SimulationAssembly>();
 
+        // 队列必须在装配之前就位：观察器在 configure 阶段就拿到它，之后每一步
+        // 的写盘都走同一条通道，运行结束时只需 drain 一次。
+        assembly_->io_queue =
+            std::make_shared<io::AsyncExportQueue>(config_.io_threads);
+
         const std::string model_name = core::get_val_or<std::string>(
             config_.root, "Physics.Model", "IsothermalFlow");
         auto model = create_model(model_name, config_.root);
@@ -322,6 +330,20 @@ namespace opencal
 
         observers::write_run_manifest(sim, output_dir_);
 
+        // 退出顺序是固定的：观察器收尾 → 排空 IO 队列 → 依赖目录列举的断点
+        // 清理。提前任何一步都会让后续动作看到半成品（例如清理删掉仍在写的
+        // 快照），或让收尾输出丢失。
+        for (const auto &observer : sim.driver->observers())
+        {
+            if (auto *finalizable =
+                    dynamic_cast<observers::IFinalizable *>(observer.get()))
+                finalizable->finalize();
+        }
+
+        const bool io_ok = sim.io_queue ? sim.io_queue->drain() : true;
+        if (io_ok && config_.checkpoint.enabled)
+            pipeline::cleanup_checkpoints(config_.checkpoint, output_dir_);
+
         core::Index fluid_nodes = 0;
         for (const auto &blk : sim.blocks)
             fluid_nodes += blk.index_lists ? blk.index_lists->fluid().size() : 0;
@@ -329,6 +351,14 @@ namespace opencal
                      sim.driver->current_step());
         OPENCAL_INFO("Simulation '", config_.name, "' finished at step ",
                      static_cast<long long>(sim.driver->current_step()));
+
+        // 后台写盘失败必须让运行失败：静默继续会留下缺文件或旧文件的输出集，
+        // 看起来像一次正常完成的算例。
+        if (!io_ok)
+            throw std::runtime_error(
+                "Simulation '" + config_.name +
+                "': background I/O failed; see the ERROR log for the failing "
+                "step and the output set is incomplete");
     }
 
 } // namespace opencal
