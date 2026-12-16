@@ -70,7 +70,7 @@ observers::IObservationServices& ensure_services(SimulationAssembly& sim)
 {
     if (!sim.observation_services)
     {
-        if (!sim.block().distributions.empty())
+        if (!sim.blocks.empty() && !sim.blocks.front().distributions.empty())
             sim.observation_services =
                 std::make_shared<observers::PdfObservationServices>(sim);
         else
@@ -95,9 +95,11 @@ void Observation::compile(
     auto& services = ensure_services(sim);
 
     static const domain::IndexLists kEmptyIndexLists;
-    const auto& blk = sim.block();
+    // 节点索引表只属于一个块；多块时各观测器按块自行遍历，这里不假定唯一块。
     const domain::IndexLists& idx_lists =
-        blk.index_lists ? *blk.index_lists : kEmptyIndexLists;
+        (sim.blocks.size() == 1 && sim.blocks.front().index_lists)
+            ? *sim.blocks.front().index_lists
+            : kEmptyIndexLists;
 
     for (const auto& entry : parse_observers(root))
     {
@@ -137,10 +139,10 @@ void Observation::compile(
              entry.type == "MomentumExchangeForce" ||
              entry.type == "MomentumExchange"))
         {
-            if (!blk.distributions.empty())
+            if (!sim.blocks.empty() && !sim.blocks.front().distributions.empty())
             {
                 dispatch_by_lattice(
-                    blk.distributions[0].lattice_tag, [&](auto lat) {
+                    sim.blocks.front().distributions[0].lattice_tag, [&](auto lat) {
                         using L = typename decltype(lat)::type;
                         if (entry.type == "ForceCoefficients")
                             observer =

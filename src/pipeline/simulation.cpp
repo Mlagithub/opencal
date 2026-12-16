@@ -322,10 +322,11 @@ namespace opencal
 
         observers::write_run_manifest(sim, output_dir_);
 
-        this->report(
-            sim.block().index_lists ? sim.block().index_lists->fluid().size()
-                            : config_.grid.num_nodes(),
-            sim.driver->current_step());
+        core::Index fluid_nodes = 0;
+        for (const auto &blk : sim.blocks)
+            fluid_nodes += blk.index_lists ? blk.index_lists->fluid().size() : 0;
+        this->report(fluid_nodes > 0 ? fluid_nodes : config_.grid.num_nodes(),
+                     sim.driver->current_step());
         OPENCAL_INFO("Simulation '", config_.name, "' finished at step ",
                      static_cast<long long>(sim.driver->current_step()));
     }

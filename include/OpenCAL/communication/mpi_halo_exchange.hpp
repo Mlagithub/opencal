@@ -46,9 +46,9 @@ private:
     pipeline::LocalDomain domain_;
     SimulationAssembly* sim_ = nullptr;
     std::unique_ptr<IHaloTransport> transport_;
-    /// One codec per distribution, built once at init.  The loop no longer
-    /// names a representation, so any codec type plugs in here.
-    std::vector<std::unique_ptr<IHaloCodec>> codecs_;
+    /// 每块一组 codec：打包与解包都只读写该块自己的视图。块的顺序与
+    /// domain_.blocks 一致（装配阶段就是按这个顺序建块的）。
+    std::vector<std::vector<std::unique_ptr<IHaloCodec>>> block_codecs_;
 
     /// A single halo buffer, storing direct pointers back to the per-block
     /// DirectionalHalo it services — no O(N^2) lookup in begin()/end().
@@ -56,6 +56,7 @@ private:
         int neighbor_rank;
         int tag;
         int direction;                         // lattice direction index
+        std::size_t block = 0;                 // local block ordinal
 
         // Direct pointers into domain_.blocks[].communication_halos —
         // valid for the lifetime of MpiHaloExchange (domain_ is stable).
@@ -66,6 +67,17 @@ private:
         std::vector<core::real_t> recv_buf;
     };
     std::vector<HaloBuffer> buffers_;
+
+    /// 同 rank 邻居的拷贝对：从源块的内侧面搬到目标块的 ghost 层。
+    struct LocalHalo {
+        std::size_t src_block = 0;
+        std::size_t dst_block = 0;
+        const std::vector<core::Index>* send_nodes = nullptr;
+        const std::vector<core::Index>* recv_nodes = nullptr;
+    };
+    std::vector<LocalHalo> local_halos_;
+    /// 同 rank 拷贝的中转缓冲（按需增长，避免每步分配）。
+    std::vector<core::real_t> local_buf_;
 
     int current_parity_ = 0;
     bool initialized_ = false;

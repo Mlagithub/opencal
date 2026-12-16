@@ -274,8 +274,7 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
             view.set_pi(idx, c, 0.0);
     });
 
-    initialization::apply_initial_conditions(assembly, spec, prep,
-                                             prep.flag_field, definition);
+    initialization::apply_initial_conditions(assembly, spec, prep, definition);
 
     // Expose engine-native capabilities to the representation-agnostic
     // observer compiler.  The engine is moved into MomentScheme below; this

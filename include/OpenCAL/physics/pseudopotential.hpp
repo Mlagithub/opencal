@@ -121,7 +121,7 @@ namespace opencal
         }
 
         void initialize_fields(
-            SimulationAssembly &sim,
+            SimulationAssembly::BlockState &blk,
             const pipeline::BlockMap &blocks,
             const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
@@ -141,7 +141,11 @@ namespace opencal
             // Use PdfView dimensions — spec.grid is the immutable global domain
             auto num_nodes = static_cast<core::Index>(pdfs.nx()) * pdfs.ny() * pdfs.nz();
 
-            const bool has_materials = !sim.material_ids.empty() && !sim.material_table.empty();
+            static const MaterialTable kNoMaterials;
+            const MaterialTable &materials =
+                blk.material_table ? *blk.material_table : kNoMaterials;
+            const bool has_materials =
+                !blk.material_ids.empty() && !materials.empty();
             core::Vector<core::real_t, Lattice::D> u{};
 
             // Step 1: Set material-based densities
@@ -150,12 +154,12 @@ namespace opencal
                 core::real_t rho_val = static_cast<core::real_t>(rho_init_);
                 if (has_materials)
                 {
-                    int16_t mat_id = sim.material_ids[i];
-                    if (mat_id >= 0 && static_cast<size_t>(mat_id) < sim.material_table.size())
+                    int16_t mat_id = blk.material_ids[i];
+                    if (mat_id >= 0 && static_cast<size_t>(mat_id) < materials.size())
                     {
-                        if (sim.material_table[mat_id].density.has_value())
+                        if (materials[mat_id].density.has_value())
                         {
-                            rho_val = *sim.material_table[mat_id].density;
+                            rho_val = *materials[mat_id].density;
                         }
                     }
                 }

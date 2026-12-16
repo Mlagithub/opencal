@@ -33,6 +33,14 @@ bool FieldSnapshotObserver::should_execute(core::Index step) const {
     return step % interval() == 0;
 }
 
+bool FieldSnapshotObserver::supports(
+    const IObservationServices& /*services*/) const
+{
+    // 快照不是“单个宏观场”的消费者：PDF 走逐块路径，力矩表示经 services
+    // 取当前层。能力探测不该因为一个 rank 持有多块而把它判为不支持。
+    return true;
+}
+
 void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
     if (!out_ || services_ == nullptr)
         return;
@@ -51,10 +59,12 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         return;
     }
 
-    if (sim_ == nullptr || sim_->block().distributions.empty())
+    if (sim_ == nullptr || sim_->blocks.empty() ||
+        sim_->blocks.front().distributions.empty())
         return;
-    // VTK snapshots read the PDF macro strip.
-    if (!sim_->block().distributions[0].macro_view)
+    // VTK snapshots read the PDF macro strip; the assembly overload writes one
+    // piece per local block.
+    if (!sim_->blocks.front().distributions[0].macro_view)
         return;
     out_->write_vti_snapshot("field", *sim_, step, dx_, dy_, dz_,
                              index_width_);

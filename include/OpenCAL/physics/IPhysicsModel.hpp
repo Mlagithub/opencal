@@ -11,8 +11,8 @@
 //    configure(view)                                   → YAML → parameters
 //    definition()                                      → storage declaration
 //    coupling_specs() / scalar_boundaries()            → declared needs
-//    initialize_fields(assembly, blocks, spec, zones)   → initial values only
-//    configure_schemes(assembly, blocks)                → cold-path scheme config
+//    initialize_fields(block, blocks, spec, zones)     → initial values only
+//    configure_schemes(block, blocks)                  → cold-path scheme config
 //    physics_config()                                  → cfg::View for pipeline
 //
 //  Models declare storage and cold-path needs; the pipeline allocates blocks,
@@ -118,11 +118,12 @@ namespace opencal
 
         // ── Initialization & assembly ─────────────────────────────────────
 
-        /// Write initial values and bind channels into already-allocated blocks.
-        /// Storage allocation, scheme construction and sweep registration are
-        /// owned by the pipeline.
+        /// Write initial values and bind channels into one already-allocated
+        /// block.  Storage allocation, scheme construction and sweep
+        /// registration are owned by the pipeline.  The hook is called once per
+        /// locally owned block, so it must not assume a rank-wide array.
         virtual void initialize_fields(
-            SimulationAssembly &sim,
+            SimulationAssembly::BlockState &block,
             const pipeline::BlockMap &blocks,
             const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> &zones,
@@ -145,11 +146,12 @@ namespace opencal
             }
         }
 
-        /// Configure schemes the pipeline created from definition().
+        /// Configure the schemes the pipeline created from definition(), for one
+        /// block at a time.
         virtual void configure_schemes(
-            SimulationAssembly &sim,
+            SimulationAssembly::BlockState &block,
             const pipeline::BlockMap &blocks) const {
-            (void)sim;
+            (void)block;
             (void)blocks;
         }
     };

@@ -89,7 +89,7 @@ namespace opencal
         }
 
         void initialize_fields(
-            SimulationAssembly &sim,
+            SimulationAssembly::BlockState & /*block*/,
             const pipeline::BlockMap &blocks,
             const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,

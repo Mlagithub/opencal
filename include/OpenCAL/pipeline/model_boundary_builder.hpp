@@ -19,11 +19,11 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <vector>
 
 namespace opencal {
-struct SimulationAssembly;
 class ISweepHost;
 }
 
@@ -32,9 +32,10 @@ namespace opencal::pipeline {
 class ModelBoundaryBuilder
 {
 public:
-    /// `sweep_host` is the scheme's phase-sweep assembly surface; all
-    /// registration goes through it, never through a concrete scheme.
-    explicit ModelBoundaryBuilder(SimulationAssembly& sim, ISweepHost& sweep_host);
+    /// 每条声明都只描述一个块上的边界；调用方按本地块逐个构造，
+    /// `sweep_host` 是方案注册扫部的统一入口。
+    explicit ModelBoundaryBuilder(SimulationAssembly::BlockState& block,
+                                  ISweepHost& sweep_host);
 
     /// Apply one declared boundary.  Missing blocks or an empty solid set make
     /// the boundary a no-op.
@@ -46,7 +47,7 @@ private:
     void add_material_temperature_wall(const MaterialTemperatureWallSpec& spec);
     void add_phasefield_wetting(const PhaseFieldWettingSpec& spec);
 
-    SimulationAssembly& sim_;
+    SimulationAssembly::BlockState& block_;
     ISweepHost& sweep_host_;
     /// Collected once at construction; every declared boundary shares it.
     std::vector<core::Index> solid_nodes_;

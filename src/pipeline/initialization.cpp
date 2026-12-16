@@ -1,4 +1,4 @@
-#include <OpenCAL/initialization/projector.hpp>
+﻿#include <OpenCAL/initialization/projector.hpp>
 
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
@@ -163,7 +163,7 @@ void write_moment_state(SimulationAssembly::Distribution &d,
 
 } // namespace
 
-void project_initial_fields(SimulationAssembly &sim,
+void project_initial_fields(SimulationAssembly::BlockState &blk,
                             const InitialFieldSet &fields,
                             const ModelDefinition &definition)
 {
@@ -175,7 +175,7 @@ void project_initial_fields(SimulationAssembly &sim,
         if (block.kind != BlockKind::Fluid)
             continue;
 
-        auto *d = sim.find(block.name);
+        auto *d = blk.find(block.name);
         if (!d)
             continue;
 
@@ -205,20 +205,19 @@ void project_initial_fields(SimulationAssembly &sim,
     }
 }
 
-void apply_initial_conditions(SimulationAssembly &sim,
-                              const Config &config,
-                              const preprocessing::PreprocessingResult &prep,
-                              const domain::FlagField &flags,
-                              const ModelDefinition &definition)
+namespace
 {
-    (void)prep;
-    const auto &blk = sim.block();
+
+/// 把解析好的初始条件写进一个块。块是取样的单位：节点数、物理标志场和全局
+/// 起点都取自这一块。
+void apply_conditions_to_block(SimulationAssembly &sim,
+                               SimulationAssembly::BlockState &blk,
+                               const Config &config,
+                               const std::vector<ParsedCondition> &parsed,
+                               const ModelDefinition &definition)
+{
     const core::Index n = blk.num_nodes();
     if (n == 0)
-        return;
-
-    const auto parsed = parse_initial_conditions(config.root);
-    if (parsed.empty())
         return;
 
     InitialFieldSet fields;
@@ -249,7 +248,7 @@ void apply_initial_conditions(SimulationAssembly &sim,
             mask.resize(n);
             for (core::Index i = 0; i < n; ++i)
             {
-                const auto flag = flags.get_flag(i);
+                const auto flag = blk.flag_field->get_flag(i);
                 mask[i] = core::is_solid(flag) ? 0 : 1;
             }
             mask_ptr = &mask;
@@ -269,22 +268,15 @@ void apply_initial_conditions(SimulationAssembly &sim,
         ctx.origin_z = config.grid.dx[2] > 0.0
                            ? config.grid.domain_min[2] / config.grid.dx[2]
                            : 0.0;
-        // MPI：初始场按全局坐标取样，否则每个块都从同一相位开始，块之间的
-        // 初值就对不上。块的 global_bounds() 下限已含 halo 偏移，正好等于
-        // 本地索引 0 的全局坐标。
-        if (sim.use_mpi)
+        // 分解运行：初始场按全局坐标取样，否则每个块都从同一相位开始，块
+        // 之间的初值就对不上。块的 global_bounds() 下限已含 halo 偏移，正好
+        // 等于本地索引 0 的全局坐标。
+        if (blk.distributed)
         {
-            const int rank = communication::MpiGuard::instance().rank();
-            for (const auto &blk : sim.mpi_blocks)
-            {
-                if (blk.owner_rank != rank)
-                    continue;
-                const auto bounds = blk.block.global_bounds();
-                ctx.origin_x = static_cast<double>(bounds.x0);
-                ctx.origin_y = static_cast<double>(bounds.y0);
-                ctx.origin_z = static_cast<double>(bounds.z0);
-                break;
-            }
+            const auto bounds = blk.info.block.global_bounds();
+            ctx.origin_x = static_cast<double>(bounds.x0);
+            ctx.origin_y = static_cast<double>(bounds.y0);
+            ctx.origin_z = static_cast<double>(bounds.z0);
         }
         ctx.mask = mask_ptr;
         // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。
@@ -296,7 +288,26 @@ void apply_initial_conditions(SimulationAssembly &sim,
         condition->apply(ctx, fields);
     }
 
-    project_initial_fields(sim, fields, definition);
+    project_initial_fields(blk, fields, definition);
+}
+
+} // namespace
+
+void apply_initial_conditions(SimulationAssembly &sim,
+                              const Config &config,
+                              const preprocessing::PreprocessingResult &prep,
+                              const ModelDefinition &definition)
+{
+    (void)prep;
+
+    const auto parsed = parse_initial_conditions(config.root);
+    if (parsed.empty())
+        return;
+
+    // 初始条件按块填写：每块有自己的节点数、物理标志场和全局起点，共用一份
+    // 会让第二块沿用第一块的尺寸与相位。
+    for (auto &blk : sim.blocks)
+        apply_conditions_to_block(sim, blk, config, parsed, definition);
 }
 
 } // namespace opencal::initialization

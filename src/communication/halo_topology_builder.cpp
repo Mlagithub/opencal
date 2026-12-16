@@ -162,9 +162,12 @@ std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
                 }
             }
 
-            // Only store cross-rank halos
+            // 跨 rank 的方向走通信；同 rank 的邻居留在 local_halos 里，由
+            // 交换器在内存中直接拷贝——一个 rank 多块时这些 ghost 层同样要填。
             if (nbr_rank != info.owner_rank)
                 info.communication_halos[dir] = std::move(halo);
+            else
+                info.local_halos[dir] = std::move(halo);
         }
 
         result.push_back(std::move(info));

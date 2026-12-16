@@ -257,61 +257,40 @@ namespace opencal
             auto &s = ctx.spec;
             auto &sim = ctx.sim;
 
-            if (!ctx.use_mpi)
-                ctx.num_nodes = ctx.Nx * ctx.Ny * (ctx.Nz == 0 ? 1 : ctx.Nz);
-
             compile_mpi_local_data(ctx);
             compile_assembly_base(ctx);
 
-            // 本地块的状态容器：尺寸、周期、标志场与分布函数都挂在块上。
-            // 装配先建块，再由工厂向这一块分配分布。
-            sim.blocks.emplace_back();
-            auto &block = sim.block();
+            const ModelDefinition definition = ctx.model.definition();
 
-            // Give both representations a valid flag field.  The PDF classifier
-            // replaces it with the inner/outer classification later; moment keeps
-            // this local view so generic observers can inspect the domain.
-            block.flag_field =
-                std::make_shared<domain::FlagField>(ctx.physical_flag_field);
-
-            bool eff_per_x = s.grid.per_x;
-            bool eff_per_y = s.grid.per_y;
-            bool eff_per_z = s.grid.per_z;
-            if (ctx.use_mpi)
+            // 每块各自实例化一次模型声明：存储、默认初值与模型初值都只对
+            // 本地块有意义。共用一份会让第二块覆盖第一块。
+            OPENCAL_INFO("Allocating model state...");
+            for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
             {
-                auto bd = ctx.my_block_info.block;
-                if (bd.halo_x() > 0)
-                    eff_per_x = false;
-                if (bd.halo_y() > 0)
-                    eff_per_y = false;
-                if (bd.halo_z() > 0)
-                    eff_per_z = false;
+                ctx.select_block(bi);
+                auto &blk = ctx.block();
+
+                blk.model_blocks = pipeline::StateFactory::create(blk, definition);
+
+                initialization::InitialFieldSet fields;
+                fields.reset(blk.num_nodes(), /*write_all=*/1);
+                ctx.model.initialize_default_state(s, fields);
+                initialization::project_initial_fields(blk, fields, definition);
+
+                ctx.model.initialize_fields(blk, blk.model_blocks, s,
+                                            ctx.prep->zones, /*sdf*/ nullptr);
             }
 
-            block.nx = ctx.Nx;
-            block.ny = ctx.Ny;
-            block.nz = ctx.Nz == 0 ? 1 : ctx.Nz;
-            block.per_x = eff_per_x;
-            block.per_y = eff_per_y;
-            block.per_z = eff_per_z;
-
-            OPENCAL_INFO("Allocating model state...");
-            const ModelDefinition definition = ctx.model.definition();
-            ctx.model_blocks = pipeline::StateFactory::create(block, definition);
-
-            initialization::InitialFieldSet fields;
-            fields.reset(block.num_nodes(), /*write_all=*/1);
-            ctx.model.initialize_default_state(s, fields);
-            initialization::project_initial_fields(sim, fields, definition);
-
-            ctx.model.initialize_fields(sim, ctx.model_blocks, s,
-                                        ctx.prep->zones, /*sdf*/ nullptr);
-            OPENCAL_INFO("Storage allocated: ", sim.block().distributions.size(),
-                         " distribution(s).");
-
             if (s.representation == RepresentationKind::Pdf)
-                initialization::apply_initial_conditions(
-                    sim, s, *ctx.prep, ctx.physical_flag_field, definition);
+                initialization::apply_initial_conditions(sim, s, *ctx.prep,
+                                                         definition);
+
+            ctx.select_block(0);
+            OPENCAL_INFO("Storage allocated: ",
+                         sim.blocks.empty() ? 0
+                                            : sim.blocks.front().distributions.size(),
+                         " distribution(s) per block, ", sim.blocks.size(),
+                         " local block(s)");
         }
 
         // ═══ 1. Preprocessing ═══
@@ -319,18 +298,18 @@ namespace opencal
         static void compile_preprocessing(CompileContext &ctx)
         {
             auto &s = ctx.spec;
-            ctx.Nx = s.grid.Nx;
-            ctx.Ny = s.grid.Ny;
-            ctx.Nz = s.grid.Nz;
-            ctx.num_nodes = s.grid.num_nodes();
+            ctx.global_Nx = s.grid.Nx;
+            ctx.global_Ny = s.grid.Ny;
+            ctx.global_Nz = s.grid.Nz;
 
             OPENCAL_INFO("Compiling '", s.name, "': ",
-                         static_cast<long long>(ctx.Nx), "x",
-                         static_cast<long long>(ctx.Ny), "x",
-                         static_cast<long long>(ctx.Nz));
+                         static_cast<long long>(ctx.global_Nx), "x",
+                         static_cast<long long>(ctx.global_Ny), "x",
+                         static_cast<long long>(ctx.global_Nz));
 
             preprocessing::PreprocessingPipeline pp;
-            pp.set_domain(ctx.Nx, ctx.Ny, ctx.Nz, s.grid.domain_min, s.grid.dx);
+            pp.set_domain(ctx.global_Nx, ctx.global_Ny, ctx.global_Nz,
+                          s.grid.domain_min, s.grid.dx);
             if (auto zv = ctx.root.subobj("Zones"))
                 add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
             ctx.prep = pp.execute();
@@ -426,7 +405,7 @@ namespace opencal
                     mid = 0;
                 }
             }
-            ctx.material_ids = std::move(mat_ids);
+            ctx.global_material_ids = std::move(mat_ids);
             ctx.material_table = std::move(mat_table);
         }
 
@@ -435,9 +414,9 @@ namespace opencal
         static void compile_mpi_decomposition(CompileContext &ctx)
         {
             auto &s = ctx.spec;
-            ctx.global_domain.Nx = ctx.Nx;
-            ctx.global_domain.Ny = ctx.Ny;
-            ctx.global_domain.Nz = ctx.Nz;
+            ctx.global_domain.Nx = ctx.global_Nx;
+            ctx.global_domain.Ny = ctx.global_Ny;
+            ctx.global_domain.Nz = ctx.global_Nz;
             ctx.global_domain.per_x = s.grid.per_x;
             ctx.global_domain.per_y = s.grid.per_y;
             ctx.global_domain.per_z = s.grid.per_z;
@@ -530,102 +509,127 @@ namespace opencal
                     }
                     else
                     {
-                        // 状态装配目前是“每 rank 一份”：下游只消费 blocks[0]。
-                        // 多于一个块时其余的会静默消失，跑出一个缺块的场——
-                        // 宁可在装配期硬失败。
-                        ASSERT_ENSURE(
-                            ctx.local_domain.blocks.size() == 1,
-                            ConfigValidationFailed, "Execution.Blocks",
-                            "rank " + std::to_string(mpi.rank()) + " owns " +
-                                std::to_string(ctx.local_domain.blocks.size()) +
-                                " blocks, but this build assembles exactly one block "
-                                "per rank; reduce Execution.Blocks or run with at "
-                                "least one rank per block");
-
-                        ctx.my_block_info = ctx.local_domain.blocks[0];
-
-                        auto bd = ctx.my_block_info.block;
-                        core::Index local_Nx = bd.nx();
-                        core::Index local_Ny = bd.ny();
-                        core::Index local_Nz = bd.nz();
-                        ctx.Nx = local_Nx;
-                        ctx.Ny = local_Ny;
-                        ctx.Nz = local_Nz;
-                        ctx.num_nodes = local_Nx * local_Ny * local_Nz;
-
+                        // 一个 rank 拥有多少块由分解决定，块数不再与 rank 数
+                        // 绑定。这里只做日志与总量核对，装配在下一阶段逐块
+                        // 建状态。
                         OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), "/", mpi.size(),
-                                         " — block ", static_cast<long long>(ctx.my_block_info.block_id()),
-                                         " local grid ", static_cast<long long>(local_Nx),
-                                         "×", static_cast<long long>(local_Ny),
-                                         "×", static_cast<long long>(local_Nz),
-                                         " (global: ",
+                                         " owns ", ctx.local_domain.blocks.size(),
+                                         " block(s) (global: ",
                                          static_cast<long long>(ctx.global_domain.Nx),
                                          "×", static_cast<long long>(ctx.global_domain.Ny),
                                          "×", static_cast<long long>(ctx.global_domain.Nz), ")");
-                        OPENCAL_INFO_ALL("MPI: cross-rank halos: ",
-                                         ctx.my_block_info.communication_halos.size(),
-                                         " directions  (assign=", assign_mode_str,
-                                         ", pack=", pack_mode_str, ")");
+                        for (const auto &info : ctx.local_domain.blocks)
+                        {
+                            auto bd = info.block;
+                            OPENCAL_INFO_ALL("MPI:   block ",
+                                             static_cast<long long>(info.block_id()),
+                                             " local grid ",
+                                             static_cast<long long>(bd.nx()), "×",
+                                             static_cast<long long>(bd.ny()), "×",
+                                             static_cast<long long>(bd.nz()),
+                                             "  cross-rank halos: ",
+                                             info.communication_halos.size(),
+                                             " directions");
+                        }
+                        OPENCAL_INFO_ALL("MPI: block assignment=", assign_mode_str,
+                                         ", pack=", pack_mode_str);
                     }
                 }
             }
 #endif // OPENCAL_ENABLE_MPI
         }
 
-        // ═══ 4. MPI Local flag field + index lists ═══
+        // ═══ 4. 逐块的物理标志场与材质编号 ═══
 
         static void compile_mpi_local_data(CompileContext &ctx)
         {
-            domain::FlagField local_flag_field(ctx.num_nodes);
-            std::vector<int16_t> local_material_ids(ctx.num_nodes, 0);
+            auto &sim = ctx.sim;
+            const auto &s = ctx.spec;
+
+            sim.blocks.clear();
+            sim.blocks.reserve(ctx.use_mpi ? ctx.local_domain.blocks.size() : 1u);
+
+            auto add_block = [&](const communication::MpiBlockInfo *info)
+                -> SimulationAssembly::BlockState & {
+                auto &blk = sim.blocks.emplace_back();
+                if (info)
+                {
+                    blk.info = *info;
+                    blk.distributed = true;
+                    blk.nx = info->block.nx();
+                    blk.ny = info->block.ny();
+                    blk.nz = info->block.nz();
+                    // 分解过的轴按块边界处理，未分解的轴仍按全局周期设置。
+                    blk.per_x = info->block.halo_x() > 0 ? false : s.grid.per_x;
+                    blk.per_y = info->block.halo_y() > 0 ? false : s.grid.per_y;
+                    blk.per_z = info->block.halo_z() > 0 ? false : s.grid.per_z;
+                }
+                else
+                {
+                    blk.nx = ctx.global_Nx;
+                    blk.ny = ctx.global_Ny;
+                    blk.nz = ctx.global_Nz == 0 ? 1 : ctx.global_Nz;
+                    blk.per_x = s.grid.per_x;
+                    blk.per_y = s.grid.per_y;
+                    blk.per_z = s.grid.per_z;
+                }
+                return blk;
+            };
 
             if (ctx.use_mpi)
             {
-                // Construct BlockDomain from MpiBlockInfo — single source of truth
-                // for all spatial topology (replaces the 6 manually extracted fields).
-                domain::BlockDomain block = ctx.my_block_info.block;
-                for (core::Index local_idx = 0; local_idx < ctx.num_nodes; ++local_idx)
+                for (const auto &info : ctx.local_domain.blocks)
                 {
-                    int gx, gy, gz;
-                    bool in_global = block.local_to_global_wrapped(local_idx, ctx.global_domain, gx, gy, gz);
+                    auto &blk = add_block(&info);
+                    const core::Index n = blk.num_nodes();
+                    blk.material_ids.assign(n, 0);
+                    blk.flag_field = std::make_shared<domain::FlagField>(n);
 
-                    if (in_global)
+                    // 块的本地索引 0 对应 global_bounds 的下限（含 halo 偏移），
+                    // 越界的 halo 层在全局域外，按实壁处理。
+                    const domain::BlockDomain &block = info.block;
+                    for (core::Index local_idx = 0; local_idx < n; ++local_idx)
                     {
-                        core::Index global_idx = domain::BlockDomain::global_index(
-                            gx, gy, gz, ctx.global_domain.Nx, ctx.global_domain.Ny);
-                        local_flag_field.set_flag(local_idx, ctx.prep->flag_field.get_flag(global_idx));
-                        local_material_ids[local_idx] = ctx.material_ids[global_idx];
-                    }
-                    else
-                    {
-                        local_flag_field.set_flag(local_idx, NodeFlag::SOLID_BOUNCE_BACK);
-                        local_material_ids[local_idx] = 0; // Default material
+                        int gx, gy, gz;
+                        if (block.local_to_global_wrapped(local_idx, ctx.global_domain,
+                                                          gx, gy, gz))
+                        {
+                            const core::Index global_idx = domain::BlockDomain::global_index(
+                                gx, gy, gz, ctx.global_domain.Nx, ctx.global_domain.Ny);
+                            blk.flag_field->set_flag(
+                                local_idx, ctx.prep->flag_field.get_flag(global_idx));
+                            blk.material_ids[local_idx] = ctx.global_material_ids[global_idx];
+                        }
+                        else
+                        {
+                            blk.flag_field->set_flag(local_idx, NodeFlag::SOLID_BOUNCE_BACK);
+                            blk.material_ids[local_idx] = 0;
+                        }
                     }
                 }
             }
             else
             {
-                local_flag_field = ctx.prep->flag_field;
-                local_material_ids = ctx.material_ids;
+                auto &blk = add_block(nullptr);
+                blk.material_ids = ctx.global_material_ids;
+                blk.flag_field =
+                    std::make_shared<domain::FlagField>(ctx.prep->flag_field);
             }
 
-            ctx.material_ids = std::move(local_material_ids);
-
-            // ── Store physical FlagField for GridClassifier ──
-            ctx.physical_flag_field = std::move(local_flag_field);
-
             // ── Build assembly base ──
-            ctx.sim.use_mpi = ctx.use_mpi;
-            ctx.sim.global_domain = ctx.global_domain;
-            ctx.sim.mpi_blocks = std::move(ctx.all_mpi_blocks);
+            sim.use_mpi = ctx.use_mpi;
+            sim.global_domain = ctx.global_domain;
+            sim.mpi_blocks = std::move(ctx.all_mpi_blocks);
         }
 
         // ═══ 5. Assembly base ═══
 
         static void compile_assembly_base(CompileContext &ctx)
         {
-            ctx.sim.material_ids = std::move(ctx.material_ids);
             ctx.sim.material_table = std::move(ctx.material_table);
+            // 材质表是全局的、块之间共享；块只持有材质编号数组。
+            for (auto &blk : ctx.sim.blocks)
+                blk.material_table = &ctx.sim.material_table;
             OPENCAL_INFO("Assembly base created.");
         }
 

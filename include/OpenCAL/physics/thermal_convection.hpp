@@ -74,7 +74,7 @@ namespace opencal
         }
 
         void initialize_fields(
-            SimulationAssembly &sim,
+            SimulationAssembly::BlockState &blk,
             const pipeline::BlockMap &blocks,
             const Config &spec,
             const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
@@ -91,13 +91,16 @@ namespace opencal
             td.tau = static_cast<core::real_t>(tau_T);
 
             auto& pdfs0 = fd.pdf_view<FL>();
-            core::Index num_nodes = spec.grid.num_nodes();
-            core::Index Ny = spec.grid.Ny;
+            // 本块的节点数与行宽：块含 halo，按全局尺寸遍历会写到缓冲之外。
+            core::Index num_nodes = pdfs0.num_nodes();
+            core::Index Ny = blk.ny;
 
             // ── Detect temperature walls from materials ──
-            double T_hot = 0.0, T_cold = 0.0;
+            static const MaterialTable kNoMaterials;
+            const MaterialTable &materials =
+                blk.material_table ? *blk.material_table : kNoMaterials;            double T_hot = 0.0, T_cold = 0.0;
             bool has_twall = false;
-            for (const auto &mat : sim.material_table)
+            for (const auto &mat : materials)
             {
                 if (!mat.temperature)
                     continue;
@@ -137,7 +140,6 @@ namespace opencal
 
             // ── Fluid PDF ──
             {
-                auto &blk = sim.block();
                 ASSERT_ENSURE(blk.distributions.size() >= 2, InvalidArgument, "distributions",
                               "ThermalConvection: expected >= 2 distributions");
                 auto &fd = blk.distributions[0];
@@ -151,7 +153,7 @@ namespace opencal
 
             // ── Thermal PDF + temperature ──
             {
-                auto &td = sim.block().distributions[1];
+                auto &td = blk.distributions[1];
                 auto &pdfs_t = td.pdf_view<TL>();
                 auto &T = td.scalar_views.at("temperature");
 
@@ -161,10 +163,10 @@ namespace opencal
                 for (core::Index i = 0; i < num_nodes; ++i)
                 {
                     double T_val = T_ref;
-                    int16_t mid = sim.material_ids[i];
-                    if (mid >= 0 && static_cast<size_t>(mid) < sim.material_table.size())
+                    int16_t mid = blk.material_ids[i];
+                    if (mid >= 0 && static_cast<size_t>(mid) < materials.size())
                     {
-                        const auto &mat = sim.material_table[mid];
+                        const auto &mat = materials[mid];
                         if (mat.temperature)
                             T_val = static_cast<double>(*mat.temperature);
                     }

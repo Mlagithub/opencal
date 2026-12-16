@@ -108,14 +108,14 @@ void add_sweep_or_fail(ISweepHost& host, SweepPhase phase,
 
 } // namespace
 
-ModelBoundaryBuilder::ModelBoundaryBuilder(SimulationAssembly& sim,
+ModelBoundaryBuilder::ModelBoundaryBuilder(SimulationAssembly::BlockState& block,
                                            ISweepHost& sweep_host)
-    : sim_(sim), sweep_host_(sweep_host)
+    : block_(block), sweep_host_(sweep_host)
 {
-    if (!sim_.block().index_lists)
+    if (!block_.index_lists)
         return;
     for (auto flag : {NodeFlag::SOLID_BOUNCE_BACK, NodeFlag::SOLID_CURVED}) {
-        auto indices = sim_.block().index_lists->get_nodes(flag);
+        auto indices = block_.index_lists->get_nodes(flag);
         solid_nodes_.insert(solid_nodes_.end(), indices.begin(),
                             indices.end());
     }
@@ -144,12 +144,16 @@ void ModelBoundaryBuilder::add_all(
 void ModelBoundaryBuilder::add_material_temperature_wall(
     const MaterialTemperatureWallSpec& spec)
 {
-    auto* block = sim_.find(spec.block);
-    if (!block || !sim_.block().flag_field || !sim_.block().index_lists)
+    auto* block = block_.find(spec.block);
+    if (!block || !block_.flag_field || !block_.index_lists)
         return;
 
     if (solid_nodes_.empty())
         return;
+
+    static const MaterialTable kNoMaterials;
+    const MaterialTable& materials =
+        block_.material_table ? *block_.material_table : kNoMaterials;
 
     std::shared_ptr<core::ISweep> sweep;
     dispatch_by_lattice(block->lattice_tag, [&](auto lat) {
@@ -159,7 +163,7 @@ void ModelBoundaryBuilder::add_material_temperature_wall(
             pdfs,
             core::span<const core::Index>(solid_nodes_.data(),
                                           solid_nodes_.size()),
-            sim_.material_ids, sim_.material_table, *sim_.block().flag_field);
+            block_.material_ids, materials, *block_.flag_field);
     });
 
     if (sweep)
@@ -170,8 +174,8 @@ void ModelBoundaryBuilder::add_material_temperature_wall(
 void ModelBoundaryBuilder::add_phasefield_wetting(
     const PhaseFieldWettingSpec& spec)
 {
-    auto* block = sim_.find(spec.block);
-    if (!block || !sim_.block().flag_field || !sim_.block().index_lists)
+    auto* block = block_.find(spec.block);
+    if (!block || !block_.flag_field || !block_.index_lists)
         return;
 
     const auto order_parameter = block->scalar_views.find("order_parameter");
@@ -193,7 +197,7 @@ void ModelBoundaryBuilder::add_phasefield_wetting(
                 pdfs, order_parameter->second,
                 core::span<const core::Index>(solid_nodes_.data(),
                                               solid_nodes_.size()),
-                *sim_.block().flag_field, spec.beta, spec.kappa, spec.phi_A,
+                *block_.flag_field, spec.beta, spec.kappa, spec.phi_A,
                 spec.phi_B, spec.theta_rad);
         }
     });

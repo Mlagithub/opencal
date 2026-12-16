@@ -315,7 +315,7 @@ TEST(InitialConditionProjectorTest, PdfAndMomentRecoverTheSameMacroState)
     ctx.params = file.view();
     UniformFlow{}.apply(ctx, fields);
 
-    project_initial_fields(sim, fields, definition);
+    project_initial_fields(sim.block(), fields, definition);
 
     using Lattice = core::lattice::D2Q9;
 

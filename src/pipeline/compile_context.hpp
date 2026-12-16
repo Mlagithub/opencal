@@ -41,6 +41,8 @@ struct GpuBoundaryDispatch {
     core::real_t *d_macro = nullptr;
     const uint8_t *d_flags_ptr = nullptr;
     core::Index N_total = 0;
+    /// 拥有这份设备分布的本地块序号：边界索引是块内索引，不能跨块套用。
+    std::size_t block = 0;
 };
 } // namespace
 #endif
@@ -56,8 +58,9 @@ struct CompileContext {
     // Preprocessing result (optional — FlagField has no default ctor)
     std::optional<preprocessing::PreprocessingResult> prep;
 
-    // Grid (may be modified by MPI decomposition)
-    core::Index Nx = 0, Ny = 0, Nz = 0, num_nodes = 0;
+    // 全局网格（分解前）。分解后各块的本地尺寸存在 BlockState 上，这里只
+    // 保留全局 scope，供分类器与观测的全局索引使用。
+    core::Index global_Nx = 0, global_Ny = 0, global_Nz = 0;
 
     // MPI state
     bool use_mpi = false;
@@ -65,33 +68,34 @@ struct CompileContext {
     /// compile_mpi_decomposition, consumed by compile_classify_and_build
     /// (classify_points) and BlockForest::set_global_grid.
     GridSpec global_domain{};
-    communication::MpiBlockInfo my_block_info;
     pipeline::LocalDomain local_domain;
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;
-    // Physical FlagField (built from global FlagField + MPI decomposition).
-    // Consumed by compile_classify_and_build().
-    domain::FlagField physical_flag_field{0};
-
-    // GridClassifier outputs (consumed by later compilation phases)
-    std::vector<core::Index> ghost_sync_map;
-    std::vector<PointClass> point_classes;
 
     // Material data owned by the compile transaction, moved into the assembly
     // when compilation finishes.
-    std::vector<int16_t> material_ids;
+    std::vector<int16_t> global_material_ids;
     MaterialTable material_table;
 
     // The assembly being built (reference to compile() local — avoids
     // dangling pointer when MpiHaloExchange stores &sim)
     SimulationAssembly &sim;
 
-    // Blocks allocated from the model definition; retained for cold-path
-    // scheme configuration.
-    pipeline::BlockMap model_blocks;
-
     // Sweep assembly surface of the scheme, set once the scheme exists.
     // Compile phases register phase sweeps through it instead of downcasting.
     ISweepHost* sweep_host = nullptr;
+
+    /// 当前编译中的块序号。逐块阶段开始前由 select_block() 切换，阶段内
+    /// 一律通过 block() 取这一块，避免误用上一块的尺寸。
+    std::size_t block_index = 0;
+
+    SimulationAssembly::BlockState &block() { return sim.blocks[block_index]; }
+    const SimulationAssembly::BlockState &block() const { return sim.blocks[block_index]; }
+
+    /// 把编译游标切到第 i 块。
+    void select_block(std::size_t i)
+    {
+        block_index = i;
+    }
 
 #ifdef OPENCAL_ENABLE_CUDA
     // GPU state shared between compile_gpu_setup() and compile_boundaries()

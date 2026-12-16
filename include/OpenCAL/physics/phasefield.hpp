@@ -215,7 +215,7 @@ public:
     }
 
     void initialize_fields(
-        SimulationAssembly &sim,
+        SimulationAssembly::BlockState &blk,
         const pipeline::BlockMap &blocks,
         const Config &spec,
         const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
@@ -244,16 +244,17 @@ public:
         const core::Index num_nodes = spec.grid.num_nodes();
 
         OPENCAL_INFO("init_fields: num_nodes=", num_nodes,
-                     " material_ids size=", sim.material_ids.size(),
-                     " material_table size=", sim.material_table.size());
+                     " material_ids size=", blk.material_ids.size(),
+                     " material_table size=",
+                     blk.material_table ? blk.material_table->size() : 0u);
 
         // ── 1) φ 标量场 + 序参数 PDF（第一遍：只需 φ）──
         // Two-pass: first initialise φ everywhere, then compute ∇ρ for
         // well-balanced fluid PDF init using the fully-populated φ field.
         {
-            auto &fd = sim.block().distributions[0];
+            auto &fd = blk.distributions[0];
             auto &pdfs = fd.pdf_view<FL>();
-            auto &td = sim.block().distributions[1];
+            auto &td = blk.distributions[1];
             auto &pdfs_t = td.pdf_view<SL>();
             auto &phi_view = td.scalar_views.at("order_parameter");
 
@@ -320,9 +321,10 @@ public:
                     // Tanh profile: phi(d) = (phi_A + phi_B)/2 + (phi_B - phi_A)/2 * tanh(2 * d / W_phys)
                     phi_init = 0.5 * (phi_A_ + phi_B_) + 0.5 * (phi_B_ - phi_A_) * std::tanh(core::real_t(2) * d / W_phys);
                 } else {
-                    int16_t mid = sim.material_ids[i];
-                    if (mid >= 0 && static_cast<size_t>(mid) < sim.material_table.size()) {
-                        const auto &mat = sim.material_table[mid];
+                    int16_t mid = blk.material_ids[i];
+                    if (mid >= 0 && blk.material_table &&
+                        static_cast<size_t>(mid) < blk.material_table->size()) {
+                        const auto &mat = (*blk.material_table)[mid];
                         if (mat.phase_value)
                             phi_init = static_cast<core::real_t>(*mat.phase_value);
                         else if (mat.density) {
@@ -357,13 +359,14 @@ public:
                 std::vector<int> h_iface_y(static_cast<size_t>(Nx), -1);
                 for (core::Index xi = 0; xi < Nx; ++xi) {
                     for (core::Index yi = 0; yi < Ny - 1; ++yi) {
-                        int16_t m0 = sim.material_ids[yi * Nx + xi];
-                        int16_t m1 = sim.material_ids[(yi + 1) * Nx + xi];
+                        int16_t m0 = blk.material_ids[yi * Nx + xi];
+                        int16_t m1 = blk.material_ids[(yi + 1) * Nx + xi];
                         if (m0 >= 0 && m1 >= 0 && m0 != m1
-                            && static_cast<size_t>(m0) < sim.material_table.size()
-                            && static_cast<size_t>(m1) < sim.material_table.size()
-                            && sim.material_table[m0].phase_value
-                            && sim.material_table[m1].phase_value) {
+                            && blk.material_table
+                            && static_cast<size_t>(m0) < blk.material_table->size()
+                            && static_cast<size_t>(m1) < blk.material_table->size()
+                            && (*blk.material_table)[m0].phase_value
+                            && (*blk.material_table)[m1].phase_value) {
                             h_iface_y[static_cast<size_t>(xi)] = static_cast<int>(yi);
                             break;
                         }
@@ -374,13 +377,14 @@ public:
                 std::vector<int> v_iface_x(static_cast<size_t>(Ny), -1);
                 for (core::Index yi = 0; yi < Ny; ++yi) {
                     for (core::Index xi = 0; xi < Nx - 1; ++xi) {
-                        int16_t m0 = sim.material_ids[yi * Nx + xi];
-                        int16_t m1 = sim.material_ids[yi * Nx + xi + 1];
+                        int16_t m0 = blk.material_ids[yi * Nx + xi];
+                        int16_t m1 = blk.material_ids[yi * Nx + xi + 1];
                         if (m0 >= 0 && m1 >= 0 && m0 != m1
-                            && static_cast<size_t>(m0) < sim.material_table.size()
-                            && static_cast<size_t>(m1) < sim.material_table.size()
-                            && sim.material_table[m0].phase_value
-                            && sim.material_table[m1].phase_value) {
+                            && blk.material_table
+                            && static_cast<size_t>(m0) < blk.material_table->size()
+                            && static_cast<size_t>(m1) < blk.material_table->size()
+                            && (*blk.material_table)[m0].phase_value
+                            && (*blk.material_table)[m1].phase_value) {
                             v_iface_x[static_cast<size_t>(yi)] = static_cast<int>(xi);
                             break;
                         }
@@ -534,11 +538,11 @@ public:
 
         // ── 3) 序参数动力学 ──
         {
-            auto &td = sim.block().distributions[1];
+            auto &td = blk.distributions[1];
             auto &phi_view = td.scalar_views.at("order_parameter");
 
             // ── Configure ChannelStorage; the scheme is pipeline-built ──
-            auto &fd = sim.block().distributions[0];
+            auto &fd = blk.distributions[0];
             ASSERT_ENSURE(fd.macro_view.has_value(), InvalidArgument, "macro_view",
                           "PhaseField: fluid distribution has no macro view");
             ASSERT_ENSURE(td.macro_view.has_value(), InvalidArgument, "macro_view",
@@ -564,10 +568,10 @@ public:
         }
     }
 
-    void configure_schemes(SimulationAssembly &sim,
+    void configure_schemes(SimulationAssembly::BlockState &blk,
                            const pipeline::BlockMap &blocks) const override
     {
-        (void)sim;
+        (void)blk;
         auto& td = *blocks.at("phase_field");
         auto* pdf = dynamic_cast<scheme::IPdfScheme*>(td.engine.get());
         if (!pdf) return;

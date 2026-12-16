@@ -41,6 +41,10 @@ public:
 
     void process(core::Index step, int parity) const override;
 
+    /// 快照自己按块遍历本地块（或经 services 取力矩宏观场），不依赖
+    /// “本 rank 只有一块”的假设。
+    bool supports(const IObservationServices& services) const override;
+
 private:
     mutable std::unique_ptr<ObserverOutput> out_;
     const SimulationAssembly* sim_ = nullptr;

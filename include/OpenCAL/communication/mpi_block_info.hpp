@@ -90,6 +90,10 @@ struct MpiBlockInfo {
     /// Only directions that cross *rank* boundaries need MPI communication.
     /// Same-rank neighbours and domain boundaries are excluded.
     std::unordered_map<int, DirectionalHalo> communication_halos;
+
+    /// 同 rank 邻居的 halo：一个 rank 持有多块时，块之间的 ghost 层不需要
+    /// MPI，直接在内存里拷贝。方向键与 communication_halos 相同。
+    std::unordered_map<int, DirectionalHalo> local_halos;
 };
 
 } // namespace opencal::communication

@@ -198,12 +198,48 @@ namespace opencal
 
             std::vector<Distribution> distributions;
 
+            /// 本块在全局分解中的位置与通信元数据。串行运行时保持默认值，
+            /// domain() 会按本地尺寸合成一个无 halo 的块。
+            communication::MpiBlockInfo info;
+            bool distributed = false;
+
+            /// 本块的材质编号，与本地节点索引一一对应。
+            std::vector<int16_t> material_ids;
+
+            /// 全局材质表（块之间共享），材质编号是这张表的下标。
+            const MaterialTable *material_table = nullptr;
+
+            /// 本块模型声明的分布名 → 分布指针。冷路径钩子按块取用，避免
+            /// 只能看到第一块的分布。
+            std::unordered_map<std::string, Distribution *> model_blocks;
+
+            core::Index block_id() const { return info.block_id(); }
+
+            /// 分类与索引计算需要的块拓扑。
+            domain::BlockDomain domain() const
+            {
+                if (distributed)
+                    return info.block;
+                return domain::BlockDomain(0, nx, ny, nz, /*halo=*/0);
+            }
+
             // Mixture velocity — allocated lazily when >= 2 has_macro_fields
             // distributions
             std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
             std::optional<opencal::representation::pdf::MacroView> mixture_velocity;
 
             core::Index num_nodes() const { return nx * ny * nz; }
+
+            BlockState() = default;
+            BlockState(BlockState &&) = default;
+            BlockState &operator=(BlockState &&) = default;
+            BlockState(const BlockState &) = delete;
+            BlockState &operator=(const BlockState &) = delete;
+
+#ifdef OPENCAL_ENABLE_CUDA
+            /// 本块标志场的设备副本：边界内核与外侧 gather 都按块读取。
+            std::shared_ptr<uint8_t> d_flags_guard;
+#endif
 
             /// Count of distributions with has_macro_fields == true.
             int fluid_count() const
@@ -328,12 +364,17 @@ namespace opencal
 
         std::vector<BlockState> blocks;
 
-        /// 当前块的入口。尚未按块参数化的调用点统一从这里取块；
-        /// 多块时按 blocks 迭代，不再经过这条路径。
+        /// 单块运行的唯一块入口。每 rank 多块时，已按块参数化的调用点通过
+        /// blocks 迭代；仍走这条入口的调用点在这里硬失败，而不是只推进第一
+        /// 块、把其余块静默留在初值上。
         BlockState &block()
         {
             ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
                           "assembly has no local block");
+            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed,
+                          "Assembly.blocks",
+                          "this code path is not parameterized per block, but the "
+                          "rank owns " + std::to_string(blocks.size()) + " blocks");
             return blocks.front();
         }
 
@@ -341,6 +382,10 @@ namespace opencal
         {
             ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
                           "assembly has no local block");
+            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed,
+                          "Assembly.blocks",
+                          "this code path is not parameterized per block, but the "
+                          "rank owns " + std::to_string(blocks.size()) + " blocks");
             return blocks.front();
         }
 
@@ -350,10 +395,6 @@ namespace opencal
         // Distribution vector above.
 #ifdef OPENCAL_ENABLE_CUDA
         std::vector<backend::DeviceAssembly> device_assemblies;
-
-        /// Device-side flag field (owned shared_ptr — keeps memory alive across
-        /// the simulation lifetime).  Used by GPU boundary kernels.
-        std::shared_ptr<uint8_t> d_flags_guard;
 #endif
 
         Distribution *find(std::string_view name)
@@ -383,7 +424,6 @@ namespace opencal
         std::shared_ptr<observers::IObservationServices> observation_services;
 
         // Material system
-        std::vector<int16_t> material_ids;
         MaterialTable material_table;
 
         // ── MPI Parallel I/O Metadata ──

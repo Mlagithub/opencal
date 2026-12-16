@@ -103,29 +103,32 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
                                      // needs sim.distributions for build_inner_outer
     compile_collision_sweeps(ctx);   // Must run before compile_gpu_setup:
                                      // GPU sweeps need d.engine != nullptr
-    ctx.model.configure_schemes(sim, ctx.model_blocks);
+    // 模型的冷路径配置也按块进行：通道、标志场指针都是块内的对象。
+    for (auto& blk : sim.blocks)
+        ctx.model.configure_schemes(blk, blk.model_blocks);
     apply_interactions(sim, *ctx.sweep_host, ctx.model.coupling_specs());
     compile_gpu_setup(ctx);
 
-    // Mixture velocity (lazy — only when >= 2 fluid distributions)
+    // Mixture velocity (lazy — only when >= 2 fluid distributions), per block
+    for (auto& blk : sim.blocks)
     {
-        auto& blk = sim.block();
         if (blk.fluid_count() >= 2)
         {
             blk.mixture_velocity_storage =
-                std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
+                std::make_shared<domain::FieldStorage>(blk.num_nodes(), 4);
             blk.mixture_velocity.emplace(
                 *blk.mixture_velocity_storage,
-                ctx.spec.grid.Nx, ctx.spec.grid.Ny, ctx.spec.grid.Nz,
-                ctx.spec.grid.per_x, ctx.spec.grid.per_y, ctx.spec.grid.per_z);
+                blk.nx, blk.ny, blk.nz,
+                blk.per_x, blk.per_y, blk.per_z);
         }
     }
 
     compile_boundaries(ctx);
     // Model-declared scalar boundaries are typed values; this builder owns
     // their construction and installs them in the post-collision stage.
-    pipeline::ModelBoundaryBuilder(sim, *ctx.sweep_host)
-        .add_all(ctx.model.scalar_boundaries());
+    for (auto& blk : sim.blocks)
+        pipeline::ModelBoundaryBuilder(blk, *ctx.sweep_host)
+            .add_all(ctx.model.scalar_boundaries());
 
     observations.compile(ctx.spec, ctx.root, sim, *ctx.prep, ctx.output_dir);
     compile_convergence(ctx, observations);
@@ -138,31 +141,35 @@ static void compile_classify_and_build(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    OPENCAL_INFO("GridClassifier: classifying ", ctx.num_nodes, " nodes...");
+    // 分类、内外点切分与索引表都是块内的量：每块各自算一次。
+    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+    {
+        ctx.select_block(bi);
+        auto& blk = ctx.block();
+        OPENCAL_INFO("GridClassifier: classifying ", blk.num_nodes(),
+                     " nodes of block ", static_cast<long long>(blk.block_id()),
+                     "...");
 
     // ── Stage 1: classify every allocated node ──
     // BlockDomain is the single source of truth for local dimensions, halos,
     // offsets, and per_* — no separate GridSpec or MpiBlockInfo needed.
-    domain::BlockDomain classify_block = ctx.use_mpi
-        ? ctx.my_block_info.block
-        : domain::BlockDomain(0, ctx.Nx, ctx.Ny, ctx.Nz, /*halo=*/0);
+    domain::BlockDomain classify_block = blk.domain();
     // Non-MPI block needs periodicity set from global config
-    if (!ctx.use_mpi) {
+    if (!blk.distributed) {
         classify_block.set_periodicity(ctx.global_domain.per_x,
                                        ctx.global_domain.per_y,
                                        ctx.global_domain.per_z);
     }
     auto classify_result = domain::GridClassifier::classify_points(
-        classify_block, ctx.physical_flag_field, ctx.global_domain);
+        classify_block, *blk.flag_field, ctx.global_domain);
 
-    // ── Stage 2: split FLUID nodes into inner / outer ──
-    auto& blk = sim.block();
+    // Stage 2: split FLUID nodes into inner / outer
     if (!blk.distributions.empty()) {
         dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
             using L = typename decltype(lat)::type;
             // 内存坐标是本地块（含 halo）的布局，不是全局网格。
             domain::GridClassifier::build_inner_outer<L>(
-                classify_result, ctx.Nx, ctx.Ny, ctx.Nz);
+                classify_result, blk.nx, blk.ny, blk.nz);
         });
     }
 
@@ -171,10 +178,8 @@ static void compile_classify_and_build(CompileContext& ctx)
         std::move(classify_result.flag_field));
     blk.index_lists = std::make_shared<domain::IndexLists>(
         std::move(classify_result.index_lists));
-
-    // ── Store ghost_sync_map and point_classes for later phases ──
-    ctx.ghost_sync_map = std::move(classify_result.ghost_sync_map);
-    ctx.point_classes  = std::move(classify_result.point_classes);
+    }
+    ctx.select_block(0);
 
     // 物理面包络不需要、也不能被填充：它没有发送方，唯一正确的用法是在碰撞
     // 拉取时按壁面闭合处理。曾经用“从相邻流体单元抄一份”的启发式填充补齐它，
@@ -187,13 +192,11 @@ static void compile_classify_and_build(CompileContext& ctx)
 static void compile_pdf_force_fields(CompileContext& ctx,
                                      scheme::PdfScheme& pdf)
 {
-    auto& sim = ctx.sim;
-
-    // ── Register force fields with scheduler ──
-    for (auto& d : sim.block().distributions) {
-        if (d.has_force_field && d.force_view)
-            pdf.add_force_field(*d.force_view);
-    }
+    // ── Register the force fields of every local block ──
+    for (auto& blk : ctx.sim.blocks)
+        for (auto& d : blk.distributions)
+            if (d.has_force_field && d.force_view)
+                pdf.add_force_field(*d.force_view);
 }
 
 // ═══ 8. GPU setup (gather offsets + collision sweeps) ═══
@@ -351,8 +354,19 @@ static void compile_gpu_setup(CompileContext& ctx)
 #ifdef OPENCAL_ENABLE_CUDA
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& blk = sim.block();
-    auto& idx_lists = *blk.index_lists;
+
+    // 采集偏移放在一张 rank 级常量表里：块尺寸不一致时这张表对第二块就是错
+    // 的，于是在装配期拒绝，而不是让某些块按错误的偏移拉取邻居。
+    if (s.backend >= BackendKind::Cuda && !sim.blocks.empty())
+    {
+        const auto& first = sim.blocks.front();
+        for (const auto& blk : sim.blocks)
+            ASSERT_ENSURE(blk.nx == first.nx && blk.ny == first.ny &&
+                              blk.nz == first.nz,
+                          ConfigValidationFailed, "Execution.Blocks",
+                          "the Cuda backend keeps one gather-offset table per rank, "
+                          "so all blocks of a rank must have the same dimensions");
+    }
 
     // ── Upload NeighborOffsets to __constant__ memory ──
     if (s.backend >= BackendKind::Cuda)
@@ -365,13 +379,14 @@ static void compile_gpu_setup(CompileContext& ctx)
         cudaDeviceSynchronize();
 
         OPENCAL_INFO("GPU backend detected. Computing gather offsets...");
-        if (!blk.distributions.empty())
+        if (!sim.blocks.empty() && !sim.blocks.front().distributions.empty())
         {
+            const auto& blk = sim.blocks.front();
             dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat)
             {
                 using L = typename decltype(lat)::type;
                 domain::NeighborOffsets<L> host_offsets =
-                    domain::NeighborOffsets<L>::compute(ctx.Nx, ctx.Ny, ctx.Nz);
+                    domain::NeighborOffsets<L>::compute(blk.nx, blk.ny, blk.nz);
                 OPENCAL_INFO("Uploading gather offsets to GPU constant memory...");
                 backend::upload_gather_offsets<L>(host_offsets);
                 OPENCAL_INFO("Gather offsets uploaded to GPU.");
@@ -410,9 +425,6 @@ static void compile_gpu_setup(CompileContext& ctx)
         using backend::DeviceFieldStorage;
         using backend::DeviceAssembly;
 
-        ctx.gpu_boundary_sweeps.reserve(blk.distributions.size());
-        ctx.gpu_boundary_dispatches.reserve(blk.distributions.size());
-        ctx.gpu_collision_sweeps.reserve(blk.distributions.size());
         ctx.gpu_halo_bindings.clear();
 
         // ── Create the DeviceAssembly ──
@@ -434,13 +446,22 @@ static void compile_gpu_setup(CompileContext& ctx)
         }
         DeviceAssembly& dev = sim.device_assemblies.front();
 
+        // 每块各自上传标志场、建立自己的设备分布副本与扫部；设备组装只有
+        // 一个，分布按块顺序追加，索引与布局都由各块自己的尺寸决定。
+        for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+        {
+        ctx.select_block(bi);
+        auto& blk = ctx.block();
+        auto& idx_lists = *blk.index_lists;
+
         // Upload flag field to device (RAII via CudaDeviceBuffer)
-        std::size_t flag_bytes = static_cast<std::size_t>(ctx.num_nodes) * sizeof(uint8_t);
+        std::size_t flag_bytes = static_cast<std::size_t>(blk.num_nodes()) * sizeof(uint8_t);
         backend::CudaDeviceBuffer flag_buf(blk.flag_field->data(), flag_bytes);
         uint8_t* d_flags = static_cast<uint8_t*>(flag_buf.release());
-        sim.d_flags_guard = std::shared_ptr<uint8_t>(
+        blk.d_flags_guard = std::shared_ptr<uint8_t>(
             d_flags, [](uint8_t* p) { cudaFree(p); });
-        OPENCAL_DEBUG("GPU backend: flag field uploaded (", ctx.num_nodes, " nodes)");
+        OPENCAL_DEBUG("GPU backend: flag field uploaded (", blk.num_nodes(),
+                      " nodes of block ", static_cast<long long>(blk.block_id()), ")");
 
         // Track per-distribution GPU state
         struct GpuDistState {
@@ -477,10 +498,10 @@ static void compile_gpu_setup(CompileContext& ctx)
                 continue;
             }
 
-            auto nbytes_pdf   = static_cast<std::size_t>(ctx.num_nodes) *
+            auto nbytes_pdf   = static_cast<std::size_t>(blk.num_nodes()) *
                                 static_cast<std::size_t>(d.pdf_storage()->num_components()) *
                                 sizeof(core::real_t);
-            auto nbytes_macro = static_cast<std::size_t>(ctx.num_nodes) * 4 * sizeof(core::real_t);
+            auto nbytes_macro = static_cast<std::size_t>(blk.num_nodes()) * 4 * sizeof(core::real_t);
 
             // ── Create the DeviceDistribution ──
             cudaSetDevice(dev.gpu_id);
@@ -565,7 +586,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             auto collision   = collision_type;
             std::size_t sz_pdf   = nbytes_pdf;
             std::size_t sz_macro = nbytes_macro;
-            core::Index N_total = ctx.num_nodes;
+            core::Index N_total = blk.num_nodes();
             auto inner_nodes = idx_lists.inner_nodes();
             core::Index N_inner = static_cast<core::Index>(inner_nodes.size());
 
@@ -595,22 +616,23 @@ static void compile_gpu_setup(CompileContext& ctx)
                 bd.d_macro      = st.d_macro;
                 bd.d_flags_ptr  = st.d_flags;
                 bd.N_total      = N_total;
+                bd.block        = bi;
                 ctx.gpu_boundary_dispatches.push_back(bd);
             }
 
             // ── Register GPU launchers ──
             std::size_t force_bytes_gpu = 0;
             if (st.d_force)
-                force_bytes_gpu = static_cast<std::size_t>(ctx.num_nodes) * 3 * sizeof(core::real_t);
+                force_bytes_gpu = static_cast<std::size_t>(blk.num_nodes()) * 3 * sizeof(core::real_t);
 
             core::Index N_outer = static_cast<core::Index>(idx_lists.outer_nodes().size());
 
             // gather 参数：内侧用 __constant__ 偏移，外侧贴数组边界，必须按
             // 坐标回绕（周期轴）或在越界方向做半程反弹，与宿主无偏移路径同义。
             backend::GpuGatherConfig gather_cfg;
-            gather_cfg.nx = ctx.Nx;
-            gather_cfg.ny = ctx.Ny;
-            gather_cfg.nz = ctx.Nz;
+            gather_cfg.nx = blk.nx;
+            gather_cfg.ny = blk.ny;
+            gather_cfg.nz = blk.nz;
             gather_cfg.per_x = blk.per_x ? 1 : 0;
             gather_cfg.per_y = blk.per_y ? 1 : 0;
             gather_cfg.per_z = blk.per_z ? 1 : 0;
@@ -741,10 +763,12 @@ static void compile_gpu_setup(CompileContext& ctx)
             binding.stream    = dev.compute_stream;
             binding.d_pdf     = st.d_pdf;
             binding.d_macro   = st.d_macro;
-            binding.num_nodes = ctx.num_nodes;
+            binding.num_nodes = blk.num_nodes();
             binding.q         = d.q();
             ctx.gpu_halo_bindings.push_back(binding);
         }
+        }
+        ctx.select_block(0);
 
         OPENCAL_INFO_ALL("GPU sweeps initialized on device ", gpu_id);
 
@@ -802,8 +826,6 @@ static void compile_collision_sweeps(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& blk = sim.block();
-    auto& idx_lists = *blk.index_lists;
     const std::string sgs_type =
         core::get_val_or<std::string>(ctx.root, "Physics.Sgs", "None");
 
@@ -822,6 +844,13 @@ static void compile_collision_sweeps(CompileContext& ctx)
     bool has_body_force = false;
     for (int d = 0; d < 3; ++d)
         has_body_force = has_body_force || body_force_cfg[d] != core::real_t(0);
+
+    // 扫部绑定的是块的分布视图与索引表，因此逐块创建。
+    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+    {
+    ctx.select_block(bi);
+    auto& blk = ctx.block();
+    auto& idx_lists = *blk.index_lists;
 
     for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
     {
@@ -910,6 +939,8 @@ static void compile_collision_sweeps(CompileContext& ctx)
         // 回绕/半程反弹，与上面的宿主路径逐行同义。这里再注册一份宿主扫部
         // 只会写进设备读不到的副本。
     }
+    }
+    ctx.select_block(0);
 }
 
 // ═══ 10. Boundaries ═══
@@ -918,7 +949,13 @@ static void compile_boundaries(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& blk = sim.block();
+
+    // 边界作用于本块的索引表与标志场（区域在分解后只保留本块节点），
+    // 因此逐块注册。
+    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+    {
+    ctx.select_block(bi);
+    auto& blk = ctx.block();
     auto& idx_lists = *blk.index_lists;
 
     for (const auto &zd : ctx.prep->zones)
@@ -1000,8 +1037,8 @@ static void compile_boundaries(CompileContext& ctx)
                     backend::DeviceConvectiveOutflowParams hp;
                     core::Index stride = 1;
                     if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = ctx.Nx;
-                    else stride = ctx.Nx * ctx.Ny;
+                    else if (zd.wall_axis == 1) stride = blk.nx;
+                    else stride = blk.nx * blk.ny;
                     hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
@@ -1012,8 +1049,8 @@ static void compile_boundaries(CompileContext& ctx)
                         "boundary/cudaMemcpy ConvectiveOutflow params");
                 } else if (kind == BoundaryKind::ZeroGradientOutlet) {
                     backend::DeviceZeroGradientParams hp;
-                    hp.nx = ctx.Nx;
-                    hp.ny = ctx.Ny;
+                    hp.nx = blk.nx;
+                    hp.ny = blk.ny;
                     hp.dir_x = (zd.wall_axis == 0) ? zd.wall_dir : 0;
                     hp.dir_y = (zd.wall_axis == 1) ? zd.wall_dir : 0;
                     hp.dir_z = (zd.wall_axis == 2) ? zd.wall_dir : 0;
@@ -1041,8 +1078,8 @@ static void compile_boundaries(CompileContext& ctx)
                     hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
                     core::Index stride = 1;
                     if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = ctx.Nx;
-                    else stride = ctx.Nx * ctx.Ny;
+                    else if (zd.wall_axis == 1) stride = blk.nx;
+                    else stride = blk.nx * blk.ny;
                     hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
@@ -1056,6 +1093,8 @@ static void compile_boundaries(CompileContext& ctx)
                 for (std::size_t di = 0; di < ctx.gpu_boundary_sweeps.size(); ++di) {
                     auto& bs = ctx.gpu_boundary_sweeps[di];
                     auto& bd = ctx.gpu_boundary_dispatches[di];
+                    // 索引是块的本地索引，只能挂到本块自己的设备数组上。
+                    if (bd.block != ctx.block_index) continue;
 
                     auto d_idx_ptr = std::shared_ptr<core::Index>(
                         d_indices, [](core::Index* p) { cudaFree(p); });
@@ -1111,7 +1150,7 @@ static void compile_boundaries(CompileContext& ctx)
                         kind, pdfs, macro,
                         *blk.flag_field,
                         core::span<const core::Index>(vec.data(), vec.size()),
-                        zd, ctx.Nx, ctx.Ny, ctx.Nz);
+                        zd, blk.nx, blk.ny, blk.nz);
                     ASSERT_ENSURE(
                         bc != nullptr, ConfigValidationFailed, "Zones.boundary",
                         "unsupported boundary condition '" + zd.boundary_kind +
@@ -1140,7 +1179,7 @@ static void compile_boundaries(CompileContext& ctx)
             auto bc = BoundaryConditionRegistry::instance().try_create(
                 kind, pdfs, macro, *blk.flag_field,
                 core::span<const core::Index>(vec.data(), vec.size()),
-                zd, ctx.Nx, ctx.Ny, ctx.Nz);
+                zd, blk.nx, blk.ny, blk.nz);
             ASSERT_ENSURE(
                 bc != nullptr, ConfigValidationFailed, "Zones.boundary",
                 "unsupported boundary condition '" + zd.boundary_kind +
@@ -1151,6 +1190,8 @@ static void compile_boundaries(CompileContext& ctx)
             });
         }
     }
+    }
+    ctx.select_block(0);
 
 #ifdef OPENCAL_ENABLE_CUDA
     // Register GPU boundary sweeps to Scheduler Phase B1
@@ -1175,6 +1216,10 @@ static void compile_convergence(
     CompileContext& ctx,
     pipeline::Observation& observations)
 {
+    // 收敛判据读取单块的宏观场与流体索引表；未启用时不接触块。
+    if (std::holds_alternative<std::monostate>(ctx.spec.convergence.config))
+        return;
+
     auto& sim = ctx.sim;
     auto& blk = sim.block();
 
@@ -1239,25 +1284,26 @@ static void compile_mpi_halo(CompileContext& ctx, scheme::PdfScheme& pdf)
 static void compile_diagnostics(const CompileContext& ctx)
 {
     auto& s = ctx.spec;
-    auto& sim = ctx.sim;
-    auto& blk = sim.block();
 
     OPENCAL_INFO("── Diagnostic Dashboard ──");
-    OPENCAL_INFO("  Grid: ", static_cast<long long>(ctx.Nx), " × ",
-                 static_cast<long long>(ctx.Ny), " × ",
-                 static_cast<long long>(ctx.Nz),
-                 "  nodes=", static_cast<long long>(ctx.num_nodes));
-    OPENCAL_INFO("  Distributions: ", static_cast<int>(blk.distributions.size()));
-    for (const auto &d : blk.distributions)
-    {
-        OPENCAL_INFO("    [", d.name, "] ", lattice_name(d.lattice_tag),
-                     " macro=", d.has_macro_fields, " force=", d.has_force_field,
-                     " tau=", d.tau, " omega=", d.omega());
-    }
+    OPENCAL_INFO("  Global grid: ", static_cast<long long>(ctx.global_domain.Nx),
+                 " × ", static_cast<long long>(ctx.global_domain.Ny),
+                 " × ", static_cast<long long>(ctx.global_domain.Nz));
     OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
-    if (!blk.distributions.empty()) {
-        auto& d = blk.distributions[0];
-        OPENCAL_INFO("  tau = ", d.tau, "  omega = ", d.omega());
+    for (const auto &blk : ctx.sim.blocks)
+    {
+        OPENCAL_INFO("  Block ", static_cast<long long>(blk.block_id()), ": ",
+                     static_cast<long long>(blk.nx), " × ",
+                     static_cast<long long>(blk.ny), " × ",
+                     static_cast<long long>(blk.nz),
+                     "  nodes=", static_cast<long long>(blk.num_nodes()),
+                     "  distributions=", static_cast<int>(blk.distributions.size()));
+        for (const auto &d : blk.distributions)
+        {
+            OPENCAL_INFO("    [", d.name, "] ", lattice_name(d.lattice_tag),
+                         " macro=", d.has_macro_fields, " force=", d.has_force_field,
+                         " tau=", d.tau, " omega=", d.omega());
+        }
     }
     OPENCAL_INFO("──────────────────────────────");
 }

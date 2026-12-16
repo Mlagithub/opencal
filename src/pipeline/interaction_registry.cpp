@@ -34,13 +34,12 @@ void add_pre_collision_sweep(ISweepHost& host,
                   "scheme rejected pre-collision sweep registration");
 }
 
-void apply_pseudopotential(SimulationAssembly& sim,
+void apply_pseudopotential(SimulationAssembly::BlockState& blk,
                            ISweepHost& sweep_host,
                            const PseudopotentialCoupling& spec)
 {
     using namespace dynamics::multiphase;
 
-    auto& blk = sim.block();
     const int idx = spec.target;
     if (idx < 0 || idx >= static_cast<int>(blk.distributions.size())) {
         OPENCAL_ERROR("Coupling: Pseudopotential target index out of bounds");
@@ -91,13 +90,12 @@ void apply_pseudopotential(SimulationAssembly& sim,
     });
 }
 
-void apply_boussinesq(SimulationAssembly& sim,
+void apply_boussinesq(SimulationAssembly::BlockState& blk,
                       ISweepHost& sweep_host,
                       const BoussinesqCoupling& spec)
 {
     const int src_idx = spec.source;
     const int tgt_idx = spec.target;
-    auto& blk = sim.block();
     if (src_idx < 0 || tgt_idx < 0 ||
         src_idx >= static_cast<int>(blk.distributions.size()) ||
         tgt_idx >= static_cast<int>(blk.distributions.size())) {
@@ -137,13 +135,12 @@ void apply_boussinesq(SimulationAssembly& sim,
     }
 }
 
-void apply_phasefield(SimulationAssembly& sim,
+void apply_phasefield(SimulationAssembly::BlockState& blk,
                       ISweepHost& sweep_host,
                       const PhaseFieldCoupling& spec)
 {
     const int src_idx = spec.source;
     const int tgt_idx = spec.target;
-    auto& blk = sim.block();
     if (src_idx < 0 || tgt_idx < 0 ||
         src_idx >= static_cast<int>(blk.distributions.size()) ||
         tgt_idx >= static_cast<int>(blk.distributions.size())) {
@@ -253,19 +250,22 @@ void apply_interactions(SimulationAssembly& sim,
                         ISweepHost& sweep_host,
                         const std::vector<CouplingSpec>& couplings)
 {
-    for (const auto& coupling : couplings) {
-        std::visit(overloaded{
-                       [&](const PseudopotentialCoupling& spec) {
-                           apply_pseudopotential(sim, sweep_host, spec);
+    // 耦合是块内的相互作用（源/目标都是同一块的分布），逐块注册。
+    for (auto& blk : sim.blocks) {
+        for (const auto& coupling : couplings) {
+            std::visit(overloaded{
+                           [&](const PseudopotentialCoupling& spec) {
+                               apply_pseudopotential(blk, sweep_host, spec);
+                           },
+                           [&](const BoussinesqCoupling& spec) {
+                               apply_boussinesq(blk, sweep_host, spec);
+                           },
+                           [&](const PhaseFieldCoupling& spec) {
+                               apply_phasefield(blk, sweep_host, spec);
+                           },
                        },
-                       [&](const BoussinesqCoupling& spec) {
-                           apply_boussinesq(sim, sweep_host, spec);
-                       },
-                       [&](const PhaseFieldCoupling& spec) {
-                           apply_phasefield(sim, sweep_host, spec);
-                       },
-                   },
-                   coupling);
+                       coupling);
+        }
     }
 }
 
