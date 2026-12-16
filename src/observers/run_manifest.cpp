@@ -8,12 +8,13 @@ void write_run_manifest(const SimulationAssembly& sim,
                         const std::string& output_dir,
                         const std::string& channel)
 {
-    if (sim.distributions.empty() || !sim.distributions[0].macro_view)
+    const auto& blk = sim.block();
+    if (blk.distributions.empty() || !blk.distributions[0].macro_view)
         return;
 
     ObserverOutput out(output_dir);
     out.register_vti(channel);
-    auto& mv = *sim.distributions[0].macro_view;
+    auto& mv = *blk.distributions[0].macro_view;
     out.write_manifest(mv.nx(), mv.ny(), mv.nz());
 }
 

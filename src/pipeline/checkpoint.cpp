@@ -227,7 +227,7 @@ namespace opencal::pipeline
 
     RepresentationKind AssemblyCheckpointCodec::representation() const
     {
-        for (const auto &d : sim_.distributions)
+        for (const auto &d : sim_.block().distributions)
             if (d.representation == RepresentationKind::Moment)
                 return RepresentationKind::Moment;
         return RepresentationKind::Pdf;
@@ -244,14 +244,15 @@ namespace opencal::pipeline
         writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
         writer.value(static_cast<std::uint64_t>(summary_.step));
         writer.value(static_cast<std::int32_t>(summary_.parity));
-        writer.value(static_cast<std::uint32_t>(sim_.distributions.size()));
-        writer.value(static_cast<std::uint64_t>(sim_.nx));
-        writer.value(static_cast<std::uint64_t>(sim_.ny));
-        writer.value(static_cast<std::uint64_t>(sim_.nz));
+        writer.value(static_cast<std::uint32_t>(
+            sim_.block().distributions.size()));
+        writer.value(static_cast<std::uint64_t>(sim_.block().nx));
+        writer.value(static_cast<std::uint64_t>(sim_.block().ny));
+        writer.value(static_cast<std::uint64_t>(sim_.block().nz));
         writer.value(static_cast<std::uint32_t>(mpi.rank()));
         writer.value(static_cast<std::uint32_t>(mpi.size()));
 
-        for (const auto &d : sim_.distributions)
+        for (const auto &d : sim_.block().distributions)
         {
             const std::string name = storage_name(d);
             writer.value(static_cast<std::uint32_t>(name.size()));
@@ -290,8 +291,7 @@ namespace opencal::pipeline
                     writer.value(static_cast<std::uint32_t>(scalar.size()));
                     writer.bytes(scalar.data(), scalar.size());
                     writer.reals(d.scalar_views.at(scalar).data(),
-                                 static_cast<std::size_t>(sim_.nx * sim_.ny *
-                                                          sim_.nz));
+                                 static_cast<std::size_t>(sim_.block().num_nodes()));
                 }
             }
             else
@@ -333,14 +333,14 @@ namespace opencal::pipeline
             }
         }
 
-        if (sim_.flag_field)
+        if (sim_.block().flag_field)
         {
-            const core::Index n = sim_.flag_field->num_nodes();
+            const core::Index n = sim_.block().flag_field->num_nodes();
             writer.value(static_cast<std::uint64_t>(n));
             std::vector<std::uint8_t> flags(static_cast<std::size_t>(n));
             for (core::Index i = 0; i < n; ++i)
                 flags[static_cast<std::size_t>(i)] =
-                    static_cast<std::uint8_t>(sim_.flag_field->get_flag(i));
+                    static_cast<std::uint8_t>(sim_.block().flag_field->get_flag(i));
             writer.bytes(flags.data(), flags.size());
         }
         else
@@ -381,12 +381,13 @@ namespace opencal::pipeline
         const std::uint32_t rank = reader.value<std::uint32_t>();
         const std::uint32_t size = reader.value<std::uint32_t>();
 
-        if (n_dist != sim_.distributions.size())
+        if (n_dist != sim_.block().distributions.size())
             throw std::runtime_error(
                 "checkpoint: distribution count mismatch (file=" +
                 std::to_string(n_dist) + ", case=" +
-                std::to_string(sim_.distributions.size()) + ")");
-        if (nx != sim_.nx || ny != sim_.ny || nz != sim_.nz)
+                std::to_string(sim_.block().distributions.size()) + ")");
+        if (nx != sim_.block().nx || ny != sim_.block().ny ||
+            nz != sim_.block().nz)
             throw std::runtime_error("checkpoint: grid extent mismatch");
 
         auto &mpi = communication::MpiGuard::instance();
@@ -396,7 +397,7 @@ namespace opencal::pipeline
                          ") — the restored blocks may not match this decomposition");
         (void)rank;
 
-        for (auto &d : sim_.distributions)
+        for (auto &d : sim_.block().distributions)
         {
             const auto name_size = reader.value<std::uint32_t>();
             std::string name(name_size, '\0');
@@ -466,8 +467,7 @@ namespace opencal::pipeline
                         throw std::runtime_error(
                             "checkpoint: unknown scalar field '" + scalar + "'");
                     reader.reals(it->second.data(),
-                                 static_cast<std::size_t>(sim_.nx * sim_.ny *
-                                                          sim_.nz));
+                                 static_cast<std::size_t>(sim_.block().num_nodes()));
                 }
             }
             else
@@ -477,14 +477,14 @@ namespace opencal::pipeline
         }
 
         const std::uint64_t n_flags = reader.value<std::uint64_t>();
-        if (sim_.flag_field)
+        if (sim_.block().flag_field)
         {
-            if (n_flags != sim_.flag_field->num_nodes())
+            if (n_flags != sim_.block().flag_field->num_nodes())
                 throw std::runtime_error("checkpoint: flag count mismatch");
             std::vector<std::uint8_t> flags(static_cast<std::size_t>(n_flags));
             reader.bytes(flags.data(), flags.size());
-            for (core::Index i = 0; i < sim_.flag_field->num_nodes(); ++i)
-                sim_.flag_field->set_flag(
+            for (core::Index i = 0; i < sim_.block().flag_field->num_nodes(); ++i)
+                sim_.block().flag_field->set_flag(
                     i, static_cast<NodeFlag>(flags[static_cast<std::size_t>(i)]));
         }
         else
@@ -554,11 +554,12 @@ namespace opencal::pipeline
         if (sim.device_assemblies.empty())
             return;
         auto &device = sim.device_assemblies.front();
+        auto &host_block = sim.block();
         const std::size_t count =
-            std::min(device.distributions.size(), sim.distributions.size());
+            std::min(device.distributions.size(), host_block.distributions.size());
         for (std::size_t i = 0; i < count; ++i)
         {
-            const auto &host = sim.distributions[i];
+            const auto &host = host_block.distributions[i];
             if (host.representation != RepresentationKind::Pdf || !host.state)
                 continue;
             auto &dev = device.distributions[i];

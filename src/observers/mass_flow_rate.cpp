@@ -6,15 +6,16 @@ namespace opencal::observers {
 void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     services_ = &args.services;
-    if (!args.sim.distributions.empty())
-        macro_ = args.sim.distributions[0].macro_field();
+    const auto& blk = args.sim.block();
+    if (!blk.distributions.empty())
+        macro_ = blk.distributions[0].macro_field();
     // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
     if (!macro_.has_value())
         macro_ = args.services.macro(0);
     ASSERT_ENSURE(macro_.has_value(), InvalidArgument, "MassFlowRate",
                   "MassFlowRate requires a macroscopic field view");
-    if (args.sim.flag_field)
-        flag_field_ = args.sim.flag_field.get();
+    if (blk.flag_field)
+        flag_field_ = blk.flag_field.get();
 
     normal_dir_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "normal_dir", int64_t(0)));

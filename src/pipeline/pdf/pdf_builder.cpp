@@ -108,14 +108,17 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     compile_gpu_setup(ctx);
 
     // Mixture velocity (lazy — only when >= 2 fluid distributions)
-    if (sim.fluid_count() >= 2)
     {
-        sim.mixture_velocity_storage =
-            std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
-        sim.mixture_velocity.emplace(
-            *sim.mixture_velocity_storage,
-            ctx.spec.grid.Nx, ctx.spec.grid.Ny, ctx.spec.grid.Nz,
-            ctx.spec.grid.per_x, ctx.spec.grid.per_y, ctx.spec.grid.per_z);
+        auto& blk = sim.block();
+        if (blk.fluid_count() >= 2)
+        {
+            blk.mixture_velocity_storage =
+                std::make_shared<domain::FieldStorage>(ctx.num_nodes, 4);
+            blk.mixture_velocity.emplace(
+                *blk.mixture_velocity_storage,
+                ctx.spec.grid.Nx, ctx.spec.grid.Ny, ctx.spec.grid.Nz,
+                ctx.spec.grid.per_x, ctx.spec.grid.per_y, ctx.spec.grid.per_z);
+        }
     }
 
     compile_boundaries(ctx);
@@ -153,8 +156,9 @@ static void compile_classify_and_build(CompileContext& ctx)
         classify_block, ctx.physical_flag_field, ctx.global_domain);
 
     // ── Stage 2: split FLUID nodes into inner / outer ──
-    if (!sim.distributions.empty()) {
-        dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+    auto& blk = sim.block();
+    if (!blk.distributions.empty()) {
+        dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
             using L = typename decltype(lat)::type;
             // 内存坐标是本地块（含 halo）的布局，不是全局网格。
             domain::GridClassifier::build_inner_outer<L>(
@@ -162,10 +166,10 @@ static void compile_classify_and_build(CompileContext& ctx)
         });
     }
 
-    // ── Transfer results to sim ──
-    sim.flag_field = std::make_shared<domain::FlagField>(
+    // ── Transfer results to the block ──
+    blk.flag_field = std::make_shared<domain::FlagField>(
         std::move(classify_result.flag_field));
-    sim.index_lists = std::make_shared<domain::IndexLists>(
+    blk.index_lists = std::make_shared<domain::IndexLists>(
         std::move(classify_result.index_lists));
 
     // ── Store ghost_sync_map and point_classes for later phases ──
@@ -186,7 +190,7 @@ static void compile_pdf_force_fields(CompileContext& ctx,
     auto& sim = ctx.sim;
 
     // ── Register force fields with scheduler ──
-    for (auto& d : sim.distributions) {
+    for (auto& d : sim.block().distributions) {
         if (d.has_force_field && d.force_view)
             pdf.add_force_field(*d.force_view);
     }
@@ -347,7 +351,8 @@ static void compile_gpu_setup(CompileContext& ctx)
 #ifdef OPENCAL_ENABLE_CUDA
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& idx_lists = *sim.index_lists;
+    auto& blk = sim.block();
+    auto& idx_lists = *blk.index_lists;
 
     // ── Upload NeighborOffsets to __constant__ memory ──
     if (s.backend >= BackendKind::Cuda)
@@ -360,9 +365,9 @@ static void compile_gpu_setup(CompileContext& ctx)
         cudaDeviceSynchronize();
 
         OPENCAL_INFO("GPU backend detected. Computing gather offsets...");
-        if (!sim.distributions.empty())
+        if (!blk.distributions.empty())
         {
-            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat)
+            dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat)
             {
                 using L = typename decltype(lat)::type;
                 domain::NeighborOffsets<L> host_offsets =
@@ -405,9 +410,9 @@ static void compile_gpu_setup(CompileContext& ctx)
         using backend::DeviceFieldStorage;
         using backend::DeviceAssembly;
 
-        ctx.gpu_boundary_sweeps.reserve(sim.distributions.size());
-        ctx.gpu_boundary_dispatches.reserve(sim.distributions.size());
-        ctx.gpu_collision_sweeps.reserve(sim.distributions.size());
+        ctx.gpu_boundary_sweeps.reserve(blk.distributions.size());
+        ctx.gpu_boundary_dispatches.reserve(blk.distributions.size());
+        ctx.gpu_collision_sweeps.reserve(blk.distributions.size());
         ctx.gpu_halo_bindings.clear();
 
         // ── Create the DeviceAssembly ──
@@ -431,7 +436,7 @@ static void compile_gpu_setup(CompileContext& ctx)
 
         // Upload flag field to device (RAII via CudaDeviceBuffer)
         std::size_t flag_bytes = static_cast<std::size_t>(ctx.num_nodes) * sizeof(uint8_t);
-        backend::CudaDeviceBuffer flag_buf(sim.flag_field->data(), flag_bytes);
+        backend::CudaDeviceBuffer flag_buf(blk.flag_field->data(), flag_bytes);
         uint8_t* d_flags = static_cast<uint8_t*>(flag_buf.release());
         sim.d_flags_guard = std::shared_ptr<uint8_t>(
             d_flags, [](uint8_t* p) { cudaFree(p); });
@@ -449,9 +454,9 @@ static void compile_gpu_setup(CompileContext& ctx)
             const uint8_t* d_flags = nullptr;
         };
 
-        for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
+        for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
         {
-            auto& d = sim.distributions[i];
+            auto& d = blk.distributions[i];
             if (!d.engine) continue;
             // 分布自己保存碰撞模型名：建 Scheme 与选 GPU 内核必须读同一处，
             // 否则两边可能对同一个 block 用不同的碰撞类型。
@@ -606,9 +611,9 @@ static void compile_gpu_setup(CompileContext& ctx)
             gather_cfg.nx = ctx.Nx;
             gather_cfg.ny = ctx.Ny;
             gather_cfg.nz = ctx.Nz;
-            gather_cfg.per_x = ctx.sim.per_x ? 1 : 0;
-            gather_cfg.per_y = ctx.sim.per_y ? 1 : 0;
-            gather_cfg.per_z = ctx.sim.per_z ? 1 : 0;
+            gather_cfg.per_x = blk.per_x ? 1 : 0;
+            gather_cfg.per_y = blk.per_y ? 1 : 0;
+            gather_cfg.per_z = blk.per_z ? 1 : 0;
             gather_cfg.mode = backend::GpuGatherConfig::Offsets;
             auto gather_outer_cfg = gather_cfg;
             gather_outer_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
@@ -797,7 +802,8 @@ static void compile_collision_sweeps(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& idx_lists = *sim.index_lists;
+    auto& blk = sim.block();
+    auto& idx_lists = *blk.index_lists;
     const std::string sgs_type =
         core::get_val_or<std::string>(ctx.root, "Physics.Sgs", "None");
 
@@ -817,9 +823,9 @@ static void compile_collision_sweeps(CompileContext& ctx)
     for (int d = 0; d < 3; ++d)
         has_body_force = has_body_force || body_force_cfg[d] != core::real_t(0);
 
-    for (int i = 0; i < static_cast<int>(sim.distributions.size()); ++i)
+    for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
     {
-        auto &d = sim.distributions[i];
+        auto &d = blk.distributions[i];
 
         // Build the update scheme if the model did not install one.  A block
         // that carries scalar fields is a scalar block even when it also has a
@@ -828,7 +834,7 @@ static void compile_collision_sweeps(CompileContext& ctx)
         {
             if (!d.scalar_views.empty())
             {
-                auto &fluid_macro = *sim.distributions[0].macro_view;
+                auto &fluid_macro = *blk.distributions[0].macro_view;
                 auto &scalar = d.scalar_views.begin()->second;
                 d.engine = dynamics::create_scalar_scheme(
                     d.lattice_tag, d.collision_type,
@@ -861,7 +867,7 @@ static void compile_collision_sweeps(CompileContext& ctx)
         if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get())) {
             pdf->configure(ctx.model.physics_config());
             // 碰撞拉取要靠标志场识别物理面包络；必须在任何一步执行前绑定。
-            pdf->set_flag_field(sim.flag_field.get());
+            pdf->set_flag_field(blk.flag_field.get());
         }
 
         if (!d.engine)
@@ -876,7 +882,7 @@ static void compile_collision_sweeps(CompileContext& ctx)
 
         if (!use_gpu)
         {
-            bool is_primary = (d.lattice_tag == sim.distributions[0].lattice_tag);
+            bool is_primary = (d.lattice_tag == blk.distributions[0].lattice_tag);
             auto inner = idx_lists.inner_nodes();
             auto outer = idx_lists.outer_nodes();
 
@@ -912,7 +918,8 @@ static void compile_boundaries(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
-    auto& idx_lists = *sim.index_lists;
+    auto& blk = sim.block();
+    auto& idx_lists = *blk.index_lists;
 
     for (const auto &zd : ctx.prep->zones)
     {
@@ -933,7 +940,7 @@ static void compile_boundaries(CompileContext& ctx)
         bool use_gpu_boundaries = (s.backend == BackendKind::Cuda);
 
         if (use_gpu_boundaries) {
-            auto lattice_tag = sim.distributions[0].lattice_tag;
+            auto lattice_tag = blk.distributions[0].lattice_tag;
             auto* entry = backend::GpuBoundaryRegistry::instance().find(
                 backend::GpuBoundaryKey{kind, lattice_tag});
 
@@ -1088,10 +1095,10 @@ static void compile_boundaries(CompileContext& ctx)
             {
                 // 没有任何分布落到设备上（碰撞模型或配置不支持），宿主就是
                 // 权威状态，所有边界和 CPU 后端一样在宿主上执行。
-                dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+                dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
                     using L = typename decltype(lat)::type;
-                    auto& pdfs = sim.distributions[0].pdf_view<L>();
-                    auto& macro = *sim.distributions[0].macro_view;
+                    auto& pdfs = blk.distributions[0].pdf_view<L>();
+                    auto& macro = *blk.distributions[0].macro_view;
                     using BoundaryConditionRegistry = core::Registry<
                         BoundaryKind,
                         std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
@@ -1102,7 +1109,7 @@ static void compile_boundaries(CompileContext& ctx)
                         core::Index, core::Index, core::Index>;
                     auto bc = BoundaryConditionRegistry::instance().try_create(
                         kind, pdfs, macro,
-                        *sim.flag_field,
+                        *blk.flag_field,
                         core::span<const core::Index>(vec.data(), vec.size()),
                         zd, ctx.Nx, ctx.Ny, ctx.Nz);
                     ASSERT_ENSURE(
@@ -1118,10 +1125,10 @@ static void compile_boundaries(CompileContext& ctx)
 #endif // OPENCAL_ENABLE_CUDA
         {
             // ── CPU boundary path ──
-            dispatch_by_lattice(sim.distributions[0].lattice_tag, [&](auto lat) {
+            dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
             using L = typename decltype(lat)::type;
-            auto& pdfs = sim.distributions[0].pdf_view<L>();
-            auto& macro = *sim.distributions[0].macro_view;
+            auto& pdfs = blk.distributions[0].pdf_view<L>();
+            auto& macro = *blk.distributions[0].macro_view;
             using BoundaryConditionRegistry = core::Registry<
                 BoundaryKind,
                 std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
@@ -1131,7 +1138,7 @@ static void compile_boundaries(CompileContext& ctx)
                 const preprocessing::ZoneDescriptor&,
                 core::Index, core::Index, core::Index>;
             auto bc = BoundaryConditionRegistry::instance().try_create(
-                kind, pdfs, macro, *sim.flag_field,
+                kind, pdfs, macro, *blk.flag_field,
                 core::span<const core::Index>(vec.data(), vec.size()),
                 zd, ctx.Nx, ctx.Ny, ctx.Nz);
             ASSERT_ENSURE(
@@ -1169,19 +1176,20 @@ static void compile_convergence(
     pipeline::Observation& observations)
 {
     auto& sim = ctx.sim;
+    auto& blk = sim.block();
 
     core::span<const core::Index> fluid_nodes;
-    if (sim.index_lists) {
-        const auto fluid = sim.index_lists->fluid();
+    if (blk.index_lists) {
+        const auto fluid = blk.index_lists->fluid();
         fluid_nodes = core::span<const core::Index>(fluid.data(), fluid.size());
     }
 
     pipeline::compile_convergence(
         ctx.spec, ctx.root, sim,
-        [&sim]() -> std::optional<domain::MacroFieldView> {
-            if (sim.distributions.empty() || !sim.distributions[0].macro_view)
+        [&blk]() -> std::optional<domain::MacroFieldView> {
+            if (blk.distributions.empty() || !blk.distributions[0].macro_view)
                 return std::nullopt;
-            return sim.distributions[0].macro_field();
+            return blk.distributions[0].macro_field();
         },
         fluid_nodes, ctx.output_dir, observations);
 }
@@ -1232,22 +1240,23 @@ static void compile_diagnostics(const CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
+    auto& blk = sim.block();
 
     OPENCAL_INFO("── Diagnostic Dashboard ──");
     OPENCAL_INFO("  Grid: ", static_cast<long long>(ctx.Nx), " × ",
                  static_cast<long long>(ctx.Ny), " × ",
                  static_cast<long long>(ctx.Nz),
                  "  nodes=", static_cast<long long>(ctx.num_nodes));
-    OPENCAL_INFO("  Distributions: ", static_cast<int>(sim.distributions.size()));
-    for (const auto &d : sim.distributions)
+    OPENCAL_INFO("  Distributions: ", static_cast<int>(blk.distributions.size()));
+    for (const auto &d : blk.distributions)
     {
         OPENCAL_INFO("    [", d.name, "] ", lattice_name(d.lattice_tag),
                      " macro=", d.has_macro_fields, " force=", d.has_force_field,
                      " tau=", d.tau, " omega=", d.omega());
     }
     OPENCAL_INFO("  Dx = ", s.grid.dx[0]);
-    if (!sim.distributions.empty()) {
-        auto& d = sim.distributions[0];
+    if (!blk.distributions.empty()) {
+        auto& d = blk.distributions[0];
         OPENCAL_INFO("  tau = ", d.tau, "  omega = ", d.omega());
     }
     OPENCAL_INFO("──────────────────────────────");

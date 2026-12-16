@@ -212,7 +212,8 @@ void apply_initial_conditions(SimulationAssembly &sim,
                               const ModelDefinition &definition)
 {
     (void)prep;
-    const core::Index n = sim.nx * sim.ny * sim.nz;
+    const auto &blk = sim.block();
+    const core::Index n = blk.num_nodes();
     if (n == 0)
         return;
 
@@ -255,10 +256,10 @@ void apply_initial_conditions(SimulationAssembly &sim,
         }
 
         InitContext ctx;
-        ctx.nx = sim.nx;
-        ctx.ny = sim.ny;
-        ctx.nz = sim.nz;
-        ctx.dim = sim.nz > 1 ? 3 : 2;
+        ctx.nx = blk.nx;
+        ctx.ny = blk.ny;
+        ctx.nz = blk.nz;
+        ctx.dim = blk.nz > 1 ? 3 : 2;
         ctx.origin_x = config.grid.dx[0] > 0.0
                            ? config.grid.domain_min[0] / config.grid.dx[0]
                            : 0.0;
@@ -287,9 +288,9 @@ void apply_initial_conditions(SimulationAssembly &sim,
         }
         ctx.mask = mask_ptr;
         // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。
-        ctx.domain_nx = sim.use_mpi ? sim.global_domain.Nx : sim.nx;
-        ctx.domain_ny = sim.use_mpi ? sim.global_domain.Ny : sim.ny;
-        ctx.domain_nz = sim.use_mpi ? sim.global_domain.Nz : sim.nz;
+        ctx.domain_nx = sim.use_mpi ? sim.global_domain.Nx : blk.nx;
+        ctx.domain_ny = sim.use_mpi ? sim.global_domain.Ny : blk.ny;
+        ctx.domain_nz = sim.use_mpi ? sim.global_domain.Nz : blk.nz;
         ctx.params = ic_spec.params;
 
         condition->apply(ctx, fields);

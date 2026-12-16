@@ -137,9 +137,10 @@ namespace opencal
 
             // ── Fluid PDF ──
             {
-                ASSERT_ENSURE(sim.distributions.size() >= 2, InvalidArgument, "distributions",
+                auto &blk = sim.block();
+                ASSERT_ENSURE(blk.distributions.size() >= 2, InvalidArgument, "distributions",
                               "ThermalConvection: expected >= 2 distributions");
-                auto &fd = sim.distributions[0];
+                auto &fd = blk.distributions[0];
                 auto &pdfs = fd.pdf_view<FL>();
                 core::Vector<core::real_t, FL::D> u_zero{};
                 for (core::Index i = 0; i < num_nodes; ++i)
@@ -150,7 +151,7 @@ namespace opencal
 
             // ── Thermal PDF + temperature ──
             {
-                auto &td = sim.distributions[1];
+                auto &td = sim.block().distributions[1];
                 auto &pdfs_t = td.pdf_view<TL>();
                 auto &T = td.scalar_views.at("temperature");
 

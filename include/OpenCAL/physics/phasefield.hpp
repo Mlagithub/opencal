@@ -251,9 +251,9 @@ public:
         // Two-pass: first initialise φ everywhere, then compute ∇ρ for
         // well-balanced fluid PDF init using the fully-populated φ field.
         {
-            auto &fd = sim.distributions[0];
+            auto &fd = sim.block().distributions[0];
             auto &pdfs = fd.pdf_view<FL>();
-            auto &td = sim.distributions[1];
+            auto &td = sim.block().distributions[1];
             auto &pdfs_t = td.pdf_view<SL>();
             auto &phi_view = td.scalar_views.at("order_parameter");
 
@@ -534,11 +534,11 @@ public:
 
         // ── 3) 序参数动力学 ──
         {
-            auto &td = sim.distributions[1];
+            auto &td = sim.block().distributions[1];
             auto &phi_view = td.scalar_views.at("order_parameter");
 
             // ── Configure ChannelStorage; the scheme is pipeline-built ──
-            auto &fd = sim.distributions[0];
+            auto &fd = sim.block().distributions[0];
             ASSERT_ENSURE(fd.macro_view.has_value(), InvalidArgument, "macro_view",
                           "PhaseField: fluid distribution has no macro view");
             ASSERT_ENSURE(td.macro_view.has_value(), InvalidArgument, "macro_view",

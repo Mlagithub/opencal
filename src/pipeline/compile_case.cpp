@@ -263,10 +263,15 @@ namespace opencal
             compile_mpi_local_data(ctx);
             compile_assembly_base(ctx);
 
+            // 本地块的状态容器：尺寸、周期、标志场与分布函数都挂在块上。
+            // 装配先建块，再由工厂向这一块分配分布。
+            sim.blocks.emplace_back();
+            auto &block = sim.block();
+
             // Give both representations a valid flag field.  The PDF classifier
             // replaces it with the inner/outer classification later; moment keeps
             // this local view so generic observers can inspect the domain.
-            sim.flag_field =
+            block.flag_field =
                 std::make_shared<domain::FlagField>(ctx.physical_flag_field);
 
             bool eff_per_x = s.grid.per_x;
@@ -283,25 +288,25 @@ namespace opencal
                     eff_per_z = false;
             }
 
-            sim.nx = ctx.Nx;
-            sim.ny = ctx.Ny;
-            sim.nz = ctx.Nz == 0 ? 1 : ctx.Nz;
-            sim.per_x = eff_per_x;
-            sim.per_y = eff_per_y;
-            sim.per_z = eff_per_z;
+            block.nx = ctx.Nx;
+            block.ny = ctx.Ny;
+            block.nz = ctx.Nz == 0 ? 1 : ctx.Nz;
+            block.per_x = eff_per_x;
+            block.per_y = eff_per_y;
+            block.per_z = eff_per_z;
 
             OPENCAL_INFO("Allocating model state...");
             const ModelDefinition definition = ctx.model.definition();
-            ctx.model_blocks = pipeline::StateFactory::create(sim, definition);
+            ctx.model_blocks = pipeline::StateFactory::create(block, definition);
 
             initialization::InitialFieldSet fields;
-            fields.reset(sim.nx * sim.ny * sim.nz, /*write_all=*/1);
+            fields.reset(block.num_nodes(), /*write_all=*/1);
             ctx.model.initialize_default_state(s, fields);
             initialization::project_initial_fields(sim, fields, definition);
 
             ctx.model.initialize_fields(sim, ctx.model_blocks, s,
                                         ctx.prep->zones, /*sdf*/ nullptr);
-            OPENCAL_INFO("Storage allocated: ", sim.distributions.size(),
+            OPENCAL_INFO("Storage allocated: ", sim.block().distributions.size(),
                          " distribution(s).");
 
             if (s.representation == RepresentationKind::Pdf)

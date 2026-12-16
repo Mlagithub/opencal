@@ -181,6 +181,57 @@ namespace opencal
         };
 
         // =========================================================================
+        //  BlockState — one locally owned block
+        // =========================================================================
+        //
+        //  尺寸、周期、标志场、索引表与分布函数都只在一个块内有意义：每块有
+        //  自己的数组，共用一份 rank 级状态会让第二块直接覆盖第一块。所有按块
+        //  分配的存储集中在这里，装配只负责持有块列表。
+
+        struct BlockState
+        {
+            core::Index nx = 0, ny = 0, nz = 1;
+            bool per_x = false, per_y = false, per_z = false;
+
+            std::shared_ptr<domain::FlagField> flag_field;
+            std::shared_ptr<domain::IndexLists> index_lists;
+
+            std::vector<Distribution> distributions;
+
+            // Mixture velocity — allocated lazily when >= 2 has_macro_fields
+            // distributions
+            std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
+            std::optional<opencal::representation::pdf::MacroView> mixture_velocity;
+
+            core::Index num_nodes() const { return nx * ny * nz; }
+
+            /// Count of distributions with has_macro_fields == true.
+            int fluid_count() const
+            {
+                int n = 0;
+                for (auto &d : distributions)
+                    if (d.has_macro_fields)
+                        ++n;
+                return n;
+            }
+
+            Distribution *find(std::string_view name)
+            {
+                for (auto &d : distributions)
+                    if (d.name == name)
+                        return &d;
+                return nullptr;
+            }
+
+            const Distribution *find(std::string_view name) const
+            {
+                for (auto &d : distributions)
+                    if (d.name == name)
+                        return &d;
+                return nullptr;
+            }
+
+        // =========================================================================
         //  Factory methods (driven by the pipeline's StateFactory)
         // =========================================================================
 
@@ -269,12 +320,29 @@ namespace opencal
             }
             return d;
         }
+        };
 
         // =========================================================================
-        //  Distributions — all equal peers
+        //  Blocks — one entry per locally owned block
         // =========================================================================
 
-        std::vector<Distribution> distributions;
+        std::vector<BlockState> blocks;
+
+        /// 当前块的入口。尚未按块参数化的调用点统一从这里取块；
+        /// 多块时按 blocks 迭代，不再经过这条路径。
+        BlockState &block()
+        {
+            ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
+                          "assembly has no local block");
+            return blocks.front();
+        }
+
+        const BlockState &block() const
+        {
+            ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
+                          "assembly has no local block");
+            return blocks.front();
+        }
 
         // ── GPU device assemblies (one per GPU, each owns device-side fields) ──
         // Populated during compile() when BackendKind::Cuda is selected.
@@ -290,33 +358,17 @@ namespace opencal
 
         Distribution *find(std::string_view name)
         {
-            for (auto &d : distributions)
-                if (d.name == name)
-                    return &d;
-            return nullptr;
+            return blocks.empty() ? nullptr : blocks.front().find(name);
         }
 
         const Distribution *find(std::string_view name) const
         {
-            for (auto &d : distributions)
-                if (d.name == name)
-                    return &d;
-            return nullptr;
+            return blocks.empty() ? nullptr : blocks.front().find(name);
         }
-
-        // =========================================================================
-        //  Grid context (set by pipeline before allocating distributions)
-        // =========================================================================
-
-        core::Index nx = 0, ny = 0, nz = 1;
-        bool per_x = false, per_y = false, per_z = false;
 
         // =========================================================================
         //  Shared infrastructure
         // =========================================================================
-
-        std::shared_ptr<domain::FlagField> flag_field;
-        std::shared_ptr<domain::IndexLists> index_lists;
 
         /// Representation-agnostic run loop: observers, time and step driving.
         std::unique_ptr<pipeline::Driver> driver;
@@ -330,10 +382,6 @@ namespace opencal
         /// owned by the scheme.
         std::shared_ptr<observers::IObservationServices> observation_services;
 
-        // Mixture velocity — allocated lazily when >= 2 has_macro_fields distributions
-        std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
-        std::optional<opencal::representation::pdf::MacroView> mixture_velocity;
-
         // Material system
         std::vector<int16_t> material_ids;
         MaterialTable material_table;
@@ -345,16 +393,6 @@ namespace opencal
         /// CompileContext::global_domain during compile_mpi_local_data.
         GridSpec global_domain{};
         std::vector<communication::MpiBlockInfo> mpi_blocks;
-
-        /// Count of distributions with has_macro_fields == true.
-        int fluid_count() const
-        {
-            int n = 0;
-            for (auto &d : distributions)
-                if (d.has_macro_fields)
-                    ++n;
-            return n;
-        }
     };
 
 } // namespace opencal

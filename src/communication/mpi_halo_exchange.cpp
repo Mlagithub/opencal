@@ -31,8 +31,8 @@ void MpiHaloExchange::init(
     // distribution's views, whose storage is stable for the assembly
     // lifetime, so they are built once and reused every step.
     codecs_.clear();
-    codecs_.reserve(sim_->distributions.size());
-    for (auto& dist : sim_->distributions) {
+    codecs_.reserve(sim_->block().distributions.size());
+    for (auto& dist : sim_->block().distributions) {
         codecs_.push_back(pack_strategy->make_codec(dist));
     }
 
@@ -110,7 +110,7 @@ void MpiHaloExchange::begin(int parity)
 {
     if (!initialized_) return;
     current_parity_ = parity;
-    if (sim_->distributions.empty()) return;
+    if (sim_->block().distributions.empty()) return;
 
     for (auto& buf : buffers_) {
         // Direct pointer access — no O(N^2) search.
@@ -152,7 +152,7 @@ void MpiHaloExchange::end()
 
     // 1. Wait for all transfers to complete
     transport_->wait_all();
-    if (sim_->distributions.empty()) return;
+    if (sim_->block().distributions.empty()) return;
 
     // 2. Unpack all distributions from each buffer into ghost layers
     for (auto& buf : buffers_) {

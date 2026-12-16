@@ -35,15 +35,16 @@ class WallForceSampler {
 public:
     void configure(const pipeline::ObserverFactoryArgs& args) {
         moment_ = args.services.moment();
-        if (moment_ == nullptr && !args.sim.distributions.empty()) {
-            auto state = args.sim.distributions[0].pdf_state<Lattice>();
+        if (moment_ == nullptr && !args.sim.block().distributions.empty()) {
+            auto& blk = args.sim.block();
+            auto state = blk.distributions[0].pdf_state<Lattice>();
             view_.emplace(state.field_view());
-            flags_ = args.sim.flag_field.get();
+            flags_ = blk.flag_field.get();
             ASSERT_ENSURE(flags_ != nullptr, InvalidArgument, "WallForceSampler",
                           "wall force sampling needs the node flag field");
-            nx_ = args.sim.nx;
-            ny_ = args.sim.ny;
-            nz_ = args.sim.nz;
+            nx_ = blk.nx;
+            ny_ = blk.ny;
+            nz_ = blk.nz;
         }
 
         if constexpr (Lattice::D >= 1)

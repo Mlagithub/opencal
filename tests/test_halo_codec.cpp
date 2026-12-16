@@ -18,15 +18,16 @@ using Distribution = SimulationAssembly::Distribution;
 /// state it was built for; sharing one would make pack and unpack alias.
 SimulationAssembly make_assembly() {
     SimulationAssembly sim;
-    sim.nx = 4;
-    sim.ny = 1;
-    sim.nz = 1;
+    sim.blocks.emplace_back();
+    sim.block().nx = 4;
+    sim.block().ny = 1;
+    sim.block().nz = 1;
     return sim;
 }
 
 Distribution& add_pdf(SimulationAssembly& sim) {
-    return sim.add_fluid_distribution("f", LatticeTag::D2Q9,
-                                      /*has_force=*/false, /*has_macro=*/true);
+    return sim.block().add_fluid_distribution("f", LatticeTag::D2Q9,
+                                              /*has_force=*/false, /*has_macro=*/true);
 }
 
 TEST(HaloCodec, FullPdfRoundTrip) {
@@ -117,9 +118,9 @@ TEST(HaloCodec, MacroscopicRoundTripReconstructsEquilibrium) {
 
 TEST(HaloCodec, MacroscopicRejectsDistributionWithoutMacro) {
     auto sim = make_assembly();
-    auto& dist = sim.add_fluid_distribution("f", LatticeTag::D2Q9,
-                                            /*has_force=*/false,
-                                            /*has_macro=*/false);
+    auto& dist = sim.block().add_fluid_distribution("f", LatticeTag::D2Q9,
+                                                    /*has_force=*/false,
+                                                    /*has_macro=*/false);
     communication::MacroscopicPack strategy;
     EXPECT_THROW(strategy.make_codec(dist), std::invalid_argument);
 }

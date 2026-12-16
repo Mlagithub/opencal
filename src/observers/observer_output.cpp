@@ -116,9 +116,10 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         double dx, double dy, double dz,
                         int index_width)
 {
-    auto macro = sim.distributions.empty()
+    const auto& blk = sim.block();
+    auto macro = blk.distributions.empty()
                      ? std::nullopt
-                     : sim.distributions[0].macro_field();
+                     : blk.distributions[0].macro_field();
     if (!macro) {
         return false;
     }
@@ -130,7 +131,7 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
     };
     std::vector<FieldEntry> fields;
     bool is_first = true;
-    for (const auto& d : sim.distributions) {
+    for (const auto& d : blk.distributions) {
         if (auto mf = d.macro_field()) {
             std::string prefix = is_first ? "" : (d.name + "_");
             fields.push_back({mf->field(), prefix});

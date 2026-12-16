@@ -288,9 +288,10 @@ TEST(InitialConditionProjectorTest, PdfAndMomentRecoverTheSameMacroState)
     constexpr core::Index n = nx * ny;
 
     SimulationAssembly sim;
-    sim.nx = nx;
-    sim.ny = ny;
-    sim.nz = 1;
+    sim.blocks.emplace_back();
+    sim.block().nx = nx;
+    sim.block().ny = ny;
+    sim.block().nz = 1;
 
     BlockDefinition pdf_block{"pdf", BlockKind::Fluid, LatticeTag::D2Q9,
                               {}, false, true, ""};
@@ -299,7 +300,7 @@ TEST(InitialConditionProjectorTest, PdfAndMomentRecoverTheSameMacroState)
     moment_block.representation = RepresentationKind::Moment;
     const ModelDefinition definition{"ic_test", {pdf_block, moment_block}};
 
-    pipeline::StateFactory::create(sim, definition);
+    pipeline::StateFactory::create(sim.block(), definition);
 
     ParamsFile file("project",
                     "rho: 1.2\nvelocity: [0.3, -0.1, 0.0]\n");

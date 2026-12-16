@@ -12,9 +12,10 @@ PdfObservationServices::PdfObservationServices(SimulationAssembly& sim)
 std::optional<domain::MacroFieldView>
 PdfObservationServices::macro(std::size_t block) const
 {
-    if (block >= sim_.distributions.size())
+    const auto& dists = sim_.block().distributions;
+    if (block >= dists.size())
         return std::nullopt;
-    return sim_.distributions[block].macro_field();
+    return dists[block].macro_field();
 }
 
 } // namespace opencal::observers

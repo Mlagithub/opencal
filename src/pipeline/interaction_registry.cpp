@@ -40,15 +40,16 @@ void apply_pseudopotential(SimulationAssembly& sim,
 {
     using namespace dynamics::multiphase;
 
+    auto& blk = sim.block();
     const int idx = spec.target;
-    if (idx < 0 || idx >= static_cast<int>(sim.distributions.size())) {
+    if (idx < 0 || idx >= static_cast<int>(blk.distributions.size())) {
         OPENCAL_ERROR("Coupling: Pseudopotential target index out of bounds");
         ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
                       "Target index out of bounds");
         return;
     }
 
-    auto& d = sim.distributions[idx];
+    auto& d = blk.distributions[idx];
     if (!d.has_macro_fields)
         return;
 
@@ -77,10 +78,10 @@ void apply_pseudopotential(SimulationAssembly& sim,
         // writes it in Phase A.
         pdf_scheme->set_force_field(&d.force_view.value());
 
-        auto fluid = sim.index_lists->fluid();
+        auto fluid = blk.index_lists->fluid();
         if (!fluid.empty()) {
             auto sweep = std::make_shared<ShanChenForceSweep<L, ShanChenEOS>>(
-                pdfs, *d.macro_view, *sim.flag_field, *d.force_view,
+                pdfs, *d.macro_view, *blk.flag_field, *d.force_view,
                 ShanChenEOS(1.0), static_cast<core::real_t>(spec.G),
                 static_cast<core::real_t>(spec.wall_psi),
                 static_cast<core::real_t>(spec.gravity), 1,
@@ -96,9 +97,10 @@ void apply_boussinesq(SimulationAssembly& sim,
 {
     const int src_idx = spec.source;
     const int tgt_idx = spec.target;
+    auto& blk = sim.block();
     if (src_idx < 0 || tgt_idx < 0 ||
-        src_idx >= static_cast<int>(sim.distributions.size()) ||
-        tgt_idx >= static_cast<int>(sim.distributions.size())) {
+        src_idx >= static_cast<int>(blk.distributions.size()) ||
+        tgt_idx >= static_cast<int>(blk.distributions.size())) {
         OPENCAL_ERROR(
             "Coupling: Boussinesq source/target index out of bounds");
         ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
@@ -106,8 +108,8 @@ void apply_boussinesq(SimulationAssembly& sim,
         return;
     }
 
-    auto& src_dist = sim.distributions[src_idx];
-    auto& tgt_dist = sim.distributions[tgt_idx];
+    auto& src_dist = blk.distributions[src_idx];
+    auto& tgt_dist = blk.distributions[tgt_idx];
 
     auto it_T = src_dist.scalar_views.find("temperature");
     if (it_T == src_dist.scalar_views.end()) {
@@ -124,7 +126,7 @@ void apply_boussinesq(SimulationAssembly& sim,
         return;
     }
 
-    auto fluid = sim.index_lists->fluid();
+    auto fluid = blk.index_lists->fluid();
     if (!fluid.empty()) {
         auto bf = std::make_shared<dynamics::thermal::BoussinesqForce>(
             it_T->second, *tgt_dist.force_view,
@@ -141,9 +143,10 @@ void apply_phasefield(SimulationAssembly& sim,
 {
     const int src_idx = spec.source;
     const int tgt_idx = spec.target;
+    auto& blk = sim.block();
     if (src_idx < 0 || tgt_idx < 0 ||
-        src_idx >= static_cast<int>(sim.distributions.size()) ||
-        tgt_idx >= static_cast<int>(sim.distributions.size())) {
+        src_idx >= static_cast<int>(blk.distributions.size()) ||
+        tgt_idx >= static_cast<int>(blk.distributions.size())) {
         OPENCAL_ERROR(
             "Coupling: PhaseField source/target index out of bounds");
         ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
@@ -151,8 +154,8 @@ void apply_phasefield(SimulationAssembly& sim,
         return;
     }
 
-    auto& src_dist = sim.distributions[src_idx];
-    auto& tgt_dist = sim.distributions[tgt_idx];
+    auto& src_dist = blk.distributions[src_idx];
+    auto& tgt_dist = blk.distributions[tgt_idx];
 
     auto it_phi = src_dist.scalar_views.find("order_parameter");
     if (it_phi == src_dist.scalar_views.end()) {
@@ -183,7 +186,7 @@ void apply_phasefield(SimulationAssembly& sim,
         return;
     }
 
-    auto fluid = sim.index_lists->fluid();
+    auto fluid = blk.index_lists->fluid();
     if (!fluid.empty()) {
         dispatch_by_lattice(tgt_dist.lattice_tag, [&](auto lat) {
             using L = typename decltype(lat)::type;

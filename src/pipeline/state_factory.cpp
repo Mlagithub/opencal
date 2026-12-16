@@ -6,7 +6,7 @@
 
 namespace opencal::pipeline {
 
-BlockMap StateFactory::create(SimulationAssembly& sim,
+BlockMap StateFactory::create(SimulationAssembly::BlockState& block,
                               const ModelDefinition& definition)
 {
     ASSERT_ENSURE(!definition.blocks.empty(), InvalidArgument,
@@ -14,41 +14,41 @@ BlockMap StateFactory::create(SimulationAssembly& sim,
                   "a model must declare at least one storage block");
 
     std::unordered_set<std::string> names;
-    const auto first = sim.distributions.size();
+    const auto first = block.distributions.size();
 
-    for (const auto& block : definition.blocks) {
-        ASSERT_ENSURE(!block.name.empty(), InvalidArgument,
+    for (const auto& decl : definition.blocks) {
+        ASSERT_ENSURE(!decl.name.empty(), InvalidArgument,
                       "ModelDefinition.blocks.name",
                       "block name must not be empty");
-        ASSERT_ENSURE(names.insert(block.name).second, InvalidArgument,
+        ASSERT_ENSURE(names.insert(decl.name).second, InvalidArgument,
                       "ModelDefinition.blocks.name",
                       "block names must be unique");
 
-        switch (block.kind) {
+        switch (decl.kind) {
         case BlockKind::Fluid: {
-            if (block.representation == RepresentationKind::Moment) {
-                auto& d = sim.add_moment_distribution(block.name, block.lattice);
-                if (!block.dynamics.empty()) {
-                    d.collision_type = block.dynamics;
+            if (decl.representation == RepresentationKind::Moment) {
+                auto& d = block.add_moment_distribution(decl.name, decl.lattice);
+                if (!decl.dynamics.empty()) {
+                    d.collision_type = decl.dynamics;
                 }
                 break;
             }
-            auto& d = sim.add_fluid_distribution(
-                block.name, block.lattice, block.has_force, block.has_macro);
-            if (!block.dynamics.empty()) {
-                d.collision_type = block.dynamics;
+            auto& d = block.add_fluid_distribution(
+                decl.name, decl.lattice, decl.has_force, decl.has_macro);
+            if (!decl.dynamics.empty()) {
+                d.collision_type = decl.dynamics;
             }
             break;
         }
         case BlockKind::Scalar: {
-            ASSERT_ENSURE(!block.scalar_fields.empty(), InvalidArgument,
+            ASSERT_ENSURE(!decl.scalar_fields.empty(), InvalidArgument,
                           "ModelDefinition.blocks.scalar_fields",
                           "a scalar block must name its scalar fields");
-            auto& d = sim.add_scalar_distribution(
-                block.name, block.lattice, block.scalar_fields,
-                block.has_force, block.has_macro);
-            if (!block.dynamics.empty()) {
-                d.collision_type = block.dynamics;
+            auto& d = block.add_scalar_distribution(
+                decl.name, decl.lattice, decl.scalar_fields,
+                decl.has_force, decl.has_macro);
+            if (!decl.dynamics.empty()) {
+                d.collision_type = decl.dynamics;
             }
             break;
         }
@@ -60,8 +60,8 @@ BlockMap StateFactory::create(SimulationAssembly& sim,
     }
 
     BlockMap blocks;
-    for (auto i = first; i < sim.distributions.size(); ++i) {
-        auto& d = sim.distributions[i];
+    for (auto i = first; i < block.distributions.size(); ++i) {
+        auto& d = block.distributions[i];
         blocks.emplace(d.name, &d);
     }
     return blocks;

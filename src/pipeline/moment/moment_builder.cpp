@@ -109,7 +109,8 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
         preprocessing::build_cut_link_plan<Lattice>(prep, nx, ny, nz,
                                                     grid.periodic);
 
-    ASSERT_ENSURE(assembly.nx == nx && assembly.ny == ny && assembly.nz == nz,
+    ASSERT_ENSURE(assembly.block().nx == nx && assembly.block().ny == ny &&
+                      assembly.block().nz == nz,
                   ConfigValidationFailed, "SimulationAssembly",
                   "common storage phase did not allocate the moment grid");
 

@@ -112,10 +112,10 @@ ModelBoundaryBuilder::ModelBoundaryBuilder(SimulationAssembly& sim,
                                            ISweepHost& sweep_host)
     : sim_(sim), sweep_host_(sweep_host)
 {
-    if (!sim_.index_lists)
+    if (!sim_.block().index_lists)
         return;
     for (auto flag : {NodeFlag::SOLID_BOUNCE_BACK, NodeFlag::SOLID_CURVED}) {
-        auto indices = sim_.index_lists->get_nodes(flag);
+        auto indices = sim_.block().index_lists->get_nodes(flag);
         solid_nodes_.insert(solid_nodes_.end(), indices.begin(),
                             indices.end());
     }
@@ -145,7 +145,7 @@ void ModelBoundaryBuilder::add_material_temperature_wall(
     const MaterialTemperatureWallSpec& spec)
 {
     auto* block = sim_.find(spec.block);
-    if (!block || !sim_.flag_field || !sim_.index_lists)
+    if (!block || !sim_.block().flag_field || !sim_.block().index_lists)
         return;
 
     if (solid_nodes_.empty())
@@ -159,7 +159,7 @@ void ModelBoundaryBuilder::add_material_temperature_wall(
             pdfs,
             core::span<const core::Index>(solid_nodes_.data(),
                                           solid_nodes_.size()),
-            sim_.material_ids, sim_.material_table, *sim_.flag_field);
+            sim_.material_ids, sim_.material_table, *sim_.block().flag_field);
     });
 
     if (sweep)
@@ -171,7 +171,7 @@ void ModelBoundaryBuilder::add_phasefield_wetting(
     const PhaseFieldWettingSpec& spec)
 {
     auto* block = sim_.find(spec.block);
-    if (!block || !sim_.flag_field || !sim_.index_lists)
+    if (!block || !sim_.block().flag_field || !sim_.block().index_lists)
         return;
 
     const auto order_parameter = block->scalar_views.find("order_parameter");
@@ -193,8 +193,8 @@ void ModelBoundaryBuilder::add_phasefield_wetting(
                 pdfs, order_parameter->second,
                 core::span<const core::Index>(solid_nodes_.data(),
                                               solid_nodes_.size()),
-                *sim_.flag_field, spec.beta, spec.kappa, spec.phi_A, spec.phi_B,
-                spec.theta_rad);
+                *sim_.block().flag_field, spec.beta, spec.kappa, spec.phi_A,
+                spec.phi_B, spec.theta_rad);
         }
     });
 

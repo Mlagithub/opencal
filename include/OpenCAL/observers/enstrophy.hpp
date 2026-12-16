@@ -33,8 +33,9 @@ public:
     {
         configure_csv(std::string(args.output_path), args.interval, {"Enstrophy"});
         services_ = &args.services;
-        if (!args.sim.distributions.empty())
-            macro_ = args.sim.distributions[0].macro_field();
+        const auto& blk = args.sim.block();
+        if (!blk.distributions.empty())
+            macro_ = blk.distributions[0].macro_field();
         // 力矩表示下装配层没有宏观场，宏观能力由 services 提供。
         if (!macro_.has_value())
             macro_ = args.services.macro(0);

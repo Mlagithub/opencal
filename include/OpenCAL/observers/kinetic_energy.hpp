@@ -28,8 +28,8 @@ public:
         configure_csv(std::string(args.output_path), args.interval,
                       {"KineticEnergy"});
         moment_ = args.services.moment();
-        if (moment_ == nullptr && !args.sim.distributions.empty())
-            macro_ = args.sim.distributions[0].macro_field();
+        if (moment_ == nullptr && !args.sim.block().distributions.empty())
+            macro_ = args.sim.block().distributions[0].macro_field();
     }
 
     bool supports(const IObservationServices& services) const override

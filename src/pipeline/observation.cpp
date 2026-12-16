@@ -70,7 +70,7 @@ observers::IObservationServices& ensure_services(SimulationAssembly& sim)
 {
     if (!sim.observation_services)
     {
-        if (!sim.distributions.empty())
+        if (!sim.block().distributions.empty())
             sim.observation_services =
                 std::make_shared<observers::PdfObservationServices>(sim);
         else
@@ -95,8 +95,9 @@ void Observation::compile(
     auto& services = ensure_services(sim);
 
     static const domain::IndexLists kEmptyIndexLists;
+    const auto& blk = sim.block();
     const domain::IndexLists& idx_lists =
-        sim.index_lists ? *sim.index_lists : kEmptyIndexLists;
+        blk.index_lists ? *blk.index_lists : kEmptyIndexLists;
 
     for (const auto& entry : parse_observers(root))
     {
@@ -136,10 +137,10 @@ void Observation::compile(
              entry.type == "MomentumExchangeForce" ||
              entry.type == "MomentumExchange"))
         {
-            if (!sim.distributions.empty())
+            if (!blk.distributions.empty())
             {
                 dispatch_by_lattice(
-                    sim.distributions[0].lattice_tag, [&](auto lat) {
+                    blk.distributions[0].lattice_tag, [&](auto lat) {
                         using L = typename decltype(lat)::type;
                         if (entry.type == "ForceCoefficients")
                             observer =

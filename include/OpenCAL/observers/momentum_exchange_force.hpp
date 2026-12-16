@@ -25,17 +25,18 @@ public:
         configure_csv(std::string(args.output_path), args.interval,
                       {"ForceX", "ForceY", "ForceZ"});
 
-        if (!args.sim.distributions.empty()) {
-            auto state = args.sim.distributions[0].pdf_state<Lattice>();
+        auto& blk = args.sim.block();
+        if (!blk.distributions.empty()) {
+            auto state = blk.distributions[0].pdf_state<Lattice>();
             view_.emplace(state.field_view());
         }
 
-        flags_ = args.sim.flag_field.get();
+        flags_ = blk.flag_field.get();
         ASSERT_ENSURE(flags_ != nullptr, InvalidArgument, "MomentumExchangeForce",
                       "MomentumExchangeForce needs the node flag field");
-        nx_ = args.sim.nx;
-        ny_ = args.sim.ny;
-        nz_ = args.sim.nz;
+        nx_ = blk.nx;
+        ny_ = blk.ny;
+        nz_ = blk.nz;
 
         // Collect boundary indices from BounceBack zones.  Zones are named
         // explicitly because a channel's own walls would otherwise dominate the

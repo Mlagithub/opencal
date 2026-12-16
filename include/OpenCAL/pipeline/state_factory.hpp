@@ -20,7 +20,8 @@ using BlockMap =
  */
 class StateFactory {
 public:
-    static BlockMap create(SimulationAssembly& sim,
+    /// 存储按块分配：同一份模型声明在每个块上各自实例化一次。
+    static BlockMap create(SimulationAssembly::BlockState& block,
                            const ModelDefinition& definition);
 };
 

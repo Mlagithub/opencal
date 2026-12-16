@@ -51,10 +51,10 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         return;
     }
 
-    if (sim_ == nullptr || sim_->distributions.empty())
+    if (sim_ == nullptr || sim_->block().distributions.empty())
         return;
     // VTK snapshots read the PDF macro strip.
-    if (!sim_->distributions[0].macro_view)
+    if (!sim_->block().distributions[0].macro_view)
         return;
     out_->write_vti_snapshot("field", *sim_, step, dx_, dy_, dz_,
                              index_width_);
