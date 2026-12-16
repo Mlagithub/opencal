@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -145,38 +146,58 @@ private:
                    double wall_s, double session_s, double mlups,
                    const std::array<double, pipeline::kNumPhases>& phase_values,
                    const std::vector<pipeline::SweepTiming>& sweeps) const {
-        std::ofstream out(csv_path_, header_written_ ? std::ios::app : std::ios::trunc);
-        if (!out.is_open()) return;
+        // 文件常开：每个采样点重开一次会把纯追加变成 open/close 加一遍路径
+        // 解析；表头只在首次打开时写。
+        if (!csv_file_.is_open()) {
+            csv_file_.open(csv_path_, std::ios::trunc);
+            if (!csv_file_.is_open()) return;
 
-        if (!header_written_) {
-            out << "Step,Wall_s,Session_s,MLUPS";
+            csv_file_ << "Step,Wall_s,Session_s,MLUPS";
             for (std::size_t i = 0; i < phase_values.size(); ++i)
-                out << ",Phase" << to_string(static_cast<SweepPhase>(i)) << "_us";
+                csv_file_ << ",Phase" << to_string(static_cast<SweepPhase>(i)) << "_us";
             for (const auto& s : sweeps) {
-                out << "," << s.label << "_us";
+                csv_file_ << "," << s.label << "_us";
             }
-            out << "\n";
-            header_written_ = true;
+            csv_file_ << "\n";
         }
 
-        out << std::fixed << std::setprecision(6)
-            << step << ","
-            << wall_s << ","
-            << session_s << ","
-            << mlups;
-        for (double us : phase_values)
-            out << "," << us;
-        for (const auto& s : sweeps) {
-            out << "," << (static_cast<double>(s.total_ns) * 1e-3);
+        csv_row_.clear();
+        csv::append_int(csv_row_, step);
+        csv::append_separator(csv_row_);
+        csv::append_fixed(csv_row_, wall_s);
+        csv::append_separator(csv_row_);
+        csv::append_fixed(csv_row_, session_s);
+        csv::append_separator(csv_row_);
+        csv::append_fixed(csv_row_, mlups);
+        for (double us : phase_values) {
+            csv::append_separator(csv_row_);
+            csv::append_fixed(csv_row_, us);
         }
-        out << "\n";
+        for (const auto& s : sweeps) {
+            csv::append_separator(csv_row_);
+            csv::append_fixed(csv_row_, static_cast<double>(s.total_ns) * 1e-3);
+        }
+        csv_row_ += '\n';
+        csv_file_.write(csv_row_.data(),
+                        static_cast<std::streamsize>(csv_row_.size()));
+
+        if (++rows_since_flush_ >= kFlushEveryRows) {
+            OPENCAL_TRACE("PerformanceObserver: flush after ", kFlushEveryRows,
+                          " row(s)");
+            csv_file_.flush();
+            rows_since_flush_ = 0;
+        }
     }
 
     pipeline::PerformanceRegistry* reg_ = nullptr;
     std::string csv_path_;
     core::Index num_nodes_ = 0;
 
-    mutable bool header_written_ = false;
+    mutable std::ofstream csv_file_;
+    mutable std::string csv_row_;
+    /// 攒够这么多行才 flush 一次；析构时 ofstream 兜底。
+    static constexpr core::Index kFlushEveryRows = 32;
+    mutable core::Index rows_since_flush_ = 0;
     mutable std::chrono::steady_clock::time_point session_start_;
 };
 

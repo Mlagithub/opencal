@@ -77,11 +77,6 @@ public:
     // Write
     // =========================================================================
 
-    /// Write one CSV row (step auto-prepended).
-    void write_csv_row(const std::string& channel,
-                       core::Index step,
-                       const std::vector<core::real_t>& values);
-
     /// Unified VTK ImageData snapshot.
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,

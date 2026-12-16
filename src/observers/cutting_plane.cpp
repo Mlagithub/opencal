@@ -107,26 +107,4 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*pari
     return {avg_rho, max_speed};
 }
 
-void CuttingPlane::write_snapshot(const std::string& filepath,
-                    core::Index /*step*/, int /*parity*/) const
-{
-    std::ofstream out(filepath);
-    if (!out.is_open()) return;
-
-    out << "x,y,z,rho,ux,uy,uz\n";
-    for (const auto& target : targets_) {
-        const auto view = live_macro(target, services_);
-        if (!view)
-            continue;
-        for (auto idx : target.nodes) {
-            int gx, gy, gz;
-            target_global_coords(target, idx, gx, gy, gz);
-            out << gx << "," << gy << "," << gz << ","
-                << view->rho(idx) << ","
-                << view->ux(idx) << "," << view->uy(idx) << ","
-                << view->uz(idx) << "\n";
-        }
-    }
-}
-
 } // namespace opencal::observers

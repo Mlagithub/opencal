@@ -65,7 +65,7 @@ void KineticEnergySpectrum::process(core::Index step, int /*parity*/) const
 
     // 追加型输出必须保序：多个采样步写同一个文件，乱序会破坏可复现性。
     if (queue_ != nullptr)
-        queue_->submit_ordered(step, payload, std::move(task));
+        queue_->submit_ordered(step, payload, "spectrum", std::move(task));
     else
         task();
 }

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -85,14 +86,31 @@ public:
     void submit(core::Index step, std::size_t payload_bytes,
                 std::function<void()> task)
     {
-        enqueue(step, payload_bytes, std::move(task), /*ordered=*/false);
+        enqueue(step, payload_bytes, std::string{}, std::move(task),
+                /*ordered=*/false);
+    }
+
+    /// 带种类标签的重载：标签只用于 drain 日志里的任务集合审计，不参与调度。
+    void submit(core::Index step, std::size_t payload_bytes, const char* label,
+                std::function<void()> task)
+    {
+        enqueue(step, payload_bytes, std::string(label ? label : ""),
+                std::move(task), /*ordered=*/false);
     }
 
     /// 提交追加型输出任务：保证按提交顺序执行。
     void submit_ordered(core::Index step, std::size_t payload_bytes,
                         std::function<void()> task)
     {
-        enqueue(step, payload_bytes, std::move(task), /*ordered=*/true);
+        enqueue(step, payload_bytes, std::string{}, std::move(task),
+                /*ordered=*/true);
+    }
+
+    void submit_ordered(core::Index step, std::size_t payload_bytes,
+                        const char* label, std::function<void()> task)
+    {
+        enqueue(step, payload_bytes, std::string(label ? label : ""),
+                std::move(task), /*ordered=*/true);
     }
 
     /// 等待全部任务结束；返回 false 表示有任务失败（已打印 ERROR）。
@@ -124,6 +142,8 @@ public:
     std::uint64_t executed_tasks() const { return executed_.load(); }
     /// 在调用线程同步执行的任务数。
     std::uint64_t inline_tasks() const { return inline_.load(); }
+    /// 在调用线程同步写掉的 payload 字节数：阈值策略是否生效的度量。
+    std::uint64_t inline_bytes() const { return inline_bytes_.load(); }
     /// 真正进入队列的任务数。
     std::uint64_t queued_tasks() const { return queued_.load(); }
 
@@ -143,13 +163,13 @@ private:
     }
 
     void enqueue(core::Index step, std::size_t payload_bytes,
-                 std::function<void()> task, bool ordered)
+                 std::string label, std::function<void()> task, bool ordered)
     {
         if (!task)
             return;
 
         if (!async_ || payload_bytes < threshold_) {
-            run_now(step, std::move(task));
+            run_now(step, payload_bytes, std::move(label), std::move(task));
             return;
         }
 
@@ -158,15 +178,25 @@ private:
             lane(use_ordered_lane(ordered)).emplace(step, std::move(task));
             ++pending_;
         }
+        {
+            std::lock_guard<std::mutex> lock(label_mutex_);
+            ++queued_by_label_[std::move(label)];
+        }
         queued_.fetch_add(1);
         // 两个通道共用一个条件变量：notify_one 可能唤醒另一条通道的线程，
         // 真正的消费者继续睡，任务就卡在队列里。
         work_cv_.notify_all();
     }
 
-    void run_now(core::Index step, std::function<void()> task)
+    void run_now(core::Index step, std::size_t payload_bytes,
+                 std::string label, std::function<void()> task)
     {
         inline_.fetch_add(1);
+        inline_bytes_.fetch_add(payload_bytes);
+        {
+            std::lock_guard<std::mutex> lock(label_mutex_);
+            ++inline_by_label_[std::move(label)];
+        }
         guard(step, std::move(task));
     }
 
@@ -223,11 +253,34 @@ private:
         failure_message_ = std::move(message);
     }
 
+    /// 把「种类=次数」拼成一行，供 drain 日志审计任务集合。
+    static std::string label_summary(
+        const std::map<std::string, std::uint64_t>& counts)
+    {
+        std::string summary;
+        for (const auto& [label, count] : counts) {
+            if (!summary.empty())
+                summary += ", ";
+            summary += label.empty() ? std::string("<unlabelled>") : label;
+            summary += "=" + std::to_string(count);
+        }
+        return summary;
+    }
+
     bool report()
     {
         const auto executed = executed_.load();
         const auto inline_count = inline_.load();
+        const auto inline_bytes = inline_bytes_.load();
         const auto queued = queued_.load();
+
+        std::string queued_summary;
+        std::string inline_summary;
+        {
+            std::lock_guard<std::mutex> lock(label_mutex_);
+            queued_summary = label_summary(queued_by_label_);
+            inline_summary = label_summary(inline_by_label_);
+        }
 
         std::lock_guard<std::mutex> lock(error_mutex_);
         if (failed_) {
@@ -241,8 +294,14 @@ private:
                                  ? static_cast<long long>(pool_workers_.size()) + 1
                                  : 0;
         OPENCAL_INFO("AsyncExportQueue: drained ", executed, " background task(s), ",
-                     inline_count, " synchronous write(s), ", queued,
-                     " task(s) queued, threads=", threads);
+                     inline_count, " synchronous write(s) (", inline_bytes,
+                     " bytes), ", queued, " task(s) queued, threads=", threads);
+        // 任务集合是阈值策略的验收依据：这里只应出现 snapshot / checkpoint /
+        // finalize / spectrum，逐点小 CSV 从不入队。
+        if (!queued_summary.empty())
+            OPENCAL_INFO("AsyncExportQueue: queued kinds: ", queued_summary);
+        if (!inline_summary.empty())
+            OPENCAL_INFO("AsyncExportQueue: synchronous kinds: ", inline_summary);
         return true;
     }
 
@@ -267,8 +326,13 @@ private:
     core::Index failure_step_ = 0;
     std::string failure_message_;
 
+    mutable std::mutex label_mutex_;
+    std::map<std::string, std::uint64_t> queued_by_label_;
+    std::map<std::string, std::uint64_t> inline_by_label_;
+
     std::atomic<std::uint64_t> executed_{0};
     std::atomic<std::uint64_t> inline_{0};
+    std::atomic<std::uint64_t> inline_bytes_{0};
     std::atomic<std::uint64_t> queued_{0};
 };
 

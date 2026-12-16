@@ -107,6 +107,12 @@ std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
 void LineProbe::write_rows(core::Index step, int parity) const
 {
     (void)parity;
+    if (!out_.is_open())
+        return;
+
+    // 整条线的所有行攒进同一块缓冲区再一次写出：逐行流插入会让每个值都走
+    // 一遍格式化状态机，这条线越长开销越明显。
+    row_.clear();
     std::size_t current = targets_.size();
     std::optional<domain::MacroFieldView> view;
     for (const auto& sample : samples_) {
@@ -118,10 +124,22 @@ void LineProbe::write_rows(core::Index step, int parity) const
             continue;
         int gx, gy, gz;
         target_global_coords(targets_[current], sample.node, gx, gy, gz);
-        out_ << step << ',' << gx << ',' << gy << ',' << gz << ','
-             << view->rho(sample.node) << ',' << view->ux(sample.node) << ','
-             << view->uy(sample.node) << '\n';
+        csv::append_int(row_, step);
+        csv::append_separator(row_);
+        csv::append_int(row_, gx);
+        csv::append_separator(row_);
+        csv::append_int(row_, gy);
+        csv::append_separator(row_);
+        csv::append_int(row_, gz);
+        csv::append_separator(row_);
+        csv::append_value(row_, view->rho(sample.node));
+        csv::append_separator(row_);
+        csv::append_value(row_, view->ux(sample.node));
+        csv::append_separator(row_);
+        csv::append_value(row_, view->uy(sample.node));
+        row_ += '\n';
     }
+    flush_rows();
 }
 
 } // namespace opencal::observers

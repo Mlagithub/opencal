@@ -25,9 +25,6 @@ public:
     /// interval, output_path.
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
-    void write_snapshot(const std::string& filepath,
-                        core::Index /*step*/, int /*parity*/) const;
-
     core::Index num_plane_nodes() const;
 
 protected:

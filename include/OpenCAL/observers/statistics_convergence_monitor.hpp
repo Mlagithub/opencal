@@ -87,6 +87,10 @@ private:
     mutable bool converged_ = false;
 
     mutable std::ofstream csv_file_;
+    /// 行拼装缓冲与 flush 计数：CSV 不再每样本 flush 一次。
+    mutable std::string csv_row_;
+    static constexpr core::Index kCsvFlushEveryRows = 64;
+    mutable core::Index csv_rows_since_flush_ = 0;
 };
 
 } // namespace opencal::observers

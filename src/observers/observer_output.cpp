@@ -76,7 +76,7 @@ void deliver_snapshot(io::AsyncExportQueue* queue, core::Index step,
         snapshot->write();
         return;
     }
-    queue->submit(step, snapshot->staged_bytes(),
+    queue->submit(step, snapshot->staged_bytes(), "snapshot",
                   [snapshot]() {
                       if (!snapshot->write())
                           // 抛给队列：drain() 会带步号报错并让运行失败。
@@ -110,18 +110,6 @@ void ObserverOutput::register_csv(const std::string& name,
 
 void ObserverOutput::register_vti(const std::string& name) {
     channels_[name] = {name, "vti", {}};
-}
-
-void ObserverOutput::write_csv_row(const std::string& channel,
-                   core::Index step,
-                   const std::vector<core::real_t>& values)
-{
-    std::string fname = output_dir_ + "/" + channel + ".csv";
-    std::ofstream out(fname, std::ios::app);
-    if (!out.is_open()) return;
-    out << step;
-    for (auto v : values) out << "," << v;
-    out << "\n";
 }
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,

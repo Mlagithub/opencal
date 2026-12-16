@@ -1,5 +1,6 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/observers/csv_format.hpp>
 
 #include <charconv>
 #include <fstream>
@@ -13,30 +14,13 @@ namespace opencal::observers {
 
 namespace {
 
-/// 与 std::ostream 默认浮点输出（general，精度 6）相同的数字，但写进预分配
-/// 缓冲：每个值不再触发一次格式化状态机。
-void append_real(std::string& out, core::real_t value)
-{
-    char buf[64];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), value,
-                                   std::chars_format::general, 6);
-    out.append(buf, res.ptr);
-}
-
-void append_int(std::string& out, int value)
-{
-    char buf[16];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), value);
-    out.append(buf, res.ptr);
-}
-
 void append_csv_prefix(std::string& out, int gx, int gy, int gz)
 {
-    append_int(out, gx);
-    out += ',';
-    append_int(out, gy);
-    out += ',';
-    append_int(out, gz);
+    csv::append_int(out, gx);
+    csv::append_separator(out);
+    csv::append_int(out, gy);
+    csv::append_separator(out);
+    csv::append_int(out, gz);
 }
 
 /// 一块收尾文件的全部输入：坐标与已冻结的统计量都在这里，任务不再触碰
@@ -78,11 +62,11 @@ struct BlockOutput {
         for (std::size_t i = 0; i < nodes; ++i) {
             append_csv_prefix(velocity, gx[i], gy[i], gz[i]);
             velocity += ',';
-            append_real(velocity, mean_ux[i]);
+            csv::append_value(velocity, mean_ux[i]);
             velocity += ',';
-            append_real(velocity, mean_uy[i]);
+            csv::append_value(velocity, mean_uy[i]);
             velocity += ',';
-            append_real(velocity, mean_uz[i]);
+            csv::append_value(velocity, mean_uz[i]);
             velocity += '\n';
         }
         if (!write_file(mean_velocity_path, velocity))
@@ -102,19 +86,19 @@ struct BlockOutput {
 
             append_csv_prefix(stress, gx[i], gy[i], gz[i]);
             stress += ',';
-            append_real(stress, Rxx);
+            csv::append_value(stress, Rxx);
             stress += ',';
-            append_real(stress, Ryy);
+            csv::append_value(stress, Ryy);
             stress += ',';
-            append_real(stress, Rzz);
+            csv::append_value(stress, Rzz);
             stress += ',';
-            append_real(stress, Rxy);
+            csv::append_value(stress, Rxy);
             stress += ',';
-            append_real(stress, Rxz);
+            csv::append_value(stress, Rxz);
             stress += ',';
-            append_real(stress, Ryz);
+            csv::append_value(stress, Ryz);
             stress += ',';
-            append_real(stress, k);
+            csv::append_value(stress, k);
             stress += '\n';
         }
         if (!write_file(reynolds_stress_path, stress))
@@ -127,9 +111,9 @@ struct BlockOutput {
         for (std::size_t i = 0; i < nodes; ++i) {
             append_csv_prefix(density, gx[i], gy[i], gz[i]);
             density += ',';
-            append_real(density, mean_rho[i]);
+            csv::append_value(density, mean_rho[i]);
             density += ',';
-            append_real(density, cs_sq * mean_rho[i]);
+            csv::append_value(density, cs_sq * mean_rho[i]);
             density += '\n';
         }
         return write_file(mean_density_path, density);
@@ -143,7 +127,7 @@ void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
         job->write();
         return;
     }
-    queue->submit(step, job->staged_bytes(), [job]() {
+    queue->submit(step, job->staged_bytes(), "finalize", [job]() {
         if (!job->write())
             throw std::runtime_error(
                 "TimeAveragedField: cannot write " +

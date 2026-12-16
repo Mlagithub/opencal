@@ -957,7 +957,8 @@ namespace opencal::pipeline
 
         if (sim_.io_queue)
         {
-            sim_.io_queue->submit(step, payload_bytes, std::move(write));
+            sim_.io_queue->submit(step, payload_bytes, "checkpoint",
+                                  std::move(write));
             return;
         }
 

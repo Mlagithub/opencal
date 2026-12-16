@@ -2,6 +2,7 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/csv_format.hpp>
 
 #include <algorithm>
 #include <array>
@@ -89,10 +90,25 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
                  "  threshold=", static_cast<double>(tolerance_));
 
     if (csv_file_.is_open()) {
-        csv_file_ << step << "," << static_cast<double>(E) << ","
-                  << static_cast<double>(mean) << ","
-                  << static_cast<double>(rel_std) << "\n";
-        csv_file_.flush();
+        // 行拼装进复用缓冲再一次写出：逐值流插入既慢，又在每个样本后 flush，
+        // 把统计监控变成了系统调用热点。
+        csv_row_.clear();
+        csv::append_int(csv_row_, step);
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(E));
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(mean));
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(rel_std));
+        csv_row_ += '\n';
+        csv_file_.write(csv_row_.data(),
+                        static_cast<std::streamsize>(csv_row_.size()));
+        if (++csv_rows_since_flush_ >= kCsvFlushEveryRows) {
+            OPENCAL_TRACE("StatisticsConvergenceMonitor: flush after ",
+                          kCsvFlushEveryRows, " row(s)");
+            csv_file_.flush();
+            csv_rows_since_flush_ = 0;
+        }
     }
 
     // No verdict during the initial transient: samples collected there only

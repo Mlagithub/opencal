@@ -80,9 +80,10 @@ TEST(AsyncExportQueue, SmallPayloadsStaySynchronous) {
 
     queue.submit(4, /*payload_bytes=*/16, [path]() { write_file(path, "Step,V\n4,1\n"); });
 
-    // 提交即完成：不排队，也就没有后台任务。
+    // 提交即完成：不排队，也就没有后台任务；阈值以下只统计同步写的字节数。
     EXPECT_EQ(queue.queued_tasks(), 0u);
     EXPECT_EQ(queue.inline_tasks(), 1u);
+    EXPECT_EQ(queue.inline_bytes(), 16u);
     EXPECT_EQ(queue.drain(), true);
     EXPECT_EQ(read_file(path), "Step,V\n4,1\n");
     std::filesystem::remove_all(dir);
@@ -114,6 +115,7 @@ TEST(AsyncExportQueue, ZeroThreadsRunsEverythingInTheCaller) {
 
     EXPECT_EQ(queue.queued_tasks(), 0u);
     EXPECT_EQ(queue.inline_tasks(), 1u);
+    EXPECT_EQ(queue.inline_bytes(), 1u << 20);
     EXPECT_EQ(read_file(path), "sync");
     std::filesystem::remove_all(dir);
 }
