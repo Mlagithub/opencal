@@ -56,6 +56,8 @@ inline bool node_in_zone(const SimulationAssembly::BlockState &block,
 /// 单测可以直接摆一个没有块、只有视图的目标，此时视图本身就是整块。
 struct SampleTarget {
     const SimulationAssembly::BlockState *block = nullptr;
+    /// 没有服务绑定的目标（单测）直接用自己的视图；装配路径按 block_index
+    /// 向 services 现取当前步的宏观场。
     std::optional<domain::MacroFieldView> view;
     std::vector<core::Index> nodes;
     /// 本块在 sim.blocks 里的序号。没有常驻宏观场的表示按这个序号向
@@ -89,17 +91,16 @@ inline std::vector<SampleTarget> make_sample_targets(const SimulationAssembly &s
     return targets;
 }
 
-/// 取当前步的宏观场。PDF 的视图一直有效；力矩表示没有常驻视图，按目标
-/// 块的序号向 services 现算。固定取第 0 块会让多块采样把同一份数据重复
-/// 计入每一块。
+/// 取当前步的宏观场。目标带着本块序号，服务入口按（块, 0）回答，采样器
+/// 看不到表示差异；只有没有服务的单测目标才回退到目标自带的视图。
+///
+/// 固定取第 0 块会让多块采样把同一份数据重复计入每一块。
 inline std::optional<domain::MacroFieldView>
 live_macro(const SampleTarget &target, const IObservationServices *services)
 {
-    if (target.view)
-        return target.view;
     if (services != nullptr)
-        return services->macro_for_block(target.block_index);
-    return std::nullopt;
+        return services->macro(MacroRef{target.block_index, 0});
+    return target.view;
 }
 
 /// 装配期不变量：每个 rank 至少拥有一块，且每块都能取到宏观视图。

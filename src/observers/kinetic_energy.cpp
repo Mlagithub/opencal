@@ -11,7 +11,9 @@ std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*par
 
     core::real_t ek = 0.0;
     for (const auto& target : targets_) {
-        const auto view = live_macro(target, nullptr);
+        // PDF 的宏观场经服务按块取；传空服务会让每个块都取不到视图，
+        // 动能静默变成 0 而不是报错。
+        const auto view = live_macro(target, services_);
         if (!view)
             continue;
         // 自有区互不重叠：只累计本块拥有的节点，halo 是相邻块的副本，

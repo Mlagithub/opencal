@@ -7,6 +7,7 @@
 #include <OpenCAL/observers/enstrophy.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/moment_observation_services.hpp>
+#include <OpenCAL/observers/pdf_observation_services.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
@@ -580,7 +581,149 @@ opencal::SimulationAssembly::BlockState make_macro_block(Index nx, Index ny) {
     return blk;
 }
 
+/// 往块里追加一个带宏观场的独立分布，用来区分「同一块的不同分布」。
+void add_macro_distribution(opencal::SimulationAssembly::BlockState& blk) {
+    auto storage = std::make_shared<opencal::domain::FieldStorage>(
+        blk.nx * blk.ny * blk.nz, 4);
+    auto& d = blk.distributions.emplace_back();
+    d.name = "aux";
+    d.lattice_tag = opencal::LatticeTag::D2Q9;
+    d.representation = opencal::RepresentationKind::Pdf;
+    d.has_macro_fields = true;
+    d.has_force_field = false;
+    d.macro_storage = storage;
+    d.macro_view.emplace(*storage, blk.nx, blk.ny, blk.nz);
+}
+
+/// 把一块某个分布的宏观场填成常量，便于按（块, 分布）区分返回的是哪一份。
+void fill_macro(opencal::SimulationAssembly::BlockState& blk,
+                std::size_t distribution, real_t rho, real_t ux) {
+    auto& view = *blk.distributions[distribution].macro_view;
+    for (Index i = 0; i < view.num_nodes(); ++i) {
+        view.rho(i) = rho;
+        view.ux(i) = ux;
+        view.uy(i) = real_t(0);
+        view.uz(i) = real_t(0);
+    }
+}
+
 } // namespace
+
+/// PDF 服务按（块, 分布）回答：多块多分布时每个槽位必须返回自己的宏观场，
+/// 越界地址返回空而不是退回第 0 块。
+TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.push_back(make_macro_block(2, 2));
+    add_macro_distribution(sim.blocks[1]);
+
+    fill_macro(sim.blocks[0], 0, real_t(1.0), real_t(0.1));
+    fill_macro(sim.blocks[1], 0, real_t(2.0), real_t(0.2));
+    fill_macro(sim.blocks[1], 1, real_t(3.0), real_t(0.3));
+
+    opencal::observers::PdfObservationServices services(sim);
+
+    const auto aux = services.macro(opencal::observers::MacroRef{1, 1});
+    ASSERT_TRUE(aux.has_value());
+    EXPECT_NEAR(aux->rho(0), 3.0, 1e-12);
+    EXPECT_NEAR(aux->ux(0), real_t(0.3), 1e-12);
+
+    // 单参数入口仍指第 0 块的分布序号。
+    const auto first = services.macro(0);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{2, 0}).has_value());
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 5}).has_value());
+}
+
+/// 力矩表示整张网格就是唯一块：只有 (0, 0) 有答案，其它地址为空；同一
+/// (step, parity) 内重复取数命中缓存，不重复重建。
+TEST(ObserverMacroSnapshot, MomentServicesRejectNonZeroAddress) {
+    using Lattice = opencal::core::lattice::D2Q9;
+    using Engine = opencal::scheme::HOMEEngine<Lattice>;
+
+    constexpr Index NX = 3, NY = 2;
+    constexpr real_t UX = 0.1;
+
+    Engine::grid_t grid;
+    grid.nx = static_cast<int>(NX);
+    grid.ny = static_cast<int>(NY);
+    grid.nz = 1;
+    grid.periodic = {true, true, true};
+
+    const std::vector<std::uint8_t> solid(NX * NY, 0);
+    const std::vector<opencal::core::SurfaceData> links;
+
+    Engine engine(
+        grid,
+        opencal::core::span<const std::uint8_t>(solid.data(), solid.size()),
+        opencal::core::span<const opencal::core::SurfaceData>(links.data(),
+                                                             links.size()),
+        real_t(1.9));
+    engine.initialize([&](int, int, int, auto view, Index idx) {
+        view.set_rho(idx, real_t(1));
+        view.set_u(idx, 0, UX);
+        view.set_u(idx, 1, real_t(0));
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<2>::n_pi; ++c)
+            view.set_pi(idx, c, real_t(0));
+    });
+
+    opencal::observers::moment::MomentObservationServices<Lattice> services(
+        engine, NX * NY, 2, NX, NY, 1);
+
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{1, 0}).has_value());
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 1}).has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 0u);
+
+    const auto snapshot = services.macro(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(snapshot.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_NEAR(snapshot->rho(0), 1.0, 1e-12);
+    EXPECT_NEAR(snapshot->ux(0), UX, 1e-12);
+
+    ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+}
+
+namespace {
+
+/// 记录被请求地址的服务：用来确认采样入口按目标块号取数，而不是继续用
+/// 装配期缓存的视图。
+struct RecordingServices final : opencal::observers::IObservationServices {
+    mutable std::vector<opencal::observers::MacroRef> requests;
+
+    std::optional<MacroFieldView>
+    macro(opencal::observers::MacroRef where) const override {
+        requests.push_back(where);
+        return std::nullopt;
+    }
+};
+
+} // namespace
+
+/// 装配目标的宏观场经服务按本块序号取；服务返回空时不再回退到目标缓存的
+/// 视图，否则「服务无数据」与「视图失效」会给出两种结果。
+TEST(ObserverSampling, LiveMacroRoutesThroughServicesPerBlock) {
+    TestField field(2, 2, 1);
+    auto macro = view_of(field, 2, 2, 1);
+
+    opencal::observers::SampleTarget target;
+    target.block_index = 7;
+    target.view = macro;
+
+    RecordingServices services;
+    const auto view = opencal::observers::live_macro(target, &services);
+    EXPECT_FALSE(view.has_value());
+    ASSERT_TRUE(services.requests.size() == 1u);
+    EXPECT_EQ(services.requests.front().block, 7u);
+    EXPECT_EQ(services.requests.front().distribution, 0u);
+
+    // 没有服务的目标（单测）仍用自己的视图。
+    ASSERT_TRUE(opencal::observers::live_macro(target, nullptr).has_value());
+}
+
 
 /// 异构块：一块有宏观视图、一块没有。采样器遇到缺视图的块会整次本地
 /// 返回，其他 rank 继续归约就会挂死；装配期必须直接报错。

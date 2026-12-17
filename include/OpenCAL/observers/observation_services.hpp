@@ -63,6 +63,18 @@ public:
     }
 };
 
+/// 宏观场的唯一定位：本 rank 的本地块序号 + 该块内的分布序号。
+///
+/// 两个维度正交，必须分别命名：块号是 sim.blocks 的下标（不是
+/// MpiBlockInfo::block_id，跨 rank 不可比），分布号是该块 distributions 的
+/// 下标（多相混合物与热对流会生成多个槽位，部分槽位没有宏观场）。任何
+/// 单参数形式都只能表达其中一维，必然要在某个实现里被重新解释。
+struct MacroRef
+{
+    std::size_t block = 0;
+    std::size_t distribution = 0;
+};
+
 /// Capabilities every observer may query.
 class IObservationServices {
 public:
@@ -71,16 +83,29 @@ public:
     /// Optional moment extension.  Returns nullptr for other representations.
     virtual const IMomentServices* moment() const { return nullptr; }
 
-    /// 本步的宏观快照。Both representations are expected to provide it;
-    /// an unavailable distribution returns std::nullopt.
-    ///
-    /// `distribution` 是**第 0 块**里的分布序号（PDF 每块可有多个分布），
-    /// 不是块号：每 rank 多块时，逐块采样请遍历 sim.blocks 取各块的视图。
+    /// 本步的宏观快照，按（块, 分布）定位：块号或分布号越界、该分布没有
+    /// 宏观场时返回 std::nullopt。
     ///
     /// 同一个仿真步内的多次调用返回同一份数据，实现方负责按步缓存（力矩表示
     /// 的重建与设备同步因此每步至多一次）。快照只在当前步有效：它指向模拟的
     /// 活动缓冲区或其私有副本，下一步就会被覆盖，所以调用方不得跨步保存返回
     /// 的视图，需要跨步留存时必须自己拷出数值。
+    ///
+    /// 这里不给默认实参：与下方的单参数入口同时存在时，`macro()` 必须
+    /// 无歧义地解析到后者，能力探测依赖这个调用形式。
+    virtual std::optional<domain::MacroFieldView>
+    macro(MacroRef /*where*/) const
+    {
+        return std::nullopt;
+    }
+
+    /// 第 0 块里 `distribution` 号分布的宏观快照（单块表示的便捷形式）。
+    ///
+    /// `distribution` 不是块号：每 rank 多块时，逐块采样必须用
+    /// macro(MacroRef) 带上目标块的本地序号，固定取第 0 块会让多块采样把
+    /// 同一份数据当成每一块的结果。
+    ///
+    /// 同一仿真步内返回同一份数据，生命周期约束与 macro(MacroRef) 相同。
     virtual std::optional<domain::MacroFieldView>
     macro(std::size_t /*distribution*/ = 0) const
     {
@@ -89,10 +114,8 @@ public:
 
     /// 第 `block` 块的宏观快照（本 rank 的本地块序号）。
     ///
-    /// 表示层自己持有常驻宏观场的（PDF），逐块视图由块状态提供，这里返回
-    /// 空；没有常驻宏观场的（力矩）按块号回答，块号超出实现支持的范围时返回
-    /// 空。采样器必须用这个入口而不是 `macro(0)`：固定取第 0 块会让多块
-    /// 采样把同一份数据当成每一块的结果。
+    /// 只对没有常驻宏观场的表示有意义：常驻宏观场的块由块状态提供视图，这里
+    /// 返回空。需要同时指定块与分布时用 macro(MacroRef)。
     virtual std::optional<domain::MacroFieldView>
     macro_for_block(std::size_t /*block*/) const
     {

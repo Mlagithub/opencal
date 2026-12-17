@@ -29,6 +29,7 @@ public:
         configure_csv(std::string(args.output_path), args.interval,
                       {"KineticEnergy"});
         moment_ = args.services.moment();
+        services_ = &args.services;
         if (moment_ == nullptr)
             targets_ = make_sample_targets(args.sim);
     }
@@ -44,6 +45,9 @@ protected:
 private:
     /// Native moment capability, preferred when available.
     const IMomentServices* moment_ = nullptr;
+    /// PDF 路径按目标块序号从服务取当前步宏观场；力矩路径优先用原生量，
+    /// 不经过它。
+    const IObservationServices* services_ = nullptr;
     std::vector<SampleTarget> targets_;
 };
 

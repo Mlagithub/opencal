@@ -41,6 +41,9 @@ std::vector<core::real_t> MassFlowRate::compute(core::Index /*step*/,
         if (target.nodes.empty())
             continue;
         const auto view = live_macro(target, services_);
+        // 缺视图只跳过本块，不作废整次采样：横截面跨块时，缺一块只应少算
+        // 那一段，而不是让整列输出缺失。代价是结果看上去仍然合理，所以
+        // 「每块都能取到视图」只能由装配期不变量保证，运行期不再升级为错误。
         if (!view)
             continue;
         // 固体节点没有通量；块没有标志场时（力矩表示）只能把平面上的节点

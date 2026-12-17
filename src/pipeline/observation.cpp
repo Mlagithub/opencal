@@ -177,6 +177,17 @@ void Observation::validate_collective(const SimulationAssembly &sim) const
     observers::require_macro_views_everywhere(sim,
                                               sim.observation_services.get());
 
+    // 宏观视图缓存按块惰性建立。块列表在装配完成后不允许再增删，否则缓存
+    // 尺寸会与块数不一致，缓存的视图也不再对应现有的块。
+    if (const auto* pdf = dynamic_cast<const observers::PdfObservationServices*>(
+            sim.observation_services.get()))
+    {
+        ASSERT_ENSURE(pdf->cached_block_count() == sim.blocks.size(),
+                      ConfigValidationFailed, "Execution.Observers",
+                      "macro view cache and block list disagree; blocks must "
+                      "not be added or removed after assembly");
+    }
+
     // 安装集合用「数量 + 类型名指纹」表示。指纹拆成两个 16 位半字，因为
     // core::real_t 可能是 float：单个半字与常见 rank 数相乘仍在 float 的
     // 精确整数范围内，而完整 32 位散列转成 float 会丢位。
