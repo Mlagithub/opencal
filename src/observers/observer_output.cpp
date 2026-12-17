@@ -343,9 +343,9 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
             pvti.add_piece(name, b.x0, b.x1, b.y0, b.y1, b.z0, b.z1);
         }
 
-        // 清单与 piece 走同一条交付路径：piece 在写盘队列里时，清单若在主线程
-        // 直接写，就会先于本 rank 的数据可见。跨 rank 的可见性仍依赖最终的
-        // drain，属于已知限制（barrier 不能替代队列顺序）。
+        // 清单也交给导出队列（保序通道）：piece 在队列里时，清单若在主线程
+        // 直接写，就会出现「清单已落盘、piece 还没有」的窗口。跨 rank 的可见性
+        // 仍依赖最终的 drain，属于已知限制（barrier 不能替代队列顺序）。
         const std::string body = pvti.render();
         const std::string path = pvti_name.str();
         auto* queue = queue_ != nullptr ? queue_ : sim.io_queue.get();

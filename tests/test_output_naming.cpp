@@ -20,6 +20,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -287,9 +288,15 @@ TEST(OutputNaming, ThroughputDenominatorCountsOwnedNodesOnly) {
     sim.blocks.resize(2);
     for (std::size_t i = 0; i < sim.blocks.size(); ++i) {
         sim.blocks[i].distributed = true;
-        // nx=6 且 x 向 halo=1：自有区 4 个，y 向 4 个。
+        // nx=6 且 x 向 halo=1：自有区 4 个，y 向 4 个。块尺寸与 domain() 保持
+        // 一致，避免 num_nodes() 与自有区节点数讲两个故事。
         sim.blocks[i].info.block = BlockDomain(
             static_cast<Index>(i), 6, 4, 1, 1, 0, 0);
+        sim.blocks[i].nx = 6;
+        sim.blocks[i].ny = 4;
+        sim.blocks[i].nz = 1;
+        EXPECT_EQ(sim.blocks[i].num_nodes(), 24u);
+        EXPECT_EQ(sim.blocks[i].domain().num_inner_nodes(), 16u);
     }
     EXPECT_EQ(opencal::observers::owning_node_count(sim), 32u);
 }

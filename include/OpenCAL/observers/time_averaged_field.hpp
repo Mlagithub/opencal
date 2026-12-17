@@ -2,6 +2,7 @@
 
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>

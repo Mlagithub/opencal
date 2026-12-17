@@ -21,9 +21,9 @@ void write_run_manifest(const SimulationAssembly& sim,
     ObserverOutput out(output_dir);
     out.register_vti(channel);
 
-    // 网格取全局域：有分解时本地块尺寸只描述一块，串行时两者相同。力矩表示
-    // 没有常驻宏观视图，`sim.global_domain` 也只在 PDF 分解阶段回填，因此这里
-    // 按「全局域 → 本地块内区」的顺序兜底，而不依赖宏观视图是否存在。
+    // 网格取全局域：它在预处理阶段就定稿，PDF 与力矩两种表示都会赋值，力矩
+    // 表示没有常驻宏观视图也不影响这里。只有手工装配（库调用、单测）绕过预处理
+    // 时 global_domain 才是空的，此时按本地块内区兜底。
     core::Index nx = sim.global_domain.Nx;
     core::Index ny = sim.global_domain.Ny;
     core::Index nz = sim.global_domain.Nz;
