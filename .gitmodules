@@ -1,13 +1,6 @@
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest.git
-[submodule "contrib/glfw"]
-	path = contrib/glfw
-	url = https://gitee.com/mirrors/glfw.git
-[submodule "contrib/imgui"]
-	path = contrib/imgui
-	url = https://gitee.com/mirrors/imgui.git
-	branch = docking
 [submodule "contrib/paramweave"]
 	path = contrib/paramweave
 	url = git@gitee.com:keep-one/paramweave.git
@@ -20,3 +13,15 @@
 [submodule "contrib/compi"]
 	path = contrib/compi
 	url = git@gitee.com:keep-one/compi.git
+[submodule "contrib/stlcompat"]
+	path = contrib/stlcompat
+	url = git@gitee.com:keep-one/stlcompat.git
+[submodule "contrib/configweave"]
+	path = contrib/configweave
+	url = git@gitee.com:keep-one/config-weave.git
+[submodule "contrib/serializer"]
+	path = contrib/serializer
+	url = git@gitee.com:keep-one/serializer.git
+[submodule "contrib/yaml-cpp"]
+	path = contrib/yaml-cpp
+	url = https://github.com/jbeder/yaml-cpp.git

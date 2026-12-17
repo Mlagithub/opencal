@@ -205,11 +205,13 @@ message(STATUS "Log level: ${OPENCAL_LOG_LEVEL}")
 # GTest Submodule
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 add_subdirectory(contrib/googletest)
-
-# Contrib Submodules
+add_subdirectory(contrib/yaml-cpp)
+add_subdirectory(contrib/stlcompat)
+add_subdirectory(contrib/logStream)
+add_subdirectory(contrib/serializer)
+add_subdirectory(contrib/configweave)
 add_subdirectory(contrib/paramweave)
 add_subdirectory(contrib/assertor)
-# logStream is implicitly brought in by assertor to avoid duplicate target exports
 target_link_libraries(OpenCAL++ PUBLIC assertor::assertor)
 
 # ── MPI (via compi) ─────────────────────────────────────────────────────
@@ -367,10 +369,6 @@ add_subdirectory(tests)
 
 # Add examples
 add_subdirectory(examples)
-
-# Tools
-# OpenCAL-Studio excluded in this fork (UI target not copied).
-# add_subdirectory(tools/OpenCAL-Studio)
 
 # --- Installation ---
 include(GNUInstallDirs)
