@@ -1116,7 +1116,9 @@ static void compile_boundaries(CompileContext& ctx)
                          N_total = bd.N_total,
                          N_idx   = N_indices,
                          d_idx   = d_idx_ptr,
-                         d_par   = d_param_ptr]
+                         d_par   = d_param_ptr,
+                         Nx = blk.nx, Ny = blk.ny, Nz = blk.nz,
+                         PerX = blk.per_x, PerY = blk.per_y, PerZ = blk.per_z]
                         (int parity, void* st_void) {
                             backend::GpuBoundaryLaunchArgs args{};
                             args.d_pdfs    = d_pdf;
@@ -1128,6 +1130,12 @@ static void compile_boundaries(CompileContext& ctx)
                             args.d_params  = d_par.get();
                             args.d_spatial_field = nullptr;
                             args.parity    = parity;
+                            args.nx        = Nx;
+                            args.ny        = Ny;
+                            args.nz        = Nz;
+                            args.per_x     = PerX;
+                            args.per_y     = PerY;
+                            args.per_z     = PerZ;
                             launcher(args, static_cast<cudaStream_t>(st_void));
                         },
                         sim.device_assemblies.empty() ? nullptr

@@ -59,10 +59,14 @@ private:
 
     void allocate_accumulators();
 
-    /// 每块一个文件；单块时块号不进入文件名，避免改变既有输出布局。
+    /// 每块一个文件；块号是否进入文件名由分解拓扑决定，单块运行保持既有布局。
     std::string block_file(std::size_t index, const char* name) const;
 
     mutable std::vector<BlockAccumulator> accumulators_;
+    /// 与 accumulators_ 一一对应的块号：没有块的采样目标记为 0。
+    std::vector<core::Index> block_ids_;
+    /// 分解后是否有 rank 持有多个块；按拓扑判定，空块同样参与。
+    bool multi_block_ = false;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
     /// 收尾文件写入的通道；为空时同步写。

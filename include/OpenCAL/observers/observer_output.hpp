@@ -6,6 +6,7 @@
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -83,18 +84,25 @@ public:
     /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
     /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
     /// 报告并使运行失败。PVTI 清单与 piece 走同一条保序通道。
+    ///
+    /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
+    /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
                             double dx, double dy, double dz,
                             const std::vector<domain::AnyFieldView>& fields,
-                            int index_width = 8);
+                            int index_width = 8,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
     /// Primary user-facing overload: macro field + optional extra field.
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
-                            const domain::AnyFieldView* extra = nullptr);
+                            const domain::AnyFieldView* extra = nullptr,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
     /// SimulationAssembly overload: handles parallel domain decomposition automatically.
     bool write_vti_snapshot(const std::string& channel,

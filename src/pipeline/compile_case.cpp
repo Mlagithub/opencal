@@ -19,6 +19,7 @@
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/momentum_exchange_force.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
@@ -302,6 +303,18 @@ namespace opencal
             ctx.global_Ny = s.grid.Ny;
             ctx.global_Nz = s.grid.Nz;
 
+            // 全局域描述在分解之前就定稿：坐标类观测器（PointProbe/LineProbe/
+            // FlowRate/MassFlowRate）与输出元数据在两种表示下都按它换算全局
+            // 格点。只有 PDF 会再走一次分解，力矩表示的整张网格就是一块。
+            ctx.global_domain.Nx = ctx.global_Nx;
+            ctx.global_domain.Ny = ctx.global_Ny;
+            ctx.global_domain.Nz = ctx.global_Nz == 0 ? 1 : ctx.global_Nz;
+            ctx.global_domain.domain_min = s.grid.domain_min;
+            ctx.global_domain.dx = s.grid.dx;
+            ctx.global_domain.per_x = s.grid.per_x;
+            ctx.global_domain.per_y = s.grid.per_y;
+            ctx.global_domain.per_z = s.grid.per_z;
+
             OPENCAL_INFO("Compiling '", s.name, "': ",
                          static_cast<long long>(ctx.global_Nx), "x",
                          static_cast<long long>(ctx.global_Ny), "x",
@@ -414,12 +427,6 @@ namespace opencal
         static void compile_mpi_decomposition(CompileContext &ctx)
         {
             auto &s = ctx.spec;
-            ctx.global_domain.Nx = ctx.global_Nx;
-            ctx.global_domain.Ny = ctx.global_Ny;
-            ctx.global_domain.Nz = ctx.global_Nz;
-            ctx.global_domain.per_x = s.grid.per_x;
-            ctx.global_domain.per_y = s.grid.per_y;
-            ctx.global_domain.per_z = s.grid.per_z;
             ctx.use_mpi = false;
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -513,6 +520,18 @@ namespace opencal
                             ctx.local_domain.blocks.push_back(info);
                     }
                     ctx.local_domain.owner_rank = mpi.rank();
+
+                    // 没有块的 rank 装不出观测器，采样时也不会进入集合通信：
+                    // 它会让其余 rank 在第一次观测归约处永久等待。用一次
+                    // 全局与归约在装配阶段统一拒绝这种分解。
+                    const bool all_ranks_have_blocks =
+                        communication::global_land(
+                            !ctx.local_domain.blocks.empty());
+                    ASSERT_ENSURE(all_ranks_have_blocks, ConfigValidationFailed,
+                                  "Domain.Decomposition.Blocks",
+                                  "the decomposition assigned no block to at "
+                                  "least one rank; every rank must own at "
+                                  "least one block");
 
                     if (ctx.local_domain.blocks.empty())
                     {
@@ -724,6 +743,9 @@ namespace opencal
             .observations = observations};
         sim.scheme = pipeline::SchemeRegistry::instance().create(build_ctx);
 
+        // 装配一致性必须在观测器交给 driver 之前定稿：任一 rank 缺块、缺
+        // 宏观视图或安装集合不同，都会让它在采样时本地返回、跳过集合通信。
+        observations.validate_collective(sim);
         observations.install(*sim.driver);
 
         OPENCAL_INFO("Compilation complete: '", config.name, "'");

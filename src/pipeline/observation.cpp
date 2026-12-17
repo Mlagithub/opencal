@@ -1,10 +1,13 @@
 #include <OpenCAL/pipeline/observation.hpp>
 
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/observers/field_snapshot_observer.hpp>
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
@@ -14,8 +17,11 @@
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <typeinfo>
 
 namespace opencal::pipeline {
 
@@ -164,6 +170,46 @@ void Observation::compile(
                          "it will NOT run.");
         }
     }
+}
+
+void Observation::validate_collective(const SimulationAssembly &sim) const
+{
+    observers::require_macro_views_everywhere(sim,
+                                              sim.observation_services.get());
+
+    // 安装集合用「数量 + 类型名指纹」表示。指纹拆成两个 16 位半字，因为
+    // core::real_t 可能是 float：单个半字与常见 rank 数相乘仍在 float 的
+    // 精确整数范围内，而完整 32 位散列转成 float 会丢位。
+    std::uint32_t fingerprint = 2166136261u;
+    for (const auto &observer : observers_)
+    {
+        const char *name = typeid(*observer).name();
+        for (const char *p = name; *p != '\0'; ++p)
+        {
+            fingerprint ^= static_cast<std::uint8_t>(*p);
+            fingerprint *= 16777619u;
+        }
+    }
+
+    const std::size_t count = observers_.size();
+    const core::real_t lo =
+        static_cast<core::real_t>(fingerprint & 0xffffu);
+    const core::real_t hi =
+        static_cast<core::real_t>((fingerprint >> 16) & 0xffffu);
+    std::array<core::real_t, 3> signature{static_cast<core::real_t>(count),
+                                         lo, hi};
+    communication::global_sum_array(
+        core::span<core::real_t>(signature.data(), signature.size()));
+
+    const core::real_t ranks = static_cast<core::real_t>(
+        communication::MpiGuard::instance().size());
+    const bool same_set =
+        signature[0] == static_cast<core::real_t>(count) * ranks &&
+        signature[1] == lo * ranks && signature[2] == hi * ranks;
+    ASSERT_ENSURE(same_set, ConfigValidationFailed, "Execution.Observers",
+                  "the installed observer set differs across ranks; every rank "
+                  "must install the same observers, otherwise the missing ones "
+                  "skip their reductions and the run hangs");
 }
 
 } // namespace opencal::pipeline

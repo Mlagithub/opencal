@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
@@ -161,11 +162,19 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
         prefix_ = std::string(args.output_path) + "_";
     }
 
+    // 多块与否只能按分解拓扑回答：某个块恰好没有自有区节点时，文件名不能
+    // 因此换一套，否则同一算例两次运行（空块有无不同）会产出两批名字。
+    multi_block_ = naming::multi_block_output(args.sim);
+
     accumulators_.clear();
+    block_ids_.clear();
     for (auto& target : make_sample_targets(args.sim)) {
         target.nodes = collect_inner_nodes(target);
         if (target.nodes.empty())
             continue;
+        block_ids_.push_back(target.block != nullptr
+                                 ? target.block->block_id()
+                                 : core::Index(0));
         BlockAccumulator acc;
         acc.target = std::move(target);
         accumulators_.push_back(std::move(acc));
@@ -347,12 +356,10 @@ void TimeAveragedField::allocate_accumulators() {
 }
 
 std::string TimeAveragedField::block_file(std::size_t index, const char* name) const {
-    std::string base = prefix_;
-    if (accumulators_.size() > 1) {
-        const auto* block = accumulators_[index].target.block;
-        base += "block" + std::to_string(block != nullptr ? block->block_id() : 0) + "_";
-    }
-    return mpi_safe_path(base + name);
+    const core::Index block_id =
+        index < block_ids_.size() ? block_ids_[index] : core::Index(0);
+    const naming::PieceKey key = naming::local_key(block_id, multi_block_);
+    return naming::tagged_path(prefix_ + name, key);
 }
 
 } // namespace opencal::observers

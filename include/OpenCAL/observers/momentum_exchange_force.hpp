@@ -54,6 +54,9 @@ public:
             target.nx = blk.nx;
             target.ny = blk.ny;
             target.nz = blk.nz;
+            target.per_x = blk.per_x;
+            target.per_y = blk.per_y;
+            target.per_z = blk.per_z;
 
             if (blk.index_lists) {
                 for (std::size_t zi = 0; zi < args.prep.zones.size(); ++zi) {
@@ -97,6 +100,7 @@ protected:
                 continue;
             auto snapshot = sample_momentum_exchange<Lattice>(
                 *target.view, *target.flags, target.nx, target.ny, target.nz,
+                target.per_x, target.per_y, target.per_z,
                 core::span<const core::Index>(target.boundary_indices.data(),
                                               target.boundary_indices.size()),
                 parity);
@@ -113,6 +117,7 @@ private:
         std::optional<domain::AnyFieldView> view;
         const domain::FlagField* flags = nullptr;
         core::Index nx = 0, ny = 0, nz = 1;
+        bool per_x = false, per_y = false, per_z = false;
         std::vector<core::Index> boundary_indices;
     };
 

@@ -55,9 +55,18 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         const auto macro = services_->macro();
         if (!macro)
             return;
+        // 力矩引擎整块推进，没有逐块宏观场；块号仍取自装配，命名规则与 PDF
+        // 路径同源，分解后改用多块引擎时不会退回同名覆盖。
+        const core::Index block_id =
+            (sim_ != nullptr && !sim_->blocks.empty())
+                ? sim_->blocks.front().block_id()
+                : 0;
+        const bool multi = sim_ != nullptr &&
+                           naming::multi_block_output(*sim_);
         std::vector<domain::AnyFieldView> fields{macro->field()};
         out_->write_vti_snapshot("field", *macro, step,
-                                 dx_, dy_, dz_, fields, index_width_);
+                                 dx_, dy_, dz_, fields, index_width_,
+                                 naming::local_key(block_id, multi));
         return;
     }
 
