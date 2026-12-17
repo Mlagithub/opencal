@@ -49,6 +49,10 @@ private:
     /// 不经过它。
     const IObservationServices* services_ = nullptr;
     std::vector<SampleTarget> targets_;
+
+    /// 单测要直接驱动取数与统计：configure 需要整套装配，而这里验证的是
+    /// 「宏观场只经服务入口取」这条路径。
+    friend class KineticEnergyTestAccess;
 };
 
 } // namespace opencal::observers

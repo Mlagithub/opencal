@@ -46,7 +46,11 @@ PdfObservationServices::cached_view(MacroRef where) const
 
     auto& cached = per_block[where.distribution];
     if (!cached)
+    {
         cached = distributions[where.distribution].macro_field();
+        if (cached)
+            ++view_builds_;
+    }
     return cached;
 }
 

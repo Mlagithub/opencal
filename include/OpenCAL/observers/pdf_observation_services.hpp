@@ -26,9 +26,9 @@ public:
     std::optional<domain::MacroFieldView>
     macro(MacroRef where) const override;
 
-    /// 已建立缓存的块数。装配完成后块列表不再增删，缓存尺寸因此是「块列表
-    /// 没有被运行期改动」的可检查证据。
-    std::size_t cached_block_count() const { return views_.size(); }
+    /// 已构造并缓存的宏观视图个数：同一（块, 分布）只构造一次，命中缓存
+    /// 不再增加。
+    std::size_t macro_view_builds() const { return view_builds_; }
 
 private:
     std::optional<domain::MacroFieldView> cached_view(MacroRef where) const;
@@ -37,6 +37,7 @@ private:
     /// [块][分布] 的视图缓存：视图对象在装配后地址稳定、内容随步更新，
     /// 构造一次即可，避免每次采样按名字重查组件。
     mutable std::vector<std::vector<std::optional<domain::MacroFieldView>>> views_;
+    mutable std::size_t view_builds_ = 0;
 };
 
 } // namespace observers
