@@ -41,6 +41,13 @@ struct GpuBoundaryLaunchArgs {
     const void*         d_params;         // per-zone POD params
     const core::real_t* d_spatial_field;  // ★ reserved: per-node spatially-varying field (nullptr for now)
     int                 parity;
+    // 本块拓扑：壁面扫部查邻居要按周期轴回绕，与宿主的 BlockDomain 同义。
+    core::Index         nx = 1;
+    core::Index         ny = 1;
+    core::Index         nz = 1;
+    bool                per_x = false;
+    bool                per_y = false;
+    bool                per_z = false;
 };
 
 using GpuBoundaryLauncher = void (*)(const GpuBoundaryLaunchArgs&, cudaStream_t);

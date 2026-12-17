@@ -12,6 +12,7 @@
 #include <OpenCAL/pipeline/time_step_manager.hpp>
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -157,11 +158,13 @@ TEST(CheckpointCodec, RestoreRejectsMismatchedGrid) {
 
 using opencal::core::Index;
 
-/// 与实现相同的 FNV-1a 参数，用来在测试里独立算出文件尾的校验和。
+/// 文件尾校验和的独立参考实现：版本 3 是 CRC-64/XZ，版本 1/2 是逐字节
+/// FNV-1a。两者都从文件头版本判断，用来验证写入端与跨版本恢复。
 constexpr std::uint64_t kHashOffset = 1469598103934665603ULL;
 constexpr std::uint64_t kHashPrime = 1099511628211ULL;
+constexpr std::uint64_t kCrc64Polynomial = 0xC96C5795D7870F42ULL;
 
-std::uint64_t checksum_of(const std::vector<char>& body)
+std::uint64_t fnv1a_of(const std::vector<char>& body)
 {
     std::uint64_t hash = kHashOffset;
     for (unsigned char byte : body)
@@ -170,6 +173,25 @@ std::uint64_t checksum_of(const std::vector<char>& body)
         hash *= kHashPrime;
     }
     return hash;
+}
+
+std::uint64_t crc64_of(const std::vector<char>& body)
+{
+    std::uint64_t crc = ~std::uint64_t{0};
+    for (unsigned char byte : body)
+    {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^
+                  ((crc & 1ULL) ? kCrc64Polynomial : 0ULL);
+    }
+    return crc ^ ~std::uint64_t{0};
+}
+
+TEST(AssemblyCheckpoint, Crc64KnownAnswerLocksParameters) {
+    // CRC-64/XZ 的标准校验值：多项式、初值与异或值任一改动都会失败。
+    const std::vector<char> input{'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    EXPECT_EQ(crc64_of(input), 0x995DC9BBDF1939FAULL);
 }
 
 SimulationAssembly make_assembly()
@@ -215,6 +237,11 @@ TEST(AssemblyCheckpoint, StagedBodyMatchesStreamedPrefix) {
     // 流式写入 = staging + 尾部校验和，前缀必须完全一致。
     EXPECT_EQ(bytes.compare(0, body.size(), body.data(), body.size()), 0);
     EXPECT_EQ(bytes.size(), body.size() + sizeof(std::uint64_t));
+
+    // 尾部必须是独立参考算出的 CRC-64/XZ：整块哈希不能只与自己自洽。
+    std::uint64_t stored = 0;
+    std::memcpy(&stored, bytes.data() + body.size(), sizeof(stored));
+    EXPECT_EQ(stored, crc64_of(body));
 }
 
 TEST(AssemblyCheckpoint, BackgroundWriteIsRestorable) {
@@ -285,7 +312,7 @@ TEST(AssemblyCheckpoint, TamperedAndTruncatedFilesAreRejected) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(tampered.data(), static_cast<std::streamsize>(tampered.size()));
-        const std::uint64_t checksum = checksum_of(body);
+        const std::uint64_t checksum = crc64_of(body);
         out.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
         ASSERT_TRUE(out.good());
     }
@@ -300,6 +327,109 @@ TEST(AssemblyCheckpoint, TamperedAndTruncatedFilesAreRejected) {
         out.write(body.data(), static_cast<std::streamsize>(body.size() / 2));
     }
     EXPECT_FALSE(manager.restore(reader));
+
+    // 正文完整但尾部校验和被改写：同样必须拒绝。
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        const std::uint64_t checksum = crc64_of(body) ^ 1ULL;
+        out.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+        ASSERT_TRUE(out.good());
+    }
+    EXPECT_FALSE(manager.restore(reader));
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsReadable) {
+    const std::string dir = make_temp_dir("ckpt_assembly_v2_legacy");
+    auto source = make_assembly();
+
+    pipeline::AssemblyCheckpointCodec writer(source, 7, 1);
+    std::vector<char> body;
+    writer.encode(body);
+    // 版本 2 与版本 3 的块布局相同，只把头部版本字段改回 2 并换成
+    // FNV-1a 尾部，就得到一份版本 2 写入端产出的文件。
+    const std::uint32_t version = 2;
+    std::memcpy(body.data() + sizeof(std::uint64_t), &version, sizeof(version));
+
+    io::CheckpointManager manager(dir, 0);
+    const std::string path = manager.path_for(7);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        // 版本 2 写入端逐字节累加出的尾部校验和。
+        const std::uint64_t checksum = fnv1a_of(body);
+        out.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+        ASSERT_TRUE(out.good());
+    }
+
+    auto target = make_assembly();
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    ASSERT_TRUE(manager.restore(reader));
+    EXPECT_EQ(reader.summary().step, static_cast<Index>(7));
+    EXPECT_EQ(reader.summary().parity, 1);
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, RetentionIsDeterministicWithTwoIoThreads) {
+    const std::string dir = make_temp_dir("ckpt_assembly_retention_io2");
+    std::filesystem::create_directories(dir);
+
+    auto sim = make_assembly();
+    // 阈值设为 0，保证每一份快照都真正进入后台队列，由两个线程并发写盘。
+    sim.io_queue = std::make_shared<io::AsyncExportQueue>(
+        /*num_threads=*/2, /*threshold_bytes=*/0);
+
+    CheckpointSpec spec;
+    spec.directory = dir;
+    spec.keep = 3;
+    pipeline::CheckpointObserver observer(sim, spec, dir);
+
+    constexpr int kSnapshots = 9;
+    for (int n = 1; n <= kSnapshots; ++n)
+        observer.process(static_cast<Index>(n * 10), n % 2);
+
+    ASSERT_TRUE(sim.io_queue->drain());
+    // 与运行收尾顺序一致：排空全部写任务后再按 keep 裁剪。
+    pipeline::cleanup_checkpoints(spec, dir);
+
+    io::CheckpointManager manager(dir, spec.keep);
+    const auto steps = manager.list();
+    ASSERT_TRUE(steps.size() == 3u);
+    EXPECT_EQ(steps[0], static_cast<Index>(70));
+    EXPECT_EQ(steps[1], static_cast<Index>(80));
+    EXPECT_EQ(steps[2], static_cast<Index>(90));
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, ZeroKeepRetainsEverySnapshot) {
+    const std::string dir = make_temp_dir("ckpt_assembly_keep_all");
+    std::filesystem::create_directories(dir);
+
+    auto sim = make_assembly();
+    sim.io_queue = std::make_shared<io::AsyncExportQueue>(
+        /*num_threads=*/2, /*threshold_bytes=*/0);
+
+    CheckpointSpec spec;
+    spec.directory = dir;
+    spec.keep = 0;
+    pipeline::CheckpointObserver observer(sim, spec, dir);
+
+    for (int n = 1; n <= 4; ++n)
+        observer.process(static_cast<Index>(n * 10), 0);
+    ASSERT_TRUE(sim.io_queue->drain());
+
+    io::CheckpointManager manager(dir, spec.keep);
+    const auto steps = manager.list();
+    ASSERT_TRUE(steps.size() == 4u);
+    EXPECT_EQ(steps[0], static_cast<Index>(10));
+    EXPECT_EQ(steps[1], static_cast<Index>(20));
+    EXPECT_EQ(steps[2], static_cast<Index>(30));
+    EXPECT_EQ(steps[3], static_cast<Index>(40));
 
     std::filesystem::remove_all(dir);
 }

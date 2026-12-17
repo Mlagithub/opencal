@@ -2,6 +2,7 @@
 
 #include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -47,7 +48,11 @@ public:
 
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
-        csv_path_ = args.output_path;
+        // 每 rank 一份文件：计时是本 rank 的数据，只让 rank 0 写会让其余 rank
+        // 的负载不均衡在输出里消失；带上 rank 后缀后每个文件仍只有一个写者，
+        // 不会被多个 rank 的行交错写入。
+        csv_path_ = naming::tagged_path(args.output_path,
+                                        naming::local_key(0, false));
         num_nodes_ = args.run_config.grid.num_nodes();
         // Access the driver's registry via direct reference (avoiding the
         // assembly member keeps observer construction independent of layout).

@@ -38,6 +38,27 @@ Execution:
     - type: "PerformanceObserver"
       interval: 2000
       output_path: "perf.csv"
+    # 时间序列：记录周期槽道的流量与动能随时间的演化。
+    - type: "FlowRate"
+      interval: 200
+      output_path: "mass_flow.csv"
+      axis: 0
+      pos: 32
+    - type: "KineticEnergy"
+      interval: 200
+      output_path: "ke.csv"
+    # 周期方向整行：稳态 Couette 的宏观量沿 x 不变，取贴近上下壁面的
+    # 两行检查这一对称性。
+    - type: "LineProbe"
+      interval: 200
+      output_path: "x_profile_upper.csv"
+      axis: 0
+      y: 62
+    - type: "LineProbe"
+      interval: 200
+      output_path: "x_profile_lower.csv"
+      axis: 0
+      y: 1
   Backend: "CpuOmp"
 
 Zones:

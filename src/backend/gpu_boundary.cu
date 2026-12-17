@@ -12,9 +12,63 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/io/logger.hpp>
 
 namespace opencal::backend {
+
+// ============================================================================
+//  wall_neighbour — 壁面扫部按块拓扑取邻居
+// ============================================================================
+//
+//  与宿主 BlockDomain::neighbor_static 同义：周期轴越界时回绕，非周期轴
+//  越界时视为没有邻居。不能用 idx + gather_offset 直接加，否则 x 边缘的
+//  斜向会落到相邻行的错误节点（不越界，因而不会被边界检查拦住）。
+
+__device__ __forceinline__ bool wrap_axis(long long v, core::Index n,
+                                          bool periodic, core::Index& out)
+{
+    if (v < 0)
+    {
+        if (!periodic) return false;
+        v += static_cast<long long>(n);
+    }
+    else if (v >= static_cast<long long>(n))
+    {
+        if (!periodic) return false;
+        v -= static_cast<long long>(n);
+    }
+    out = static_cast<core::Index>(v);
+    return true;
+}
+
+template <typename Lattice>
+__device__ __forceinline__ bool wall_neighbour(core::Index idx, int i,
+                                               const GpuWallTopology& topology,
+                                               core::Index& neighbour)
+{
+    const core::Index nx = topology.nx;
+    const core::Index ny = topology.ny;
+    const core::Index nz = topology.nz;
+
+    const core::Index x = idx % nx;
+    const core::Index y = (idx / nx) % ny;
+    const core::Index z = idx / (nx * ny);
+    const int dx = Lattice::c_at(i, 0);
+    const int dy = Lattice::c_at(i, 1);
+    int dz = 0;
+    if constexpr (Lattice::D == 3)
+        dz = Lattice::c_at(i, 2);
+
+    core::Index tx = 0, ty = 0, tz = 0;
+    if (!wrap_axis(static_cast<long long>(x) + dx, nx, topology.per_x, tx))
+        return false;
+    if (!wrap_axis(static_cast<long long>(y) + dy, ny, topology.per_y, ty))
+        return false;
+    if (!wrap_axis(static_cast<long long>(z) + dz, nz, topology.per_z, tz))
+        return false;
+
+    neighbour = tx + ty * nx + tz * nx * ny;
+    return neighbour < topology.nx * topology.ny * topology.nz;
+}
 
 // ============================================================================
 //  launch_bounce_back_kernel  — half-way bounce-back
@@ -30,6 +84,7 @@ __global__ void launch_bounce_back_kernel(
     const core::Index*  d_wall_nodes,
     core::Index         N_wall,
     core::Index         N_total,
+    GpuWallTopology     topology,
     int                 parity)
 {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
@@ -42,9 +97,9 @@ __global__ void launch_bounce_back_kernel(
 
     #pragma unroll
     for (int i = 0; i < Lattice::Q; ++i) {
-        core::Index goff = d_gather_offset<Lattice>(i);
-        core::Index nei = idx - goff;  // +c_i direction for boundary lookup
-        if (nei >= N_total) continue;  // unsigned: nei < 0 is always false
+        core::Index nei = 0;
+        if (!wall_neighbour<Lattice>(idx, i, topology, nei)) continue;
+        if (nei >= N_total) continue;
         if (d_flag[nei] != static_cast<uint8_t>(NodeFlag::FLUID)) continue;
         std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
         core::real_t f_opp = d_pdfs[base
@@ -108,6 +163,7 @@ __global__ void launch_moving_wall_kernel(
     core::Index         N_wall,
     core::Index         N_total,
     core::Vector<core::real_t, 3> wall_u,
+    GpuWallTopology     topology,
     int                 parity)
 {
     // Defensive: bail if essential pointers are null (should never happen).
@@ -122,13 +178,12 @@ __global__ void launch_moving_wall_kernel(
 
     core::Index idx = d_wall_nodes[t];
     constexpr int Q = Lattice::Q;
-    constexpr int D = Lattice::D;
     std::size_t base = static_cast<std::size_t>(parity) * Q * N_total;
 
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
-        core::Index goff = d_gather_offset<Lattice>(i);
-        core::Index nei = idx - goff;
+        core::Index nei = 0;
+        if (!wall_neighbour<Lattice>(idx, i, topology, nei)) continue;
         if (nei >= N_total) continue;
         if (d_flag[nei] != static_cast<uint8_t>(NodeFlag::FLUID)) continue;
 
@@ -197,130 +252,27 @@ __global__ void launch_zero_gradient_kernel(
     }
 }
 
-// ============================================================================
-//  launch_gpu_boundary — host-callable boundary dispatch
-// ============================================================================
-
-void launch_gpu_boundary(
-    LatticeTag             lattice_tag,
-    const GpuBoundaryInfo& info,
-    core::real_t*          d_pdfs,
-    core::real_t*          d_macro,
-    const uint8_t*         d_flags,
-    core::Index            N_total,
-    int                    parity,
-    cudaStream_t           stream)
-{
-    if (info.N_indices == 0) return;
-
-    // Adaptive thread count (P3): 128 for D2Q9, 256 for D3Q19/D3Q27.
-    int threads = 256; // TODO: restore D2Q9→128
-    int blocks = (static_cast<int>(info.N_indices) + threads - 1) / threads;
-
-    auto* d_wall = info.d_indices;
-
-    // Dispatch on lattice tag + boundary kind
-    if (info.kind == "BounceBack") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:
-                launch_bounce_back_kernel<core::lattice::D2Q9>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_flags, d_wall, info.N_indices, N_total, parity);
-                break;
-            case LatticeTag::D3Q19:
-                launch_bounce_back_kernel<core::lattice::D3Q19>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_flags, d_wall, info.N_indices, N_total, parity);
-                break;
-            case LatticeTag::D3Q27:
-                launch_bounce_back_kernel<core::lattice::D3Q27>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_flags, d_wall, info.N_indices, N_total, parity);
-                break;
-            default:
-                OPENCAL_WARN("launch_gpu_boundary: BounceBack not supported for "
-                             "lattice tag=", static_cast<int>(lattice_tag),
-                             ". Boundary skipped.");
-                break;
-        }
-    } else if (info.kind == "MovingWall") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:
-                launch_moving_wall_kernel<core::lattice::D2Q9>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_macro, d_flags, d_wall, info.N_indices, N_total, info.wall_velocity, parity);
-                break;
-            case LatticeTag::D3Q19:
-                launch_moving_wall_kernel<core::lattice::D3Q19>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_macro, d_flags, d_wall, info.N_indices, N_total, info.wall_velocity, parity);
-                break;
-            case LatticeTag::D3Q27:
-                launch_moving_wall_kernel<core::lattice::D3Q27>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, d_macro, d_flags, d_wall, info.N_indices, N_total, info.wall_velocity, parity);
-                break;
-            default:
-                OPENCAL_WARN("launch_gpu_boundary: MovingWall not supported for "
-                             "lattice tag=", static_cast<int>(lattice_tag),
-                             ". Boundary skipped.");
-                break;
-        }
-    } else if (info.kind == "Periodic") {
-        switch (lattice_tag) {
-            case LatticeTag::D2Q9:
-                launch_periodic_kernel<core::lattice::D2Q9>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, info.d_indices, info.N_indices / 2, N_total, parity);
-                break;
-            case LatticeTag::D3Q19:
-                launch_periodic_kernel<core::lattice::D3Q19>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, info.d_indices, info.N_indices / 2, N_total, parity);
-                break;
-            case LatticeTag::D3Q27:
-                launch_periodic_kernel<core::lattice::D3Q27>
-                    <<<blocks, threads, 0, stream>>>(
-                        d_pdfs, info.d_indices, info.N_indices / 2, N_total, parity);
-                break;
-            default:
-                OPENCAL_WARN("launch_gpu_boundary: Periodic not supported for "
-                             "lattice tag=", static_cast<int>(lattice_tag),
-                             ". Boundary skipped.");
-                break;
-        }
-    } else {
-        // Other boundary types (VelocityInlet, ConvectiveOutflow, etc.)
-        // are handled on CPU; the GPU launcher is not invoked for them.
-        // This is expected — log at DEBUG level so it's visible in trace mode.
-        OPENCAL_DEBUG("launch_gpu_boundary: kind='", info.kind,
-                      "' is CPU-handled, GPU boundary launcher skipped.");
-    }
-
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        OPENCAL_ERROR("launch_gpu_boundary(", info.kind, ") failed: ", cudaGetErrorString(err));
-    }
-}
-
 // ── Explicit instantiations ────────────────────────────────────────────────
 
 template __global__ void launch_bounce_back_kernel<core::lattice::D2Q9>(
-    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index,
+    GpuWallTopology, int);
 template __global__ void launch_bounce_back_kernel<core::lattice::D3Q19>(
-    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index,
+    GpuWallTopology, int);
 template __global__ void launch_bounce_back_kernel<core::lattice::D3Q27>(
-    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index, int);
+    core::real_t*, const uint8_t*, const core::Index*, core::Index, core::Index,
+    GpuWallTopology, int);
 
 template __global__ void launch_moving_wall_kernel<core::lattice::D2Q9>(
     core::real_t*, const core::real_t*, const uint8_t*, const core::Index*,
-    core::Index, core::Index, core::Vector<core::real_t, 3>, int);
+    core::Index, core::Index, core::Vector<core::real_t, 3>, GpuWallTopology, int);
 template __global__ void launch_moving_wall_kernel<core::lattice::D3Q19>(
     core::real_t*, const core::real_t*, const uint8_t*, const core::Index*,
-    core::Index, core::Index, core::Vector<core::real_t, 3>, int);
+    core::Index, core::Index, core::Vector<core::real_t, 3>, GpuWallTopology, int);
 template __global__ void launch_moving_wall_kernel<core::lattice::D3Q27>(
     core::real_t*, const core::real_t*, const uint8_t*, const core::Index*,
-    core::Index, core::Index, core::Vector<core::real_t, 3>, int);
+    core::Index, core::Index, core::Vector<core::real_t, 3>, GpuWallTopology, int);
 
 template __global__ void launch_periodic_kernel<core::lattice::D2Q9>(
     core::real_t*, const core::Index*, core::Index, core::Index, int);
