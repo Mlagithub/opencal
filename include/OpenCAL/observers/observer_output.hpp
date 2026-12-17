@@ -30,7 +30,8 @@ namespace opencal::observers {
  * single point of control. Each observer registers its output channels,
  * and the manager handles:
  *   - Output directory structure
- *   - Consistent file naming: {output_dir}/{channel_name}.{ext}
+ *   - Consistent file naming: stems come from observers/output_naming.hpp,
+ *     which appends the rank and block suffixes required by the decomposition
  *   - Metadata manifest: metadata.yaml in output root
  *   - Optional VTK FieldData injection
  *
@@ -83,7 +84,11 @@ public:
     /// 返回值表示「已提交」：true 意味着每块都已交付（同步路径已写成，异步路径
     /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
     /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
-    /// 报告并使运行失败。PVTI 清单与 piece 走同一条保序通道。
+    /// 报告并使运行失败。
+    ///
+    /// PVTI 清单与实际 piece 都交给同一个导出队列，因此 rank 0 先写清单再写
+    /// piece 的顺序不会倒置；跨 rank 的可见性没有额外保证，只能依赖运行结束
+    /// 时的统一 drain。
     ///
     /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
     /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。

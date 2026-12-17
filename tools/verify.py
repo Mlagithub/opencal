@@ -62,6 +62,21 @@ def read_rows(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+# 逐 rank 分片的名字是 `<stem>_r<rank>[_b<block>]<suffix>`：`_b<block>` 只在
+# 一个 rank 持有多块时出现（例如时间平均字段）。只认 `_r<rank>` 而不认块号
+# 会把带块号的分片当成非 rank 文件，静默丢掉这些行。
+RANK_SHARD_RE = re.compile(r"^(?P<stem>.+)_r(?P<rank>\d+)(?:_b(?P<block>\d+))?$")
+
+
+def shard_rank_and_block(path: Path) -> tuple[int, int] | None:
+    """返回分片的 (rank, block)；没有块号时 block 记为 -1，不是分片则返回 None。"""
+    match = RANK_SHARD_RE.match(path.stem)
+    if match is None:
+        return None
+    block = match.group("block")
+    return int(match.group("rank")), int(block) if block is not None else -1
+
+
 def read_rank_rows(out_dir: Path, filename: str) -> list[dict[str, str]]:
     """读取探针输出；MPI 运行时每个 rank 各写一个分片，按 rank 号拼接。"""
     direct = out_dir / filename
@@ -69,16 +84,17 @@ def read_rank_rows(out_dir: Path, filename: str) -> list[dict[str, str]]:
         return read_rows(direct)
 
     stem, suffix = os.path.splitext(filename)
-    parts: list[tuple[int, Path]] = []
+    parts: list[tuple[int, int, Path]] = []
     for path in out_dir.glob(f"{stem}_r*{suffix}"):
-        rank = path.stem.rsplit("_r", 1)[-1]
-        if rank.isdigit():
-            parts.append((int(rank), path))
+        parsed = shard_rank_and_block(path)
+        if parsed is not None:
+            parts.append((parsed[0], parsed[1], path))
     if not parts:
         raise GateError(f"缺少输出文件 {filename}（或它的逐 rank 分片）")
 
     rows: list[dict[str, str]] = []
-    for _, path in sorted(parts):
+    # 同一 rank 的多个块按块号排序，拼接结果与分解布局一致。
+    for _, _, path in sorted(parts):
         rows.extend(read_rows(path))
     return rows
 
@@ -466,9 +482,9 @@ def rank_shards(out_dir: Path, filename: str) -> set[int]:
     stem, suffix = os.path.splitext(filename)
     ranks: set[int] = set()
     for path in out_dir.glob(f"{stem}_r*{suffix}"):
-        rank = path.stem.rsplit("_r", 1)[-1]
-        if rank.isdigit():
-            ranks.add(int(rank))
+        parsed = shard_rank_and_block(path)
+        if parsed is not None:
+            ranks.add(parsed[0])
     return ranks
 
 

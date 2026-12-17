@@ -251,11 +251,13 @@ public:
                           std::vector<Index> nodes) {
         observer.accumulators_.front().target.nodes = std::move(nodes);
     }
-    /// 直接写入输出布局：多块标记与块号来自分解拓扑，这里只验证落盘名。
-    static void set_output_layout(TimeAveragedField& observer,
-                                  std::vector<Index> block_ids, bool multi) {
-        observer.block_ids_ = std::move(block_ids);
-        observer.multi_block_ = multi;
+    /// 走生产推导：采样过滤与输出布局由同一个入口定稿。
+    static void configure_layout(TimeAveragedField& observer,
+                                 const opencal::SimulationAssembly& sim) {
+        observer.configure_output_layout(sim);
+    }
+    static std::size_t block_count(const TimeAveragedField& observer) {
+        return observer.accumulators_.size();
     }
     static std::string output_name(const TimeAveragedField& observer,
                                    std::size_t index, const char* name) {
@@ -369,20 +371,55 @@ TEST(ObserverTimeAverage, FinalizeCompactsInnerNodes) {
     std::filesystem::remove_all(dir);
 }
 
-/// 时间平均的文件名只由分解拓扑决定：多块时块号进名字，单块时保持原名。
-/// 与「有数据的块数」无关，因此某个块没有自有区节点也不会换一套名字。
-TEST(ObserverTimeAverage, OutputNamesFollowTopologyNotNodeCount) {
-    opencal::observers::TimeAveragedField observer;
+/// 时间平均的输出布局由生产推导给出：本 rank 两块、其中一块整块只有 halo
+/// （没有自有区节点）时，存活的那块仍带真实块号，多块标记也不因空块消失。
+TEST(ObserverTimeAverage, EmptyBlockKeepsBlockSuffixFromTopology) {
     using Access = opencal::observers::TimeAveragedFieldTestAccess;
-    Access::set_prefix(observer, "out/t_");
 
-    Access::set_output_layout(observer, {2, 5}, /*multi=*/true);
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(2);
+    // 块 5：x 向 4 个自有区节点，y 向 4 个；块 7：nx=2 且 halo=1，自有区为空。
+    sim.blocks[0].distributed = true;
+    sim.blocks[0].info.block = opencal::domain::BlockDomain(5, 6, 4, 1, 1, 0, 0);
+    sim.blocks[1].distributed = true;
+    sim.blocks[1].info.block = opencal::domain::BlockDomain(7, 2, 4, 1, 1, 0, 0);
+    EXPECT_EQ(sim.blocks[1].domain().num_inner_nodes(), 0u);
+
+    opencal::observers::TimeAveragedField observer;
+    Access::set_prefix(observer, "out/t_");
+    Access::configure_layout(observer, sim);
+
+    // 空块被跳过采样，但它仍占一个块号：命名不能退化成无块号。
+    EXPECT_EQ(Access::block_count(observer), 1u);
     EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
-              "out/t_mean_velocity_b2.csv");
-    EXPECT_EQ(Access::output_name(observer, 1, "mean_velocity.csv"),
               "out/t_mean_velocity_b5.csv");
 
-    Access::set_output_layout(observer, {2}, /*multi=*/false);
+    // 同一拓扑下把块 7 变成有节点的块：块 5 的名字不能跟着「存活块数」变。
+    sim.blocks[1].info.block = opencal::domain::BlockDomain(7, 6, 4, 1, 1, 0, 0);
+    EXPECT_EQ(sim.blocks[1].domain().num_inner_nodes(), 16u);
+    Access::configure_layout(observer, sim);
+    EXPECT_EQ(Access::block_count(observer), 2u);
+    EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
+              "out/t_mean_velocity_b5.csv");
+    EXPECT_EQ(Access::output_name(observer, 1, "mean_velocity.csv"),
+              "out/t_mean_velocity_b7.csv");
+}
+
+/// 单块运行的输出名保持既有布局：既没有 rank 也没有块号。
+TEST(ObserverTimeAverage, SingleBlockOutputNameIsUnchanged) {
+    using Access = opencal::observers::TimeAveragedFieldTestAccess;
+
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].nx = 4;
+    sim.blocks[0].ny = 4;
+    sim.blocks[0].nz = 1;
+
+    opencal::observers::TimeAveragedField observer;
+    Access::set_prefix(observer, "out/t_");
+    Access::configure_layout(observer, sim);
+
+    EXPECT_EQ(Access::block_count(observer), 1u);
     EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
               "out/t_mean_velocity.csv");
 }

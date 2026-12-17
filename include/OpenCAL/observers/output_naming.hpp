@@ -12,6 +12,14 @@
 //  把这两条写成多处各自判断，会让快照、时间平均与性能日志对同一块给出不同
 //  的名字（PVTI 清单引用不到实际文件），或者在空块出现时整体换一套命名。这里
 //  集中实现一次，调用方只负责提供块的拓扑身份，不再自己拼后缀。
+//
+//  与旧命名相比的迁移范围：
+//    - 串行运行（含 mpiexec -n 1）名字完全不变；
+//    - 多 rank 的 VTI piece 由 `_<rank>` 改为 `_r<rank>`；
+//    - 多 rank 的性能日志由 `perf.csv` 改为 `perf_r<rank>.csv`；
+//    - 一个 rank 持有多块时，时间平均由 `block<id>_<name>` 改为 `<name>_b<id>`。
+//  多 rank 的逐 rank 后缀与 CSV 侧既有规则一致，后处理只需按 `_r<rank>` 与
+//  可选的 `_b<block>` 解析，具体模式同时写入运行的元数据。
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
@@ -91,6 +99,14 @@ inline PieceKey local_key(core::Index block_id, bool multi_block)
     key.block_id = block_id;
     key.distributed = mpi.enabled();
     key.multi_block = multi_block;
+    return key;
+}
+
+/// 把布局基准换成某个块的键：rank 与多块标记保持不变，只替换块号。
+inline PieceKey key_for_block(const PieceKey& base, core::Index block_id)
+{
+    PieceKey key = base;
+    key.block_id = block_id;
     return key;
 }
 

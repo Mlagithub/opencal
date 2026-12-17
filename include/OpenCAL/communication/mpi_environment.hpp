@@ -37,6 +37,9 @@ public:
 
 private:
     friend class MpiEnvironment;
+    /// 单测要观察「多 rank 才有」的输出布局，但测试进程没有 MPI 环境；
+    /// 只允许测试改写本进程的观测值，不涉及 MPI 生命周期。
+    friend struct MpiGuardTestAccess;
     MpiGuard() = default;
 
     void set(int r, int s, bool e) { rank_ = r; size_ = s; enabled_ = e; }

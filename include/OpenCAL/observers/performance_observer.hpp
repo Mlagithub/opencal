@@ -2,6 +2,7 @@
 
 #include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -53,7 +54,12 @@ public:
         // 不会被多个 rank 的行交错写入。
         csv_path_ = naming::tagged_path(args.output_path,
                                         naming::local_key(0, false));
-        num_nodes_ = args.run_config.grid.num_nodes();
+        // 吞吐的分母是本 rank 推进的格子数：墙钟只覆盖本进程，用全局格点数
+        // 会把 MLUPS 放大到接近 rank 数倍。
+        num_nodes_ = owning_node_count(args.sim);
+        if (num_nodes_ == 0)
+            // 没有装配块（库调用与单测）：退回配置里的全局格点数。
+            num_nodes_ = args.run_config.grid.num_nodes();
         // Access the driver's registry via direct reference (avoiding the
         // assembly member keeps observer construction independent of layout).
         reg_ = &args.driver.perf_registry();
@@ -63,6 +69,13 @@ public:
     /// PerformanceObserver reads ONLY the GPU performance counters;
     /// it never touches host-side macro or PDF fields — no D2H needed.
     bool needs_host_macro() const override { return false; }
+
+    /// 实际写入的 CSV 路径（已带 rank 后缀）。观察器自己开文件，
+    /// 因此路径只能从它这里读到。
+    const std::string& output_path() const { return csv_path_; }
+
+    /// 吞吐统计使用的格点数：本 rank 自有区的节点总数。
+    core::Index counted_nodes() const { return num_nodes_; }
 
     /// 收尾把最后不到一批的计时行刷出去：本观察器就是给长跑监控用的，被强杀
     /// 时丢掉尾部样本会让监控数据在时间轴上缺一截。

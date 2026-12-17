@@ -6,17 +6,34 @@
 
 #include <gtest/gtest.h>
 
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
+#include <OpenCAL/observers/performance_observer.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
+
+namespace opencal::communication {
+
+/// 单测改写本进程的 rank 观测量：多 rank 才有的输出布局否则无法在测试进程
+/// 里观察到。只改观测值，不触碰 MPI 生命周期。
+struct MpiGuardTestAccess {
+    static void set(int rank, int size, bool enabled) {
+        MpiGuard::instance().set(rank, size, enabled);
+    }
+};
+
+} // namespace opencal::communication
 
 namespace {
 
@@ -71,6 +88,18 @@ std::filesystem::path fresh_dir(const char* name) {
     std::filesystem::create_directories(dir);
     return dir;
 }
+
+/// 测试期间把进程装扮成某个 rank，离开作用域后恢复「无 MPI」。
+struct MpiGuardScope {
+    MpiGuardScope(int rank, int size) {
+        opencal::communication::MpiGuardTestAccess::set(rank, size, size > 1);
+    }
+    ~MpiGuardScope() {
+        opencal::communication::MpiGuardTestAccess::set(0, 1, false);
+    }
+    MpiGuardScope(const MpiGuardScope&) = delete;
+    MpiGuardScope& operator=(const MpiGuardScope&) = delete;
+};
 
 std::size_t written_bytes(const std::filesystem::path& path) {
     std::error_code ec;
@@ -198,6 +227,101 @@ TEST(OutputNaming, SingleBlockPieceKeepsLegacyFileName) {
     out.write_vti_snapshot("field", m, 3, 1.0, 1.0, 1.0, fields, 4);
 
     ASSERT_TRUE(std::filesystem::exists(dir / "field_step_0003.vti"));
+    std::filesystem::remove_all(dir);
+}
+
+/// 性能日志的每 rank 路径必须来自 configure_impl 本身：这是唯一决定写哪个
+/// 文件的地方，只测 naming::tagged_path 不能发现观察器忘了调用它。
+TEST(OutputNaming, PerformanceObserverWritesPerRankPath) {
+    MpiGuardScope mpi(1, 2);
+
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].nx = 4;
+    sim.blocks[0].ny = 4;
+    sim.blocks[0].nz = 1;
+
+    opencal::Config run_config;
+    opencal::preprocessing::PreprocessingResult prep;
+    opencal::pipeline::Driver driver;
+    opencal::observers::EmptyObservationServices services;
+    opencal::pipeline::ObserverFactoryArgs args{
+        cfg::View{nullptr}, 10, std::string("perf.csv"), std::string("out"),
+        sim, run_config, prep, driver, services};
+
+    opencal::observers::PerformanceObserver observer;
+    observer.configure_impl(args);
+
+    EXPECT_EQ(observer.output_path(), "perf_r1.csv");
+    // 吞吐分母是本 rank 的自有区节点，不是全局格点数。
+    EXPECT_EQ(observer.counted_nodes(), 16u);
+}
+
+/// 串行运行保持原名：同一条 configure_impl 路径在无 MPI 时不加后缀。
+TEST(OutputNaming, PerformanceObserverKeepsPlainNameWhenSerial) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].nx = 2;
+    sim.blocks[0].ny = 2;
+    sim.blocks[0].nz = 1;
+
+    opencal::Config run_config;
+    opencal::preprocessing::PreprocessingResult prep;
+    opencal::pipeline::Driver driver;
+    opencal::observers::EmptyObservationServices services;
+    opencal::pipeline::ObserverFactoryArgs args{
+        cfg::View{nullptr}, 10, std::string("perf.csv"), std::string("out"),
+        sim, run_config, prep, driver, services};
+
+    opencal::observers::PerformanceObserver observer;
+    observer.configure_impl(args);
+
+    EXPECT_EQ(observer.output_path(), "perf.csv");
+    EXPECT_EQ(observer.counted_nodes(), 4u);
+}
+
+/// 吞吐分母只统计自有区：halo 是相邻块的副本，计入会把其他 rank 的格子算到
+/// 本进程头上，也会让 MLUPS 随分解方式漂移。
+TEST(OutputNaming, ThroughputDenominatorCountsOwnedNodesOnly) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(2);
+    for (std::size_t i = 0; i < sim.blocks.size(); ++i) {
+        sim.blocks[i].distributed = true;
+        // nx=6 且 x 向 halo=1：自有区 4 个，y 向 4 个。
+        sim.blocks[i].info.block = BlockDomain(
+            static_cast<Index>(i), 6, 4, 1, 1, 0, 0);
+    }
+    EXPECT_EQ(opencal::observers::owning_node_count(sim), 32u);
+}
+
+/// 元数据只有 rank 0 写；力矩表示没有常驻宏观视图，也必须产出 naming 段。
+TEST(OutputNaming, RunManifestIsRankZeroOnlyAndListsNaming) {
+    const auto dir = fresh_dir("opencal_output_naming_manifest");
+
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].nx = 4;
+    sim.blocks[0].ny = 4;
+    sim.blocks[0].nz = 1;
+
+    const auto manifest = dir / "metadata.yaml";
+    {
+        MpiGuardScope mpi(1, 2);
+        opencal::observers::write_run_manifest(sim, dir.string());
+        EXPECT_FALSE(std::filesystem::exists(manifest));
+    }
+    {
+        MpiGuardScope mpi(0, 2);
+        opencal::observers::write_run_manifest(sim, dir.string());
+    }
+    ASSERT_TRUE(std::filesystem::exists(manifest));
+
+    std::ifstream in(manifest);
+    const std::string text{std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+    EXPECT_NE(text.find("naming:"), std::string::npos);
+    EXPECT_NE(text.find("performance:"), std::string::npos);
+
     std::filesystem::remove_all(dir);
 }
 
