@@ -14,6 +14,7 @@
 #include <OpenCAL/representation/moment/state.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -34,26 +35,131 @@ namespace opencal::pipeline
     {
 
         constexpr std::uint64_t kMagic = 0x00504B434C41434FULL; // "OCALCKP\0"
-        /// 版本 2：快照以块为单位。版本 1 是“每 rank 恰好一块”的旧格式，
-        /// 读取时仍然接受，便于单块运行恢复旧文件。
-        constexpr std::uint32_t kVersion = 2;
-        constexpr std::uint32_t kLegacyVersion = 1;
-        constexpr std::uint64_t kHashOffset = 1469598103934665603ULL;
+        /// 版本 3 的尾部校验和是 CRC-64/XZ，块布局与版本 2 相同；读取端按
+        /// 文件头里的版本选择算法，版本 2 的文件无需转换即可恢复。版本 1
+        /// 是“每 rank 恰好一块”的格式，读取时仍然接受。
+        constexpr std::uint32_t kVersion = 3;
+        constexpr std::uint32_t kBlockVersion = 2;
+        constexpr std::uint32_t kSingleBlockVersion = 1;
+        constexpr std::uint64_t kFnvOffset = 1469598103934665603ULL;
+        constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
+        /// CRC-64/XZ 使用 ECMA-182 多项式的反射形式。
+        constexpr std::uint64_t kCrc64Polynomial = 0xC96C5795D7870F42ULL;
 
-        std::uint64_t& hash_step(std::uint64_t &hash)
+        struct Crc64Tables
         {
-            return hash;
-        }
+            std::uint64_t entries[8][256]{};
 
-        void hash_bytes(std::uint64_t &hash, const void *data, std::size_t size)
+            constexpr Crc64Tables()
+            {
+                for (std::uint32_t i = 0; i < 256; ++i)
+                {
+                    std::uint64_t crc = i;
+                    for (int bit = 0; bit < 8; ++bit)
+                        crc = (crc >> 1) ^
+                              ((crc & 1ULL) ? kCrc64Polynomial : 0ULL);
+                    entries[0][i] = crc;
+                }
+                for (std::uint32_t i = 0; i < 256; ++i)
+                {
+                    std::uint64_t crc = entries[0][i];
+                    for (int k = 1; k < 8; ++k)
+                    {
+                        crc = entries[0][crc & 0xFF] ^ (crc >> 8);
+                        entries[k][i] = crc;
+                    }
+                }
+            }
+        };
+
+        inline constexpr Crc64Tables kCrc64Tables{};
+
+        /// 版本 1/2 文件尾部的逐字节 FNV-1a，读取这些版本时使用。
+        void fnv1a_update(std::uint64_t &hash, const void *data, std::size_t size)
         {
             const auto *bytes = static_cast<const std::uint8_t *>(data);
             for (std::size_t i = 0; i < size; ++i)
             {
                 hash ^= bytes[i];
-                hash *= 1099511628211ULL;
+                hash *= kFnvPrime;
             }
         }
+
+        /// 一次折叠 8 字节：8 张 256 项表让每次迭代的查表互不依赖，整块
+        /// 吞吐不落在单个字节的串行乘法链上。小端下先读入字再异或进程值；
+        /// 大端退回逐字节表项。
+        void crc64_update(std::uint64_t &crc, const void *data, std::size_t size)
+        {
+            const auto *bytes = static_cast<const std::uint8_t *>(data);
+            const auto &table = kCrc64Tables.entries;
+            if constexpr (std::endian::native == std::endian::little)
+            {
+                while (size >= sizeof(std::uint64_t))
+                {
+                    std::uint64_t word = 0;
+                    std::memcpy(&word, bytes, sizeof(word));
+                    word ^= crc;
+                    crc = table[7][word & 0xFF] ^
+                          table[6][(word >> 8) & 0xFF] ^
+                          table[5][(word >> 16) & 0xFF] ^
+                          table[4][(word >> 24) & 0xFF] ^
+                          table[3][(word >> 32) & 0xFF] ^
+                          table[2][(word >> 40) & 0xFF] ^
+                          table[1][(word >> 48) & 0xFF] ^
+                          table[0][(word >> 56) & 0xFF];
+                    bytes += sizeof(std::uint64_t);
+                    size -= sizeof(std::uint64_t);
+                }
+            }
+            while (size != 0)
+            {
+                crc = table[0][(crc ^ *bytes) & 0xFF] ^ (crc >> 8);
+                ++bytes;
+                --size;
+            }
+        }
+
+        /// 校验和状态：版本 3 用 CRC-64/XZ，版本 1/2 用 FNV-1a。
+        class Checksum
+        {
+        public:
+            enum class Algorithm
+            {
+                Fnv1a,
+                Crc64
+            };
+
+            explicit Checksum(Algorithm algorithm = Algorithm::Crc64)
+                : algorithm_(algorithm)
+            {
+            }
+
+            void reset(Algorithm algorithm)
+            {
+                algorithm_ = algorithm;
+                fnv_ = kFnvOffset;
+                crc_ = ~std::uint64_t{0};
+            }
+
+            void update(const void *data, std::size_t size)
+            {
+                if (algorithm_ == Algorithm::Crc64)
+                    crc64_update(crc_, data, size);
+                else
+                    fnv1a_update(fnv_, data, size);
+            }
+
+            std::uint64_t value() const
+            {
+                return algorithm_ == Algorithm::Crc64 ? (crc_ ^ ~std::uint64_t{0})
+                                                      : fnv_;
+            }
+
+        private:
+            Algorithm algorithm_;
+            std::uint64_t fnv_ = kFnvOffset;
+            std::uint64_t crc_ = ~std::uint64_t{0};
+        };
 
         /// Stream writer that folds every byte into a running checksum.
         class Writer
@@ -73,7 +179,7 @@ namespace opencal::pipeline
                            static_cast<std::streamsize>(size));
                 if (!out_)
                     throw std::runtime_error("checkpoint: write failed");
-                hash_bytes(hash_, data, size);
+                hash_.update(data, size);
             }
 
             void reals(const core::real_t *data, std::size_t count)
@@ -81,7 +187,7 @@ namespace opencal::pipeline
                 bytes(data, count * sizeof(core::real_t));
             }
 
-            std::uint64_t checksum() const { return hash_; }
+            std::uint64_t checksum() const { return hash_.value(); }
 
             void trailer(std::uint64_t checksum)
             {
@@ -93,7 +199,7 @@ namespace opencal::pipeline
 
         private:
             std::ostream &out_;
-            std::uint64_t hash_ = kHashOffset;
+            Checksum hash_;
         };
 
         /// 内存写入器：把快照序列化到一块连续缓冲区，校验和由落盘任务补齐。
@@ -130,6 +236,27 @@ namespace opencal::pipeline
         public:
             explicit Reader(std::istream &in) : in_(in) {}
 
+            /// 读取但不计入校验和：文件头的版本决定尾部用的是哪种算法。
+            template <typename T>
+            T raw_value()
+            {
+                T v{};
+                in_.read(reinterpret_cast<char *>(&v), sizeof(T));
+                if (!in_)
+                    throw std::runtime_error("checkpoint: truncated file");
+                return v;
+            }
+
+            void start_checksum(Checksum::Algorithm algorithm)
+            {
+                hash_.reset(algorithm);
+            }
+
+            void feed_checksum(const void *data, std::size_t size)
+            {
+                hash_.update(data, size);
+            }
+
             template <typename T>
             T value()
             {
@@ -144,7 +271,7 @@ namespace opencal::pipeline
                          static_cast<std::streamsize>(size));
                 if (!in_)
                     throw std::runtime_error("checkpoint: truncated file");
-                hash_bytes(hash_, data, size);
+                hash_.update(data, size);
             }
 
             void reals(core::real_t *data, std::size_t count)
@@ -152,7 +279,7 @@ namespace opencal::pipeline
                 bytes(data, count * sizeof(core::real_t));
             }
 
-            std::uint64_t checksum() const { return hash_; }
+            std::uint64_t checksum() const { return hash_.value(); }
 
             std::uint64_t trailer()
             {
@@ -165,7 +292,7 @@ namespace opencal::pipeline
 
         private:
             std::istream &in_;
-            std::uint64_t hash_ = kHashOffset;
+            Checksum hash_;
         };
 
         template <class WriterT>
@@ -479,12 +606,26 @@ namespace opencal::pipeline
 
     namespace
     {
+        /// 文件头里的版本决定尾部校验和算法，发布函数因此也能处理仍在
+        /// 外部的版本 1/2 快照字节。调用方保证 body 以 kMagic + version
+        /// 开头（BufferWriter 的写入顺序如此）；头部不足时版本按 0 处理，
+        /// 退回 FNV-1a。
+        Checksum::Algorithm checksum_algorithm_of(const std::vector<char> &body)
+        {
+            std::uint32_t version = 0;
+            constexpr std::size_t offset = sizeof(std::uint64_t);
+            if (body.size() >= offset + sizeof(version))
+                std::memcpy(&version, body.data() + offset, sizeof(version));
+            return version >= kVersion ? Checksum::Algorithm::Crc64
+                                       : Checksum::Algorithm::Fnv1a;
+        }
+
         std::uint64_t checksum_of(const std::vector<char> &body)
         {
-            std::uint64_t hash = kHashOffset;
+            Checksum hash(checksum_algorithm_of(body));
             if (!body.empty())
-                hash_bytes(hash, body.data(), body.size());
-            return hash;
+                hash.update(body.data(), body.size());
+            return hash.value();
         }
 
         /// 临时文件 + 原子重命名。后台线程调用：不创建目录、不写日志、不读
@@ -596,14 +737,23 @@ namespace opencal::pipeline
     {
         Reader reader(in);
 
-        const std::uint64_t magic = reader.value<std::uint64_t>();
+        const std::uint64_t magic = reader.raw_value<std::uint64_t>();
         if (magic != kMagic)
             throw std::runtime_error("checkpoint: bad magic");
 
-        const std::uint32_t version = reader.value<std::uint32_t>();
-        if (version != kVersion && version != kLegacyVersion)
+        const std::uint32_t version = reader.raw_value<std::uint32_t>();
+        if (version != kVersion && version != kBlockVersion &&
+            version != kSingleBlockVersion)
             throw std::runtime_error("checkpoint: unsupported version " +
                                      std::to_string(version));
+
+        // 文件头本身也在校验和覆盖范围内：先按版本选算法，再把刚读出的
+        // 8 + 4 字节补进去，后面每个字段继续走同一状态。
+        reader.start_checksum(version >= kVersion
+                                  ? Checksum::Algorithm::Crc64
+                                  : Checksum::Algorithm::Fnv1a);
+        reader.feed_checksum(&magic, sizeof(magic));
+        reader.feed_checksum(&version, sizeof(version));
 
         const std::uint32_t real_size = reader.value<std::uint32_t>();
         if (real_size != sizeof(core::real_t))
@@ -612,8 +762,8 @@ namespace opencal::pipeline
                 std::to_string(real_size) + " bytes, build=" +
                 std::to_string(sizeof(core::real_t)) + " bytes)");
 
-        // 版本 2：每块一条记录，按块号恢复。
-        if (version == kVersion)
+        // 版本 2/3：每块一条记录，按块号恢复。
+        if (version == kVersion || version == kBlockVersion)
         {
             const core::Index step = static_cast<core::Index>(
                 reader.value<std::uint64_t>());
@@ -924,33 +1074,32 @@ namespace opencal::pipeline
 
     void CheckpointObserver::process(core::Index step, int parity) const
     {
+        io::CheckpointManager manager(
+            checkpoint_directory(spec_, output_dir_), spec_.keep);
+
+        // 保留策略只由主线程执行：后台任务只写自己那一步的文件（临时文件 +
+        // rename），既不列举目录也不删除。目录里尚未出现的在途快照不参与
+        // 本次裁剪，因此不会删掉仍在写的步号。
+        manager.cleanup();
+
         // 主线程只做 staging：整份快照先序列化到内存，后台任务拿到的是这份
-        // 拷贝。路径、rank 后缀与保留策略都在这里定死，后台线程只写字节。
+        // 拷贝。路径与 rank 后缀都在这里定死，后台线程只写字节。
         std::vector<char> body;
         AssemblyCheckpointCodec codec(sim_, step, parity);
         codec.encode(body);
 
-        const io::CheckpointManager manager(
-            checkpoint_directory(spec_, output_dir_), spec_.keep);
         const std::string path = manager.path_for(step);
-
-        // 保留策略在提交时就解析成一组待删路径：后台线程不列举目录，也不
-        // 依赖 MPI 状态。
-        std::vector<std::string> stale = manager.stale_paths_after(step);
 
         auto payload = std::make_shared<std::vector<char>>(std::move(body));
         const std::size_t payload_bytes = payload->size();
 
-        auto write = [payload, path, stale = std::move(stale), step]() {
+        auto write = [payload, path, step]() {
             if (!publish_staged_snapshot(path, *payload))
                 // 快照是可选的：失败只让这一份作废。队列按 NonFatal 记账，
                 // drain() 带步号打印 ERROR，运行继续。
                 throw std::runtime_error(
                     "checkpoint: snapshot write failed for step " +
                     std::to_string(static_cast<unsigned long long>(step)));
-            std::error_code ec;
-            for (const auto &old : stale)
-                std::filesystem::remove(old, ec);
         };
 
         if (sim_.io_queue)
@@ -958,6 +1107,10 @@ namespace opencal::pipeline
             sim_.io_queue->submit(step, payload_bytes, "checkpoint",
                                   std::move(write),
                                   io::AsyncExportQueue::FailurePolicy::NonFatal);
+            // 同步队列在 submit 内已写完，可以立即按 keep 裁剪；异步队列的
+            // 收尾由主线程在全部任务排空后统一执行。
+            if (!sim_.io_queue->asynchronous())
+                manager.cleanup();
             return;
         }
 
@@ -966,6 +1119,7 @@ namespace opencal::pipeline
         try
         {
             write();
+            manager.cleanup();
         }
         catch (const std::exception &e)
         {

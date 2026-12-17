@@ -88,6 +88,15 @@ public:
             driver.add_observer(observer);
     }
 
+    /// 装配期一致性检查，必须在 install() 之前、观测器集合定稿之后调用。
+    ///
+    /// 1) 每个 rank 至少一块，且每块都能提供宏观视图；
+    /// 2) 各 rank 安装的观测器集合完全一致。
+    ///
+    /// 两个判定都走集合通信，使不一致在所有 rank 上同时失败。否则某一
+    /// rank 会在采样时本地返回、跳过后续归约，其余 rank 永远等不到它。
+    void validate_collective(const SimulationAssembly &sim) const;
+
 private:
     std::vector<std::shared_ptr<core::IObserver>> observers_;
     bool installed_ = false;

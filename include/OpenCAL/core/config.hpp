@@ -95,7 +95,8 @@ namespace opencal
         /// Restore the newest snapshot in `directory` before the first step.
         bool restart = false;
         core::Index interval = 1000;
-        /// Snapshots kept on disk; older ones are deleted after a new write.
+        /// Snapshots kept on disk; 0 keeps every snapshot.  Older published
+        /// snapshots are removed on the main thread as new ones arrive.
         int keep = 3;
         /// Relative paths resolve under the run's output directory.
         std::string directory = "checkpoints";
