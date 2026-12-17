@@ -6,6 +6,7 @@
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -29,7 +30,8 @@ namespace opencal::observers {
  * single point of control. Each observer registers its output channels,
  * and the manager handles:
  *   - Output directory structure
- *   - Consistent file naming: {output_dir}/{channel_name}.{ext}
+ *   - Consistent file naming: stems come from observers/output_naming.hpp,
+ *     which appends the rank and block suffixes required by the decomposition
  *   - Metadata manifest: metadata.yaml in output root
  *   - Optional VTK FieldData injection
  *
@@ -82,19 +84,30 @@ public:
     /// 返回值表示「已提交」：true 意味着每块都已交付（同步路径已写成，异步路径
     /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
     /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
-    /// 报告并使运行失败。PVTI 清单与 piece 走同一条保序通道。
+    /// 报告并使运行失败。
+    ///
+    /// PVTI 清单走队列的保序通道，piece 走并行通道，两者进的是同一个导出队列
+    /// 但本 rank 内的完成先后没有保证；跨 rank 的可见性只保证在运行结束的统一
+    /// drain 之后。读输出目录应等 drain 完成，不能依赖「清单出现即代表数据就绪」。
+    ///
+    /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
+    /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
                             double dx, double dy, double dz,
                             const std::vector<domain::AnyFieldView>& fields,
-                            int index_width = 8);
+                            int index_width = 8,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
     /// Primary user-facing overload: macro field + optional extra field.
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
-                            const domain::AnyFieldView* extra = nullptr);
+                            const domain::AnyFieldView* extra = nullptr,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
     /// SimulationAssembly overload: handles parallel domain decomposition automatically.
     bool write_vti_snapshot(const std::string& channel,

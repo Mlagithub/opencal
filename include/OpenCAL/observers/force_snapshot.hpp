@@ -49,6 +49,7 @@ ForceSnapshot sample_momentum_exchange(
     const domain::AnyFieldView& view,
     const domain::FlagField& flags,
     core::Index nx, core::Index ny, core::Index nz,
+    bool per_x, bool per_y, bool per_z,
     core::span<const core::Index> wall_nodes,
     int parity)
 {
@@ -66,7 +67,7 @@ ForceSnapshot sample_momentum_exchange(
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {
             const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, i, nx, ny, nz);
+                idx, i, nx, ny, nz, per_x, per_y, per_z);
             if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
                 continue;
             const core::real_t f = outgoing[i][idx];
@@ -95,6 +96,7 @@ ForceSnapshot sample_momentum_exchange_pressure(
     const domain::AnyFieldView& view,
     const domain::FlagField& flags,
     core::Index nx, core::Index ny, core::Index nz,
+    bool per_x, bool per_y, bool per_z,
     core::span<const core::Index> wall_nodes,
     int parity)
 {
@@ -116,7 +118,7 @@ ForceSnapshot sample_momentum_exchange_pressure(
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {
             const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, i, nx, ny, nz);
+                idx, i, nx, ny, nz, per_x, per_y, per_z);
             if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
                 continue;
             const core::real_t feq = Lattice::w_at(i) * rho;

@@ -13,11 +13,14 @@
 //  exchange round, so reading them would report a value that the neighbouring
 //  block already owns (and count the same cell twice).
 
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
@@ -55,6 +58,9 @@ struct SampleTarget {
     const SimulationAssembly::BlockState *block = nullptr;
     std::optional<domain::MacroFieldView> view;
     std::vector<core::Index> nodes;
+    /// 本块在 sim.blocks 里的序号。没有常驻宏观场的表示按这个序号向
+    /// services 要视图，不能用固定下标代替。
+    std::size_t block_index = 0;
 };
 
 /// 全局格点数。串行与 MPI 都在装配阶段填了 global_domain，这里只负责取用。
@@ -66,14 +72,16 @@ inline std::array<core::Index, 3> global_dims(const SimulationAssembly &sim)
 
 /// 每块取一份宏观场视图。PDF 的宏观场由装配层原地更新，视图一直有效；
 /// 力矩表示没有常驻宏观场（视图留空），由 services 在采样时现算。
-inline std::vector<SampleTarget> make_sample_targets(SimulationAssembly &sim)
+inline std::vector<SampleTarget> make_sample_targets(const SimulationAssembly &sim)
 {
     std::vector<SampleTarget> targets;
     targets.reserve(sim.blocks.size());
-    for (auto &blk : sim.blocks)
+    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
     {
+        const auto &blk = sim.blocks[bi];
         SampleTarget target;
         target.block = &blk;
+        target.block_index = bi;
         if (!blk.distributions.empty())
             target.view = blk.distributions.front().macro_field();
         targets.push_back(std::move(target));
@@ -81,16 +89,43 @@ inline std::vector<SampleTarget> make_sample_targets(SimulationAssembly &sim)
     return targets;
 }
 
-/// 取当前步的宏观场。PDF 的视图一直有效；力矩表示每次调用现算，只有单块
-/// （力矩表示按唯一块编译）时才有对应的视图可返回。
+/// 取当前步的宏观场。PDF 的视图一直有效；力矩表示没有常驻视图，按目标
+/// 块的序号向 services 现算。固定取第 0 块会让多块采样把同一份数据重复
+/// 计入每一块。
 inline std::optional<domain::MacroFieldView>
 live_macro(const SampleTarget &target, const IObservationServices *services)
 {
     if (target.view)
         return target.view;
     if (services != nullptr)
-        return services->macro(0);
+        return services->macro_for_block(target.block_index);
     return std::nullopt;
+}
+
+/// 装配期不变量：每个 rank 至少拥有一块，且每块都能取到宏观视图。
+///
+/// 采样器在拿不到任一块的视图时会整次本地返回，而其他 rank 继续进入
+/// Allreduce；只要各 rank 的装配不一致，这一步就会挂死。这里用一次全局
+/// 与归约把「本 rank 能否完整采样」变成所有 rank 共同的判定：不一致直接
+/// 以配置错误失败，而不是留到运行期才发现。
+inline void require_macro_views_everywhere(
+    const SimulationAssembly &sim, const IObservationServices *services)
+{
+    bool local_ok = !sim.blocks.empty();
+    for (const auto &target : make_sample_targets(sim))
+    {
+        if (!live_macro(target, services))
+        {
+            local_ok = false;
+            break;
+        }
+    }
+
+    const bool global_ok = communication::global_land(local_ok);
+    ASSERT_ENSURE(global_ok, ConfigValidationFailed, "Execution.Observers",
+                  "every rank must own at least one block and every local "
+                  "block must expose a macro view; otherwise part of the "
+                  "ranks would skip the observer reductions and hang");
 }
 
 /// 收敛监控的每块输入：本块宏观场入口加上本块流体节点表。
@@ -223,6 +258,50 @@ std::vector<core::Index> collect_nodes(const SampleTarget &target, Pred &&pred)
 inline std::vector<core::Index> collect_inner_nodes(const SampleTarget &target)
 {
     return collect_nodes(target, [](int, int, int) { return true; });
+}
+
+/// 本 rank 实际推进的格点数：各块自有区（不含 halo、不含相邻块副本）之和。
+///
+/// 性能吞吐的分母必须是本进程推进的格子数。用全局格点数除以本 rank 的墙钟会
+/// 把吞吐按 rank 数放大，读起来像是每个进程都在推进整张网格。
+inline core::Index owning_node_count(const SimulationAssembly &sim)
+{
+    core::Index nodes = 0;
+    for (const auto &blk : sim.blocks)
+        nodes += blk.domain().num_inner_nodes();
+    return nodes;
+}
+
+/// 一次推导的两个产物：要采样的块，以及这些块对应的输出身份。
+///
+/// 块号与「要不要带块号」只由分解拓扑决定，和某个块能否采到自有区节点无关：
+/// 空块会被跳过采样，但它的存在仍然让同一 rank 的其余块必须带块号，否则同一
+/// 算例在空块出现与否时产出两套文件名。
+struct SamplingOutputLayout
+{
+    std::vector<SampleTarget> targets;
+    std::vector<core::Index> block_ids;
+    /// rank / distributed / multi_block 三项，块号由 block_ids 逐块给出。
+    naming::PieceKey base;
+};
+
+/// 推导本进程的采样目标与输出布局。观测器只能通过这个入口得到布局，
+/// 避免采样过滤与命名各算一次「有没有多块」。
+inline SamplingOutputLayout derive_output_layout(const SimulationAssembly &sim)
+{
+    SamplingOutputLayout layout;
+    layout.base = naming::local_key(0, naming::multi_block_output(sim));
+    for (auto &target : make_sample_targets(sim))
+    {
+        target.nodes = collect_inner_nodes(target);
+        if (target.nodes.empty())
+            continue;
+        layout.block_ids.push_back(target.block != nullptr
+                                       ? target.block->block_id()
+                                       : core::Index(0));
+        layout.targets.push_back(std::move(target));
+    }
+    return layout;
 }
 
 } // namespace opencal::observers

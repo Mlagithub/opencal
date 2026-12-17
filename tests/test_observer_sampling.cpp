@@ -2,8 +2,10 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/moment_observation_services.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
@@ -249,6 +251,18 @@ public:
                           std::vector<Index> nodes) {
         observer.accumulators_.front().target.nodes = std::move(nodes);
     }
+    /// 走生产推导：采样过滤与输出布局由同一个入口定稿。
+    static void configure_layout(TimeAveragedField& observer,
+                                 const opencal::SimulationAssembly& sim) {
+        observer.configure_output_layout(sim);
+    }
+    static std::size_t block_count(const TimeAveragedField& observer) {
+        return observer.accumulators_.size();
+    }
+    static std::string output_name(const TimeAveragedField& observer,
+                                   std::size_t index, const char* name) {
+        return observer.block_file(index, name);
+    }
 };
 
 class CuttingPlaneTestAccess {
@@ -258,11 +272,22 @@ public:
         target.view = macro;
         observer.targets_.clear();
         observer.targets_.push_back(std::move(target));
-        observer.build_indices();
+        const Index extent =
+            observer.plane_axis_ == 0 ? macro.nx()
+            : observer.plane_axis_ == 1 ? macro.ny()
+                                        : macro.nz();
+        observer.build_indices(extent);
     }
     static void set_axis(CuttingPlane& observer, int axis, Index pos) {
         observer.plane_axis_ = axis;
         observer.plane_pos_ = pos;
+    }
+    static void set_targets(CuttingPlane& observer,
+                            std::vector<SampleTarget> targets) {
+        observer.targets_ = std::move(targets);
+    }
+    static void build(CuttingPlane& observer, Index extent) {
+        observer.build_indices(extent);
     }
     static std::vector<real_t> sample(const CuttingPlane& observer) {
         return observer.compute(0, 0);
@@ -346,6 +371,59 @@ TEST(ObserverTimeAverage, FinalizeCompactsInnerNodes) {
     std::filesystem::remove_all(dir);
 }
 
+/// 时间平均的输出布局由生产推导给出：本 rank 两块、其中一块整块只有 halo
+/// （没有自有区节点）时，存活的那块仍带真实块号，多块标记也不因空块消失。
+TEST(ObserverTimeAverage, EmptyBlockKeepsBlockSuffixFromTopology) {
+    using Access = opencal::observers::TimeAveragedFieldTestAccess;
+
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(2);
+    // 块 5：x 向 4 个自有区节点，y 向 4 个；块 7：nx=2 且 halo=1，自有区为空。
+    sim.blocks[0].distributed = true;
+    sim.blocks[0].info.block = opencal::domain::BlockDomain(5, 6, 4, 1, 1, 0, 0);
+    sim.blocks[1].distributed = true;
+    sim.blocks[1].info.block = opencal::domain::BlockDomain(7, 2, 4, 1, 1, 0, 0);
+    EXPECT_EQ(sim.blocks[1].domain().num_inner_nodes(), 0u);
+
+    opencal::observers::TimeAveragedField observer;
+    Access::set_prefix(observer, "out/t_");
+    Access::configure_layout(observer, sim);
+
+    // 空块被跳过采样，但它仍占一个块号：命名不能退化成无块号。
+    EXPECT_EQ(Access::block_count(observer), 1u);
+    EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
+              "out/t_mean_velocity_b5.csv");
+
+    // 同一拓扑下把块 7 变成有节点的块：块 5 的名字不能跟着「存活块数」变。
+    sim.blocks[1].info.block = opencal::domain::BlockDomain(7, 6, 4, 1, 1, 0, 0);
+    EXPECT_EQ(sim.blocks[1].domain().num_inner_nodes(), 16u);
+    Access::configure_layout(observer, sim);
+    EXPECT_EQ(Access::block_count(observer), 2u);
+    EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
+              "out/t_mean_velocity_b5.csv");
+    EXPECT_EQ(Access::output_name(observer, 1, "mean_velocity.csv"),
+              "out/t_mean_velocity_b7.csv");
+}
+
+/// 单块运行的输出名保持既有布局：既没有 rank 也没有块号。
+TEST(ObserverTimeAverage, SingleBlockOutputNameIsUnchanged) {
+    using Access = opencal::observers::TimeAveragedFieldTestAccess;
+
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].nx = 4;
+    sim.blocks[0].ny = 4;
+    sim.blocks[0].nz = 1;
+
+    opencal::observers::TimeAveragedField observer;
+    Access::set_prefix(observer, "out/t_");
+    Access::configure_layout(observer, sim);
+
+    EXPECT_EQ(Access::block_count(observer), 1u);
+    EXPECT_EQ(Access::output_name(observer, 0, "mean_velocity.csv"),
+              "out/t_mean_velocity.csv");
+}
+
 TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     constexpr Index NX = 3, NY = 4, NZ = 2;
     TestField field(NX, NY, NZ);
@@ -369,6 +447,39 @@ TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     const auto row = opencal::observers::CuttingPlaneTestAccess::sample(observer);
     EXPECT_NEAR(row[0], 1.0, 1e-12);       // 平均密度
     EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
+}
+
+/// 分解后的两块只能按全局轴长截断切面位置。按各自块范围截断时，低 x 块
+/// 会把同一位置钳到自己的最后一层，平面被拼成两个不同的层。
+TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
+    std::vector<opencal::SimulationAssembly::BlockState> blocks;
+    for (Index id = 0; id < 2; ++id) {
+        auto& blk = blocks.emplace_back();
+        blk.nx = 16;
+        blk.ny = 2;
+        blk.nz = 1;
+        blk.distributed = true;
+        blk.info.block = opencal::domain::BlockDomain(
+            id, blk.nx, blk.ny, blk.nz, 0, 0, 0, id * blk.nx, 0, 0);
+    }
+
+    std::vector<opencal::observers::SampleTarget> targets;
+    for (Index i = 0; i < blocks.size(); ++i) {
+        opencal::observers::SampleTarget target;
+        target.block = &blocks[i];
+        target.block_index = i;
+        targets.push_back(std::move(target));
+    }
+
+    opencal::observers::CuttingPlane observer;
+    opencal::observers::CuttingPlaneTestAccess::set_axis(observer, 0, 20);
+    opencal::observers::CuttingPlaneTestAccess::set_targets(observer,
+                                                           std::move(targets));
+    opencal::observers::CuttingPlaneTestAccess::build(observer, 32);
+
+    // 全平面只有高 x 块在 gx=20 上的 2 个节点；低 x 块若按 16 截断会
+    // 额外贡献 gx=15 的 2 个节点。
+    EXPECT_EQ(observer.num_plane_nodes(), 2u);
 }
 
 // ── 力矩宏观快照 ─────────────────────────────────────────────────────
@@ -406,6 +517,9 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
             view.set_pi(idx, c, real_t(0));
     });
 
+    std::size_t downloads = 0;
+    engine.set_host_sync([&]() { ++downloads; });
+
     opencal::observers::moment::MomentObservationServices<Lattice> services(
         engine, NX * NY, 2, NX, NY, 1);
 
@@ -420,12 +534,74 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     ASSERT_TRUE(services.macro(0).has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
 
-    // 引擎推进后步号变化，快照才失效。
+    // 同一步内的引擎原生量复用宏观快照的同步与快照状态：动能与能谱
+    // staging 不再各自触发 D2H，也不会额外重建宏观场。
+    const double ek = services.kinetic_energy();
+    opencal::observers::MomentSpectrumStage stage;
+    services.stage_spectrum(stage);
+    EXPECT_EQ(downloads, 1u);
+    EXPECT_EQ(services.host_syncs(), 1u);
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_NEAR(ek, 0.5 * static_cast<double>(NX * NY) * UX * UX, 1e-10);
+    ASSERT_TRUE(stage.velocity.size() ==
+                static_cast<std::size_t>(NX * NY * 2));
+    EXPECT_NEAR(stage.velocity[0], UX, 1e-12);
+
+    // 引擎推进后步号变化，同步与快照才失效。
     engine.set_step(engine.step_index() + 1);
     const auto next = services.macro(0);
     ASSERT_TRUE(next.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 2u);
+    EXPECT_EQ(services.host_syncs(), 2u);
+    EXPECT_EQ(downloads, 2u);
     EXPECT_NEAR(next->ux(0), UX, 1e-12);
+}
+
+// ── 装配期一致性 ─────────────────────────────────────────────────────
+
+namespace {
+
+/// 一块带常驻宏观场的 PDF 块，用来构造「部分块可采样」的装配。
+opencal::SimulationAssembly::BlockState make_macro_block(Index nx, Index ny) {
+    opencal::SimulationAssembly::BlockState blk;
+    blk.nx = nx;
+    blk.ny = ny;
+    blk.nz = 1;
+    auto storage =
+        std::make_shared<opencal::domain::FieldStorage>(nx * ny, 4);
+    auto& d = blk.distributions.emplace_back();
+    d.name = "fluid";
+    d.lattice_tag = opencal::LatticeTag::D2Q9;
+    d.representation = opencal::RepresentationKind::Pdf;
+    d.has_macro_fields = true;
+    d.has_force_field = false;
+    d.macro_storage = storage;
+    d.macro_view.emplace(*storage, nx, ny, 1);
+    return blk;
+}
+
+} // namespace
+
+/// 异构块：一块有宏观视图、一块没有。采样器遇到缺视图的块会整次本地
+/// 返回，其他 rank 继续归约就会挂死；装配期必须直接报错。
+TEST(ObserverAssembly, RejectsHeterogeneousBlocksWithoutMacroView) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.emplace_back();
+
+    EXPECT_THROW(
+        opencal::observers::require_macro_views_everywhere(sim, nullptr),
+        std::exception);
+}
+
+/// 全部块都能取到视图时不得误报。
+TEST(ObserverAssembly, AcceptsBlocksThatAllExposeMacroView) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.push_back(make_macro_block(3, 1));
+
+    EXPECT_NO_THROW(
+        opencal::observers::require_macro_views_everywhere(sim, nullptr));
 }
 
 } // namespace

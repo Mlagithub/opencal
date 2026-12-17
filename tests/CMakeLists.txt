@@ -17,6 +17,7 @@ add_executable(opencal_tests
     test_async_export.cpp
     test_csv_format.cpp
     test_force_snapshot.cpp
+    test_output_naming.cpp
     test_observer_sampling.cpp
     test_link_patch_consistency.cpp
     test_moment_collision.cpp
@@ -29,6 +30,7 @@ add_executable(opencal_tests
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
     test_boundary_condition.cpp
+    test_wall_periodic_neighbour.cpp
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp

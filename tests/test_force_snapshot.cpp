@@ -54,6 +54,7 @@ TEST(ForceSnapshot, RestingFluidPushesTheWallWithHydrostaticPressure) {
 
     const auto snapshot = observers::sample_momentum_exchange<Lattice>(
         view, grid.flags, RestingWallGrid::NX, RestingWallGrid::NY, 1,
+        false, false, false,
         core::span<const core::Index>(grid.wall.data(), grid.wall.size()), 0);
 
     ASSERT_TRUE(snapshot.node_force.size() == grid.wall.size());
@@ -75,6 +76,7 @@ TEST(ForceSnapshot, OnlyDirectionsFacingFluidContribute) {
 
     const auto snapshot = observers::sample_momentum_exchange<Lattice>(
         view, solids, RestingWallGrid::NX, RestingWallGrid::NY, 1,
+        false, false, false,
         core::span<const core::Index>(grid.wall.data(), grid.wall.size()), 0);
 
     const auto total = snapshot.total();

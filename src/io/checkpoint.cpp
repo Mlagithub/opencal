@@ -223,36 +223,12 @@ std::string CheckpointManager::path_for(core::Index step) const
     return oss.str();
 }
 
-std::vector<std::string>
-CheckpointManager::stale_paths_after(core::Index incoming_step) const
-{
-    if (keep_count_ <= 0)
-        return {};
-
-    // 待写入的这一份也参与保留窗口：否则 keep=1 时上一份永远删不掉。
-    auto steps = list();
-    if (std::find(steps.begin(), steps.end(), incoming_step) == steps.end())
-        steps.push_back(incoming_step);
-    std::sort(steps.begin(), steps.end());
-    if (static_cast<int>(steps.size()) <= keep_count_)
-        return {};
-
-    const std::size_t drop =
-        steps.size() - static_cast<std::size_t>(keep_count_);
-    std::vector<std::string> stale;
-    stale.reserve(drop);
-    for (std::size_t i = 0; i < drop; ++i)
-    {
-        // 乱序提交时 incoming 可能落在窗口外，但它就是刚写完的那份，不能删。
-        if (steps[i] == incoming_step)
-            continue;
-        stale.push_back(path_for(steps[i]));
-    }
-    return stale;
-}
-
 void CheckpointManager::cleanup()
 {
+    // keep_count_ == 0 表示不设上限；这里必须与构造函数文档一致，否则
+    // 每次裁剪都会把全部快照删光。
+    if (keep_count_ <= 0)
+        return;
     auto cps = list();
     if (static_cast<int>(cps.size()) <= keep_count_)
         return;
