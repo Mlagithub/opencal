@@ -79,6 +79,22 @@ token 顺序固定，全小写，下划线分隔：
 - 不符合本规范的配置直接删除，不为单次实验保留旁路目录。
 - 文件名同时决定运行时的算例名与输出目录名，改名必须同步 `tools/run_all_examples.py` 中的算例键、已有基线目录与文档中的复现命令。
 
+## 运行收尾与失败传播
+
+这两条约束横跨观察器、异步写盘队列与 MPI 生命周期；改动其中任一处都必须同时满足。
+
+### 1. 收尾顺序固定为 `drain → barrier → 析构`
+
+- 任何退出路径都必须先排空 `AsyncExportQueue`（`drain()`），再做跨 rank 的 barrier（`MPI_Finalize` 之前），最后才析构队列、观察器与装配体。顺序颠倒会让收尾输出丢失，或让观察器在队列仍在写时被销毁。
+- `barrier` 只同步 rank，不等待本 rank 的后台写盘线程；不能用 barrier 替代队列顺序。需要先后可见的输出（例如 PVTI 清单与 piece）必须走保序通道，而不是靠屏障碰运气。
+- 析构会兜底调用 `finalize()` 且不抛异常；`finalize()` 的收尾结果必须并入 `drain()` 的返回值，中途异常要留下 false，避免后续调用静默返回「收尾成功」而排空从未发生。
+
+### 2. worker 异常必须让运行失败
+
+- 后台 worker 抛出的异常不允许被吞掉：队列记录首个失败（步号 + 消息），`drain()` 在主线程打印带步号的 ERROR 并返回 false，`Simulation::run()` 据此抛出，进程以非零码退出。
+- `Fatal` 失败让运行失败；`NonFatal` 记 ERROR 并作废该输出。`NonFatal` 只用于可选输出（例如断点快照），不能用来掩盖正式输出（场快照、CSV、PVTI 清单）的写入失败。
+- worker 内不打日志，同一条消息由主线程在 `drain()` 时统一输出；禁止只记日志后继续，也禁止丢掉 `write()` 的返回值。
+
 ## 构建环境
 
 所有构建目录都是 Ninja + `Release` + double 精度。路径按本机实际安装写死，不依赖 vcvars。
@@ -156,7 +172,13 @@ cmake -S . -B build_mpi_cuda -G Ninja `
   -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
   -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=ON `
   -DCMAKE_CUDA_ARCHITECTURES=75
-mpiexec -n 2 build_mpi_cuda\bin\opencal_examples.exe --config case.yaml --output-dir out\run
+mpiexec -n 2 build_mpi_cuda\bin\opencal_examples.exe --config examples/flow/channel_2d_re5.yaml --output-dir out\run
+```
+
+验收门禁统一用 `python tools/verify.py --list` 里 tier A 的 `channel_couette`（配置 `examples/flow/channel_2d_re5.yaml`，判据 `linearity_rel_err` 与 `slope_rel_err`）：
+
+```powershell
+python tools/verify.py --case channel_couette --build-dir build_mpi_cuda
 ```
 
 GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
@@ -168,4 +190,4 @@ GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
 - **MPI 交换走设备**：`Execution.Backend=Cuda` 时 halo 由 `GpuHaloPackStrategy` 打包/解包（读设备上的分布函数），宿主缓冲只做传输载体，`Execution.Communication.PdfMode` 只能是 `FullPdf`。
 - 单机多 rank 都落在 device 0（`CMAKE_CUDA_ARCHITECTURES=75`），多卡真机与 GPU-aware MPI 都还没做。
 
-验证多 rank 是否一致：同一算例 `-n 1`（`Blocks=[1,1,1]`）与 `-n 2`（`Blocks=[2,1,1]`）各跑一次，比较 `FieldSnapshot` 的内区（去掉 halo 重叠层）应逐位相同。块数多于 rank 数时同样适用：`Blocks=[2,2,2]` 在 `-n 2`（每 rank 4 块）与 `-n 8`（每 rank 1 块）下也必须逐位相同，且 PVTI 的 piece 数等于各 rank 块数之和。
+验证多 rank 是否一致：同一算例在 `-n 1` 与 `-n 2`（`Blocks=[2,1,1]`）下各跑一次，比较 `FieldSnapshot` 的内区（去掉 halo 重叠层）应逐位相同。`-n 1` 时 MPI 未启用（`MpiEnvironment` 的 `enabled_ = size > 1` 为假），`compile_case` 的分解阶段直接以 `use_mpi = false` 返回，配置里的 `Blocks` 不会被读取；因此 `-n 1` 的对照口径是「全局单块」，不能写成 `Blocks=[1,1,1]`。`-n 2` 未在配置中写 `Blocks` 时按 `{size,1,1}` 分解，等价于 `Blocks=[2,1,1]`。块数多于 rank 数时同样适用：`Blocks=[2,2,2]` 在 `-n 2`（每 rank 4 块）与 `-n 8`（每 rank 1 块）下也必须逐位相同，且 PVTI 的 piece 数等于各 rank 块数之和。
