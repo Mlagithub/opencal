@@ -53,15 +53,12 @@ public:
     /// List available checkpoint step numbers, sorted ascending.
     std::vector<core::Index> list() const;
 
-    /// Delete snapshots beyond `keep_count`.  Lists the directory, so it must run
-    /// after every pending snapshot write has finished.
+    /// Delete published snapshots beyond `keep_count`; `keep_count == 0` keeps
+    /// every snapshot. May run while snapshot writes are still in flight:
+    /// temporary files use a different suffix, so only already-published files
+    /// are considered, and the newest `keep_count` of them are always retained.
+    /// Must not be called from a background write task.
     void cleanup();
-
-    /// 一次写入 `incoming_step` 之后应当删除的文件路径（保留策略）。
-    ///
-    /// 命名与目录列举都在调用线程完成：后台写盘线程只拿到一组已经解析好的
-    /// 路径做删除，既不列举目录，也不读 MPI 状态。
-    std::vector<std::string> stale_paths_after(core::Index incoming_step) const;
 
     const std::string& dir() const { return dir_; }
 

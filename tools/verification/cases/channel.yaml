@@ -39,3 +39,70 @@ cases:
     checks:
       - { field: linearity_rel_err, op: "abs<=", limit: 0.01, what: "Couette 剖面偏离直线" }
       - { field: slope_rel_err, op: "abs<=", limit: 0.01, what: "Couette 剪切斜率对 U/H" }
+
+  # 同一物理算例的三种分解：单块（1 rank）、沿 x 拆两块（2 rank）、拆四块
+  # （2 rank，每 rank 两块）。200~2000 步的每个采样步都要求沿 x 均匀，并逐
+  # 节点、逐时间步比较三条路径，确认分解只改变节点归属，不改变离散。
+  #
+  # 相对差字段的尺度取下界 1（max(|a|,|b|,1)）：uy 这类零真值字段没有可
+  # 用的相对尺度，除自身只会放大舍入噪声，因此实际比较的是绝对差。
+  # x 向探针必须整行落在流体中（y=1 与 y=62 两条），且覆盖整个周期方向；
+  # 若探针行含固体节点或只截取部分 x，就观察不到沿 x 的变化，均匀性判据
+  # 会在“没采到”的情况下假通过。
+  - name: channel_couette_decomposition
+    tier: B
+    config: examples/flow/channel_2d_re5.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 2000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split4
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 4
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: couette_decomposition
+    checks:
+      - { field: single_rho_dev, op: "abs<=", limit: 1.0e-10, what: "单块路径 rho 沿 x 不变" }
+      - { field: single_ux_dev, op: "abs<=", limit: 1.0e-10, what: "单块路径 ux 沿 x 不变" }
+      - { field: single_uy_dev, op: "abs<=", limit: 1.0e-10, what: "单块路径 uy 沿 x 不变" }
+      - { field: split_rho_dev, op: "abs<=", limit: 1.0e-10, what: "2 块路径 rho 沿 x 不变" }
+      - { field: split_ux_dev, op: "abs<=", limit: 1.0e-10, what: "2 块路径 ux 沿 x 不变" }
+      - { field: split_uy_dev, op: "abs<=", limit: 1.0e-10, what: "2 块路径 uy 沿 x 不变" }
+      - { field: split4_rho_dev, op: "abs<=", limit: 1.0e-10, what: "4 块路径 rho 沿 x 不变" }
+      - { field: split4_ux_dev, op: "abs<=", limit: 1.0e-10, what: "4 块路径 ux 沿 x 不变" }
+      - { field: split4_uy_dev, op: "abs<=", limit: 1.0e-10, what: "4 块路径 uy 沿 x 不变" }
+      - { field: single_split_rho_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 rho 逐点一致" }
+      - { field: single_split_ux_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 ux 逐点一致" }
+      - { field: single_split_uy_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 uy 逐点一致" }
+      - { field: single_split4_rho_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 rho 逐点一致" }
+      - { field: single_split4_ux_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 ux 逐点一致" }
+      - { field: single_split4_uy_diff, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 uy 逐点一致" }
+      - { field: split_split4_rho_diff, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 rho 逐点一致" }
+      - { field: split_split4_ux_diff, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 ux 逐点一致" }
+      - { field: split_split4_uy_diff, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 uy 逐点一致" }
+      - { field: single_split_rho_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 rho 相对差" }
+      - { field: single_split_ux_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 ux 相对差" }
+      - { field: single_split_uy_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的 uy 相对差" }
+      - { field: single_split4_rho_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 rho 相对差" }
+      - { field: single_split4_ux_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 ux 相对差" }
+      - { field: single_split4_uy_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的 uy 相对差" }
+      - { field: split_split4_rho_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 rho 相对差" }
+      - { field: split_split4_ux_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 ux 相对差" }
+      - { field: split_split4_uy_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的 uy 相对差" }
+      - { field: single_split_mass_flow_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的流量相对差" }
+      - { field: single_split_ke_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 2 块的动能相对差" }
+      - { field: single_split4_mass_flow_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的流量相对差" }
+      - { field: single_split4_ke_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的动能相对差" }
+      - { field: split_split4_mass_flow_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的流量相对差" }
+      - { field: split_split4_ke_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的动能相对差" }

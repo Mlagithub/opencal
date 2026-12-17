@@ -1,0 +1,57 @@
+# 归约计数窗口：七个需要全局求和的观察器同间隔采样，用 Trace 构建的日志
+# 统计每个采样步的集合通信次数。不挂快照与断点，避免写盘任务混入计数。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 100
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "PointProbe"
+      interval: 10
+      output_path: "point_probe.csv"
+      x: 16
+      y: 16
+    - type: "LineProbe"
+      interval: 10
+      output_path: "line_probe.csv"
+      axis: 0
+      y: 32
+    - type: "FlowRate"
+      interval: 10
+      output_path: "flow_rate.csv"
+      axis: 0
+      pos: 32
+      face_area: 1.0
+    - type: "MassFlowRate"
+      interval: 10
+      output_path: "mass_flow_rate.csv"
+      normal_dir: 0
+      plane_pos: 32
+    - type: "CuttingPlane"
+      interval: 10
+      output_path: "cutting_plane.csv"
+      plane_axis: 1
+      plane_pos: 32
+    - type: "Enstrophy"
+      interval: 10
+      output_path: "enstrophy.csv"
+    - type: "KineticEnergy"
+      interval: 10
+      output_path: "kinetic_energy.csv"
+  Backend: "CpuOmp"
+
+Zones: []

@@ -1,0 +1,38 @@
+# 能谱采样窗口：Shell 平均需要力矩表示的全局速度场，PDF 表示下观察器会被
+# 能力探测拒绝，所以单独用三维力矩算例覆盖 spectrum 写盘任务。
+# 32³ 只用来产生可解析的能谱行，不用于物理判据。
+Domain:
+  Resolution: 32
+  Size: [1.0, 1.0, 1.0]
+  Periodic: ["x", "y", "z"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q27"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.01
+
+Execution:
+  MaxSteps: 100
+  IOThreads: 2
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "KineticEnergySpectrum"
+      interval: 20
+      output_path: "spectrum.csv"
+    # 性能观察器最后挂，计时窗口覆盖能谱的 staging 开销。
+    - type: "PerformanceObserver"
+      interval: 1
+      output_path: "perf.csv"
+  Backend: "CpuOmp"
+
+Zones: []

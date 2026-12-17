@@ -86,6 +86,18 @@ public:
     {
         return std::nullopt;
     }
+
+    /// 第 `block` 块的宏观快照（本 rank 的本地块序号）。
+    ///
+    /// 表示层自己持有常驻宏观场的（PDF），逐块视图由块状态提供，这里返回
+    /// 空；没有常驻宏观场的（力矩）按块号回答，块号超出实现支持的范围时返回
+    /// 空。采样器必须用这个入口而不是 `macro(0)`：固定取第 0 块会让多块
+    /// 采样把同一份数据当成每一块的结果。
+    virtual std::optional<domain::MacroFieldView>
+    macro_for_block(std::size_t /*block*/) const
+    {
+        return std::nullopt;
+    }
 };
 
 /// Neutral fallback used before a representation installs its services.

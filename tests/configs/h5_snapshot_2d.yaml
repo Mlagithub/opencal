@@ -1,0 +1,27 @@
+# 二维 Taylor-Green 涡的场快照：周期域上没有壁面，快照内容只由初始场与
+# 碰撞决定，因此不同分块写出的节点值应当逐位相同。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 200
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 50
+  Backend: "CpuOmp"
+
+Zones: []

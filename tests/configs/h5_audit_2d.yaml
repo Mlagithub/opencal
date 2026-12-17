@@ -1,0 +1,80 @@
+# 200 步全观察器审计：周期域让所有坐标观察器都落在流体里，分块取 4 块是为了
+# 让同一次运行同时产生 snapshot/checkpoint/finalize/pvti 四种写盘任务。
+# 能谱需要力矩表示，由另一个窗口覆盖，因此这里不挂 KineticEnergySpectrum。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 200
+  IOThreads: 2
+  Convergence:
+    Enabled: true
+    Mode: "Statistics"
+    Tolerance: 1.0e-6
+    Interval: 10
+    WindowSize: 20
+    Warmup: 0
+    OutputPath: "convergence.csv"
+  Checkpoint:
+    Enabled: true
+    Interval: 70
+    Keep: 0
+    Directory: "checkpoints"
+  Observers:
+    - type: "PointProbe"
+      interval: 10
+      output_path: "point_probe.csv"
+      x: 16
+      y: 16
+    - type: "LineProbe"
+      interval: 10
+      output_path: "line_probe.csv"
+      axis: 0
+      y: 32
+    - type: "FlowRate"
+      interval: 10
+      output_path: "flow_rate.csv"
+      axis: 0
+      pos: 32
+      face_area: 1.0
+    - type: "MassFlowRate"
+      interval: 10
+      output_path: "mass_flow_rate.csv"
+      normal_dir: 0
+      plane_pos: 32
+    - type: "CuttingPlane"
+      interval: 10
+      output_path: "cutting_plane.csv"
+      plane_axis: 1
+      plane_pos: 32
+    - type: "TimeAveragedField"
+      interval: 10
+      start_step: 0
+      output_path: "time_averaged.csv"
+    - type: "Enstrophy"
+      interval: 10
+      output_path: "enstrophy.csv"
+    - type: "KineticEnergy"
+      interval: 10
+      output_path: "kinetic_energy.csv"
+    - type: "FieldSnapshot"
+      interval: 45
+    # 性能观察器必须最后挂：它的计时窗口覆盖本轮其他观察器的开销。
+    - type: "PerformanceObserver"
+      interval: 1
+      output_path: "perf.csv"
+  Backend: "CpuOmp"
+
+Zones: []

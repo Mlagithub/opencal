@@ -1,0 +1,30 @@
+# 二维 Taylor-Green 涡：全域周期、无壁面，任何分块都只是把同一组节点分给
+# 不同块，残差序列与统计收敛序列因此应当逐位一致。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 200
+  Convergence:
+    Enabled: true
+    # 判据只用来驱动采样，不要求真的收敛：容差取到不可达，200 步内不会提前截断。
+    Mode: "Absolute"
+    Tolerance: 1.0e-12
+    Interval: 10
+    Warmup: 0
+    OutputPath: "residual.csv"
+  Backend: "CpuOmp"
+
+Zones: []

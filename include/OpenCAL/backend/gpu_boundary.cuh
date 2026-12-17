@@ -18,6 +18,21 @@
 namespace opencal::backend {
 
 // ============================================================================
+//  GpuWallTopology — 壁面扫部查邻居所需的块拓扑
+// ============================================================================
+
+/// 与宿主 BlockDomain::per_x/per_y/per_z 同义；壁面节点在周期轴上要回绕，
+/// 非周期轴越界则视为没有流体邻居。nx/ny/nz 是本块（不是全局）网格。
+struct GpuWallTopology {
+    core::Index nx = 1;
+    core::Index ny = 1;
+    core::Index nz = 1;
+    bool        per_x = false;
+    bool        per_y = false;
+    bool        per_z = false;
+};
+
+// ============================================================================
 //  GpuBoundaryInfo — per-zone boundary data for GPU
 // ============================================================================
 
@@ -40,6 +55,7 @@ __global__ void launch_bounce_back_kernel(
     const core::Index*  d_wall_nodes,
     core::Index         N_wall,
     core::Index         N_total,
+    GpuWallTopology     topology,
     int                 parity);
 
 template <typename Lattice>
@@ -51,6 +67,7 @@ __global__ void launch_moving_wall_kernel(
     core::Index         N_wall,
     core::Index         N_total,
     core::Vector<core::real_t, 3> wall_u, // wall velocity (3 components)
+    GpuWallTopology     topology,
     int                 parity);
 
 /// Periodic boundary: copies PDFs from src nodes to dst nodes.
@@ -73,22 +90,6 @@ __global__ void launch_zero_gradient_kernel(
     core::Index                       N_total,
     const DeviceZeroGradientParams*   params,
     int                               parity);
-
-// ============================================================================
-//  launch_gpu_boundary — host-callable dispatch
-// ============================================================================
-
-/// Launch GPU boundary kernel for one zone.  Dispatches on
-/// (LatticeTag × boundary_kind).
-void launch_gpu_boundary(
-    LatticeTag             lattice_tag,
-    const GpuBoundaryInfo& info,
-    core::real_t*          d_pdfs,
-    core::real_t*          d_macro,
-    const uint8_t*         d_flags,
-    core::Index            N_total,
-    int                    parity,
-    cudaStream_t           stream);
 
 } // namespace opencal::backend
 

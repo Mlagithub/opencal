@@ -1,0 +1,29 @@
+# 二维 Taylor-Green 涡的时间平均统计：每块各自累计、收尾各写一份带块号的
+# CSV，合并后按全局坐标排序即可与单块结果逐字节比较。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 200
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "TimeAveragedField"
+      interval: 10
+      start_step: 0
+      output_path: "time_averaged.csv"
+  Backend: "CpuOmp"
+
+Zones: []

@@ -60,8 +60,10 @@ public:
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
+                // 同 BounceBack：周期轴回绕，非周期轴越界即无邻居。
                 auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
 
                 if (!opt_neighbor) continue;
 

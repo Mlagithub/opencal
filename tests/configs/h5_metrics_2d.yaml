@@ -1,0 +1,27 @@
+# 性能基线窗口：只挂逐样本性能观察器，主线程耗时里不混入其他观察器开销。
+Domain:
+  Resolution: 64
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 200
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "PerformanceObserver"
+      interval: 1
+      output_path: "perf.csv"
+  Backend: "CpuOmp"
+
+Zones: []

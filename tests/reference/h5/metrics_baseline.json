@@ -1,0 +1,19 @@
+{
+  "allreduce_per_sample": {
+    "max_per_sample": 1.0,
+    "sum_per_sample": 2.0,
+    "total_per_sample": 3.0
+  },
+  "checkpoint_net_ms": 0.0785,
+  "checkpoint_step_overhead_ms": 0.647,
+  "d2h_note": "CUDA \u540e\u7aef\u672a\u6784\u5efa\uff0cpre-observer D2H \u4e0d\u5b58\u5728",
+  "finalize_s": 0.215,
+  "mlups": 4.16,
+  "normal_step_overhead_ms": 0.37,
+  "pre_observer_d2h": null,
+  "sample_step_overhead_ms": 0.5685,
+  "snapshot_step_overhead_ms": 1.203,
+  "spectrum_finalize_s": 0.237,
+  "spectrum_mlups": 8.15,
+  "spectrum_step_overhead_ms": 0.451
+}
