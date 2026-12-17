@@ -306,6 +306,12 @@ namespace opencal
         if (config.threads < 0)
             config.threads = 0;
 
+        // 后台写盘线程数：负值按同步处理，避免无意义的线程创建失败。
+        config.io_threads = static_cast<int>(
+            core::get_val_or<int64_t>(root_view, "Execution.IOThreads", 1));
+        if (config.io_threads < 0)
+            config.io_threads = 0;
+
         if (auto cv = root_view.lookup("Execution.Convergence"))
         {
             const auto &value = cv.value();

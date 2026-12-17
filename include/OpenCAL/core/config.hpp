@@ -108,6 +108,9 @@ namespace opencal
         /// OpenMP thread count for CpuOmp.  0 = OpenMP default
         /// (OMP_NUM_THREADS or every available core).  Ignored elsewhere.
         int threads = 0;
+        /// 后台写盘线程数：0 表示所有输出在观察器内同步写，1 表示单个后台
+        /// 线程按提交顺序写，N>1 时追加型输出仍走那个保序线程。
+        int io_threads = 1;
         RepresentationKind representation = RepresentationKind::Pdf;
         GridSpec grid;
         /// Physical ⇄ lattice scaling, resolved once from Physics.* and the

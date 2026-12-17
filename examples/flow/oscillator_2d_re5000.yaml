@@ -18,7 +18,7 @@ Execution:
   Observers:
     - type: "FieldSnapshot"
       interval: 100
-  MaxSteps: 10000
+  MaxSteps: 20000
   Convergence:
     Enabled: true
     Tolerance: 1e-3
@@ -26,7 +26,7 @@ Execution:
     Mode: "Statistics"
     Factor: 0.3
     Warmup: 200
-  Backend: "CpuOmp"
+  Backend: "Cuda"
 
 Zones:
   # ==========================================

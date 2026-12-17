@@ -309,6 +309,18 @@ Execution:
       OpenMP thread count for the CpuOmp backend.
       0 = OpenMP default (OMP_NUM_THREADS or every available core).
       Ignored by other backends.
+  IOThreads:
+    type: int64
+    required: false
+    default: 1
+    min: 0
+    max: 16
+    description: >
+      Background export threads. 0 writes every output synchronously inside the
+      observer; 1 uses a single background thread that executes writes in
+      submission order; N>1 adds parallel writers for whole-file outputs while
+      append-style outputs (kinetic-energy spectrum) keep the ordered thread.
+      Small payloads stay synchronous regardless of this value.
   # ── Convergence monitoring ──
   Convergence:
     Enabled:

@@ -12,6 +12,7 @@
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
+#include <cstddef>
 #include <memory>
 
 namespace opencal::observers::moment {
@@ -32,11 +33,22 @@ public:
 
     /// Common macro capability: both representations expose rho/u, so the
     /// moment adapter can answer the same queries the PDF one does.
+    ///
+    /// 返回的是「本步快照」：同一 (step, parity) 内的调用复用同一份重建结果，
+    /// 只有引擎推进后才重新 sync_to_host 并重算。一个 interval 上挂多个采样
+    /// observer 时，全网格重算与设备到主机的同步都只发生一次。
     std::optional<domain::MacroFieldView>
     macro(std::size_t block = 0) const override
     {
         if (block != 0)
             return std::nullopt;
+
+        // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
+        // 走完一步后两者都会变，缓存自然失效，不会把上一步的数据当成当前值。
+        const core::Index step = static_cast<core::Index>(engine_.step_index());
+        const int parity = engine_.storage().current_index();
+        if (macro_view_ && step == snapshot_step_ && parity == snapshot_parity_)
+            return snapshot_view();
 
         // The stored velocity is the momentum velocity.  Observers see the
         // physical velocity, which adds the half-force correction; the
@@ -71,9 +83,14 @@ public:
                 macro_view_->set_pi(n, c, cur.pi(n, c));
         }
 
-        return domain::MacroFieldView(
-            domain::AnyFieldView(*macro_view_), nx_, ny_, nz_);
+        snapshot_step_ = step;
+        snapshot_parity_ = parity;
+        ++macro_rebuilds_;
+        return snapshot_view();
     }
+
+    /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
+    std::size_t macro_rebuilds() const { return macro_rebuilds_; }
 
     double kinetic_energy() const override
     {
@@ -81,11 +98,22 @@ public:
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
-    void write_spectrum(std::ostream& out, core::Index step) const override
+    void stage_spectrum(MomentSpectrumStage& stage) const override
     {
+        // 设备层先同步到主机，否则拷到的是上一步的数据。
         engine_.sync_to_host();
-        opencal::observers::moment::write_spectrum(
-            engine_.current_view(), nx_, ny_, nz_, dim_, step, out);
+        stage.nx = nx_;
+        stage.ny = ny_;
+        stage.nz = nz_;
+        stage.dim = dim_;
+        stage.velocity.resize(
+            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_));
+        auto view = engine_.current_view();
+        for (core::Index i = 0; i < nodes_; ++i)
+            for (int d = 0; d < dim_; ++d)
+                stage.velocity[static_cast<std::size_t>(i) *
+                                   static_cast<std::size_t>(dim_) +
+                               static_cast<std::size_t>(d)] = view.u(i, d);
     }
 
     std::array<core::real_t, 3> wall_force() const override
@@ -120,6 +148,13 @@ private:
     using state_t = opencal::representation::moment::MomentState<
         Engine::dim, core::real_t, core::real_t>;
 
+    /// 把私有层包装成观察者用的宏观视图。
+    std::optional<domain::MacroFieldView> snapshot_view() const
+    {
+        return domain::MacroFieldView(
+            domain::AnyFieldView(*macro_view_), nx_, ny_, nz_);
+    }
+
     Engine& engine_;
     core::Index nodes_;
     int dim_;
@@ -128,6 +163,9 @@ private:
     core::Index nz_;
     mutable std::unique_ptr<state_t> macro_state_;
     mutable std::unique_ptr<view_t> macro_view_;
+    mutable core::Index snapshot_step_ = 0;
+    mutable int snapshot_parity_ = 0;
+    mutable std::size_t macro_rebuilds_ = 0;
 };
 
 } // namespace opencal::observers::moment

@@ -55,6 +55,14 @@ namespace opencal
                                const std::string &name,
                                const std::string &output_dir = ".");
 
+        /// 未走 run() 的调用方也要有机会落盘；析构里的收尾不抛异常。
+        ~Simulation();
+
+        Simulation(const Simulation &) = delete;
+        Simulation &operator=(const Simulation &) = delete;
+        Simulation(Simulation &&) = default;
+        Simulation &operator=(Simulation &&) = default;
+
         const Config &config() const { return config_; }
         const std::string &output_dir() const { return output_dir_; }
 
@@ -69,6 +77,12 @@ namespace opencal
 
         /// initialize() + advance until Execution.MaxSteps or a stop.
         void run();
+
+        /// 收尾：观察器 finalize → 排空 IO 队列 → 断点保留策略清理。
+        /// run() 会调用它；分段驱动（step()/run_to()）的调用方也应显式调用，
+        /// 否则 TimeAveragedField 这类累计型观察器不会产出文件。可重复调用，
+        /// 返回 false 表示后台写盘失败（已记录 ERROR）。析构会兜底调用一次。
+        bool finalize();
 
         /// Write a snapshot of the committed state at the current step.
         bool save_checkpoint();
@@ -93,6 +107,7 @@ namespace opencal
 
     private:
         Simulation() = default; // private — only init() constructs
+
         void compile();
 
         /**
@@ -107,6 +122,10 @@ namespace opencal
         std::string output_dir_;
         std::shared_ptr<SimulationAssembly> assembly_;
         core::Timer timer_;
+        /// finalize() 只能生效一次：收尾任务会 move 走累计量，重复提交会写出
+        /// 空文件。
+        bool finalized_ = false;
+        bool finalize_ok_ = true;
     };
 
 } // namespace opencal

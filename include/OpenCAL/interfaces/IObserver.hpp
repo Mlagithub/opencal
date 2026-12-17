@@ -65,6 +65,8 @@ public:
 
     /// Return true if this observer needs host-side macro fields (rho, u)
     /// to be up-to-date before process() is called.
+    /// The driver evaluates this for the observers scheduled on a step and
+    /// runs the pre-observer host fetch only if one of them asks for it.
     /// Default: true (conservative — works with CPU and GPU backends).
     virtual bool needs_host_macro() const { return true; }
 
@@ -72,6 +74,14 @@ public:
     /// up-to-date before process() is called.
     /// Default: false (most observers only read macro fields).
     virtual bool needs_host_pdf() const { return false; }
+
+    /// End-of-run hook for observers that accumulate across steps.
+    ///
+    /// Called once by the Simulation before the I/O queue is drained, never
+    /// from a destructor: a destructor cannot report failures and may run
+    /// after the output directory or the queue is gone.  Implementations must
+    /// be idempotent, and must not touch simulation state.
+    virtual void finalize() {}
 };
 
 } // namespace opencal::core

@@ -33,6 +33,8 @@ private:
     const IObservationServices* services_ = nullptr;
     core::Vector<core::real_t, 3> normal_{1, 0, 0};
     core::real_t face_area_ = 1.0;
+    /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
+    mutable std::optional<core::Index> warned_step_ = std::nullopt;
 };
 
 } // namespace opencal::observers

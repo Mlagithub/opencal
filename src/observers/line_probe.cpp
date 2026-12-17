@@ -84,10 +84,17 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
                                              int /*parity*/) const
 {
+    // 每个块只取一次宏观场：样本按块分组，逐样本取会让同一步的宏观场重复
+    // 重建（力矩表示下每次都是一次全网格重算）。
+    std::vector<std::optional<domain::MacroFieldView>> views;
+    views.reserve(targets_.size());
+    for (const auto& target : targets_)
+        views.push_back(live_macro(target, services_));
+
     std::vector<core::real_t> vals;
     vals.reserve(samples_.size() * 3);
     for (const auto& sample : samples_) {
-        const auto view = live_macro(targets_[sample.target], services_);
+        const auto& view = views[sample.target];
         if (!view)
             return {};
         vals.push_back(view->rho(sample.node));
@@ -100,21 +107,41 @@ std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
 void LineProbe::write_rows(core::Index step, int parity) const
 {
     (void)parity;
-    std::size_t current = targets_.size();
-    std::optional<domain::MacroFieldView> view;
+    if (!out_.is_open())
+        return;
+
+    // 每个块只取一次宏观场：样本按块分组，逐样本取会让力矩路径的每一次都
+    // 落到全网格重算上。先建好 views 再遍历，块交替时也不会反复重建。
+    std::vector<std::optional<domain::MacroFieldView>> views;
+    views.reserve(targets_.size());
+    for (const auto& target : targets_)
+        views.push_back(live_macro(target, services_));
+
+    // 整条线的所有行攒进同一块缓冲区再一次写出：逐行流插入会让每个值都走
+    // 一遍格式化状态机，这条线越长开销越明显。
+    row_.clear();
     for (const auto& sample : samples_) {
-        if (sample.target != current) {
-            current = sample.target;
-            view = live_macro(targets_[current], services_);
-        }
+        const auto& view = views[sample.target];
         if (!view)
             continue;
         int gx, gy, gz;
-        target_global_coords(targets_[current], sample.node, gx, gy, gz);
-        out_ << step << ',' << gx << ',' << gy << ',' << gz << ','
-             << view->rho(sample.node) << ',' << view->ux(sample.node) << ','
-             << view->uy(sample.node) << '\n';
+        target_global_coords(targets_[sample.target], sample.node, gx, gy, gz);
+        csv::append_int(row_, step);
+        csv::append_separator(row_);
+        csv::append_int(row_, gx);
+        csv::append_separator(row_);
+        csv::append_int(row_, gy);
+        csv::append_separator(row_);
+        csv::append_int(row_, gz);
+        csv::append_separator(row_);
+        csv::append_value(row_, view->rho(sample.node));
+        csv::append_separator(row_);
+        csv::append_value(row_, view->ux(sample.node));
+        csv::append_separator(row_);
+        csv::append_value(row_, view->uy(sample.node));
+        row_ += '\n';
     }
+    flush_rows();
 }
 
 } // namespace opencal::observers

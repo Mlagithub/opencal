@@ -35,13 +35,13 @@ InitialCondition:
 Execution:
   # 8000 步 ≈ 域内一次流动贯穿（x 方向 400 格 / U=0.05），尾迹基本建立；
   # 这是稳定性验证与出图的最小步数，不是统计收敛步数。
-  MaxSteps: 8000
+  MaxSteps: 40000
   Backend: "Cuda"
   Threads: 8
   Observers:
     # 只保留两张场快照：16M 点的 VTI 单文件约 500 MB，逐步输出会拖垮 IO。
     - type: "FieldSnapshot"
-      interval: 4000
+      interval: 500
     - type: "KineticEnergy"
       interval: 50
       output_path: "kinetic_energy.csv"

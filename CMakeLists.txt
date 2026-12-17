@@ -2,9 +2,23 @@ cmake_minimum_required(VERSION 3.14)
 
 # CUDA flags must be set BEFORE project() / enable_language(CUDA)
 # for compiler ID detection to pick them up.
-if(NOT DEFINED CMAKE_CUDA_FLAGS)
-    set(CMAKE_CUDA_FLAGS "-allow-unsupported-compiler" CACHE STRING "CUDA compiler flags")
+#
+# nvcc 12.x 的 host 编译器白名单只到 VS 2022（MSVC 19.4x）；用 VS 2026
+# （MSVC 14.5x）时，编译器 ID 探测这一步（CMakeCUDACompilerId.cu）就会 #error。
+# 这里不能只在变量“未定义”时才写入：VS Code/CMake Tools 与之前失败的配置会在
+# cache 里留下空的 CMAKE_CUDA_FLAGS，`NOT DEFINED` 判断会跳过，探测继续失败。
+if(CMAKE_CUDA_FLAGS MATCHES "allow-unsupported-compiler")
+    # 已经显式配置：只做归一化（见下面的空格说明）
+    string(STRIP "${CMAKE_CUDA_FLAGS}" _opencal_cuda_flags)
+else()
+    # 归一化很重要：CMAKE_CUDA_FLAGS 为空时直接拼接会得到以空格开头的
+    # 字符串，CMake 按空格切成列表后首元素为空，探测命令行会多一个空参数。
+    string(STRIP "${CMAKE_CUDA_FLAGS} -allow-unsupported-compiler"
+           _opencal_cuda_flags)
 endif()
+set(CMAKE_CUDA_FLAGS "${_opencal_cuda_flags}")
+set(CMAKE_CUDA_FLAGS "${_opencal_cuda_flags}"
+    CACHE STRING "CUDA compiler flags" FORCE)
 
 project(OpenCAL++ VERSION 1.0.0 LANGUAGES C CXX)
 
@@ -217,6 +231,59 @@ endif()
 
 # CUDA GPU backend
 if(OPENCAL_ENABLE_CUDA)
+    # nvcc 12.x 的 host 编译器上限是 MSVC 19.44（VS 2022 17.14）。用 VS 2026
+    # （19.5x）时：nvcc 先报 host 编译器版本不支持，加上
+    # -allow-unsupported-compiler 之后 cudafe++ 会直接以 0xC0000005 崩溃，
+    # 现场只剩一句 ACCESS_VIOLATION。这里在 enable_language(CUDA) 之前给出
+    # 明确结论，避免把工具链不匹配误判成工程问题。
+    if(MSVC AND MSVC_VERSION GREATER_EQUAL 1950)
+        # 探测 nvcc：先看 CMake 已选的编译器，再看 CUDA_PATH，最后才搜 PATH。
+        # 只依赖 find_program 时，某些环境下（PATH 未包含 CUDA、缓存残留
+        # NOTFOUND）会探测不到，守卫被静默跳过。
+        set(_opencal_nvcc "")
+        if(CMAKE_CUDA_COMPILER)
+            set(_opencal_nvcc "${CMAKE_CUDA_COMPILER}")
+        elseif(DEFINED ENV{CUDA_PATH})
+            set(_opencal_nvcc "$ENV{CUDA_PATH}/bin/nvcc.exe")
+        else()
+            find_program(_opencal_nvcc NAMES nvcc)
+        endif()
+        set(_opencal_cuda_major "")
+        if(_opencal_nvcc AND EXISTS "${_opencal_nvcc}")
+            execute_process(COMMAND "${_opencal_nvcc}" --version
+                            OUTPUT_VARIABLE _opencal_nvcc_version
+                            ERROR_QUIET)
+            string(REGEX MATCH "release ([0-9]+)\\."
+                   _opencal_nvcc_match "${_opencal_nvcc_version}")
+            if(CMAKE_MATCH_1)
+                set(_opencal_cuda_major "${CMAKE_MATCH_1}")
+            endif()
+        endif()
+        if(NOT _opencal_cuda_major)
+            message(STATUS
+                "未探测到 nvcc 版本（MSVC ${MSVC_VERSION}）；若 CUDA 构建在 "
+                "cudafe++ 阶段报 0xC0000005，请按 AGENT.md 改用 VS 2022 "
+                "工具集作为 CUDA host 编译器。")
+        endif()
+        if(_opencal_cuda_major AND _opencal_cuda_major LESS 13)
+            message(FATAL_ERROR
+                "CUDA ${_opencal_cuda_major}.x 不支持当前 MSVC "
+                "${MSVC_VERSION}（VS 2026）：nvcc 的 host 编译器检查会失败，"
+                "即使加 -allow-unsupported-compiler，cudafe++ 也会以 "
+                "0xC0000005 崩溃。\n"
+                "可选方案：\n"
+                "  1) 用 VS 2022 工具集（MSVC 19.44）配置 CUDA 构建，并把 "
+                "INCLUDE/LIB 指向同一套 14.44 的 STL：\n"
+                "     -DCMAKE_C_COMPILER=<VS2022>/VC/Tools/MSVC/14.44.*/bin/"
+                "Hostx64/x64/cl.exe\n"
+                "     -DCMAKE_CXX_COMPILER=<同上>\n"
+                "     -DCMAKE_CUDA_HOST_COMPILER=<同上>\n"
+                "     具体环境变量与完整命令见 AGENT.md 的“构建环境”一节。\n"
+                "  2) 或改用支持 VS 2026 的 CUDA 13.x。\n"
+                "CPU 构建不受影响（OPENCAL_ENABLE_CUDA=OFF）。")
+        endif()
+    endif()
+
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING "CUDA architectures")

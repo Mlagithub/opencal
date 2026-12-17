@@ -41,32 +41,37 @@ inline uint64_t htobe64(uint64_t x) {
            ((x << 56) & 0xFF00000000000000ull);
 }
 
-/// Write base64 without line breaks (single contiguous block).
-inline void write_base64_block(std::ostream& out, const unsigned char* data,
-                               std::size_t byte_count) {
+/// Write base64 without line breaks into a pre-sized output buffer.
+/// Appends to `out`; the caller reserves room so the encode loop does not
+/// reallocate once per element.
+inline void append_base64(std::string& out, const unsigned char* data,
+                          std::size_t byte_count) {
     static const char T[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const std::size_t base = out.size();
+    out.resize(base + ((byte_count + 2) / 3) * 4);
+    char* dst = out.data() + base;
     for (std::size_t i = 0; i < byte_count; i += 3) {
         unsigned b0 = data[i];
         unsigned b1 = (i + 1 < byte_count) ? data[i + 1] : 0;
         unsigned b2 = (i + 2 < byte_count) ? data[i + 2] : 0;
         unsigned triple = (b0 << 16) | (b1 << 8) | b2;
-        out << T[(triple >> 18) & 0x3F];
-        out << T[(triple >> 12) & 0x3F];
-        out << ((i + 1 < byte_count) ? T[(triple >> 6) & 0x3F] : '=');
-        out << ((i + 2 < byte_count) ? T[triple & 0x3F] : '=');
+        *dst++ = T[(triple >> 18) & 0x3F];
+        *dst++ = T[(triple >> 12) & 0x3F];
+        *dst++ = ((i + 1 < byte_count) ? T[(triple >> 6) & 0x3F] : '=');
+        *dst++ = ((i + 2 < byte_count) ? T[triple & 0x3F] : '=');
     }
 }
 
-/// Write core::real_t array in VTK XML binary format.
+/// Append one VTK XML binary array to `out`.
 /// The ENTIRE content (header + data) is base64-encoded.
 /// Decoded bytes: [4-byte big-endian header = # of bytes of core::real_t data]
 ///                [core::real_t data, each core::real_t in big-endian]
-inline void write_vtk_binary(std::ostream& out, const core::real_t* data,
-                             std::size_t count) {
+inline void append_binary_array(std::string& out, const core::real_t* data,
+                                std::size_t count) {
     constexpr std::size_t elem_size = sizeof(core::real_t);
-    std::size_t data_bytes = count * elem_size;
-    std::size_t total = sizeof(uint32_t) + data_bytes;
+    const std::size_t data_bytes = count * elem_size;
+    const std::size_t total = sizeof(uint32_t) + data_bytes;
     std::vector<unsigned char> buf(total);
 
     // Header: uint32 big-endian = number of bytes of core::real_t data
@@ -89,11 +94,52 @@ inline void write_vtk_binary(std::ostream& out, const core::real_t* data,
         }
     }
 
-    // Base64 encode the entire buffer (header + data) as one contiguous block
-    write_base64_block(out, buf.data(), total);
+    append_base64(out, buf.data(), total);
 }
 
 } // namespace detail
+
+// =============================================================================
+//  VtkArrayData / VtkImageSnapshot — 与模拟缓冲区解耦的 VTI piece
+// =============================================================================
+//
+//  主线程把字段拷进 VtkArrayData，之后写文件的线程只看到这份拷贝。这样异步
+//  写盘不会跨步持有模拟视图，也不会在写文件时读到下一步的数据。
+
+/// 一段已经拷出模拟缓冲区的 DataArray。
+struct VtkArrayData {
+    std::string name;
+    /// 分量数：`vector == true` 时固定 3，否则为 1。
+    int components = 1;
+    /// 由向量组收集而来的三分量数组。输出顺序先标量、后向量，与同步写入器
+    /// 收集字段的顺序一致。
+    bool vector = false;
+    /// 节点交错布局：values[node * components + component]。
+    std::vector<core::real_t> values;
+};
+
+/// 一份完整的 VTI piece：文件名、extent、Spacing 与 FieldData 都由主线程
+/// 决定，write() 只做编码与落盘。
+struct VtkImageSnapshot {
+    std::string filepath;
+    core::Index nx = 0, ny = 0, nz = 1;
+    double dx = 1.0, dy = 1.0, dz = 1.0;
+    int ox = 0, oy = 0, oz = 0;
+    int gnx_min = 0, gnx_max = 0;
+    int gny_min = 0, gny_max = 0;
+    int gnz_min = 0, gnz_max = 0;
+    std::vector<VtkArrayData> arrays;
+    std::map<std::string, std::string> field_data;
+
+    /// staging 数据量（字段值字节数），用于同步/异步阈值判断。
+    std::size_t staged_bytes() const;
+    /// 编码（大端 + base64 写入预分配缓冲）并一次写出整个文件。
+    bool write() const;
+};
+
+/// 把一段已经渲染好的文本一次写盘，失败返回 false（错误信息由调用方补充）。
+/// 渲染与落盘分开是为了让清单能被搬进写盘队列：主线程只产出文本。
+bool write_text_file(const std::string& path, const std::string& body);
 
 // =============================================================================
 // VTK XML ImageData (.vti) Writer
@@ -193,6 +239,10 @@ public:
         field_data_[key] = oss.str();
     }
 
+    /// 把当前写入器持有的一切（含活动指针指向的数值）拷成快照。
+    /// 同步写与后台写共用同一套字节布局，两条路径因此产出相同文件。
+    VtkImageSnapshot snapshot() const;
+
     bool write();
 
 private:
@@ -241,6 +291,12 @@ public:
     void add_vector(const std::string& name) {
         vectors_.push_back(name);
     }
+
+    /// 渲染整份清单文本（不落盘）。
+    ///
+    /// 拆出来是为了让清单与它描述的 piece 走同一条交付路径：piece 在写盘
+    /// 队列里时，清单在主线程直接写会先于本 rank 的数据可见。
+    std::string render() const;
 
     bool write();
 

@@ -1,5 +1,10 @@
 #include <OpenCAL/observers/flow_rate.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/io/logger.hpp>
+
+#include <array>
+#include <optional>
+#include <vector>
 
 namespace opencal::observers {
 
@@ -36,16 +41,35 @@ void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
                   {"mass_flow", "vol_flow"});
 }
 
-std::vector<core::real_t> FlowRateObserver::compute(core::Index /*step*/,
+std::vector<core::real_t> FlowRateObserver::compute(core::Index step,
                                                     int /*parity*/) const
 {
+    // 每块只取一次宏观场；任一块拿不到就整次采样作废。只累加能拿到视图的
+    // 块会让流量悄悄少算一段横截面，数值看上去仍然合理。
+    std::vector<std::optional<domain::MacroFieldView>> views;
+    views.reserve(targets_.size());
+    for (const auto& target : targets_)
+        views.push_back(live_macro(target, services_));
+
     core::real_t mass_flow = 0.0, vol_flow = 0.0;
-    for (const auto& target : targets_) {
+    for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
+        const auto& target = targets_[bi];
         if (target.nodes.empty())
             continue;
-        const auto view = live_macro(target, services_);
-        if (!view)
-            continue;
+        const auto& view = views[bi];
+        if (!view) {
+            // 同一步内多个块缺视图只提示一次，否则每步刷屏。
+            if (warned_step_ != step) {
+                warned_step_ = step;
+                OPENCAL_WARN("FlowRate: no macro field for block ",
+                             target.block != nullptr
+                                 ? static_cast<long long>(target.block->block_id())
+                                 : -1LL,
+                             " at step ", static_cast<long long>(step),
+                             "; the whole sample is skipped");
+            }
+            return {};
+        }
         for (auto idx : target.nodes) {
             const core::real_t rho = view->rho(idx);
             const core::Vector<core::real_t, 3> u = view->template velocity<3>(idx);
@@ -56,10 +80,11 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index /*step*/,
         }
     }
     // 归约只能在所有块累加完之后做一次：每块各归约会把同一平面的其他块
-    // 重复合计。
-    mass_flow = communication::global_sum(mass_flow);
-    vol_flow = communication::global_sum(vol_flow);
-    return {mass_flow, vol_flow};
+    // 重复合计。两个流量同一算子，打包成一次集合通信。
+    std::array<core::real_t, 2> flows{mass_flow, vol_flow};
+    communication::global_sum_array(
+        core::span<core::real_t>(flows.data(), flows.size()));
+    return {flows[0], flows[1]};
 }
 
 } // namespace opencal::observers

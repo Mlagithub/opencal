@@ -17,7 +17,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <istream>
+#include <memory>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -94,6 +96,34 @@ namespace opencal::pipeline
             std::uint64_t hash_ = kHashOffset;
         };
 
+        /// 内存写入器：把快照序列化到一块连续缓冲区，校验和由落盘任务补齐。
+        /// 主线程用它做 staging，后台任务只拿得到这份拷贝。
+        class BufferWriter
+        {
+        public:
+            explicit BufferWriter(std::vector<char> &out) : out_(out) {}
+
+            template <typename T>
+            void value(const T &v)
+            {
+                bytes(&v, sizeof(T));
+            }
+
+            void bytes(const void *data, std::size_t size)
+            {
+                const auto *first = static_cast<const char *>(data);
+                out_.insert(out_.end(), first, first + size);
+            }
+
+            void reals(const core::real_t *data, std::size_t count)
+            {
+                bytes(data, count * sizeof(core::real_t));
+            }
+
+        private:
+            std::vector<char> &out_;
+        };
+
         /// Reader that recomputes the same checksum while reading.
         class Reader
         {
@@ -138,7 +168,8 @@ namespace opencal::pipeline
             std::uint64_t hash_ = kHashOffset;
         };
 
-        void write_components(Writer &writer, const domain::FieldStorage &storage)
+        template <class WriterT>
+        void write_components(WriterT &writer, const domain::FieldStorage &storage)
         {
             const std::uint64_t count =
                 static_cast<std::uint64_t>(storage.padded_nodes());
@@ -207,7 +238,8 @@ namespace opencal::pipeline
 
         // ── 块级记录：块是快照的单位，一个 rank 可能持有多块 ──────────────
 
-        void write_distribution(Writer &writer,
+        template <class WriterT>
+        void write_distribution(WriterT &writer,
                                 const SimulationAssembly::Distribution &d,
                                 core::Index num_nodes)
         {
@@ -370,7 +402,8 @@ namespace opencal::pipeline
             }
         }
 
-        void write_block(Writer &writer,
+        template <class WriterT>
+        void write_block(WriterT &writer,
                          const SimulationAssembly::BlockState &blk)
         {
             writer.value(static_cast<std::uint32_t>(blk.block_id()));
@@ -442,6 +475,79 @@ namespace opencal::pipeline
 
     } // namespace
 
+    // ── 后台落盘：主线程 staging，任务只持有拷贝 ──────────────────────────
+
+    namespace
+    {
+        std::uint64_t checksum_of(const std::vector<char> &body)
+        {
+            std::uint64_t hash = kHashOffset;
+            if (!body.empty())
+                hash_bytes(hash, body.data(), body.size());
+            return hash;
+        }
+
+        /// 临时文件 + 原子重命名。后台线程调用：不创建目录、不写日志、不读
+        /// MPI 状态。返回 false 表示该次快照作废（临时文件已删除，目录里不会
+        /// 留下可被 restore 选中的残件）。
+        bool write_payload_atomically(const std::string &path,
+                                      const std::vector<char> &body,
+                                      std::uint64_t checksum)
+        {
+            const std::string tmp = path + ".tmp";
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                if (!out.is_open())
+                    return false;
+                out.write(body.data(),
+                          static_cast<std::streamsize>(body.size()));
+                out.write(reinterpret_cast<const char *>(&checksum),
+                          sizeof(checksum));
+                out.flush();
+                if (!out.good())
+                {
+                    out.close();
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    return false;
+                }
+            }
+
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+            std::filesystem::rename(tmp, path, ec);
+            if (ec)
+            {
+                std::filesystem::remove(tmp, ec);
+                return false;
+            }
+            return true;
+        }
+
+        /// 头部 + 块记录。写入器有两套（流式、内存），这里只描述字节布局，
+        /// 保证两条路径产出的内容完全相同。
+        template <class WriterT>
+        void write_snapshot_body(WriterT &writer, const SimulationAssembly &sim,
+                                 const CheckpointSummary &summary)
+        {
+            auto &mpi = communication::MpiGuard::instance();
+
+            writer.value(kMagic);
+            writer.value(kVersion);
+            writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+            writer.value(static_cast<std::uint64_t>(summary.step));
+            writer.value(static_cast<std::int32_t>(summary.parity));
+            writer.value(static_cast<std::uint32_t>(sim.blocks.size()));
+            writer.value(static_cast<std::uint32_t>(mpi.rank()));
+            writer.value(static_cast<std::uint32_t>(mpi.size()));
+
+            // 每块一条独立记录：尺寸、分布与标志场都只在本块内有意义，写成
+            // 一条 rank 级记录会让第二块覆盖第一块。
+            for (const auto &blk : sim.blocks)
+                write_block(writer, blk);
+        }
+    } // namespace
+
     std::string checkpoint_directory(const CheckpointSpec &spec,
                                      const std::string &output_dir)
     {
@@ -476,24 +582,14 @@ namespace opencal::pipeline
     void AssemblyCheckpointCodec::write(std::ostream &out) const
     {
         Writer writer(out);
-
-        auto &mpi = communication::MpiGuard::instance();
-
-        writer.value(kMagic);
-        writer.value(kVersion);
-        writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
-        writer.value(static_cast<std::uint64_t>(summary_.step));
-        writer.value(static_cast<std::int32_t>(summary_.parity));
-        writer.value(static_cast<std::uint32_t>(sim_.blocks.size()));
-        writer.value(static_cast<std::uint32_t>(mpi.rank()));
-        writer.value(static_cast<std::uint32_t>(mpi.size()));
-
-        // 每块一条独立记录：尺寸、分布与标志场都只在本块内有意义，写成一条
-        // rank 级记录会让第二块覆盖第一块。
-        for (const auto &blk : sim_.blocks)
-            write_block(writer, blk);
-
+        write_snapshot_body(writer, sim_, summary_);
         writer.trailer(writer.checksum());
+    }
+
+    void AssemblyCheckpointCodec::encode(std::vector<char> &body) const
+    {
+        BufferWriter writer(body);
+        write_snapshot_body(writer, sim_, summary_);
     }
 
     void AssemblyCheckpointCodec::read(std::istream &in)
@@ -707,6 +803,12 @@ namespace opencal::pipeline
     //  Driver-facing helpers
     // ========================================================================
 
+    bool publish_staged_snapshot(const std::string &path,
+                                 const std::vector<char> &body)
+    {
+        return write_payload_atomically(path, body, checksum_of(body));
+    }
+
     bool save_checkpoint(SimulationAssembly &sim, core::Index step, int parity,
                          const CheckpointSpec &spec,
                          const std::string &output_dir)
@@ -717,6 +819,16 @@ namespace opencal::pipeline
                                       spec.keep);
         AssemblyCheckpointCodec codec(sim, step, parity);
         return manager.save(step, codec);
+    }
+
+    void cleanup_checkpoints(const CheckpointSpec &spec,
+                             const std::string &output_dir)
+    {
+        if (spec.keep <= 0)
+            return;
+        io::CheckpointManager manager(checkpoint_directory(spec, output_dir),
+                                      spec.keep);
+        manager.cleanup();
     }
 
     bool restore_checkpoint(SimulationAssembly &sim, const CheckpointSpec &spec,
@@ -795,6 +907,14 @@ namespace opencal::pipeline
                                            std::string output_dir)
         : sim_(sim), spec_(spec), output_dir_(std::move(output_dir))
     {
+        // 目录在主线程建好：后台任务只写已存在的目录，不做事先的目录创建。
+        std::error_code ec;
+        std::filesystem::create_directories(
+            checkpoint_directory(spec_, output_dir_), ec);
+        if (ec)
+            OPENCAL_ERROR("CheckpointObserver: cannot create ",
+                          checkpoint_directory(spec_, output_dir_), ": ",
+                          ec.message());
     }
 
     bool CheckpointObserver::should_execute(core::Index step) const
@@ -804,9 +924,55 @@ namespace opencal::pipeline
 
     void CheckpointObserver::process(core::Index step, int parity) const
     {
-        if (!save_checkpoint(sim_, step, parity, spec_, output_dir_))
+        // 主线程只做 staging：整份快照先序列化到内存，后台任务拿到的是这份
+        // 拷贝。路径、rank 后缀与保留策略都在这里定死，后台线程只写字节。
+        std::vector<char> body;
+        AssemblyCheckpointCodec codec(sim_, step, parity);
+        codec.encode(body);
+
+        const io::CheckpointManager manager(
+            checkpoint_directory(spec_, output_dir_), spec_.keep);
+        const std::string path = manager.path_for(step);
+
+        // 保留策略在提交时就解析成一组待删路径：后台线程不列举目录，也不
+        // 依赖 MPI 状态。
+        std::vector<std::string> stale = manager.stale_paths_after(step);
+
+        auto payload = std::make_shared<std::vector<char>>(std::move(body));
+        const std::size_t payload_bytes = payload->size();
+
+        auto write = [payload, path, stale = std::move(stale), step]() {
+            if (!publish_staged_snapshot(path, *payload))
+                // 快照是可选的：失败只让这一份作废。队列按 NonFatal 记账，
+                // drain() 带步号打印 ERROR，运行继续。
+                throw std::runtime_error(
+                    "checkpoint: snapshot write failed for step " +
+                    std::to_string(static_cast<unsigned long long>(step)));
+            std::error_code ec;
+            for (const auto &old : stale)
+                std::filesystem::remove(old, ec);
+        };
+
+        if (sim_.io_queue)
+        {
+            sim_.io_queue->submit(step, payload_bytes, "checkpoint",
+                                  std::move(write),
+                                  io::AsyncExportQueue::FailurePolicy::NonFatal);
+            return;
+        }
+
+        // 没有队列时直接写，失败同样只让本次快照作废：与走队列的
+        // NonFatal 策略保持同一语义。
+        try
+        {
+            write();
+        }
+        catch (const std::exception &e)
+        {
             OPENCAL_ERROR("Checkpoint at step ", static_cast<long long>(step),
-                          " failed; the run continues without a snapshot");
+                          " failed: ", e.what(),
+                          "; the run continues without a snapshot");
+        }
     }
 
 } // namespace opencal::pipeline

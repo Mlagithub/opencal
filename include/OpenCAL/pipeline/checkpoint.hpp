@@ -21,6 +21,7 @@
 
 #include <iosfwd>
 #include <string>
+#include <vector>
 
 namespace opencal
 {
@@ -43,6 +44,16 @@ namespace opencal::pipeline
                                      const std::string &output_dir);
 
     /**
+     * @brief 把一份已经序列化好的快照字节发布到 `path`。
+     *
+     * 供后台写盘线程调用：只做「写临时文件 + 校验和 + 原子重命名」，不创建
+     * 目录、不写日志、不读 MPI 状态。失败时删除临时文件并返回 false，目录里
+     * 不会留下可被 restore 选中的残件。`path` 所在目录必须已经存在。
+     */
+    bool publish_staged_snapshot(const std::string &path,
+                                 const std::vector<char> &body);
+
+    /**
      * @brief Serialises one assembled simulation.
      *
      * `write` captures the clock passed at construction; `read` stores the
@@ -59,6 +70,10 @@ namespace opencal::pipeline
         void write(std::ostream &out) const override;
         void read(std::istream &in) override;
 
+        /// 把整份快照（不含结尾校验和）序列化到内存。主线程调用：后台任务
+        /// 只能持有这份拷贝，不能读模拟的活动缓冲区。
+        void encode(std::vector<char> &body) const;
+
         const CheckpointSummary &summary() const { return summary_; }
 
     private:
@@ -70,6 +85,11 @@ namespace opencal::pipeline
     bool save_checkpoint(SimulationAssembly &sim, core::Index step, int parity,
                          const CheckpointSpec &spec,
                          const std::string &output_dir);
+
+    /// Drop snapshots beyond `spec.keep`.  Lists the checkpoint directory, so it
+    /// must run after every queued snapshot write has been drained.
+    void cleanup_checkpoints(const CheckpointSpec &spec,
+                             const std::string &output_dir);
 
     /// Restore the newest snapshot.  Returns false when none exists or it does
     /// not match the compiled assembly.
@@ -108,6 +128,10 @@ namespace opencal::pipeline
         /// The PDF payload is half of a snapshot, so the state must be host
         /// resident before process() reads it.
         bool needs_host_pdf() const override { return true; }
+
+        /// 快照读的是分布函数与标量缓冲，从不读宏观场：命中步上不值得为它
+        /// 做一次全网格宏观 D2H。
+        bool needs_host_macro() const override { return false; }
 
     private:
         SimulationAssembly &sim_;

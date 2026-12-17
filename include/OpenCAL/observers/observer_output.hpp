@@ -2,6 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
+#include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
@@ -76,12 +77,12 @@ public:
     // Write
     // =========================================================================
 
-    /// Write one CSV row (step auto-prepended).
-    void write_csv_row(const std::string& channel,
-                       core::Index step,
-                       const std::vector<core::real_t>& values);
-
     /// Unified VTK ImageData snapshot.
+    ///
+    /// 返回值表示「已提交」：true 意味着每块都已交付（同步路径已写成，异步路径
+    /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
+    /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
+    /// 报告并使运行失败。PVTI 清单与 piece 走同一条保序通道。
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
@@ -101,6 +102,13 @@ public:
                             core::Index step,
                             double dx = 1.0, double dy = 1.0, double dz = 1.0,
                             int index_width = 8);
+
+    // =========================================================================
+    // Async delivery
+    // =========================================================================
+
+    /// 绑定后台写盘队列。未绑定时快照在调用线程直接写（测试与库调用）。
+    void set_export_queue(io::AsyncExportQueue* queue) { queue_ = queue; }
 
     // =========================================================================
     // Manifest
@@ -125,6 +133,8 @@ private:
 
     std::string output_dir_;
     std::map<std::string, Channel> channels_;
+    /// 快照写盘队列；为空时同步写。
+    io::AsyncExportQueue* queue_ = nullptr;
 };
 
 /// Write the end-of-run manifest for the primary macro block, when present.

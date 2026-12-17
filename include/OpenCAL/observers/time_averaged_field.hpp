@@ -35,13 +35,13 @@ class TimeAveragedField : public CsvTimeSeriesObserver {
 public:
     TimeAveragedField() = default;
 
-    ~TimeAveragedField() override { finalize(); }
-
     /// Two-phase init: extracts per-block views, start_step, interval,
     /// output_path from args.
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
-    void finalize() const;
+    /// 冻结累加器并把每块的三个统计文件交给 IO 队列。由仿真在排空队列之前
+    /// 显式调用；析构不再做 IO，重复调用无副作用。
+    void finalize() override;
 
     /// Number of samples taken so far.
     core::Index sample_count() const { return sample_count_; }
@@ -58,9 +58,6 @@ private:
     };
 
     void allocate_accumulators();
-    void write_mean_velocity() const;
-    void write_reynolds_stress() const;
-    void write_mean_density() const;
 
     /// 每块一个文件；单块时块号不进入文件名，避免改变既有输出布局。
     std::string block_file(std::size_t index, const char* name) const;
@@ -68,10 +65,17 @@ private:
     mutable std::vector<BlockAccumulator> accumulators_;
     /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
     const IObservationServices* services_ = nullptr;
+    /// 收尾文件写入的通道；为空时同步写。
+    io::AsyncExportQueue* queue_ = nullptr;
     core::Index start_step_ = 0;
     std::string prefix_;
 
     mutable core::Index sample_count_ = 0;
+    /// 最后一个采样步，收尾任务的失败日志用它定位。
+    mutable core::Index last_step_ = 0;
+    /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
+    mutable std::optional<core::Index> warned_step_;
+    bool finalized_ = false;
 
     /// 单测要直接驱动统计核心：configure 需要整套装配，而这里要验证的只是公式。
     friend class TimeAveragedFieldTestAccess;

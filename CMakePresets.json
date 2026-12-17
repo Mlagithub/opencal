@@ -1,59 +1,190 @@
 {
   "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
   "configurePresets": [
     {
-      "name": "CPU Release",
-      "displayName": "CPU (MSVC 2022) Release",
+      "name": "base-cpu",
+      "hidden": true,
+      "displayName": "CPU 基线（VS 2026 工具链 cl 19.51）",
+      "description": "CPU 构建：cl 19.51 + Windows SDK 10.0.26100.0 + MS-MPI。INCLUDE/LIB/PATH 显式给出，不依赖 vcvars。",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
+      "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
+        "CMAKE_MAKE_PROGRAM": "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe",
+        "CMAKE_C_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
         "OPENCAL_ENABLE_CUDA": "OFF",
         "OPENCAL_ENABLE_MPI": "ON",
-        "OPENCAL_LOG_LEVEL": "1"
+        "OPENCAL_ENABLE_PERFORMANCE": "ON",
+        "OPENCAL_LOG_LEVEL": "2"
+      },
+      "environment": {
+        "VSLANG": "1033",
+        "INCLUDE": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/include;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/shared;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/winrt;C:/Program Files (x86)/Microsoft SDKs/MPI/Include",
+        "LIB": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/lib/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/ucrt/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64;C:/Program Files (x86)/Microsoft SDKs/MPI/Lib/x64",
+        "PATH": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64;C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64;C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja;C:/Program Files/Microsoft MPI/Bin;$penv{PATH}"
       }
     },
     {
-      "name": "CPU Debug",
-      "displayName": "CPU (MSVC 2022) Debug",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
+      "name": "base-cuda",
+      "hidden": true,
+      "displayName": "CUDA 基线（VS 2022 工具链 cl 19.44 + CUDA 12.5）",
+      "description": "CUDA 构建：CUDA 12.5.82 只支持到 cl 19.44，因此 C/CXX/CUDA host 全部固定到 VS 2022 BuildTools；INCLUDE/LIB 也必须是同一套 14.44 的 STL。",
+      "inherits": "base-cpu",
+      "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "OPENCAL_ENABLE_CUDA": "OFF",
-        "OPENCAL_ENABLE_MPI": "ON"
-      }
-    },
-    {
-      "name": "CUDA Release",
-      "displayName": "CUDA (Ninja + MSVC 2022) Release",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "OPENCAL_ENABLE_CUDA": "ON",
-        "OPENCAL_ENABLE_MPI": "ON",
+        "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CUDA_HOST_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CUDA_COMPILER": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.5/bin/nvcc.exe",
         "CMAKE_CUDA_ARCHITECTURES": "75",
-        "CMAKE_BUILD_TYPE": "Release"
+        "OPENCAL_ENABLE_CUDA": "ON"
+      },
+      "environment": {
+        "VSLANG": "1033",
+        "CUDA_PATH": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.5",
+        "CUDACXX": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.5/bin/nvcc.exe",
+        "INCLUDE": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/include;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/shared;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/winrt;C:/Program Files (x86)/Microsoft SDKs/MPI/Include",
+        "LIB": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/lib/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/ucrt/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64;C:/Program Files (x86)/Microsoft SDKs/MPI/Lib/x64",
+        "PATH": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64;C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64;C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.5/bin;C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja;C:/Program Files/Microsoft MPI/Bin;$penv{PATH}"
       }
     },
     {
-      "name": "CUDA Debug",
-      "displayName": "CUDA (Ninja + MSVC 2022) Debug",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
+      "name": "cpu-release",
+      "displayName": "CPU Release + MPI",
+      "inherits": "base-cpu"
+    },
+    {
+      "name": "cpu-debug",
+      "displayName": "CPU Debug + MPI",
+      "inherits": "base-cpu",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "OPENCAL_ENABLE_CUDA": "ON",
-        "OPENCAL_ENABLE_MPI": "ON",
-        "CMAKE_CUDA_ARCHITECTURES": "75",
         "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "cpu-release-serial",
+      "displayName": "CPU Release（无 MPI，与 build-ci 一致）",
+      "description": "与 tools/build.ps1 使用的 build-ci 配置对齐，用于快速跑 ctest 门禁。",
+      "inherits": "base-cpu",
+      "cacheVariables": {
+        "OPENCAL_ENABLE_MPI": "OFF"
+      }
+    },
+    {
+      "name": "cuda-release",
+      "displayName": "CUDA Release + MPI（RTX 2060 / sm_75）",
+      "inherits": "base-cuda"
+    },
+    {
+      "name": "cuda-debug",
+      "displayName": "CUDA Debug + MPI（RTX 2060 / sm_75）",
+      "inherits": "base-cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "cuda-release-f32",
+      "displayName": "CUDA Release + MPI（float 精度）",
+      "inherits": "base-cuda",
+      "cacheVariables": {
+        "OPENCAL_COMPUTE_FLOAT": "ON"
+      }
+    },
+    {
+      "name": "cpu-release-f32",
+      "displayName": "CPU Release + MPI（float 精度）",
+      "inherits": "base-cpu",
+      "cacheVariables": {
+        "OPENCAL_COMPUTE_FLOAT": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release"
+    },
+    {
+      "name": "cpu-debug",
+      "configurePreset": "cpu-debug"
+    },
+    {
+      "name": "cpu-release-serial",
+      "configurePreset": "cpu-release-serial"
+    },
+    {
+      "name": "cpu-release-f32",
+      "configurePreset": "cpu-release-f32"
+    },
+    {
+      "name": "cuda-release",
+      "configurePreset": "cuda-release"
+    },
+    {
+      "name": "cuda-debug",
+      "configurePreset": "cuda-debug"
+    },
+    {
+      "name": "cuda-release-f32",
+      "configurePreset": "cuda-release-f32"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "cpu-debug",
+      "configurePreset": "cpu-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "cpu-release-serial",
+      "configurePreset": "cpu-release-serial",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "cuda-release",
+      "configurePreset": "cuda-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "cuda-debug",
+      "configurePreset": "cuda-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": false
       }
     }
   ]

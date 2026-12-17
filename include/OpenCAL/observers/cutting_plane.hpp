@@ -25,9 +25,6 @@ public:
     /// interval, output_path.
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
 
-    void write_snapshot(const std::string& filepath,
-                        core::Index /*step*/, int /*parity*/) const;
-
     core::Index num_plane_nodes() const;
 
 protected:
@@ -45,6 +42,8 @@ private:
     const IObservationServices* services_ = nullptr;
     int plane_axis_ = 2;
     core::Index plane_pos_ = 0;
+    /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
+    mutable std::optional<core::Index> warned_step_ = std::nullopt;
 
     /// 单测要直接驱动切片逻辑：configure 需要整套装配，而这里要验证的
     /// 是节点选择（含位置钳制）与切面统计。

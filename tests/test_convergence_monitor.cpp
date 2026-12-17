@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <optional>
+#include <utility>
 #include <vector>
 #include <type_traits>
 
@@ -34,6 +35,7 @@ using opencal::domain::AnyFieldView;
 using opencal::domain::MacroFieldView;
 using opencal::domain::VecGroupInfo;
 using opencal::observers::ConvergenceMonitor;
+using opencal::observers::MacroSample;
 using opencal::observers::StatisticsConvergenceMonitor;
 
 /// Minimal field exposing the components MacroFieldView needs.
@@ -72,10 +74,20 @@ MacroFieldView view_of(const TestField& field) {
     return MacroFieldView(AnyFieldView(field), field.num_nodes(), 1, 1);
 }
 
+/// 一块的采样输入；空节点表表示整块视图。
+MacroSample sample_of(const TestField& field, std::vector<Index> nodes = {}) {
+    MacroSample sample;
+    sample.view = [&field]() -> std::optional<MacroFieldView> {
+        return view_of(field);
+    };
+    sample.nodes = std::move(nodes);
+    return sample;
+}
+
 TEST(ConvergenceMonitor, RelativeL2AndLinfOfVelocityChange) {
     TestField field;
     ConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        {sample_of(field)},
         /*interval=*/2, /*tolerance=*/1e-3);
     monitor.set_warmup_steps(0);
 
@@ -94,11 +106,9 @@ TEST(ConvergenceMonitor, RelativeL2AndLinfOfVelocityChange) {
 
 TEST(ConvergenceMonitor, OnlySampledFluidNodesContribute) {
     TestField field;
-    const std::vector<Index> fluid{1};
     ConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
-        /*interval=*/2, /*tolerance=*/1e-3,
-        opencal::core::span<const Index>(fluid.data(), fluid.size()));
+        {sample_of(field, {1})},
+        /*interval=*/2, /*tolerance=*/1e-3);
     monitor.set_warmup_steps(0);
 
     field.ux[1] = 1.0;
@@ -111,10 +121,34 @@ TEST(ConvergenceMonitor, OnlySampledFluidNodesContribute) {
     EXPECT_NEAR(monitor.residual(), 0.2 / 1.2, kRealTol);
 }
 
+/// 两块各自的节点表都要进残差：只取一块会让残差随分解方式变化。
+TEST(ConvergenceMonitor, MultiBlockResidualCombinesEveryBlocksNodes) {
+    TestField first;   // 块 A：节点 {0, 1}
+    TestField second;  // 块 B：节点 {2}
+
+    ConvergenceMonitor monitor(
+        {sample_of(first, {0, 1}), sample_of(second, {2})},
+        /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+
+    first.ux = {1.0, 0.0, 1000.0};  // 节点 2 不参与块 A
+    second.ux = {1000.0, 0.0, 2.0}; // 节点 0 不参与块 B
+    monitor.process(2, 1);
+
+    first.ux = {1.5, 0.0, 1000.0};
+    second.ux = {1000.0, 0.0, 3.0};
+    monitor.process(4, 0);
+
+    // Σ|Δu|² = 0.25 + 1，Σ|u|² = 2.25 + 9 → R_L2 = sqrt(1.25/11.25) = 1/3
+    EXPECT_NEAR(monitor.residual(), 1.0 / 3.0, kRealTol);
+    EXPECT_NEAR(monitor.residual_linf(), 1.0 / 3.0, kRealTol);
+    EXPECT_NEAR(monitor.last_raw_diff(), 1.0, kRealTol);
+}
+
 TEST(ConvergenceMonitor, AbsoluteModeConvergesOnSmallChange) {
     TestField field;
     ConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        {sample_of(field)},
         /*interval=*/2, /*tolerance=*/1e-3);
     monitor.set_warmup_steps(0);
 
@@ -133,13 +167,35 @@ TEST(StatisticsConvergenceMonitor, ConstantEnergyConverges) {
     field.ux[2] = 1.0;
 
     StatisticsConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
-        {}, /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5);
+        {sample_of(field)},
+        /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5);
 
     monitor.process(152, 1);
     monitor.process(154, 0);
 
     EXPECT_NEAR(monitor.relative_std(), 0.0, kRealTol);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
+/// 平均能量是「所有块的能量之和 ÷ 所有块的节点数之和」，与手工值逐位相等。
+TEST(StatisticsConvergenceMonitor, AverageEnergySumsEveryBlock) {
+    TestField first;   // 块 A：节点 {0, 1}
+    TestField second;  // 块 B：节点 {2}
+
+    first.ux = {2.0, 2.0, 1000.0};
+    second.ux = {1000.0, 0.0, 1.0};
+
+    StatisticsConvergenceMonitor monitor(
+        {sample_of(first, {0, 1}), sample_of(second, {2})},
+        /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5);
+    monitor.set_warmup_steps(0);
+
+    monitor.process(2, 1);
+    monitor.process(4, 0);
+
+    // (0.5·2²·2 + 0.5·1²) / 3 = 4.5 / 3
+    EXPECT_EQ(monitor.mean_energy(), static_cast<real_t>(1.5));
+    EXPECT_EQ(monitor.relative_std(), static_cast<real_t>(0.0));
     EXPECT_TRUE(monitor.has_converged());
 }
 
@@ -150,8 +206,8 @@ TEST(StatisticsConvergenceMonitor, NoVerdictDuringWarmup) {
     field.ux[2] = 1.0;
 
     StatisticsConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
-        {}, /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5,
+        {sample_of(field)},
+        /*check_interval=*/2, /*window_size=*/2, /*tolerance=*/1e-5,
         /*warmup_steps=*/200);
 
     monitor.process(150, 0);
@@ -169,7 +225,7 @@ TEST(StatisticsConvergenceMonitor, NoVerdictDuringWarmup) {
 TEST(ConvergenceMonitor, WarmupReportsResidualWithoutVerdict) {
     TestField field;
     ConvergenceMonitor monitor(
-        [&field]() -> std::optional<MacroFieldView> { return view_of(field); },
+        {sample_of(field)},
         /*interval=*/2, /*tolerance=*/1e-3);
     monitor.set_warmup_steps(10);
 

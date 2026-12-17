@@ -4,13 +4,20 @@
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
+#include <OpenCAL/observers/moment_observation_services.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/observers/cutting_plane.hpp>
+#include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -233,6 +240,15 @@ public:
     static std::vector<real_t> sample(const TimeAveragedField& observer, Index step) {
         return observer.compute(step, 0);
     }
+    static void set_prefix(TimeAveragedField& observer, const std::string& prefix) {
+        observer.prefix_ = prefix;
+    }
+    /// 模拟「自有区节点是块内节点的子集」（含 halo/包络的块）：累加器仍按
+    /// 内存下标分配，输出必须按 nodes 重排。
+    static void set_nodes(TimeAveragedField& observer,
+                          std::vector<Index> nodes) {
+        observer.accumulators_.front().target.nodes = std::move(nodes);
+    }
 };
 
 class CuttingPlaneTestAccess {
@@ -289,6 +305,47 @@ TEST(ObserverTimeAverage, MeanAndReynoldsStressFromThreeSamples) {
     EXPECT_NEAR(rows[2][2], 3.0, 1e-12);
 }
 
+/// 累加器按块内内存下标分配（含 halo 与包络），而输出只覆盖 target.nodes。
+/// finalize 必须按 nodes 重排成紧凑数组：行数等于自有区节点数，坐标与数值
+/// 来自同一个节点。
+TEST(ObserverTimeAverage, FinalizeCompactsInnerNodes) {
+    constexpr Index NX = 2, NY = 2, NZ = 1;
+    TestField field(NX, NY, NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i)
+        field.ux[i] = 10.0 + static_cast<real_t>(i);
+    auto macro = view_of(field, NX, NY, NZ);
+
+    opencal::observers::TimeAveragedField observer;
+    opencal::observers::TimeAveragedFieldTestAccess::prime(observer, macro);
+
+    auto dir = std::filesystem::temp_directory_path() / "opencal_tavg_finalize";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    opencal::observers::TimeAveragedFieldTestAccess::set_prefix(
+        observer, (dir / "t_").string());
+    // 只保留两个自有区节点：累加器仍是 4 个槽位。
+    opencal::observers::TimeAveragedFieldTestAccess::set_nodes(observer, {1, 3});
+
+    opencal::observers::TimeAveragedFieldTestAccess::sample(observer, 0);
+    observer.finalize();
+
+    {
+        std::ifstream in(dir / "t_mean_velocity.csv");
+        ASSERT_TRUE(in.is_open());
+        std::string header, first, second, extra;
+        ASSERT_TRUE(static_cast<bool>(std::getline(in, header)));
+        ASSERT_TRUE(static_cast<bool>(std::getline(in, first)));
+        ASSERT_TRUE(static_cast<bool>(std::getline(in, second)));
+        EXPECT_FALSE(static_cast<bool>(std::getline(in, extra)));
+
+        // 节点 1 -> (1,0,0)、ux=11；节点 3 -> (1,1,0)、ux=13。
+        EXPECT_EQ(first, "1,0,0,11,0,0");
+        EXPECT_EQ(second, "1,1,0,13,0,0");
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
 TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     constexpr Index NX = 3, NY = 4, NZ = 2;
     TestField field(NX, NY, NZ);
@@ -312,6 +369,63 @@ TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     const auto row = opencal::observers::CuttingPlaneTestAccess::sample(observer);
     EXPECT_NEAR(row[0], 1.0, 1e-12);       // 平均密度
     EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
+}
+
+// ── 力矩宏观快照 ─────────────────────────────────────────────────────
+
+/// 力矩表示没有常驻宏观场，快照必须按 (step, parity) 缓存：同一 interval 上
+/// 挂多个采样 observer 时，同一步内的重复调用只重建一次。
+TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
+    using Lattice = opencal::core::lattice::D2Q9;
+    using Engine = opencal::scheme::HOMEEngine<Lattice>;
+
+    constexpr Index NX = 4, NY = 3;
+    constexpr real_t UX = 0.1;
+
+    Engine::grid_t grid;
+    grid.nx = static_cast<int>(NX);
+    grid.ny = static_cast<int>(NY);
+    grid.nz = 1;
+    grid.periodic = {true, true, true};
+
+    const std::vector<std::uint8_t> solid(NX * NY, 0);
+    const std::vector<opencal::core::SurfaceData> links;
+
+    Engine engine(
+        grid,
+        opencal::core::span<const std::uint8_t>(solid.data(), solid.size()),
+        opencal::core::span<const opencal::core::SurfaceData>(links.data(),
+                                                             links.size()),
+        real_t(1.9));
+    engine.initialize([&](int, int, int, auto view, Index idx) {
+        view.set_rho(idx, real_t(1));
+        view.set_u(idx, 0, UX);
+        view.set_u(idx, 1, real_t(0));
+        for (int c = 0; c < opencal::representation::moment::MomentLayout<2>::n_pi;
+             ++c)
+            view.set_pi(idx, c, real_t(0));
+    });
+
+    opencal::observers::moment::MomentObservationServices<Lattice> services(
+        engine, NX * NY, 2, NX, NY, 1);
+
+    const auto first = services.macro(0);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+    EXPECT_NEAR(first->ux(0), UX, 1e-12);
+
+    // 同一个 (step, parity) 再取两次：命中缓存，不再重建。
+    ASSERT_TRUE(services.macro(0).has_value());
+    ASSERT_TRUE(services.macro(0).has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+
+    // 引擎推进后步号变化，快照才失效。
+    engine.set_step(engine.step_index() + 1);
+    const auto next = services.macro(0);
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 2u);
+    EXPECT_NEAR(next->ux(0), UX, 1e-12);
 }
 
 } // namespace

@@ -107,10 +107,12 @@ inline void fft3(std::vector<std::complex<double>> &field,
 } // namespace detail
 
 /// Shell-averaged kinetic energy spectrum, sum_k E(k) = total energy / volume.
-template <class View>
-void write_spectrum(const View &view, core::Index nx, core::Index ny,
-                    core::Index nz, int dim, core::Index step,
-                    std::ostream &out)
+///
+/// 输入是已经拷出的速度分量（节点交错），因此可以在后台线程执行：任务不
+/// 持有任何模拟视图，也不会读到下一步的数据。
+inline void write_spectrum(const std::vector<core::real_t> &velocity,
+                           core::Index nx, core::Index ny, core::Index nz,
+                           int dim, core::Index step, std::ostream &out)
 {
     const core::Index nodes = nx * ny * nz;
     const double volume = static_cast<double>(nodes);
@@ -120,12 +122,12 @@ void write_spectrum(const View &view, core::Index nx, core::Index ny,
 
     for (int d = 0; d < dim; ++d)
     {
-        std::vector<std::complex<double>> field(nodes);
-        for (core::Index z = 0; z < nz; ++z)
-            for (core::Index y = 0; y < ny; ++y)
-                for (core::Index x = 0; x < nx; ++x)
-                    field[z * nx * ny + y * nx + x] =
-                        view.u(z * nx * ny + y * nx + x, d);
+        std::vector<std::complex<double>> field(static_cast<std::size_t>(nodes));
+        for (core::Index i = 0; i < nodes; ++i)
+            field[static_cast<std::size_t>(i)] =
+                velocity[static_cast<std::size_t>(i) *
+                             static_cast<std::size_t>(dim) +
+                         static_cast<std::size_t>(d)];
 
         detail::fft3(field, nx, ny, nz);
 
@@ -156,6 +158,24 @@ void write_spectrum(const View &view, core::Index nx, core::Index ny,
     for (int k = 0; k <= kmax; ++k)
         out << step << ',' << k << ',' << shell[static_cast<std::size_t>(k)]
             << '\n';
+}
+
+/// Convenience overload for a live view: copies the components out and reuses
+/// the staged implementation, so both paths share one numeric definition.
+template <class View>
+void write_spectrum(const View &view, core::Index nx, core::Index ny,
+                    core::Index nz, int dim, core::Index step,
+                    std::ostream &out)
+{
+    const core::Index nodes = nx * ny * nz;
+    std::vector<core::real_t> velocity(
+        static_cast<std::size_t>(nodes) * static_cast<std::size_t>(dim));
+    for (core::Index i = 0; i < nodes; ++i)
+        for (int d = 0; d < dim; ++d)
+            velocity[static_cast<std::size_t>(i) *
+                         static_cast<std::size_t>(dim) +
+                     static_cast<std::size_t>(d)] = view.u(i, d);
+    write_spectrum(velocity, nx, ny, nz, dim, step, out);
 }
 
 /// Total kinetic energy of the committed moment layer.

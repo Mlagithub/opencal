@@ -86,10 +86,22 @@ CheckpointManager::CheckpointManager(std::string checkpoint_dir, int keep_count)
 
 bool CheckpointManager::save(core::Index step, const ICheckpointCodec &codec)
 {
-    const std::string fname = checkpoint_path(step);
+    const std::string fname = path_for(step);
+    const bool ok = save_to_path(fname, step, codec);
+    // 保留策略放在发布成功之后：清理会列举目录，写在失败路径上只会删掉
+    // 仍然有效的旧快照。
+    if (ok && keep_count_ > 0)
+        cleanup();
+    return ok;
+}
+
+bool CheckpointManager::save_to_path(const std::string &filepath,
+                                     core::Index step,
+                                     const ICheckpointCodec &codec)
+{
     // Write beside the target and rename: a crash mid-write must not leave a
     // truncated file that the next restore would pick as the newest snapshot.
-    const std::string tmp = fname + ".tmp";
+    const std::string tmp = filepath + ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out.is_open())
@@ -113,21 +125,17 @@ bool CheckpointManager::save(core::Index step, const ICheckpointCodec &codec)
     }
 
     std::error_code ec;
-    std::filesystem::remove(fname, ec);
-    std::filesystem::rename(tmp, fname, ec);
+    std::filesystem::remove(filepath, ec);
+    std::filesystem::rename(tmp, filepath, ec);
     if (ec)
     {
-        OPENCAL_ERROR("CheckpointManager: cannot publish ", fname, ": ",
+        OPENCAL_ERROR("CheckpointManager: cannot publish ", filepath, ": ",
                       ec.message());
         std::filesystem::remove(tmp, ec);
         return false;
     }
 
-    OPENCAL_INFO("Checkpoint saved: ", fname, " (step=", step, ")");
-
-    if (keep_count_ > 0)
-        cleanup();
-
+    OPENCAL_INFO("Checkpoint saved: ", filepath, " (step=", step, ")");
     return true;
 }
 
@@ -140,7 +148,7 @@ bool CheckpointManager::restore(ICheckpointCodec &codec)
         return false;
     }
 
-    return restore_from(checkpoint_path(cps.back()), codec);
+    return restore_from(path_for(cps.back()), codec);
 }
 
 bool CheckpointManager::restore_from(const std::string &filepath,
@@ -203,7 +211,7 @@ std::vector<core::Index> CheckpointManager::list() const
     return steps;
 }
 
-std::string CheckpointManager::checkpoint_path(core::Index step) const
+std::string CheckpointManager::path_for(core::Index step) const
 {
     std::ostringstream oss;
     oss << dir_ << "/" << std::setw(12) << std::setfill('0') << step;
@@ -215,6 +223,34 @@ std::string CheckpointManager::checkpoint_path(core::Index step) const
     return oss.str();
 }
 
+std::vector<std::string>
+CheckpointManager::stale_paths_after(core::Index incoming_step) const
+{
+    if (keep_count_ <= 0)
+        return {};
+
+    // 待写入的这一份也参与保留窗口：否则 keep=1 时上一份永远删不掉。
+    auto steps = list();
+    if (std::find(steps.begin(), steps.end(), incoming_step) == steps.end())
+        steps.push_back(incoming_step);
+    std::sort(steps.begin(), steps.end());
+    if (static_cast<int>(steps.size()) <= keep_count_)
+        return {};
+
+    const std::size_t drop =
+        steps.size() - static_cast<std::size_t>(keep_count_);
+    std::vector<std::string> stale;
+    stale.reserve(drop);
+    for (std::size_t i = 0; i < drop; ++i)
+    {
+        // 乱序提交时 incoming 可能落在窗口外，但它就是刚写完的那份，不能删。
+        if (steps[i] == incoming_step)
+            continue;
+        stale.push_back(path_for(steps[i]));
+    }
+    return stale;
+}
+
 void CheckpointManager::cleanup()
 {
     auto cps = list();
@@ -223,7 +259,7 @@ void CheckpointManager::cleanup()
     int to_delete = static_cast<int>(cps.size()) - keep_count_;
     for (int i = 0; i < to_delete; ++i)
     {
-        std::string path = checkpoint_path(cps[i]);
+        std::string path = path_for(cps[i]);
         try
         {
             std::filesystem::remove(path);

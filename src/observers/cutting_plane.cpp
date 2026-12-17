@@ -1,9 +1,12 @@
 #include <OpenCAL/observers/cutting_plane.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/io/logger.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
+#include <vector>
 
 namespace opencal::observers {
 
@@ -69,18 +72,37 @@ void CuttingPlane::build_indices()
     }
 }
 
-std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*parity*/) const
+std::vector<core::real_t> CuttingPlane::compute(core::Index step, int /*parity*/) const
 {
+    // 每块只取一次宏观场；任一块拿不到就整次采样作废。只累加能拿到视图的
+    // 块会让平面平均与最大速度悄悄只覆盖平面的一部分，结果看上去合理却偏差。
+    std::vector<std::optional<domain::MacroFieldView>> views;
+    views.reserve(targets_.size());
+    for (const auto& target : targets_)
+        views.push_back(live_macro(target, services_));
+
     core::real_t rho_sum = 0.0;
     core::real_t node_count = 0.0;
     core::real_t max_speed = 0.0;
 
-    for (const auto& target : targets_) {
+    for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
+        const auto& target = targets_[bi];
         if (target.nodes.empty())
             continue;
-        const auto view = live_macro(target, services_);
-        if (!view)
-            continue;
+        const auto& view = views[bi];
+        if (!view) {
+            // 同一步内多个块缺视图只提示一次，否则每步刷屏。
+            if (warned_step_ != step) {
+                warned_step_ = step;
+                OPENCAL_WARN("CuttingPlane: no macro field for block ",
+                             target.block != nullptr
+                                 ? static_cast<long long>(target.block->block_id())
+                                 : -1LL,
+                             " at step ", static_cast<long long>(step),
+                             "; the whole sample is skipped");
+            }
+            return {};
+        }
         core::real_t local_max = 0.0;
         for (auto idx : target.nodes) {
             rho_sum += view->rho(idx);
@@ -93,36 +115,18 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index /*step*/, int /*pari
         max_speed = std::max(max_speed, std::sqrt(local_max));
     }
 
-    // 平均值与最大值都是全平面的量：各块先累加，最后各归约一次。
-    rho_sum = communication::global_sum(rho_sum);
-    node_count = communication::global_sum(node_count);
-    max_speed = communication::global_max(max_speed);
+    // 平均值与最大值都是全平面的量：各块先累加，求和量与最大量各一次归约。
+    std::array<core::real_t, 2> sums{rho_sum, node_count};
+    communication::global_sum_array(
+        core::span<core::real_t>(sums.data(), sums.size()));
+    communication::global_max_array(
+        core::span<core::real_t>(&max_speed, 1));
 
+    rho_sum = sums[0];
+    node_count = sums[1];
     const core::real_t avg_rho =
         node_count > 0.0 ? rho_sum / node_count : core::real_t(0);
     return {avg_rho, max_speed};
-}
-
-void CuttingPlane::write_snapshot(const std::string& filepath,
-                    core::Index /*step*/, int /*parity*/) const
-{
-    std::ofstream out(filepath);
-    if (!out.is_open()) return;
-
-    out << "x,y,z,rho,ux,uy,uz\n";
-    for (const auto& target : targets_) {
-        const auto view = live_macro(target, services_);
-        if (!view)
-            continue;
-        for (auto idx : target.nodes) {
-            int gx, gy, gz;
-            target_global_coords(target, idx, gx, gy, gz);
-            out << gx << "," << gy << "," << gz << ","
-                << view->rho(idx) << ","
-                << view->ux(idx) << "," << view->uy(idx) << ","
-                << view->uz(idx) << "\n";
-        }
-    }
 }
 
 } // namespace opencal::observers

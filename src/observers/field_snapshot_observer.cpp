@@ -24,6 +24,8 @@ void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& 
         ++index_width_;
     }
     out_ = std::make_unique<ObserverOutput>(args.output_dir);
+    // 快照体积大，写法交给后台队列；队列为空时 ObserverOutput 同步写。
+    out_->set_export_queue(args.sim.io_queue.get());
     out_->register_vti("field");
 }
 

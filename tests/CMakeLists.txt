@@ -5,6 +5,7 @@ add_executable(opencal_tests
     test_block.cpp
     test_storage_precision.cpp
     test_step_schedule.cpp
+    test_driver_observer_gating.cpp
     test_model_definition.cpp
     test_moment_scheme.cpp
     test_scheme_factory.cpp
@@ -13,6 +14,8 @@ add_executable(opencal_tests
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_checkpoint_codec.cpp
+    test_async_export.cpp
+    test_csv_format.cpp
     test_force_snapshot.cpp
     test_observer_sampling.cpp
     test_link_patch_consistency.cpp
@@ -29,6 +32,7 @@ add_executable(opencal_tests
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
+    communication/test_global_reduce.cpp
     dynamics/capability_table_test.cpp
     dynamics/capability_matrix_test.cpp
     dynamics/isothermal_physics_config_test.cpp

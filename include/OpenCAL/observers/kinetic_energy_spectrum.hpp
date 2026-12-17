@@ -4,15 +4,22 @@
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 
-#include <fstream>
+#include <string>
 
 namespace opencal::pipeline {
 struct ObserverFactoryArgs;
 }
 
+namespace opencal::io {
+class AsyncExportQueue;
+}
+
 namespace opencal::observers {
 
 /// Shell-averaged kinetic-energy spectrum.  Requires the moment capability.
+///
+/// 采样只把速度分量拷出来，FFT 与写盘交给后台队列的保序通道，因此同一个
+/// 文件里的行仍按 step 递增。
 class KineticEnergySpectrum final : public ObserverBase {
 public:
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
@@ -25,7 +32,9 @@ public:
 
 private:
     const IObservationServices* services_ = nullptr;
-    mutable std::ofstream out_;
+    io::AsyncExportQueue* queue_ = nullptr;
+    /// 输出文件路径；打开失败时留空，process 直接跳过。
+    std::string path_;
 };
 
 } // namespace opencal::observers

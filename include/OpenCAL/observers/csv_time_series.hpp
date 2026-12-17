@@ -1,8 +1,10 @@
 #pragma once
 
+#include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/io/logger.hpp>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -43,6 +45,8 @@ public:
 
     ~CsvTimeSeriesObserver() override {
         if (out_.is_open()) {
+            // 收尾 flush：逐采样 flush 会把每个采样点变成一次系统调用。
+            out_.flush();
             out_.close();
         }
     }
@@ -55,18 +59,48 @@ public:
         write_rows(step, parity);
     }
 
+    /// 收尾把攒在缓冲里的行刷出去。
+    ///
+    /// 正常的关闭靠 ofstream 的析构，但长跑算例被强杀时最后不到一批的行会
+    /// 丢掉；收尾入口是统一且幂等的，放在这里成本为零。
+    void finalize() override {
+        if (!out_.is_open()) return;
+        flush_rows();
+        out_.flush();
+    }
+
 protected:
     /// Emits the sample(s) of one step.  Observers whose sample spans several
     /// rows (a line or a plane) override this; the default writes one row built
     /// from compute().
     virtual void write_rows(core::Index step, int parity) const {
         auto values = compute(step, parity);
+        // 空值表示本次采样作废（例如某块拿不到宏观场）：写一行只有步号的
+        // 记录会破坏下游对时间序列的假设。
+        if (values.empty()) return;
         if (!out_.is_open()) return;
-        out_ << step;
+        row_.clear();
+        csv::append_int(row_, step);
         for (auto v : values) {
-            out_ << "," << v;
+            csv::append_separator(row_);
+            csv::append_value(row_, v);
         }
-        out_ << "\n";
+        row_ += '\n';
+        flush_rows();
+    }
+
+    /// 把 `row_` 里攒好的一批行一次写出。逐值流插入会让每个值都走一遍
+    /// 格式化状态机，且多行样本会被拆成多次写。
+    void flush_rows() const {
+        if (!out_.is_open() || row_.empty()) return;
+        out_.write(row_.data(), static_cast<std::streamsize>(row_.size()));
+        row_.clear();
+        if (++rows_since_flush_ >= kFlushEveryRows) {
+            OPENCAL_TRACE("CsvObserver: flush after ", kFlushEveryRows,
+                          " row(s)");
+            out_.flush();
+            rows_since_flush_ = 0;
+        }
     }
 
     /// Deferred initialisation — opens the CSV file and writes the header.
@@ -105,6 +139,11 @@ protected:
 
     bool is_global_reduced_ = true;
     mutable std::ofstream out_;
+    /// 行拼装用的复用缓冲区：子类的 write_rows 也往这里写。
+    mutable std::string row_;
+    /// 攒够这么多行才 flush 一次；其余交给 ofstream 缓冲与析构。
+    static constexpr core::Index kFlushEveryRows = 128;
+    mutable core::Index rows_since_flush_ = 0;
 
 private:
     void init_file(const std::string& filepath,

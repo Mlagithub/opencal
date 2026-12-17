@@ -8,7 +8,15 @@
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 
+#include <array>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #ifdef OPENCAL_ENABLE_MPI
+#include <OpenCAL/io/logger.hpp>
+
 #include <compi/compi.h>
 #include <compi/collectives.h>
 #endif
@@ -21,6 +29,44 @@ namespace {
     compi::Context& mpi_ctx() {
         static compi::Context& ctx = compi::Context::for_comm(MPI_COMM_WORLD);
         return ctx;
+    }
+
+    /// 一次集合通信拿到所有 rank 的整段缓冲，再在本地折叠。
+    ///
+    /// compi 的 allreduce 只有标量重载，逐元素调用会让同步次数随观测量线性
+    /// 增长。这里用一次 allgatherv 收齐数据（实现上是计数 + 数据两次 MPI
+    /// 调用，与量数无关），折叠顺序固定为 rank 升序，保证同一输入可复现。
+    ///
+    /// 收上来的字节流是「每 rank 一对 TLV 帧」而不是裸 payload 首尾相接，
+    /// 帧头必须由解帧器消费；按 payload 长度做整除去推算偏移会把帧头当成
+    /// 浮点数折进去，结果静默变成垃圾。解帧与按 rank 升序拼接由
+    /// allgather_packed_range 负责。
+    template <class Fold>
+    void allreduce_packed(core::real_t* data, std::size_t count, Fold fold)
+    {
+        if (count == 0)
+            return;
+
+        const std::vector<core::real_t> local(data, data + count);
+        const std::size_t ranks = static_cast<std::size_t>(mpi_ctx().size());
+        const auto all =
+            compi::collectives::allgather_packed_range<core::real_t>(mpi_ctx(),
+                                                                     local);
+        if (all.size() != count * ranks)
+            throw std::runtime_error(
+                "global_reduce: gathered " + std::to_string(all.size()) +
+                " values from " + std::to_string(ranks) + " rank(s), expected " +
+                std::to_string(count * ranks));
+
+        const std::size_t self = static_cast<std::size_t>(mpi_ctx().rank());
+        for (std::size_t r = 0; r < ranks; ++r)
+        {
+            if (r == self)
+                continue;
+            const core::real_t* remote = all.data() + r * count;
+            for (std::size_t i = 0; i < count; ++i)
+                data[i] = fold(data[i], remote[i]);
+        }
     }
 }  // anon namespace
 #endif
@@ -43,21 +89,40 @@ core::real_t global_max(core::real_t local_val) {
     return local_val;
 }
 
+void global_sum_array(core::span<core::real_t> values) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled() && !values.empty()) {
+        // 计数日志：每行对应一次逻辑归约（一次 allgatherv），用来核对
+        // 「每样本集合通信次数」与观测量个数无关。
+        OPENCAL_TRACE("global_reduce: SUM packed count=", values.size());
+        allreduce_packed(values.data(), values.size(),
+                         [](core::real_t a, core::real_t b) { return a + b; });
+    }
+#endif
+    (void)values;
+}
+
+void global_max_array(core::span<core::real_t> values) {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled() && !values.empty()) {
+        OPENCAL_TRACE("global_reduce: MAX packed count=", values.size());
+        allreduce_packed(values.data(), values.size(),
+                         [](core::real_t a, core::real_t b) {
+                             return a > b ? a : b;
+                         });
+    }
+#endif
+    (void)values;
+}
+
 core::Vector<core::real_t, 3> global_sum_vec(
     const core::Vector<core::real_t, 3>& local)
 {
-#ifdef OPENCAL_ENABLE_MPI
-    auto& guard = MpiGuard::instance();
-    if (guard.enabled()) {
-        auto& ctx = mpi_ctx();
-        return {
-            compi::collectives::allreduce(ctx, local[0], MPI_SUM),
-            compi::collectives::allreduce(ctx, local[1], MPI_SUM),
-            compi::collectives::allreduce(ctx, local[2], MPI_SUM)
-        };
-    }
-#endif
-    return local;
+    std::array<core::real_t, 3> values{local[0], local[1], local[2]};
+    global_sum_array(core::span<core::real_t>(values.data(), values.size()));
+    return {values[0], values[1], values[2]};
 }
 
 bool global_land(bool local_val) {

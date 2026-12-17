@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <utility>
 #include <variant>
 
 namespace opencal::pipeline {
@@ -32,13 +33,12 @@ std::string resolve_path(const std::string& configured,
 void compile_convergence(const Config& spec,
                          cfg::View root,
                          SimulationAssembly& sim,
-                         observers::MacroSource source,
-                         core::span<const core::Index> fluid_nodes,
+                         std::vector<observers::MacroSample> samples,
                          const std::string& output_dir,
                          Observation& observations) {
     if (std::holds_alternative<std::monostate>(spec.convergence.config))
         return;
-    if (!sim.driver || !source)
+    if (!sim.driver || samples.empty())
         return;
 
     core::Index interval = spec.convergence.interval;
@@ -50,13 +50,14 @@ void compile_convergence(const Config& spec,
     const core::Index warmup = static_cast<core::Index>(
         core::get_val_or<int64_t>(root, "Execution.Convergence.Warmup", 200));
 
+    // 每个分支只创建一个监控，样例可以整体移动进去。
     std::visit(overloaded{
         [&](const std::monostate&) {
             // convergence disabled
         },
         [&](const AbsoluteConvergence& config) {
             auto cm = std::make_shared<observers::ConvergenceMonitor>(
-                source, interval, config.tolerance, fluid_nodes);
+                std::move(samples), interval, config.tolerance);
             cm->set_warmup_steps(warmup);
             cm->set_csv_output(resolve_path(configured_path, output_dir,
                                             "residual.csv"));
@@ -65,7 +66,7 @@ void compile_convergence(const Config& spec,
         },
         [&](const TrendConvergence& config) {
             auto cm = std::make_shared<observers::ConvergenceMonitor>(
-                source, interval, core::real_t(1e-6), fluid_nodes);
+                std::move(samples), interval, core::real_t(1e-6));
             cm->enable_trend_mode(config.factor, 3, config.warmup);
             cm->set_csv_output(resolve_path(configured_path, output_dir,
                                             "residual.csv"));
@@ -74,7 +75,7 @@ void compile_convergence(const Config& spec,
         },
         [&](const StatisticsConvergence& config) {
             auto sm = std::make_shared<observers::StatisticsConvergenceMonitor>(
-                source, fluid_nodes, interval, config.window_size,
+                std::move(samples), interval, config.window_size,
                 config.tolerance, warmup);
             if (!configured_path.empty())
                 sm->enable_csv_output(

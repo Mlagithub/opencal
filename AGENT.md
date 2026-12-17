@@ -99,7 +99,7 @@ token 顺序固定，全小写，下划线分隔：
 
 五条硬约束：
 
-- **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。
+- **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。CMakeLists 在 `OPENCAL_ENABLE_CUDA=ON` 且 `MSVC_VERSION >= 1950` 时会先探测 nvcc 版本并直接 `FATAL_ERROR`，提示改用本节的 VS2022 工具集或 CUDA 13，避免只剩一句 ACCESS_VIOLATION。
 - **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
 - **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
 - **`VSLANG=1033` 必须设置**，否则中文 locale 下 Ninja 读不到 `注意: 包含文件:`，改头文件不会触发重编。
@@ -111,6 +111,18 @@ CPU 构建：
 .\tools\build.ps1                              # build-ci 增量构建 + ctest
 .\tools\build.ps1 -BuildDir build -Configure    # 首次配置
 ```
+
+预设（推荐，`CMakePresets.json` 已内置下列环境变量，不必手工设置 `INCLUDE`/`LIB`/`PATH`/`VSLANG`）：
+
+```powershell
+cmake --preset cpu-release          # CPU + MPI（cl 19.51）
+cmake --preset cpu-release-serial   # CPU 无 MPI，与 build-ci 一致
+cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）
+cmake --build --preset cuda-release
+ctest --preset cuda-release
+```
+
+预设的构建目录是 `build/<preset 名>`，与 `build-ci`/`build_cuda` 等既有目录互不影响。
 
 CUDA 构建（首次配置一次，之后 `cmake --build build_cuda` 即可）：
 

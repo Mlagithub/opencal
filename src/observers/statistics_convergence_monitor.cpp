@@ -2,8 +2,10 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/csv_format.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -18,30 +20,36 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
     if ((interval_ == 0 || step % interval_ != 0) && window_full)
         return;
 
-    const auto view = source_ ? source_() : std::nullopt;
-    if (!view)
-        return;
-
     // 1. Local kinetic-energy sum and node count.  Each rank contributes its
-    //    own subdomain; an empty list means "all nodes in the view".
-    core::real_t local_sum = 0.0;
-    const std::size_t count = fluid_nodes_.empty()
-                                  ? static_cast<std::size_t>(view->num_nodes())
-                                  : fluid_nodes_.size();
-    for (std::size_t i = 0; i < count; ++i) {
-        const core::Index idx = fluid_nodes_.empty()
-                                    ? static_cast<core::Index>(i)
-                                    : fluid_nodes_[i];
-        const core::real_t ux = view->ux(idx);
-        const core::real_t uy = view->uy(idx);
-        const core::real_t uz = view->uz(idx);
-        local_sum += 0.5 * (ux * ux + uy * uy + uz * uz);
+    //    own blocks; every block has to answer, otherwise the average would
+    //    cover only part of the subdomain.
+    core::real_t local_sum = core::real_t(0);
+    core::real_t local_count = core::real_t(0);
+    for (const auto& sample : samples_) {
+        const auto view = sample.view ? sample.view() : std::nullopt;
+        if (!view)
+            return;
+        // 空节点表表示整个视图；非空时只统计列出的本块节点。
+        const core::Index n = sample.nodes.empty()
+                                  ? static_cast<core::Index>(view->num_nodes())
+                                  : static_cast<core::Index>(sample.nodes.size());
+        for (core::Index i = 0; i < n; ++i) {
+            const core::Index idx =
+                sample.nodes.empty() ? i : sample.nodes[i];
+            const core::real_t ux = view->ux(idx);
+            const core::real_t uy = view->uy(idx);
+            const core::real_t uz = view->uz(idx);
+            local_sum += 0.5 * (ux * ux + uy * uy + uz * uz);
+        }
+        local_count += static_cast<core::real_t>(n);
     }
 
-    // 2. Global reduction: aggregate raw energy sum and fluid count.
-    const core::real_t g_sum = communication::global_sum(local_sum);
-    const core::real_t g_count = communication::global_sum(
-        static_cast<core::real_t>(count));
+    // 2. Global reduction: energy sum and fluid count in one collective.
+    std::array<core::real_t, 2> sums{local_sum, local_count};
+    communication::global_sum_array(
+        core::span<core::real_t>(sums.data(), sums.size()));
+    const core::real_t g_sum = sums[0];
+    const core::real_t g_count = sums[1];
     const core::real_t E = g_sum / std::max(g_count, core::real_t{1});
 
     // 3. Sliding window
@@ -82,10 +90,25 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
                  "  threshold=", static_cast<double>(tolerance_));
 
     if (csv_file_.is_open()) {
-        csv_file_ << step << "," << static_cast<double>(E) << ","
-                  << static_cast<double>(mean) << ","
-                  << static_cast<double>(rel_std) << "\n";
-        csv_file_.flush();
+        // 行拼装进复用缓冲再一次写出：逐值流插入既慢，又在每个样本后 flush，
+        // 把统计监控变成了系统调用热点。
+        csv_row_.clear();
+        csv::append_int(csv_row_, step);
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(E));
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(mean));
+        csv::append_separator(csv_row_);
+        csv::append_value(csv_row_, static_cast<double>(rel_std));
+        csv_row_ += '\n';
+        csv_file_.write(csv_row_.data(),
+                        static_cast<std::streamsize>(csv_row_.size()));
+        if (++csv_rows_since_flush_ >= kCsvFlushEveryRows) {
+            OPENCAL_TRACE("StatisticsConvergenceMonitor: flush after ",
+                          kCsvFlushEveryRows, " row(s)");
+            csv_file_.flush();
+            csv_rows_since_flush_ = 0;
+        }
     }
 
     // No verdict during the initial transient: samples collected there only

@@ -32,6 +32,7 @@ namespace opencal::backend {
 }
 #endif
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -410,6 +411,12 @@ namespace opencal
         // =========================================================================
         //  Shared infrastructure
         // =========================================================================
+
+        /// 后台写盘队列：观测器只提交已经拷出的数据，运行结束由
+        /// Simulation::finalize() 统一 drain。为空表示没有队列（测试或未装配
+        /// 的调用方），此时观察器同步写。声明在 driver 之前，保证析构时队列
+        /// 比持有它的观察器活得久。
+        std::shared_ptr<io::AsyncExportQueue> io_queue;
 
         /// Representation-agnostic run loop: observers, time and step driving.
         std::unique_ptr<pipeline::Driver> driver;
