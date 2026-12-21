@@ -149,7 +149,8 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
-    queue_ = args.sim.io_queue.get();    start_step_ = static_cast<core::Index>(
+    queue_ = args.sim.io_queue.get();
+    start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
     // Extract prefix from output_path

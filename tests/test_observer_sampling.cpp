@@ -3,6 +3,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -736,15 +738,73 @@ namespace {
 /// 装配期缓存的视图。
 struct RecordingServices final : opencal::observers::IObservationServices {
     mutable std::vector<opencal::observers::MacroRef> requests;
+    /// 返回给采样器的视图；为空时模拟「该地址没有宏观场」。
+    std::optional<MacroFieldView> answer;
 
     std::optional<MacroFieldView>
     macro(opencal::observers::MacroRef where) const override {
         requests.push_back(where);
-        return std::nullopt;
+        return answer;
     }
 };
 
 } // namespace
+
+/// 采样目标按块绑定，且每块只绑定一个（块, 分布）地址：两块的入口分别命中
+/// {0,0} 与 {1,0}，取数前不触发服务调用，每个目标只调用一次。
+TEST(ObserverSampling, MakeSampleTargetsBindsOneAddressPerBlock) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.push_back(make_macro_block(2, 2));
+
+    TestField field(2, 2, 1);
+    RecordingServices services;
+    services.answer = view_of(field, 2, 2, 1);
+
+    auto targets = opencal::observers::make_sample_targets(sim, services);
+    ASSERT_TRUE(targets.size() == 2u);
+    EXPECT_TRUE(services.requests.empty());
+
+    for (const auto& target : targets)
+        EXPECT_TRUE(opencal::observers::live_macro(target).has_value());
+
+    ASSERT_TRUE(services.requests.size() == 2u);
+    EXPECT_EQ(services.requests[0].block, 0u);
+    EXPECT_EQ(services.requests[0].distribution, 0u);
+    EXPECT_EQ(services.requests[1].block, 1u);
+    EXPECT_EQ(services.requests[1].distribution, 0u);
+}
+
+/// 收敛路径按基线口径回填流体节点：节点表等于各块的 fluid 列表，整块视图
+/// 里的 halo 与固壁不能进入残差统计。
+TEST(ObserverSampling, ConvergenceTargetsBackfillFluidNodes) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(2);
+    const std::vector<std::vector<Index>> fluid{{0, 1, 3, 4}, {1, 2, 4, 5}};
+    for (std::size_t b = 0; b < sim.blocks.size(); ++b) {
+        auto& blk = sim.blocks[b];
+        blk.nx = 3;
+        blk.ny = 2;
+        blk.nz = 1;
+        blk.index_lists = std::make_shared<opencal::domain::IndexLists>();
+        for (Index idx : fluid[b])
+            blk.index_lists->add_node(idx, opencal::NodeFlag::FLUID);
+    }
+
+    opencal::observers::EmptyObservationServices services;
+    auto targets = opencal::observers::make_sample_targets(sim, services);
+    ASSERT_TRUE(targets.size() == 2u);
+    for (const auto& target : targets)
+        EXPECT_TRUE(target.nodes.empty());
+
+    opencal::observers::fill_fluid_nodes(targets);
+
+    // 每个目标的采样节点数等于本块流体节点数（6 个节点里只有 4 个是流体）。
+    for (std::size_t b = 0; b < targets.size(); ++b) {
+        EXPECT_EQ(targets[b].nodes.size(), fluid[b].size());
+        EXPECT_EQ(targets[b].nodes, fluid[b]);
+    }
+}
 
 /// 装配目标的宏观场入口在配置期绑定：采样器只调用目标自己的闭包，
 /// 不再有「先看缓存视图、再回退服务」的第二条路径。

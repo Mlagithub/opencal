@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -209,6 +210,12 @@ bool ObserverOutput::write_vti_snapshot(
 {
     if (pieces.empty())
         return false;
+
+    // extras 与 pieces 一一对应；长度不同说明调用方漏填或错位，继续写会把
+    // 某一块的附加字段挂到别的块上。
+    ASSERT_ENSURE(extras.size() == pieces.size(), SizeMismatch,
+                  "ObserverOutput",
+                  "extras must hold one entry per piece");
 
     auto& mpi = communication::MpiGuard::instance();
     std::vector<SnapshotField> first_fields;
