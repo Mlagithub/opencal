@@ -2,6 +2,7 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,16 @@
 #include <utility>
 
 namespace opencal::observers {
+
+ConvergenceMonitor::ConvergenceMonitor(std::vector<SampleTarget> samples,
+                                       core::Index interval,
+                                       core::real_t tolerance)
+    : ObserverBase(interval), samples_(std::move(samples)),
+      tolerance_(tolerance)
+{
+}
+
+ConvergenceMonitor::~ConvergenceMonitor() = default;
 
 namespace {
 constexpr core::real_t kVelocityDivergenceLimit = 100.0;
@@ -35,7 +46,7 @@ ConvergenceMonitor::sample_views() const
     std::vector<domain::MacroFieldView> views;
     views.reserve(samples_.size());
     for (const auto& sample : samples_) {
-        const auto view = sample.view ? sample.view() : std::nullopt;
+        const auto view = live_macro(sample);
         if (!view)
             return std::nullopt;
         views.push_back(*view);
@@ -44,7 +55,7 @@ ConvergenceMonitor::sample_views() const
 }
 
 std::size_t ConvergenceMonitor::sampled_count(
-    const MacroSample& sample, const domain::MacroFieldView& view)
+    const SampleTarget& sample, const domain::MacroFieldView& view)
 {
     return sample.nodes.empty() ? static_cast<std::size_t>(view.num_nodes())
                                 : sample.nodes.size();

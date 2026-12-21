@@ -5,8 +5,6 @@ namespace opencal::observers {
 
 void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
-    services_ = &args.services;
-
     normal_dir_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "normal_dir", int64_t(0)));
     ASSERT_ENSURE(normal_dir_ >= 0 && normal_dir_ < 3, InvalidArgument,
@@ -21,7 +19,7 @@ void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
         "plane position exceeds axis extent " +
             std::to_string(global[static_cast<std::size_t>(normal_dir_)]));
 
-    targets_ = make_sample_targets(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
     for (auto& target : targets_)
         target.nodes = collect_nodes(target, [this, pos](int gx, int gy, int gz) {
             const std::array<int, 3> c{gx, gy, gz};
@@ -40,7 +38,7 @@ std::vector<core::real_t> MassFlowRate::compute(core::Index /*step*/,
     for (const auto& target : targets_) {
         if (target.nodes.empty())
             continue;
-        const auto view = live_macro(target, services_);
+        const auto view = live_macro(target);
         // 缺视图只跳过本块，不作废整次采样：横截面跨块时，缺一块只应少算
         // 那一段，而不是让整列输出缺失。代价是结果看上去仍然合理，所以
         // 「每块都能取到视图」只能由装配期不变量保证，运行期不再升级为错误。

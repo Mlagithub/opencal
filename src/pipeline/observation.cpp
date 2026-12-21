@@ -72,7 +72,10 @@ std::string resolve_output_path(const std::string& output_dir,
     return absolute ? name : output_dir + "/" + name;
 }
 
-observers::IObservationServices& ensure_services(SimulationAssembly& sim)
+} // namespace
+
+observers::IObservationServices&
+ensure_observation_services(SimulationAssembly& sim)
 {
     if (!sim.observation_services)
     {
@@ -86,8 +89,6 @@ observers::IObservationServices& ensure_services(SimulationAssembly& sim)
     return *sim.observation_services;
 }
 
-} // namespace
-
 void Observation::compile(
     const Config& config,
     cfg::View root,
@@ -98,7 +99,7 @@ void Observation::compile(
     using ObserverRegistry =
         core::Registry<std::string, std::unique_ptr<core::IObserver>>;
 
-    auto& services = ensure_services(sim);
+    auto& services = ensure_observation_services(sim);
 
     for (const auto& entry : parse_observers(root))
     {
@@ -174,8 +175,9 @@ void Observation::compile(
 
 void Observation::validate_collective(const SimulationAssembly &sim) const
 {
-    observers::require_macro_views_everywhere(sim,
-                                              sim.observation_services.get());
+    if (sim.observation_services)
+        observers::require_macro_views_everywhere(sim,
+                                                  *sim.observation_services);
 
     // 安装集合用「数量 + 类型名指纹」表示。指纹拆成两个 16 位半字，因为
     // core::real_t 可能是 float：单个半字与常见 rank 数相乘仍在 float 的

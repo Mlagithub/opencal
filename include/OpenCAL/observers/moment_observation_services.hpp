@@ -34,13 +34,16 @@ public:
     /// Common macro capability: both representations expose rho/u, so the
     /// moment adapter can answer the same queries the PDF one does.
     ///
+    /// 力矩表示整张网格就是唯一块，只有 (0, 0) 有答案；其余地址没有可回答的
+    /// 宏观场，返回空而不是退回第 0 块。
+    ///
     /// 返回的是「本步快照」：同一 (step, parity) 内的调用复用同一份重建结果，
     /// 只有引擎推进后才重新 sync_to_host 并重算。一个 interval 上挂多个采样
     /// observer 时，全网格重算与设备到主机的同步都只发生一次。
     std::optional<domain::MacroFieldView>
-    macro(std::size_t block = 0) const override
+    macro(MacroRef where = {}) const override
     {
-        if (block != 0)
+        if (where.block != 0 || where.distribution != 0)
             return std::nullopt;
 
         // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
@@ -88,24 +91,6 @@ public:
         snapshot_parity_ = parity;
         ++macro_rebuilds_;
         return snapshot_view();
-    }
-
-    /// 力矩表示整张网格就是唯一块，因此只有 (0, 0) 有答案；其余地址没有可
-    /// 回答的宏观场。快照重建与缓存仍由单块入口统一负责。
-    std::optional<domain::MacroFieldView>
-    macro(MacroRef where) const override
-    {
-        if (where.block != 0 || where.distribution != 0)
-            return std::nullopt;
-        return macro(std::size_t{0});
-    }
-
-    /// 力矩表示没有常驻逐块宏观场，整张网格就是唯一块；块号越界时没有可
-    /// 回答的视图。快照重建与缓存仍由 macro() 统一负责。
-    std::optional<domain::MacroFieldView>
-    macro_for_block(std::size_t block) const override
-    {
-        return macro(block);
     }
 
     /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。

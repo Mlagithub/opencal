@@ -6,17 +6,16 @@ namespace opencal::observers {
 namespace {
 
 /// 一块的差分窗口：物理面各退一格，通信面保留最外一格（邻居在 halo 里）。
-EnstrophyRange range_of(const SampleTarget& target,
-                        const domain::MacroFieldView& view)
+EnstrophyRange range_of(const SampleTarget& target)
 {
     EnstrophyRange range;
     if (target.block == nullptr) {
         range.x0 = 1;
-        range.x1 = view.nx() - 1;
+        range.x1 = target.shape[0] > 1 ? target.shape[0] - 1 : 0;
         range.y0 = 1;
-        range.y1 = view.ny() - 1;
+        range.y1 = target.shape[1] > 1 ? target.shape[1] - 1 : 0;
         range.z0 = 1;
-        range.z1 = view.nz() - 1;
+        range.z1 = target.shape[2] > 1 ? target.shape[2] - 1 : 0;
         return range;
     }
 
@@ -47,10 +46,10 @@ EnstrophyRange range_of(const SampleTarget& target,
 std::vector<core::real_t> Enstrophy::compute(core::Index /*step*/, int /*parity*/) const {
     core::real_t ens = 0.0;
     for (const auto& target : targets_) {
-        const auto view = live_macro(target, services_);
+        const auto view = live_macro(target);
         if (!view)
             continue;
-        ens += enstrophy_sum(*view, range_of(target, *view));
+        ens += enstrophy_sum(*view, range_of(target));
     }
     // 每块只贡献自己那部分，归约放在所有块之后做一次。
     return {communication::global_sum(ens)};

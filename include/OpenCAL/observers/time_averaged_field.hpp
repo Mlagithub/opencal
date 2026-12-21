@@ -61,7 +61,8 @@ private:
     void allocate_accumulators();
 
     /// 采样目标与输出身份的同一次推导：块号与多块标记只能来自这里。
-    void configure_output_layout(const SimulationAssembly& sim);
+    void configure_output_layout(const SimulationAssembly& sim,
+                                 const IObservationServices& services);
 
     /// 每块一个文件；块号是否进入文件名由分解拓扑决定，单块运行保持既有布局。
     std::string block_file(std::size_t index, const char* name) const;
@@ -71,8 +72,6 @@ private:
     std::vector<core::Index> block_ids_;
     /// 输出身份的 rank / distributed / multi_block：块号逐块取自 block_ids_。
     naming::PieceKey output_base_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
     /// 收尾文件写入的通道；为空时同步写。
     io::AsyncExportQueue* queue_ = nullptr;
     core::Index start_step_ = 0;

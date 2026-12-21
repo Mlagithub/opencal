@@ -10,14 +10,6 @@ PdfObservationServices::PdfObservationServices(SimulationAssembly& sim)
 }
 
 std::optional<domain::MacroFieldView>
-PdfObservationServices::macro(std::size_t distribution) const
-{
-    // 单块表示的便捷形式：第 0 块的分布序号，与按（块, 分布）定位的入口
-    // 共用同一份缓存。
-    return macro(MacroRef{0, distribution});
-}
-
-std::optional<domain::MacroFieldView>
 PdfObservationServices::macro(MacroRef where) const
 {
     if (where.block >= sim_.blocks.size())

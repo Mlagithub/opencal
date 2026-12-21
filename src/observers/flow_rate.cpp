@@ -10,8 +10,6 @@ namespace opencal::observers {
 
 void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
-    services_ = &args.services;
-
     const int axis = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "axis", int64_t(2)));
     ASSERT_ENSURE(axis >= 0 && axis < 3, InvalidArgument, "FlowRate",
@@ -30,7 +28,7 @@ void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
     face_area_ = static_cast<core::real_t>(
         core::get_val_or<double>(args.config, "face_area", 1.0));
 
-    targets_ = make_sample_targets(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
     for (auto& target : targets_)
         target.nodes = collect_nodes(target, [axis, pos](int gx, int gy, int gz) {
             const std::array<int, 3> c{gx, gy, gz};
@@ -49,7 +47,7 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index step,
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     for (const auto& target : targets_)
-        views.push_back(live_macro(target, services_));
+        views.push_back(live_macro(target));
 
     core::real_t mass_flow = 0.0, vol_flow = 0.0;
     for (std::size_t bi = 0; bi < targets_.size(); ++bi) {

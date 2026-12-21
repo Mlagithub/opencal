@@ -50,6 +50,11 @@ struct ObserverFactoryArgs {
     observers::IObservationServices& services;
 };
 
+/// 编译流程需要的宏观能力入口：未安装服务时按表示补一个默认实现。
+/// 收敛监控与观测器共用同一个服务对象，视图缓存的装配前提因此只有一处。
+observers::IObservationServices&
+ensure_observation_services(SimulationAssembly& sim);
+
 /// Every observer of one compiled case.  Termination inputs (convergence
 /// monitors, divergence probe) live on the Driver and are registered there
 /// directly by the builders that own them.

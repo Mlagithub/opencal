@@ -40,8 +40,6 @@ private:
     void build_indices(core::Index axis_extent);
 
     std::vector<SampleTarget> targets_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
     int plane_axis_ = 2;
     core::Index plane_pos_ = 0;
     /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。

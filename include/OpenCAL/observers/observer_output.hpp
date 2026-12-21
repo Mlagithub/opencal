@@ -8,6 +8,7 @@
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
 #include <fstream>
+#include <array>
 #include <string>
 #include <vector>
 #include <map>
@@ -19,6 +20,38 @@ struct SimulationAssembly;
 }
 
 namespace opencal::observers {
+
+/// 一片快照的附加字段（前缀 + 视图）：副分布宏观场与块上的标量数组。
+///
+/// 这些字段不能塞进 MacroFieldView（它只能表达 rho/u），所以作为与主宏观场
+/// 并列的参数传入。前缀为空表示直接使用字段自身的名字。
+struct SnapshotField {
+    domain::AnyFieldView view;
+    std::string prefix;
+};
+
+/// 一个 piece：宏观视图与它在分解下的身份必须绑在一起，文件名由同一个 key
+/// 拼出，避免「视图在一处、名字在另一处」的漂移。
+struct PieceSpec {
+    domain::MacroFieldView view;
+    naming::PieceKey key;
+};
+
+/// 并行输出所需的静态布局，由调用方在配置期从装配体取一次。
+///
+/// PVTI 的 WholeExtent、halo 与 piece 清单都来自这里；piece 的身份（rank /
+/// 块号 / 是否带后缀）随 key 一起存放，输出层不再重新推导。
+struct SnapshotLayout {
+    std::array<core::Index, 3> global{1, 1, 1};
+    std::array<int, 3> halo{0, 0, 0};
+
+    struct Piece {
+        naming::PieceKey key;
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+    };
+    /// 全局一致的 piece 清单（来自分解拓扑）。
+    std::vector<Piece> pieces;
+};
 
 /**
  * @brief Unified output manager for all observers.
@@ -109,11 +142,13 @@ public:
                             const naming::PieceKey& key =
                                 naming::local_key(0, false));
 
-    /// SimulationAssembly overload: handles parallel domain decomposition automatically.
+    /// 按块收集好的 piece 与显式布局：视图与命名身份同源，输出层不再读装配体。
     bool write_vti_snapshot(const std::string& channel,
-                            const opencal::SimulationAssembly& sim,
+                            const std::vector<PieceSpec>& pieces,
                             core::Index step,
-                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
+                            double dx, double dy, double dz,
+                            const std::vector<std::vector<SnapshotField>>& extras,
+                            const SnapshotLayout& layout,
                             int index_width = 8);
 
     // =========================================================================

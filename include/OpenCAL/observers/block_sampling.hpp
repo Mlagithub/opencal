@@ -25,6 +25,7 @@
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -53,16 +54,28 @@ inline bool node_in_zone(const SimulationAssembly::BlockState &block,
 }
 
 /// 本 rank 上一块要采样的范围：块视图加上块内的本地内存下标。
-/// 单测可以直接摆一个没有块、只有视图的目标，此时视图本身就是整块。
+///
+/// 宏观场的取数入口在配置期绑定成闭包：PDF 绑定到服务的（块, 分布）地址，
+/// 单测绑定到自己的动态视图。采样器因此不再缓存视图，也不需要知道宏观场
+/// 来自常驻存储还是每步重建。
 struct SampleTarget {
+    /// 本块状态：几何、标志场、材质都属于它。单测可为空。
     const SimulationAssembly::BlockState *block = nullptr;
-    /// 没有服务绑定的目标（单测）直接用自己的视图；装配路径按 block_index
-    /// 向 services 现取当前步的宏观场。
-    std::optional<domain::MacroFieldView> view;
-    std::vector<core::Index> nodes;
-    /// 本块在 sim.blocks 里的序号。没有常驻宏观场的表示按这个序号向
-    /// services 要视图，不能用固定下标代替。
+    /// 本块在 sim.blocks 里的序号（本地序号，不是 MpiBlockInfo::block_id）。
     std::size_t block_index = 0;
+    /// 块内分布序号。PDF 多分布时非 0；力矩恒 0。
+    std::size_t distribution = 0;
+    /// 无块目标（单测）的视图尺寸，用于坐标换算与节点枚举。
+    std::array<core::Index, 3> shape{0, 0, 1};
+    /// 本块参与采样/统计的本地内存下标；空表示「整个视图」。只有收敛监控
+    /// 使用空表语义，其余采样器在配置期展开成具体下标。
+    std::vector<core::Index> nodes;
+    /// 本块本步的宏观场入口。为空表示该目标不提供宏观场。
+    std::function<std::optional<domain::MacroFieldView>()> macro;
+    /// 该片的附加数组：副分布宏观场（前缀为分布名）与块上的标量场，只由
+    /// 快照消费。为空表示该片没有附加字段。
+    std::function<std::vector<std::pair<std::string, domain::AnyFieldView>>()>
+        extras;
 };
 
 /// 全局格点数。串行与 MPI 都在装配阶段填了 global_domain，这里只负责取用。
@@ -72,11 +85,24 @@ inline std::array<core::Index, 3> global_dims(const SimulationAssembly &sim)
             sim.global_domain.Nz == 0 ? core::Index(1) : sim.global_domain.Nz};
 }
 
-/// 每块取一份宏观场视图。PDF 的宏观场由装配层原地更新，视图一直有效；
-/// 力矩表示没有常驻宏观场（视图留空），由 services 在采样时现算。
-inline std::vector<SampleTarget> make_sample_targets(const SimulationAssembly &sim)
+/// 每块取一份宏观场入口。闭包捕获服务的指针：服务对象由装配体持有，寿命
+/// 长于全部观察器，绑定只发生在配置期。
+///
+/// 没有块列表的表示（力矩）整张网格就是唯一块，唯一入口按 (0, 0) 回答。
+inline std::vector<SampleTarget>
+make_sample_targets(const SimulationAssembly &sim,
+                    const IObservationServices &services)
 {
     std::vector<SampleTarget> targets;
+    if (sim.blocks.empty())
+    {
+        SampleTarget target;
+        const IObservationServices *svc = &services;
+        target.macro = [svc]() { return svc->macro(MacroRef{0, 0}); };
+        targets.push_back(std::move(target));
+        return targets;
+    }
+
     targets.reserve(sim.blocks.size());
     for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
     {
@@ -84,23 +110,34 @@ inline std::vector<SampleTarget> make_sample_targets(const SimulationAssembly &s
         SampleTarget target;
         target.block = &blk;
         target.block_index = bi;
-        if (!blk.distributions.empty())
-            target.view = blk.distributions.front().macro_field();
+        const IObservationServices *svc = &services;
+        target.macro = [svc, bi]() { return svc->macro(MacroRef{bi, 0}); };
+        target.extras = [svc, bi, block = &blk]() {
+            // 数组顺序与逐分布遍历一致：每块的标量场紧跟在该分布的宏观场
+            // 之后，主分布的宏观场由 PieceSpec 单独提供。
+            std::vector<std::pair<std::string, domain::AnyFieldView>> fields;
+            for (std::size_t d = 0; d < block->distributions.size(); ++d) {
+                const auto &dist = block->distributions[d];
+                if (d > 0) {
+                    if (auto macro = svc->macro(MacroRef{bi, d}))
+                        fields.emplace_back(dist.name + "_", macro->field());
+                }
+                for (const auto &scalar : dist.scalar_views)
+                    fields.emplace_back(std::string{},
+                                        domain::AnyFieldView(scalar.second));
+            }
+            return fields;
+        };
         targets.push_back(std::move(target));
     }
     return targets;
 }
 
-/// 取当前步的宏观场。目标带着本块序号，服务入口按（块, 0）回答，采样器
-/// 看不到表示差异；只有没有服务的单测目标才回退到目标自带的视图。
-///
-/// 固定取第 0 块会让多块采样把同一份数据重复计入每一块。
+/// 取当前步的宏观场：只调用目标绑定的入口，表示差异已在实现里收敛。
 inline std::optional<domain::MacroFieldView>
-live_macro(const SampleTarget &target, const IObservationServices *services)
+live_macro(const SampleTarget &target)
 {
-    if (services != nullptr)
-        return services->macro(MacroRef{target.block_index, 0});
-    return target.view;
+    return target.macro ? target.macro() : std::nullopt;
 }
 
 /// 装配期不变量：每个 rank 至少拥有一块，且每块都能取到宏观视图。
@@ -110,12 +147,12 @@ live_macro(const SampleTarget &target, const IObservationServices *services)
 /// 与归约把「本 rank 能否完整采样」变成所有 rank 共同的判定：不一致直接
 /// 以配置错误失败，而不是留到运行期才发现。
 inline void require_macro_views_everywhere(
-    const SimulationAssembly &sim, const IObservationServices *services)
+    const SimulationAssembly &sim, const IObservationServices &services)
 {
     bool local_ok = !sim.blocks.empty();
-    for (const auto &target : make_sample_targets(sim))
+    for (const auto &target : make_sample_targets(sim, services))
     {
-        if (!live_macro(target, services))
+        if (!live_macro(target))
         {
             local_ok = false;
             break;
@@ -129,43 +166,14 @@ inline void require_macro_views_everywhere(
                   "ranks would skip the observer reductions and hang");
 }
 
-/// 收敛监控的每块输入：本块宏观场入口加上本块流体节点表。
-///
-/// 分解把一个物理场拆到多块、多 rank 上，残差必须覆盖本 rank 的全部块，不能
-/// 只拿第一块代表全局。节点表只取本块的流体节点：halo 是相邻块的副本，计入
-/// 会把同一个格子统计两遍，固壁节点也没有物理速度。
-inline std::vector<MacroSample> make_macro_samples(SimulationAssembly &sim)
-{
-    std::vector<MacroSample> samples;
-    samples.reserve(sim.blocks.size());
-    for (auto &blk : sim.blocks)
-    {
-        MacroSample sample;
-        if (!blk.distributions.empty())
-        {
-            const SimulationAssembly::BlockState *block = &blk;
-            sample.view = [block]() -> std::optional<domain::MacroFieldView> {
-                return block->distributions[0].macro_field();
-            };
-        }
-        if (blk.index_lists)
-        {
-            const auto fluid = blk.index_lists->fluid();
-            sample.nodes.assign(fluid.begin(), fluid.end());
-        }
-        samples.push_back(std::move(sample));
-    }
-    return samples;
-}
-
 /// 本地内存下标 → 全局格点坐标。
 inline void target_global_coords(const SampleTarget &target, core::Index idx,
                                  int &gx, int &gy, int &gz)
 {
     if (target.block == nullptr)
     {
-        const core::Index nx = target.view ? target.view->nx() : 1;
-        const core::Index ny = target.view ? target.view->ny() : 1;
+        const core::Index nx = target.shape[0] == 0 ? 1 : target.shape[0];
+        const core::Index ny = target.shape[1] == 0 ? 1 : target.shape[1];
         gz = static_cast<int>(idx / (nx * ny));
         gy = static_cast<int>((idx / nx) % ny);
         gx = static_cast<int>(idx % nx);
@@ -185,11 +193,11 @@ sample_index_at(const SampleTarget &target, int gx, int gy, int gz)
 {
     if (target.block == nullptr)
     {
-        if (!target.view)
+        const core::Index nx = target.shape[0];
+        const core::Index ny = target.shape[1];
+        const core::Index nz = target.shape[2];
+        if (nz == 0)
             return std::nullopt;
-        const core::Index nx = target.view->nx();
-        const core::Index ny = target.view->ny();
-        const core::Index nz = target.view->nz();
         if (gx < 0 || gy < 0 || gz < 0 ||
             static_cast<core::Index>(gx) >= nx ||
             static_cast<core::Index>(gy) >= ny ||
@@ -225,11 +233,11 @@ std::vector<core::Index> collect_nodes(const SampleTarget &target, Pred &&pred)
     std::vector<core::Index> nodes;
     if (target.block == nullptr)
     {
-        if (!target.view)
+        const core::Index nx = target.shape[0];
+        const core::Index ny = target.shape[1];
+        const core::Index nz = target.shape[2];
+        if (nx == 0 || ny == 0 || nz == 0)
             return nodes;
-        const core::Index nx = target.view->nx();
-        const core::Index ny = target.view->ny();
-        const core::Index nz = target.view->nz();
         for (core::Index gz = 0; gz < nz; ++gz)
             for (core::Index gy = 0; gy < ny; ++gy)
                 for (core::Index gx = 0; gx < nx; ++gx)
@@ -288,11 +296,13 @@ struct SamplingOutputLayout
 
 /// 推导本进程的采样目标与输出布局。观测器只能通过这个入口得到布局，
 /// 避免采样过滤与命名各算一次「有没有多块」。
-inline SamplingOutputLayout derive_output_layout(const SimulationAssembly &sim)
+inline SamplingOutputLayout
+derive_output_layout(const SimulationAssembly &sim,
+                     const IObservationServices &services)
 {
     SamplingOutputLayout layout;
     layout.base = naming::local_key(0, naming::multi_block_output(sim));
-    for (auto &target : make_sample_targets(sim))
+    for (auto &target : make_sample_targets(sim, services))
     {
         target.nodes = collect_inner_nodes(target);
         if (target.nodes.empty())

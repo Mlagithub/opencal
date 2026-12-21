@@ -28,9 +28,6 @@ protected:
 
 private:
     std::vector<SampleTarget> targets_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场，只有 services
-    /// 能在每次调用时现算一份。
-    const IObservationServices* services_ = nullptr;
     core::Vector<core::real_t, 3> normal_{1, 0, 0};
     core::real_t face_area_ = 1.0;
     /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。

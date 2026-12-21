@@ -13,7 +13,7 @@ std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*par
     for (const auto& target : targets_) {
         // 取数只经服务入口，不再依赖目标缓存的宏观视图：块自身没有常驻
         // 视图时也能拿到当前步数据，不会因为目标视图为空而静默跳过。
-        const auto view = live_macro(target, services_);
+        const auto view = live_macro(target);
         if (!view)
             continue;
         // 自有区互不重叠：只累计本块拥有的节点，halo 是相邻块的副本，

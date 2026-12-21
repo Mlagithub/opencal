@@ -91,33 +91,10 @@ public:
     /// 活动缓冲区或其私有副本，下一步就会被覆盖，所以调用方不得跨步保存返回
     /// 的视图，需要跨步留存时必须自己拷出数值。
     ///
-    /// 这里不给默认实参：与下方的单参数入口同时存在时，`macro()` 必须
-    /// 无歧义地解析到后者，能力探测依赖这个调用形式。
+    /// 默认地址 {0, 0} 同时承担能力探测：只关心「能不能取到宏观场」的观察器
+    /// 用无参调用即可。
     virtual std::optional<domain::MacroFieldView>
-    macro(MacroRef /*where*/) const
-    {
-        return std::nullopt;
-    }
-
-    /// 第 0 块里 `distribution` 号分布的宏观快照（单块表示的便捷形式）。
-    ///
-    /// `distribution` 不是块号：每 rank 多块时，逐块采样必须用
-    /// macro(MacroRef) 带上目标块的本地序号，固定取第 0 块会让多块采样把
-    /// 同一份数据当成每一块的结果。
-    ///
-    /// 同一仿真步内返回同一份数据，生命周期约束与 macro(MacroRef) 相同。
-    virtual std::optional<domain::MacroFieldView>
-    macro(std::size_t /*distribution*/ = 0) const
-    {
-        return std::nullopt;
-    }
-
-    /// 第 `block` 块的宏观快照（本 rank 的本地块序号）。
-    ///
-    /// 只对没有常驻宏观场的表示有意义：常驻宏观场的块由块状态提供视图，这里
-    /// 返回空。需要同时指定块与分布时用 macro(MacroRef)。
-    virtual std::optional<domain::MacroFieldView>
-    macro_for_block(std::size_t /*block*/) const
+    macro(MacroRef /*where*/ = {}) const
     {
         return std::nullopt;
     }

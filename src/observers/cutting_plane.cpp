@@ -14,7 +14,6 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval, build_columns());
 
-    services_ = &args.services;
     plane_axis_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));
     plane_pos_ = static_cast<core::Index>(
@@ -26,7 +25,7 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
     // 会让分解后的各块落在不同平面上，拼出来的统计既不是同一个面，也不
     // 随分解方式收敛到串行结果。
     const auto global = global_dims(args.sim);
-    targets_ = make_sample_targets(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
     build_indices(global[static_cast<std::size_t>(plane_axis_)]);
 }
 
@@ -64,7 +63,7 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index step, int /*parity*/
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     for (const auto& target : targets_)
-        views.push_back(live_macro(target, services_));
+        views.push_back(live_macro(target));
 
     core::real_t rho_sum = 0.0;
     core::real_t node_count = 0.0;
