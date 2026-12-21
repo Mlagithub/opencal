@@ -7,6 +7,7 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
@@ -631,6 +632,10 @@ namespace opencal::pipeline
         /// 临时文件 + 原子重命名。后台线程调用：不创建目录、不写日志、不读
         /// MPI 状态。返回 false 表示该次快照作废（临时文件已删除，目录里不会
         /// 留下可被 restore 选中的残件）。
+        ///
+        /// 替换语义与整文件文本产物一致：先 flush 并检查流状态，再替换到最终
+        /// 名。不先删除目标再改名——那会让已有快照短暂消失，rename 失败的窗口
+        /// 里 restore 会看不到它。
         bool write_payload_atomically(const std::string &path,
                                       const std::vector<char> &body,
                                       std::uint64_t checksum)
@@ -652,13 +657,18 @@ namespace opencal::pipeline
                     std::filesystem::remove(tmp, ec);
                     return false;
                 }
+                out.close();
+                if (out.fail())
+                {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    return false;
+                }
             }
 
-            std::error_code ec;
-            std::filesystem::remove(path, ec);
-            std::filesystem::rename(tmp, path, ec);
-            if (ec)
+            if (!io::replace_file(path, tmp))
             {
+                std::error_code ec;
                 std::filesystem::remove(tmp, ec);
                 return false;
             }
@@ -1099,14 +1109,11 @@ namespace opencal::pipeline
         // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，立即
         // 模式记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
         io::StagedArtifact artifact;
-        artifact.cls = io::ArtifactClass::Checkpoint;
-        artifact.step = step;
-        artifact.paths = {path};
-        artifact.bytes = payload_bytes;
-        artifact.commit = [payload, path]() {
-            return publish_staged_snapshot(path, *payload);
-        };
-        sink_.publish(std::move(artifact));
+        sink_.publish(io::staged_artifact(
+            io::ArtifactClass::Checkpoint, step, {path}, payload_bytes,
+            [payload, path]() {
+                return publish_staged_snapshot(path, *payload);
+            }));
     }
 
 } // namespace opencal::pipeline

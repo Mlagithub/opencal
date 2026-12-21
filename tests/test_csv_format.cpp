@@ -92,6 +92,39 @@ protected:
     }
 };
 
+/// 共享的 flush 批量只影响落盘时机，不影响内容：跨过多个批量后每一行都要在，
+/// 顺序与行号不变，尾部由析构刷出。
+TEST(CsvObserver, SharedFlushBatchKeepsEveryRow) {
+    const std::string dir = make_temp_dir("batch");
+    const std::string path = dir + "/probe.csv";
+    const Index count = opencal::observers::csv::kFlushEveryRows * 2 + 3;
+
+    {
+        FixedSampleObserver observer;
+        observer.configure_for_test(path);
+        for (Index step = 0; step < count; ++step)
+            observer.process(step, 0);
+    }
+
+    std::ifstream in(path);
+    ASSERT_TRUE(in.is_open());
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, line)));
+    EXPECT_EQ(line, "Step,A,B");
+
+    Index rows = 0;
+    while (std::getline(in, line)) {
+        std::ostringstream expected;
+        expected << rows << ',' << FixedSampleObserver::values()[0] << ','
+                 << FixedSampleObserver::values()[1];
+        EXPECT_EQ(line, expected.str()) << "row " << rows;
+        ++rows;
+    }
+    EXPECT_EQ(rows, count);
+
+    std::filesystem::remove_all(dir);
+}
+
 TEST(CsvObserver, RowBytesMatchOstream) {
     const std::string dir = make_temp_dir("row");
     const std::string path = dir + "/probe.csv";

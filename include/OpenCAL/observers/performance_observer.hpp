@@ -206,8 +206,9 @@ private:
         csv_file_.write(csv_row_.data(),
                         static_cast<std::streamsize>(csv_row_.size()));
 
-        if (++rows_since_flush_ >= kFlushEveryRows) {
-            OPENCAL_TRACE("PerformanceObserver: flush after ", kFlushEveryRows,
+        if (++rows_since_flush_ >= csv::kFlushEveryRows) {
+            OPENCAL_TRACE("PerformanceObserver: flush after ",
+                          csv::kFlushEveryRows,
                           " row(s)");
             csv_file_.flush();
             rows_since_flush_ = 0;
@@ -220,8 +221,7 @@ private:
 
     mutable std::ofstream csv_file_;
     mutable std::string csv_row_;
-    /// 攒够这么多行才 flush 一次；析构时 ofstream 兜底。
-    static constexpr core::Index kFlushEveryRows = 32;
+    /// 攒够 csv::kFlushEveryRows 行才 flush 一次；析构时 ofstream 兜底。
     mutable core::Index rows_since_flush_ = 0;
     mutable std::chrono::steady_clock::time_point session_start_;
 };

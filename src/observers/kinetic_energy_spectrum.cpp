@@ -65,13 +65,8 @@ void KineticEnergySpectrum::process(core::Index step, int /*parity*/) const
 
     // 追加型输出必须保序：多个采样步写同一个文件，乱序会破坏可复现性。
     // 通道由产物类别决定，观察器不再自己判断有没有队列。
-    io::StagedArtifact artifact;
-    artifact.cls = io::ArtifactClass::SpectrumAppend;
-    artifact.step = step;
-    artifact.paths = {path};
-    artifact.bytes = payload;
-    artifact.commit = std::move(task);
-    sink_.publish(std::move(artifact));
+    sink_.publish(io::staged_artifact(io::ArtifactClass::SpectrumAppend, step,
+                                      {path}, payload, std::move(task)));
 }
 
 } // namespace opencal::observers

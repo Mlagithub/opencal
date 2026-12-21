@@ -592,6 +592,12 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
                                      NX, NY, NZ, 1.0, 1.0, 1.0);
     writer.add_field(opencal::domain::AnyFieldView(field));
     writer.set_field_data("Step", 3);
+
+    // 写入器本身就是 staging 位置：add_field 已经把数值拷成快照，write() 只
+    // 编码落盘。crash dump 这类一次性路径因此不再多付一份全量拷贝。
+    EXPECT_FALSE(writer.snapshot().arrays.empty());
+    EXPECT_GT(writer.snapshot().staged_bytes(), 0u);
+
     ASSERT_TRUE(writer.write());
 
     // 与后台任务走同一条路径：先拷成快照，再只凭快照写文件。
@@ -600,6 +606,9 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
     ASSERT_TRUE(snapshot.write());
 
     EXPECT_GT(snapshot.staged_bytes(), 0u);
+    // 直接写与「拷成快照再写」必须逐字节相同：快照承载的是同一份数据，
+    // 消除第二次拷贝不能改变任何字节。
+    EXPECT_EQ(read_file(direct), read_file(staged));
 
     // 内容是否正确必须独立解码验证：两条路径都经过 VtkXmlWriter::snapshot()，
     // 相互比对只能说明代码没变，说明不了文件写对了。这里对两份文件各自解码，
@@ -629,6 +638,60 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
             EXPECT_EQ(velocity[base + 1], field.uy[i]) << "uy " << i;
             EXPECT_EQ(velocity[base + 2], field.uz[i]) << "uz " << i;
         }
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+/// crash dump 走同步写出：标量与速度直接借用现场字段，不先合成中间数组。
+/// 编码结果必须与「先拷成自有数组再写」逐字节相同，否则省掉的拷贝就改变了
+/// 产物。
+TEST(VtiSnapshot, BorrowedArraysEncodeLikeCopiedArrays) {
+    constexpr Index NX = 3, NY = 2, NZ = 1;
+    TestField field(NX * NY * NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        field.rho[i] = 1.0 - 0.125 * static_cast<real_t>(i);
+        field.ux[i] = 0.04 * static_cast<real_t>(i);
+        field.uy[i] = -0.03 * static_cast<real_t>(i);
+        field.uz[i] = 0.02 * static_cast<real_t>(i);
+    }
+
+    const std::string dir = make_temp_dir("vti_borrowed");
+    const std::string borrowed = dir + "/borrowed.vti";
+    const std::string copied = dir + "/copied.vti";
+
+    opencal::io::VtkXmlWriter writer(borrowed, opencal::domain::AnyFieldView(field),
+                                     NX, NY, NZ);
+    writer.add_scalar("density", field.rho.data());
+    writer.add_vector("velocity", field.ux.data(), field.uy.data(),
+                      field.uz.data());
+    writer.set_field_data("Step", 7);
+    ASSERT_TRUE(writer.write());
+
+    // 写入器不拷贝；显式要快照时才落成自有数组。两条路径编码同一份数值。
+    opencal::io::VtkImageSnapshot snapshot = writer.snapshot();
+    snapshot.filepath = copied;
+    ASSERT_TRUE(snapshot.write());
+
+    EXPECT_EQ(read_file(borrowed), read_file(copied));
+
+    // 借用编码本身也要独立解码验证：内容不能因为省拷贝而错位。
+    const auto rho = decode_array(read_file(borrowed), "density",
+                                  static_cast<std::size_t>(field.num_nodes()));
+    ASSERT_TRUE(rho.size() == static_cast<std::size_t>(field.num_nodes()));
+    for (Index i = 0; i < field.num_nodes(); ++i)
+        EXPECT_EQ(rho[static_cast<std::size_t>(i)], field.rho[i]) << "rho " << i;
+
+    const auto velocity = decode_array(
+        read_file(borrowed), "velocity",
+        static_cast<std::size_t>(field.num_nodes()) * 3);
+    ASSERT_TRUE(velocity.size() ==
+                static_cast<std::size_t>(field.num_nodes()) * 3);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        const auto base = static_cast<std::size_t>(i) * 3;
+        EXPECT_EQ(velocity[base + 0], field.ux[i]) << "ux " << i;
+        EXPECT_EQ(velocity[base + 1], field.uy[i]) << "uy " << i;
+        EXPECT_EQ(velocity[base + 2], field.uz[i]) << "uz " << i;
     }
 
     std::filesystem::remove_all(dir);

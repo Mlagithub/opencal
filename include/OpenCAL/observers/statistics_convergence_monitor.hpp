@@ -77,7 +77,7 @@ public:
     void enable_csv_output(const std::string& path) { csv_file_.open(path); }
 
     /// 收尾把最后不到一批的样本行刷出去：CSV 走批量缓冲后，正常退出靠析构
-    /// 兜底，被强杀时会丢掉尾部 ≤kCsvFlushEveryRows 行。
+    /// 兜底，被强杀时会丢掉尾部不足一批的行。
     void finalize() override {
         if (csv_file_.is_open())
             csv_file_.flush();
@@ -97,7 +97,6 @@ private:
     mutable std::ofstream csv_file_;
     /// 行拼装缓冲与 flush 计数：CSV 不再每样本 flush 一次。
     mutable std::string csv_row_;
-    static constexpr core::Index kCsvFlushEveryRows = 64;
     mutable core::Index csv_rows_since_flush_ = 0;
 };
 

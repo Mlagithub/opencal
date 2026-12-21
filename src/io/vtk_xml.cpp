@@ -13,11 +13,51 @@ namespace opencal::io {
 std::size_t VtkImageSnapshot::staged_bytes() const {
     std::size_t bytes = 0;
     for (const auto& array : arrays)
-        bytes += array.values.size() * sizeof(core::real_t);
+        bytes += array.value_count() * sizeof(core::real_t);
     return bytes;
 }
 
 namespace {
+
+/// 三分量数组的编码：直接从三个分量数组按节点交错写入大端缓冲，避免先把
+/// 它们合成一份交错的临时数组。空分量（2D 的 uz）按 0 写出。
+void append_vector_array(std::string& body, const core::real_t* ux,
+                         const core::real_t* uy, const core::real_t* uz,
+                         std::size_t nodes) {
+    constexpr std::size_t elem_size = sizeof(core::real_t);
+    const std::size_t data_bytes = nodes * 3 * elem_size;
+    const std::size_t total = sizeof(uint32_t) + data_bytes;
+    std::vector<unsigned char> buf(total);
+
+    const uint32_t nbytes = static_cast<uint32_t>(data_bytes);
+    const uint32_t h_be = detail::htobe32(nbytes);
+    std::memcpy(buf.data(), &h_be, sizeof(h_be));
+
+    const core::real_t* src[3] = {ux, uy, uz};
+    for (std::size_t i = 0; i < nodes; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            unsigned char* dst =
+                buf.data() + sizeof(uint32_t) +
+                (i * 3 + static_cast<std::size_t>(c)) * elem_size;
+            if (src[c] == nullptr) {
+                std::memset(dst, 0, elem_size);
+                continue;
+            }
+            if constexpr (elem_size == 4) {
+                uint32_t raw;
+                std::memcpy(&raw, &src[c][i], sizeof(raw));
+                const uint32_t be = detail::htobe32(raw);
+                std::memcpy(dst, &be, sizeof(be));
+            } else {
+                uint64_t raw;
+                std::memcpy(&raw, &src[c][i], sizeof(raw));
+                const uint64_t be = detail::htobe64(raw);
+                std::memcpy(dst, &be, sizeof(be));
+            }
+        }
+    }
+    detail::append_base64(body, buf.data(), total);
+}
 
 /// One `<DataArray ...>base64</DataArray>` element, appended to `body`.
 void append_array_element(std::string& body, const VtkArrayData& array) {
@@ -27,7 +67,16 @@ void append_array_element(std::string& body, const VtkArrayData& array) {
          << " NumberOfComponents=\"" << array.components << "\""
          << " format=\"binary\">";
     body += head.str();
-    detail::append_binary_array(body, array.values.data(), array.values.size());
+    if (!array.values.empty()) {
+        detail::append_binary_array(body, array.values.data(),
+                                    array.values.size());
+    } else if (array.components == 3) {
+        append_vector_array(body, array.borrowed[0], array.borrowed[1],
+                            array.borrowed[2], array.borrowed_nodes);
+    } else {
+        detail::append_binary_array(body, array.borrowed[0],
+                                    array.borrowed_nodes);
+    }
     body += "\n        </DataArray>\n";
 }
 
@@ -106,69 +155,76 @@ bool VtkImageSnapshot::write() const {
     return true;
 }
 
-bool write_text_file(const std::string& path, const std::string& body) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open())
-        return false;
-    out.write(body.data(), static_cast<std::streamsize>(body.size()));
-    return static_cast<bool>(out);
-}
-
 // =============================================================================
 // VtkXmlWriter
 // =============================================================================
 
 VtkImageSnapshot VtkXmlWriter::snapshot() const {
-    VtkImageSnapshot snap;
-    snap.filepath = filepath_;
-    snap.nx = nx_;
-    snap.ny = ny_;
-    snap.nz = nz_;
-    snap.dx = dx_;
-    snap.dy = dy_;
-    snap.dz = dz_;
-    snap.ox = ox_;
-    snap.oy = oy_;
-    snap.oz = oz_;
-    snap.gnx_min = gnx_min_;
-    snap.gnx_max = gnx_max_;
-    snap.gny_min = gny_min_;
-    snap.gny_max = gny_max_;
-    snap.gnz_min = gnz_min_;
-    snap.gnz_max = gnz_max_;
-    snap.field_data = field_data_;
-
-    // 向量组与散列标量的分组规则与 add_field() 完全相同，只是数据在这里
-    // 一次拷出，写文件时不再触碰模拟缓冲区。
-    for (auto& v : vectors_) {
-        VtkArrayData array;
-        array.name = v.name;
-        array.components = 3;
-        array.vector = true;
-        array.values.resize(static_cast<std::size_t>(num_points_) * 3);
-        for (core::Index i = 0; i < num_points_; ++i) {
-            array.values[i * 3 + 0] = static_cast<core::real_t>(v.ux[i]);
-            array.values[i * 3 + 1] = static_cast<core::real_t>(v.uy[i]);
-            array.values[i * 3 + 2] =
-                v.uz ? static_cast<core::real_t>(v.uz[i]) : core::real_t(0);
+    // 借用来源在这里落成自有拷贝：调用方跨线程或跨步保留快照时，字段可能
+    // 已经推进到下一步。同步写不经过这里，因此不产生这份拷贝。
+    VtkImageSnapshot copy = snapshot_;
+    for (auto& array : copy.arrays) {
+        if (!array.values.empty())
+            continue;
+        const std::size_t nodes = array.borrowed_nodes;
+        const auto components = static_cast<std::size_t>(array.components);
+        array.values.assign(nodes * components, core::real_t(0));
+        for (int c = 0; c < array.components; ++c) {
+            const core::real_t* src = array.borrowed[c];
+            if (src == nullptr)
+                continue;
+            for (std::size_t i = 0; i < nodes; ++i)
+                array.values[i * components + static_cast<std::size_t>(c)] =
+                    src[i];
         }
-        snap.arrays.push_back(std::move(array));
+        array.borrowed[0] = array.borrowed[1] = array.borrowed[2] = nullptr;
+        array.borrowed_nodes = 0;
     }
-    for (auto& s : scalars_) {
-        VtkArrayData array;
-        array.name = s.name;
-        array.components = 1;
-        array.vector = false;
-        array.values.resize(static_cast<std::size_t>(num_points_));
-        for (core::Index i = 0; i < num_points_; ++i)
-            array.values[i] = static_cast<core::real_t>(s.data[i]);
-        snap.arrays.push_back(std::move(array));
-    }
-    return snap;
+    return copy;
 }
 
-bool VtkXmlWriter::write() {
-    return snapshot().write();
+void append_field_arrays(VtkImageSnapshot& snapshot,
+                         domain::AnyFieldView field,
+                         const std::string& prefix) {
+    const core::Index nodes = field.num_nodes();
+    std::vector<bool> grouped(
+        static_cast<std::size_t>(field.num_components()), false);
+
+    for (int g = 0; g < field.num_vec_groups(); ++g) {
+        const domain::VecGroupInfo vg = field.vec_group(g);
+        VtkArrayData array;
+        array.name = prefix + vg.name;
+        array.components = 3;
+        array.vector = true;
+        array.values.resize(static_cast<std::size_t>(nodes) * 3);
+        const core::real_t* ux = field.data(vg.x_idx);
+        const core::real_t* uy = field.data(vg.y_idx);
+        const core::real_t* uz = (vg.z_idx >= 0) ? field.data(vg.z_idx)
+                                                 : nullptr;
+        for (core::Index i = 0; i < nodes; ++i) {
+            array.values[static_cast<std::size_t>(i) * 3 + 0] = ux[i];
+            array.values[static_cast<std::size_t>(i) * 3 + 1] = uy[i];
+            array.values[static_cast<std::size_t>(i) * 3 + 2] =
+                uz ? uz[i] : core::real_t(0);
+        }
+        grouped[static_cast<std::size_t>(vg.x_idx)] = true;
+        grouped[static_cast<std::size_t>(vg.y_idx)] = true;
+        if (vg.z_idx >= 0)
+            grouped[static_cast<std::size_t>(vg.z_idx)] = true;
+        snapshot.arrays.push_back(std::move(array));
+    }
+
+    for (int c = 0; c < field.num_components(); ++c) {
+        if (grouped[static_cast<std::size_t>(c)])
+            continue;
+        VtkArrayData array;
+        array.name = prefix + field.name(c);
+        array.components = 1;
+        array.vector = false;
+        const core::real_t* src = field.data(c);
+        array.values.assign(src, src + nodes);
+        snapshot.arrays.push_back(std::move(array));
+    }
 }
 
 // =============================================================================
@@ -176,8 +232,8 @@ bool VtkXmlWriter::write() {
 // =============================================================================
 
 bool VtkPvtiWriter::write() {
-    const std::string body = render();
-    if (!write_text_file(filepath_, body)) {
+    // 与其它整文件产物共用原子替换：清单要么不存在，要么完整可见。
+    if (!write_text_file_atomic(filepath_, render())) {
         OPENCAL_ERROR("VtkPvtiWriter: write failed for ", filepath_);
         return false;
     }

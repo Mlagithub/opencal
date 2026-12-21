@@ -96,8 +96,8 @@ protected:
         if (!out_.is_open() || row_.empty()) return;
         out_.write(row_.data(), static_cast<std::streamsize>(row_.size()));
         row_.clear();
-        if (++rows_since_flush_ >= kFlushEveryRows) {
-            OPENCAL_TRACE("CsvObserver: flush after ", kFlushEveryRows,
+        if (++rows_since_flush_ >= csv::kFlushEveryRows) {
+            OPENCAL_TRACE("CsvObserver: flush after ", csv::kFlushEveryRows,
                           " row(s)");
             out_.flush();
             rows_since_flush_ = 0;
@@ -138,8 +138,7 @@ protected:
     mutable std::ofstream out_;
     /// 行拼装用的复用缓冲区：子类的 write_rows 也往这里写。
     mutable std::string row_;
-    /// 攒够这么多行才 flush 一次；其余交给 ofstream 缓冲与析构。
-    static constexpr core::Index kFlushEveryRows = 128;
+    /// 攒够 csv::kFlushEveryRows 行才 flush 一次；其余交给 ofstream 缓冲与析构。
     mutable core::Index rows_since_flush_ = 0;
 
 private:
