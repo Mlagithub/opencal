@@ -21,11 +21,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <mutex>
 
 namespace opencal::communication {
@@ -375,7 +378,8 @@ TEST(OutputNaming, SnapshotManifestAppearsAfterPieces) {
 
     {
         std::unique_lock<std::mutex> lock(gate_mutex);
-        gate.wait(lock, [&] { return blocker_started.load(); });
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return blocker_started.load(); }));
     }
     // 写入线程被占住期间，片与清单都还没出现：不存在「清单先于数据」。
     EXPECT_FALSE(std::filesystem::exists(dir / "field_step_0007_r0_b3.vti"));
@@ -448,6 +452,65 @@ TEST(OutputNaming, MetadataWriteFailureFailsTheRun) {
 
     std::filesystem::remove_all(dir);
     std::filesystem::remove_all(dir2);
+}
+
+/// 两线程时片在池里并行、清单在保序线程等组：不变量必须同样成立。
+///
+/// 采样断言只朝一个方向看——「清单存在 ⟹ 两片存在」。违反时立刻失败，而清单
+/// 还没写出来的中间态不算违反。
+TEST(OutputNaming, SnapshotManifestOrderHoldsWithTwoThreads) {
+    const auto dir = fresh_dir("opencal_output_naming_group_two_threads");
+    opencal::io::AsyncExportQueue queue(/*num_threads=*/2,
+                                        /*threshold_bytes=*/0);
+    ObserverOutput out(dir.string(), opencal::io::ExportSink(&queue));
+
+    auto step_tag = [](int step) {
+        std::ostringstream ss;
+        ss << std::setw(4) << std::setfill('0') << step;
+        return ss.str();
+    };
+
+    for (int step = 1; step <= 20; ++step) {
+        TestField f1(2, 2, 1);
+        TestField f2(2, 2, 1);
+        std::vector<opencal::observers::PieceSpec> pieces{
+            {view_of(f1, 2, 2, 1), PieceKey{0, 3, true, true}},
+            {view_of(f2, 2, 2, 1), PieceKey{0, 4, true, true}}};
+        std::vector<std::vector<opencal::observers::SnapshotField>> extras(2);
+
+        opencal::observers::SnapshotLayout layout;
+        layout.global = {4, 2, 1};
+        layout.halo = {1, 1, 0};
+        layout.pieces = {
+            {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
+            {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+
+        ASSERT_TRUE(out.write_vti_snapshot("field", pieces, step, 1.0, 1.0, 1.0,
+                                           extras, layout, 4));
+
+        const auto tag = step_tag(step);
+        const auto pvti = dir / ("field_step_" + tag + ".pvti");
+        // 采样：只要清单已经可见，本组两片就必须都已在磁盘上。
+        if (std::filesystem::exists(pvti)) {
+            EXPECT_TRUE(std::filesystem::exists(
+                dir / ("field_step_" + tag + "_r0_b3.vti")))
+                << "manifest visible before piece b3 at step " << step;
+            EXPECT_TRUE(std::filesystem::exists(
+                dir / ("field_step_" + tag + "_r0_b4.vti")))
+                << "manifest visible before piece b4 at step " << step;
+        }
+    }
+
+    ASSERT_TRUE(queue.drain());
+    for (int step = 1; step <= 20; ++step) {
+        const auto tag = step_tag(step);
+        EXPECT_TRUE(std::filesystem::exists(dir / ("field_step_" + tag + ".pvti")));
+        EXPECT_TRUE(std::filesystem::exists(
+            dir / ("field_step_" + tag + "_r0_b3.vti")));
+        EXPECT_TRUE(std::filesystem::exists(
+            dir / ("field_step_" + tag + "_r0_b4.vti")));
+    }
+    std::filesystem::remove_all(dir);
 }
 
 /// 单块快照的落盘名保持原样，后处理无需改动。

@@ -30,13 +30,12 @@ namespace opencal::io {
 /// 值语义的交付入口：内部只有一个执行器指针，不参与所有权。
 class ExportSink {
 public:
-    /// 一组产物：成员先提交，记录（清单）最后提交。
+    /// 一组产物的句柄：由执行器分配，用于把成员与记录绑定到同一组。
     ///
-    /// 句柄由执行器分配，避免同一 (step, 通道) 的两组互相串账。
+    /// 只保留执行器分配的编号：步骤与组名登记在执行器侧，用于收尾摘要里
+    /// 指出「哪一组的清单没写」，生产者不需要再持有第二份副本。
     struct Group {
         std::uint64_t id = 0;
-        core::Index step = 0;
-        std::string name;
     };
 
     ExportSink() = default;
@@ -52,10 +51,8 @@ public:
     Group open_group(core::Index step, std::string name) const
     {
         Group group;
-        group.step = step;
-        group.name = std::move(name);
         if (queue_ != nullptr)
-            group.id = queue_->open_group(group.step, group.name);
+            group.id = queue_->open_group(step, std::move(name));
         return group;
     }
 
@@ -111,7 +108,11 @@ public:
         return queue_ != nullptr ? queue_->drain() : true;
     }
 
-    /// 是否已有产物失败；未绑定时立即模式已经把失败抛给调用方。
+    /// 是否已有产物失败。
+    ///
+    /// 立即模式没有执行器可查：`Fatal` 失败已经在 `publish` 内抛出，`NonFatal`
+    /// 失败只记一条 ERROR（该份产物作废、运行继续），因此这里恒为 false——
+    /// 非致命失败的可见性由那条 ERROR 承担，不是由这个查询承担。
     bool failed() const
     {
         return queue_ != nullptr ? queue_->failed() : false;

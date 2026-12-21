@@ -37,19 +37,44 @@ inline bool replace_file(const std::string& path, const std::string& temp)
 }
 
 /// 把整段文本写到最终路径：临时名落盘后原子替换。
+///
+/// 与 CheckpointManager::save_to_path 同一套写法：先 flush 并检查流状态，
+/// 再 close 并检查关闭是否成功；任何一步失败都删掉临时文件并返回 false。
+/// 不检查就 rename，会把「写到一半被截断」的小文件当成完整产物发布出去。
 inline bool write_text_file_atomic(const std::string& path,
                                    const std::string& body)
 {
     const std::string temp = path + ".tmp";
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out.is_open())
+        if (!out.is_open()) {
+            OPENCAL_ERROR("atomic_file: cannot write ", temp);
             return false;
+        }
+
         out.write(body.data(), static_cast<std::streamsize>(body.size()));
-        if (!static_cast<bool>(out))
+        out.flush();
+        if (!out.good()) {
+            OPENCAL_ERROR("atomic_file: stream error while writing ", temp,
+                          " — discarded");
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(temp, ec);
             return false;
+        }
+
+        out.close();
+        if (out.fail()) {
+            // 关闭时的刷盘失败同样不能放过：此时 rename 会把残缺文件发布出去。
+            OPENCAL_ERROR("atomic_file: close failed for ", temp, " — discarded");
+            std::error_code ec;
+            std::filesystem::remove(temp, ec);
+            return false;
+        }
     }
+
     if (!replace_file(path, temp)) {
+        OPENCAL_ERROR("atomic_file: cannot publish ", path);
         std::error_code ec;
         std::filesystem::remove(temp, ec);
         return false;

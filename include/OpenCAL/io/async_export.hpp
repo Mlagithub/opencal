@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/artifact.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -148,6 +149,12 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = groups_.find(gid);
+            // 组一旦被记录冻结，就不该再有成员加入：晚到的成员不会计入等待
+            // 条件，记录可能已经写完，成员失败也传不到清单上。
+            ASSERT_ENSURE(it == groups_.end() || !it->second.closed,
+                          OrderViolation, "AsyncExportQueue",
+                          "group members must be submitted before the group "
+                          "record closes the group");
             if (it != groups_.end())
                 ++it->second.pending;
         }
@@ -170,7 +177,24 @@ public:
         item.path = artifact.paths.empty() ? std::string{} : artifact.paths.front();
         item.payload_bytes = artifact.bytes;
         item.commit = [this, gid, commit = artifact.commit]() -> bool {
+            // 组状态由作用域退出回收：commit 抛异常时也必须释放，否则等待者
+            // 会永远看不到 pending == 0，后续记录的屏障就挂在死组上。
+            struct Release {
+                AsyncExportQueue* self = nullptr;
+                std::uint64_t gid = 0;
+                ~Release()
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(self->mutex_);
+                        self->groups_.erase(gid);
+                    }
+                    self->group_cv_.notify_all();
+                }
+            } release{this, gid};
+
             bool write_record = true;
+            core::Index group_step = 0;
+            std::string group_name;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 group_cv_.wait(lock, [this, gid] {
@@ -178,20 +202,20 @@ public:
                     return it == groups_.end() || it->second.pending == 0;
                 });
                 auto it = groups_.find(gid);
-                if (it != groups_.end() && it->second.failed) {
-                    // 成员失败时清单不写：引用缺失分片的清单比没有清单更糟。
-                    // 失败本身已经按成员的策略记过账。
-                    write_record = false;
+                if (it != groups_.end()) {
+                    group_step = it->second.step;
+                    group_name = it->second.name;
+                    if (it->second.failed)
+                        write_record = false;
                 }
             }
-            const bool ok = write_record ? commit() : true;
-            // 组状态在记录执行完之后回收：提前回收会让记录看不到成员的失败。
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                groups_.erase(gid);
+            if (!write_record) {
+                // 成员失败时清单不写：引用缺失分片的清单比没有清单更糟。
+                // 失败本身已经按成员的策略记过账，这里只记「哪一组没写清单」。
+                record_skipped(group_name, group_step);
+                return true;
             }
-            group_cv_.notify_all();
-            return ok;
+            return commit();
         };
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -292,6 +316,18 @@ public:
     std::uint64_t inline_bytes() const { return inline_bytes_.load(); }
     /// 真正进入队列的任务数。
     std::uint64_t queued_tasks() const { return queued_.load(); }
+    /// 已入队的产物按类别计数：异步审计的依据（同一类别是否走了后台通道）。
+    std::map<ArtifactClass, std::uint64_t> queued_kinds() const
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        return queued_by_class_;
+    }
+    /// 在调用线程同步写掉的产物按类别计数。
+    std::map<ArtifactClass, std::uint64_t> inline_kinds() const
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        return inline_by_class_;
+    }
     /// 当前在途 staging 的字节数。
     std::uint64_t pending_bytes() const
     {
@@ -347,6 +383,7 @@ private:
         }
 
         const std::size_t payload = item.payload_bytes;
+        const ArtifactClass cls = item.cls;
         bool queued = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -368,13 +405,16 @@ private:
             // 在调用线程写：多写一份只是把耗时挪回主线程，既不丢任务也不
             // 占更多 staging 内存。
             run_now(std::move(item));
-        else
+        else {
+            {
+                std::lock_guard<std::mutex> lock(stats_mutex_);
+                ++queued_by_class_[cls];
+            }
             // 两个通道共用一个条件变量：notify_one 可能唤醒另一条通道的线程，
             // 真正的消费者继续睡，任务就卡在队列里。
             work_cv_.notify_all();
-
-        if (queued)
             queued_.fetch_add(1);
+        }
     }
 
     void run_now(Item item)
@@ -484,6 +524,15 @@ private:
         fatal_.detail = std::move(detail);
     }
 
+    /// 记一笔「清单因成员失败未写」：组名与步号进收尾摘要，便于对照缺了哪一步。
+    void record_skipped(const std::string& group_name, core::Index step)
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        ++skipped_records_;
+        skipped_name_ = group_name;
+        skipped_step_ = step;
+    }
+
     /// 把「类别=次数」拼成一行，供 drain 日志审计任务集合。
     static std::string class_summary(
         const std::map<ArtifactClass, std::uint64_t>& counts)
@@ -538,14 +587,27 @@ private:
         }
         if (nonfatal_failures_ > 0) {
             // 非致命失败只让那一份产物作废：运行继续，但必须在主线程留下
-            // 可定位的记录，不能悄悄少写一个文件。
-            OPENCAL_ERROR("AsyncExportQueue: ",
-                          nonfatal_failures_ > 1
-                              ? std::to_string(nonfatal_failures_) + " non-fatal "
-                              : std::string{},
-                          failure_text(nonfatal_),
-                          "; the affected artifact is discarded and the run "
-                          "continues");
+            // 可定位的记录，不能悄悄少写一个文件。整句先拼好再交给日志：
+            // 逐参数拼接会被日志的空格分隔拆成双空格。
+            std::string text = failure_text(nonfatal_);
+            if (nonfatal_failures_ > 1)
+                text = std::to_string(nonfatal_failures_) +
+                       " non-fatal write failures, first: " + text;
+            text += "; the affected artifact is discarded and the run continues";
+            OPENCAL_ERROR("AsyncExportQueue: ", text);
+        }
+        if (skipped_records_ > 0) {
+            // 清单不写是成员失败的连带后果：这里补上「哪一组、哪一步」，
+            // 否则只看成员失败无法判断缺的是哪份清单。
+            OPENCAL_INFO("AsyncExportQueue: ",
+                         std::to_string(skipped_records_) +
+                             (skipped_records_ > 1 ? " group manifests" : " group manifest") +
+                             " not written because a member failed (last: " +
+                             (skipped_name_.empty() ? std::string{"<unnamed>"}
+                                                    : skipped_name_) +
+                             " at step " +
+                             std::to_string(static_cast<long long>(skipped_step_)) +
+                             ")");
         }
 
         const auto threads = async_
@@ -589,6 +651,10 @@ private:
     Failure fatal_;
     std::uint64_t nonfatal_failures_ = 0;
     Failure nonfatal_;
+    /// 因成员失败而未写的清单数，以及最近一组的名字与步号。
+    std::uint64_t skipped_records_ = 0;
+    std::string skipped_name_;
+    core::Index skipped_step_ = 0;
 
     mutable std::mutex stats_mutex_;
     std::map<ArtifactClass, std::uint64_t> queued_by_class_;

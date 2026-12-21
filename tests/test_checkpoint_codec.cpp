@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <condition_variable>
+#include <chrono>
 #include <thread>
 #include <sstream>
 #include <string>
@@ -535,7 +536,8 @@ TEST(AssemblyCheckpoint, InFlightCheckpointIsNotPruned) {
     });
     {
         std::unique_lock<std::mutex> lock(gate_mutex);
-        gate.wait(lock, [&] { return started.load(); });
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return started.load(); }));
     }
 
     // 主线程照常按 keep 裁剪：只处理磁盘上以最终名可见的文件，在途的那一份

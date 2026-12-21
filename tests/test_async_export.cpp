@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <chrono>
 #include <thread>
 
 namespace {
@@ -122,6 +123,44 @@ TEST(AsyncExportQueue, SmallPayloadsStaySynchronous) {
     std::filesystem::remove_all(dir);
 }
 
+TEST(AsyncExportQueue, QueuedKindsAreAccounted) {
+    // 入队的产物必须按类别计数：否则「哪些整文件产物走了异步通道」在审计里
+    // 会整类消失，只剩 synchronous kinds。
+    const std::string dir = make_temp_dir("queued_kinds");
+    std::filesystem::create_directories(dir);
+    opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/0);
+
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 10,
+                             /*bytes=*/4096, dir + "/a.vti",
+                             []() { return true; }));
+    queue.submit(artifact_of(opencal::io::ArtifactClass::Checkpoint, 20,
+                             /*bytes=*/4096, dir + "/b.ckpt",
+                             []() { return true; }));
+    ASSERT_TRUE(queue.drain());
+
+    const auto queued = queue.queued_kinds();
+    EXPECT_EQ(queued.count(opencal::io::ArtifactClass::SnapshotPiece), 1u);
+    EXPECT_EQ(queued.count(opencal::io::ArtifactClass::Checkpoint), 1u);
+    EXPECT_EQ(queued.at(opencal::io::ArtifactClass::SnapshotPiece), 1u);
+    EXPECT_EQ(queued.at(opencal::io::ArtifactClass::Checkpoint), 1u);
+    // 阈值 0 表示全部入队：同步侧应当没有记账。
+    EXPECT_TRUE(queue.inline_kinds().empty());
+    EXPECT_EQ(queue.queued_tasks(), 2u);
+
+    // 小负载留在调用线程，同样要按类别记账；两本账不能互相覆盖。
+    // 取普通通道的类别：保序通道（能谱追加）不看阈值，一定入队。
+    opencal::io::AsyncExportQueue small(1, /*threshold_bytes=*/64);
+    small.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 30,
+                             /*bytes=*/16, dir + "/c.vti",
+                             []() { return true; }));
+    ASSERT_TRUE(small.drain());
+    EXPECT_EQ(small.inline_kinds().at(opencal::io::ArtifactClass::SnapshotPiece),
+              1u);
+    EXPECT_TRUE(small.queued_kinds().empty());
+
+    std::filesystem::remove_all(dir);
+}
+
 TEST(AsyncExportQueue, FailureIsReportedWithItsStep) {
     opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
     queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 320,
@@ -169,8 +208,13 @@ TEST(AsyncExportQueue, UndrainedQueueLogsLostFailure) {
                                  /*bytes=*/4096, "/out/lost.vti",
                                  []() { return false; }));
         // 等任务真正执行完：失败已经记账，但没人 drain。
-        while (queue.executed_tasks() == 0)
+        // 有界自旋：任务没跑起来时用失败代替无限等待。
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (queue.executed_tasks() == 0 &&
+               std::chrono::steady_clock::now() < deadline)
             std::this_thread::yield();
+        ASSERT_TRUE(queue.executed_tasks() > 0);
     }
     // 析构时把「失败从未上报」留成可观测的事实，而不是静默丢弃。
     EXPECT_EQ(lost.load(), before + 1);
@@ -248,7 +292,9 @@ TEST(AsyncExportQueue, PendingByteBudgetFallsBackToTheCaller) {
 
     {
         std::unique_lock<std::mutex> lock(gate_mutex);
-        gate.wait(lock, [&] { return started.load(); });
+        // 有界等待：屏障真的死锁时 10s 内失败，而不是把 CI 挂死。
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return started.load(); }));
     }
 
     for (int i = 0; i < 3; ++i) {
@@ -336,7 +382,8 @@ TEST(AsyncExportQueue, GroupRecordWaitsForMembers) {
 
     {
         std::unique_lock<std::mutex> lock(gate_mutex);
-        gate.wait(lock, [&] { return member_started.load(); });
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return member_started.load(); }));
     }
     // 成员还卡着时，清单不能已经出现：读方因此不会拿到「清单先于数据」。
     EXPECT_FALSE(std::filesystem::exists(record_path));
