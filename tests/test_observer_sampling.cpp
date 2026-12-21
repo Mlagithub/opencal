@@ -2,8 +2,10 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/enstrophy.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/moment_observation_services.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
@@ -258,11 +260,22 @@ public:
         target.view = macro;
         observer.targets_.clear();
         observer.targets_.push_back(std::move(target));
-        observer.build_indices();
+        const Index extent =
+            observer.plane_axis_ == 0 ? macro.nx()
+            : observer.plane_axis_ == 1 ? macro.ny()
+                                        : macro.nz();
+        observer.build_indices(extent);
     }
     static void set_axis(CuttingPlane& observer, int axis, Index pos) {
         observer.plane_axis_ = axis;
         observer.plane_pos_ = pos;
+    }
+    static void set_targets(CuttingPlane& observer,
+                            std::vector<SampleTarget> targets) {
+        observer.targets_ = std::move(targets);
+    }
+    static void build(CuttingPlane& observer, Index extent) {
+        observer.build_indices(extent);
     }
     static std::vector<real_t> sample(const CuttingPlane& observer) {
         return observer.compute(0, 0);
@@ -371,6 +384,39 @@ TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
 }
 
+/// 分解后的两块只能按全局轴长截断切面位置。按各自块范围截断时，低 x 块
+/// 会把同一位置钳到自己的最后一层，平面被拼成两个不同的层。
+TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
+    std::vector<opencal::SimulationAssembly::BlockState> blocks;
+    for (Index id = 0; id < 2; ++id) {
+        auto& blk = blocks.emplace_back();
+        blk.nx = 16;
+        blk.ny = 2;
+        blk.nz = 1;
+        blk.distributed = true;
+        blk.info.block = opencal::domain::BlockDomain(
+            id, blk.nx, blk.ny, blk.nz, 0, 0, 0, id * blk.nx, 0, 0);
+    }
+
+    std::vector<opencal::observers::SampleTarget> targets;
+    for (Index i = 0; i < blocks.size(); ++i) {
+        opencal::observers::SampleTarget target;
+        target.block = &blocks[i];
+        target.block_index = i;
+        targets.push_back(std::move(target));
+    }
+
+    opencal::observers::CuttingPlane observer;
+    opencal::observers::CuttingPlaneTestAccess::set_axis(observer, 0, 20);
+    opencal::observers::CuttingPlaneTestAccess::set_targets(observer,
+                                                           std::move(targets));
+    opencal::observers::CuttingPlaneTestAccess::build(observer, 32);
+
+    // 全平面只有高 x 块在 gx=20 上的 2 个节点；低 x 块若按 16 截断会
+    // 额外贡献 gx=15 的 2 个节点。
+    EXPECT_EQ(observer.num_plane_nodes(), 2u);
+}
+
 // ── 力矩宏观快照 ─────────────────────────────────────────────────────
 
 /// 力矩表示没有常驻宏观场，快照必须按 (step, parity) 缓存：同一 interval 上
@@ -426,6 +472,53 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     ASSERT_TRUE(next.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 2u);
     EXPECT_NEAR(next->ux(0), UX, 1e-12);
+}
+
+// ── 装配期一致性 ─────────────────────────────────────────────────────
+
+namespace {
+
+/// 一块带常驻宏观场的 PDF 块，用来构造「部分块可采样」的装配。
+opencal::SimulationAssembly::BlockState make_macro_block(Index nx, Index ny) {
+    opencal::SimulationAssembly::BlockState blk;
+    blk.nx = nx;
+    blk.ny = ny;
+    blk.nz = 1;
+    auto storage =
+        std::make_shared<opencal::domain::FieldStorage>(nx * ny, 4);
+    auto& d = blk.distributions.emplace_back();
+    d.name = "fluid";
+    d.lattice_tag = opencal::LatticeTag::D2Q9;
+    d.representation = opencal::RepresentationKind::Pdf;
+    d.has_macro_fields = true;
+    d.has_force_field = false;
+    d.macro_storage = storage;
+    d.macro_view.emplace(*storage, nx, ny, 1);
+    return blk;
+}
+
+} // namespace
+
+/// 异构块：一块有宏观视图、一块没有。采样器遇到缺视图的块会整次本地
+/// 返回，其他 rank 继续归约就会挂死；装配期必须直接报错。
+TEST(ObserverAssembly, RejectsHeterogeneousBlocksWithoutMacroView) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.emplace_back();
+
+    EXPECT_THROW(
+        opencal::observers::require_macro_views_everywhere(sim, nullptr),
+        std::exception);
+}
+
+/// 全部块都能取到视图时不得误报。
+TEST(ObserverAssembly, AcceptsBlocksThatAllExposeMacroView) {
+    opencal::SimulationAssembly sim;
+    sim.blocks.push_back(make_macro_block(2, 2));
+    sim.blocks.push_back(make_macro_block(3, 1));
+
+    EXPECT_NO_THROW(
+        opencal::observers::require_macro_views_everywhere(sim, nullptr));
 }
 
 } // namespace

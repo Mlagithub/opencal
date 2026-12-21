@@ -89,6 +89,14 @@ public:
         return snapshot_view();
     }
 
+    /// 力矩表示没有常驻逐块宏观场，整张网格就是唯一块；块号越界时没有可
+    /// 回答的视图。快照重建与缓存仍由 macro() 统一负责。
+    std::optional<domain::MacroFieldView>
+    macro_for_block(std::size_t block) const override
+    {
+        return macro(block);
+    }
+
     /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
     std::size_t macro_rebuilds() const { return macro_rebuilds_; }
 
