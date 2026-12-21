@@ -436,7 +436,8 @@ namespace opencal
         // ── MPI Parallel I/O Metadata ──
         bool use_mpi = false;
         /// Immutable global domain — single source of truth for VTI/PVTI extent
-        /// computation and other MPI-aware consumers.  Populated from
+        /// computation and other MPI-aware consumers.  Filled from the configured
+        /// grid before decomposition (both representations) and copied from
         /// CompileContext::global_domain during compile_mpi_local_data.
         GridSpec global_domain{};
         std::vector<communication::MpiBlockInfo> mpi_blocks;

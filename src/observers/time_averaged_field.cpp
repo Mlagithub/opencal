@@ -1,4 +1,5 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
@@ -148,9 +149,7 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
-    services_ = &args.services;
-    queue_ = args.sim.io_queue.get();
-    start_step_ = static_cast<core::Index>(
+    queue_ = args.sim.io_queue.get();    start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
     // Extract prefix from output_path
@@ -161,16 +160,24 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
         prefix_ = std::string(args.output_path) + "_";
     }
 
+    // 采样过滤与输出命名必须在同一次推导里定稿：块号与多块标记来自分解
+    // 拓扑，空块被跳过采样但不改变其余块的名字。
+    configure_output_layout(args.sim, args.services);
+    allocate_accumulators();
+}
+
+void TimeAveragedField::configure_output_layout(
+    const SimulationAssembly& sim, const IObservationServices& services)
+{
+    auto layout = derive_output_layout(sim, services);
+    output_base_ = layout.base;
+    block_ids_ = std::move(layout.block_ids);
     accumulators_.clear();
-    for (auto& target : make_sample_targets(args.sim)) {
-        target.nodes = collect_inner_nodes(target);
-        if (target.nodes.empty())
-            continue;
+    for (auto& target : layout.targets) {
         BlockAccumulator acc;
         acc.target = std::move(target);
         accumulators_.push_back(std::move(acc));
     }
-    allocate_accumulators();
 }
 
 void TimeAveragedField::finalize() {
@@ -244,7 +251,7 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(accumulators_.size());
     for (const auto& acc : accumulators_)
-        views.push_back(live_macro(acc.target, services_));
+        views.push_back(live_macro(acc.target));
 
     for (std::size_t bi = 0; bi < views.size(); ++bi) {
         if (views[bi])
@@ -326,12 +333,12 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
 void TimeAveragedField::allocate_accumulators() {
     for (auto& acc : accumulators_) {
         // 力矩表示没有常驻视图，累加器仍按本块的节点数分配：services 现算的
-        // 宏观场与块内存是同一套下标。
+        // 宏观场与块内存是同一套下标。无块目标（单测）按视图尺寸展开。
         core::Index n = 0;
-        if (acc.target.view)
-            n = acc.target.view->num_nodes();
-        else if (acc.target.block != nullptr)
+        if (acc.target.block != nullptr)
             n = acc.target.block->num_nodes();
+        else
+            n = acc.target.shape[0] * acc.target.shape[1] * acc.target.shape[2];
         acc.mean_ux.resize(n, 0.0);
         acc.mean_uy.resize(n, 0.0);
         acc.mean_uz.resize(n, 0.0);
@@ -347,12 +354,10 @@ void TimeAveragedField::allocate_accumulators() {
 }
 
 std::string TimeAveragedField::block_file(std::size_t index, const char* name) const {
-    std::string base = prefix_;
-    if (accumulators_.size() > 1) {
-        const auto* block = accumulators_[index].target.block;
-        base += "block" + std::to_string(block != nullptr ? block->block_id() : 0) + "_";
-    }
-    return mpi_safe_path(base + name);
+    const core::Index block_id =
+        index < block_ids_.size() ? block_ids_[index] : core::Index(0);
+    return naming::tagged_path(prefix_ + name,
+                               naming::key_for_block(output_base_, block_id));
 }
 
 } // namespace opencal::observers

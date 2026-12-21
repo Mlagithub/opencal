@@ -6,7 +6,9 @@
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <fstream>
+#include <array>
 #include <string>
 #include <vector>
 #include <map>
@@ -19,6 +21,38 @@ struct SimulationAssembly;
 
 namespace opencal::observers {
 
+/// 一片快照的附加字段（前缀 + 视图）：副分布宏观场与块上的标量数组。
+///
+/// 这些字段不能塞进 MacroFieldView（它只能表达 rho/u），所以作为与主宏观场
+/// 并列的参数传入。前缀为空表示直接使用字段自身的名字。
+struct SnapshotField {
+    domain::AnyFieldView view;
+    std::string prefix;
+};
+
+/// 一个 piece：宏观视图与它在分解下的身份必须绑在一起，文件名由同一个 key
+/// 拼出，避免「视图在一处、名字在另一处」的漂移。
+struct PieceSpec {
+    domain::MacroFieldView view;
+    naming::PieceKey key;
+};
+
+/// 并行输出所需的静态布局，由调用方在配置期从装配体取一次。
+///
+/// PVTI 的 WholeExtent、halo 与 piece 清单都来自这里；piece 的身份（rank /
+/// 块号 / 是否带后缀）随 key 一起存放，输出层不再重新推导。
+struct SnapshotLayout {
+    std::array<core::Index, 3> global{1, 1, 1};
+    std::array<int, 3> halo{0, 0, 0};
+
+    struct Piece {
+        naming::PieceKey key;
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+    };
+    /// 全局一致的 piece 清单（来自分解拓扑）。
+    std::vector<Piece> pieces;
+};
+
 /**
  * @brief Unified output manager for all observers.
  *
@@ -29,7 +63,8 @@ namespace opencal::observers {
  * single point of control. Each observer registers its output channels,
  * and the manager handles:
  *   - Output directory structure
- *   - Consistent file naming: {output_dir}/{channel_name}.{ext}
+ *   - Consistent file naming: stems come from observers/output_naming.hpp,
+ *     which appends the rank and block suffixes required by the decomposition
  *   - Metadata manifest: metadata.yaml in output root
  *   - Optional VTK FieldData injection
  *
@@ -82,25 +117,38 @@ public:
     /// 返回值表示「已提交」：true 意味着每块都已交付（同步路径已写成，异步路径
     /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
     /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
-    /// 报告并使运行失败。PVTI 清单与 piece 走同一条保序通道。
+    /// 报告并使运行失败。
+    ///
+    /// PVTI 清单走队列的保序通道，piece 走并行通道，两者进的是同一个导出队列
+    /// 但本 rank 内的完成先后没有保证；跨 rank 的可见性只保证在运行结束的统一
+    /// drain 之后。读输出目录应等 drain 完成，不能依赖「清单出现即代表数据就绪」。
+    ///
+    /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
+    /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
                             double dx, double dy, double dz,
                             const std::vector<domain::AnyFieldView>& fields,
-                            int index_width = 8);
+                            int index_width = 8,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
     /// Primary user-facing overload: macro field + optional extra field.
     bool write_vti_snapshot(const std::string& channel,
                             const domain::MacroFieldView& macro,
                             core::Index step,
-                            const domain::AnyFieldView* extra = nullptr);
+                            const domain::AnyFieldView* extra = nullptr,
+                            const naming::PieceKey& key =
+                                naming::local_key(0, false));
 
-    /// SimulationAssembly overload: handles parallel domain decomposition automatically.
+    /// 按块收集好的 piece 与显式布局：视图与命名身份同源，输出层不再读装配体。
     bool write_vti_snapshot(const std::string& channel,
-                            const opencal::SimulationAssembly& sim,
+                            const std::vector<PieceSpec>& pieces,
                             core::Index step,
-                            double dx = 1.0, double dy = 1.0, double dz = 1.0,
+                            double dx, double dy, double dz,
+                            const std::vector<std::vector<SnapshotField>>& extras,
+                            const SnapshotLayout& layout,
                             int index_width = 8);
 
     // =========================================================================

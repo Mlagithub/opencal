@@ -64,9 +64,10 @@ struct CompileContext {
 
     // MPI state
     bool use_mpi = false;
-    /// Immutable global domain description — constructed once during
-    /// compile_mpi_decomposition, consumed by compile_classify_and_build
-    /// (classify_points) and BlockForest::set_global_grid.
+    /// Immutable global domain description — filled from the configured grid
+    /// before decomposition, consumed by compile_classify_and_build
+    /// (classify_points), BlockForest::set_global_grid and observers of both
+    /// representations.
     GridSpec global_domain{};
     pipeline::LocalDomain local_domain;
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;

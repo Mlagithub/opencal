@@ -35,11 +35,11 @@ private:
         return {"AvgRho", "MaxU"};
     }
 
-    void build_indices();
+    /// 用全局轴长度建立切面节点表。长度必须来自全局域而不是本 rank 的块：
+    /// 各 rank 各自截断位置会让同一个平面在分解下被拼成两个不同的平面。
+    void build_indices(core::Index axis_extent);
 
     std::vector<SampleTarget> targets_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
     int plane_axis_ = 2;
     core::Index plane_pos_ = 0;
     /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。

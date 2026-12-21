@@ -32,8 +32,6 @@ protected:
 
 private:
     std::vector<SampleTarget> targets_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
     int normal_dir_ = 0;
 };
 

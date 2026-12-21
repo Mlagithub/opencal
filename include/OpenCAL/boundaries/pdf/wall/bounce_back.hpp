@@ -53,8 +53,12 @@ public:
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
+                // 周期端的壁面节点要看到回绕后的流体邻居，否则该方向不会
+                // 被写入；非周期轴越界仍按无邻居处理，与分解块的 halo 语义
+                // 一致。
                 auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
 
                 if (!opt_neighbor) continue;
 

@@ -40,8 +40,6 @@ private:
     std::vector<SampleTarget> targets_;
     /// 命中该点的块；为空表示该点不在本 rank 的块里，没有本步的行。
     const SampleTarget* target_ = nullptr;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
     core::Index probe_idx_ = 0;
 };
 

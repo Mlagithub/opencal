@@ -9,8 +9,6 @@
 namespace opencal::observers {
 
 void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& args) {
-    sim_ = &args.sim;
-    services_ = &args.services;
     dx_ = args.run_config.grid.dx[0];
     dy_ = args.run_config.grid.dx[1];
     dz_ = args.run_config.grid.dx[2];
@@ -27,6 +25,34 @@ void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& 
     // 快照体积大，写法交给后台队列；队列为空时 ObserverOutput 同步写。
     out_->set_export_queue(args.sim.io_queue.get());
     out_->register_vti("field");
+
+    // 宏观入口与附加字段在配置期绑定，快照本身不再持有服务指针。
+    targets_ = make_sample_targets(args.sim, args.services);
+    output_base_ = naming::local_key(0, naming::multi_block_output(args.sim));
+
+    // PVTI 的全局拓扑只取一次：分解在观测器配置后不再变化。
+    layout_ = SnapshotLayout{};
+    layout_.global = global_dims(args.sim);
+    if (!args.sim.mpi_blocks.empty()) {
+        const auto& bd = args.sim.mpi_blocks.front().block;
+        layout_.halo = {bd.halo_x(), bd.halo_y(), bd.halo_z()};
+    } else if (!args.sim.blocks.empty()) {
+        const auto& bd = args.sim.blocks.front().info.block;
+        layout_.halo = {bd.halo_x(), bd.halo_y(), bd.halo_z()};
+    }
+    for (const auto& block : args.sim.mpi_blocks) {
+        SnapshotLayout::Piece piece;
+        piece.key = naming::key_for_block(output_base_, block.block_id());
+        piece.key.rank = block.owner_rank;
+        const auto bounds = block.block.global_bounds();
+        piece.x0 = bounds.x0;
+        piece.x1 = bounds.x1;
+        piece.y0 = bounds.y0;
+        piece.y1 = bounds.y1;
+        piece.z0 = bounds.z0;
+        piece.z1 = bounds.z1;
+        layout_.pieces.push_back(piece);
+    }
 }
 
 bool FieldSnapshotObserver::should_execute(core::Index step) const {
@@ -38,38 +64,37 @@ bool FieldSnapshotObserver::should_execute(core::Index step) const {
 bool FieldSnapshotObserver::supports(
     const IObservationServices& /*services*/) const
 {
-    // 快照不是“单个宏观场”的消费者：PDF 走逐块路径，力矩表示经 services
-    // 取当前层。能力探测不该因为一个 rank 持有多块而把它判为不支持。
+    // 快照不是“单个宏观场”的消费者：每块各写一片，力矩表示给出一个目标。
+    // 能力探测不该因为一个 rank 持有多块而把它判为不支持。
     return true;
 }
 
 void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
-    if (!out_ || services_ == nullptr)
+    if (!out_ || targets_.empty())
         return;
 
-    // The moment engine has no distribution list: its macro state is exposed
-    // through the observation services, exactly like any other observer reads
-    // it.  PDF keeps the assembly overload so MPI ranks still produce the PVTI
-    // manifest and the shared global extent.
-    if (services_->moment() != nullptr) {
-        const auto macro = services_->macro();
+    std::vector<PieceSpec> pieces;
+    std::vector<std::vector<SnapshotField>> extras;
+    for (const auto& target : targets_) {
+        const auto macro = live_macro(target);
         if (!macro)
-            return;
-        std::vector<domain::AnyFieldView> fields{macro->field()};
-        out_->write_vti_snapshot("field", *macro, step,
-                                 dx_, dy_, dz_, fields, index_width_);
-        return;
-    }
+            continue;
+        const core::Index block_id =
+            target.block != nullptr ? target.block->block_id() : core::Index(0);
+        pieces.push_back({*macro, naming::key_for_block(output_base_, block_id)});
 
-    if (sim_ == nullptr || sim_->blocks.empty() ||
-        sim_->blocks.front().distributions.empty())
+        std::vector<SnapshotField> fields;
+        if (target.extras) {
+            for (const auto& entry : target.extras())
+                fields.push_back({entry.second, entry.first});
+        }
+        extras.push_back(std::move(fields));
+    }
+    if (pieces.empty())
         return;
-    // VTK snapshots read the PDF macro strip; the assembly overload writes one
-    // piece per local block.
-    if (!sim_->blocks.front().distributions[0].macro_view)
-        return;
-    out_->write_vti_snapshot("field", *sim_, step, dx_, dy_, dz_,
-                             index_width_);
+
+    out_->write_vti_snapshot("field", pieces, step, dx_, dy_, dz_, extras,
+                            layout_, index_width_);
 }
 
 } // namespace opencal::observers

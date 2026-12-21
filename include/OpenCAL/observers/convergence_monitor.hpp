@@ -36,17 +36,9 @@
 
 namespace opencal::observers {
 
-/// 一块在本步的宏观采样输入。
-///
-/// 分解把同一个物理场拆到多块、多 rank 上，所以「收敛残差」必须按块累加再
-/// 归约：拿单独一块代表全局会把其他块的贡献丢掉。视图指向模拟的活动缓冲区，
-/// 只在本次采样内有效，不能跨步保存。
-struct MacroSample {
-    /// 本块本步的宏观场；返回 nullopt 表示该块拿不到场，本次采样作废。
-    std::function<std::optional<domain::MacroFieldView>()> view;
-    /// 本块参与统计的本地下标；空表示整个视图。
-    std::vector<core::Index> nodes;
-};
+/// 一块在本步的宏观采样输入。定义在 block_sampling.hpp：这里只需要看到
+/// 类型名，避免采样头与监控头互相包含。
+struct SampleTarget;
 
 class ConvergenceMonitor : public ObserverBase {
 public:
@@ -55,13 +47,11 @@ public:
     /// @param samples   每块的宏观场入口与本块采样节点
     /// @param interval  Check convergence every N steps
     /// @param tolerance Normalized L2 residual threshold for convergence
-    ConvergenceMonitor(std::vector<MacroSample> samples,
+    ConvergenceMonitor(std::vector<SampleTarget> samples,
                        core::Index interval = 100,
-                       core::real_t tolerance = 1e-6)
-        : ObserverBase(interval), samples_(std::move(samples)),
-          tolerance_(tolerance)
-    {
-    }
+                       core::real_t tolerance = 1e-6);
+
+    ~ConvergenceMonitor() override;
 
     void process(core::Index step, int /*parity*/) const override;
 
@@ -109,10 +99,10 @@ private:
     std::optional<std::vector<domain::MacroFieldView>> sample_views() const;
 
     /// 本块参与统计的节点数：空表表示整个视图。
-    static std::size_t sampled_count(const MacroSample& sample,
+    static std::size_t sampled_count(const SampleTarget& sample,
                                      const domain::MacroFieldView& view);
 
-    std::vector<MacroSample> samples_;
+    std::vector<SampleTarget> samples_;
     core::real_t tolerance_;
 
     mutable std::vector<core::real_t> prev_u_;   // 3 * sampled nodes, flat

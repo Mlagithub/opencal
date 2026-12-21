@@ -47,9 +47,6 @@ private:
 
     std::vector<SampleTarget> targets_;
     std::vector<LineSample> samples_;
-    /// 采样时用它取当前步的宏观场。力矩表示没有常驻宏观场，只有 services
-    /// 能在每次调用时现算一份；装配层的 macro_field() 只对 PDF 有效。
-    const IObservationServices* services_ = nullptr;
 };
 
 } // namespace opencal::observers

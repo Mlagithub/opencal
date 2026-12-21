@@ -294,9 +294,14 @@ std::shared_ptr<core::IStepScheme> assemble_moment_scheme(
     // 内部流体节点（固壁与 halo 没有物理速度）。
     {
         auto services = assembly.observation_services;
-        std::vector<observers::MacroSample> samples;
-        observers::MacroSample sample;
-        sample.view = [services]() { return services->macro(0); };
+        std::vector<observers::SampleTarget> samples;
+        observers::SampleTarget sample;
+        sample.block_index = 0;
+        sample.distribution = 0;
+        sample.shape = {nx, ny, nz};
+        sample.macro = [services]() {
+            return services->macro(observers::MacroRef{0, 0});
+        };
         const auto &fluid_nodes = sim->interior_nodes();
         sample.nodes.assign(fluid_nodes.begin(), fluid_nodes.end());
         samples.push_back(std::move(sample));

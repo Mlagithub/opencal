@@ -34,13 +34,16 @@ public:
     /// Common macro capability: both representations expose rho/u, so the
     /// moment adapter can answer the same queries the PDF one does.
     ///
+    /// 力矩表示整张网格就是唯一块，只有 (0, 0) 有答案；其余地址没有可回答的
+    /// 宏观场，返回空而不是退回第 0 块。
+    ///
     /// 返回的是「本步快照」：同一 (step, parity) 内的调用复用同一份重建结果，
     /// 只有引擎推进后才重新 sync_to_host 并重算。一个 interval 上挂多个采样
     /// observer 时，全网格重算与设备到主机的同步都只发生一次。
     std::optional<domain::MacroFieldView>
-    macro(std::size_t block = 0) const override
+    macro(MacroRef where = {}) const override
     {
-        if (block != 0)
+        if (where.block != 0 || where.distribution != 0)
             return std::nullopt;
 
         // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
@@ -60,8 +63,9 @@ public:
             macro_view_ = std::make_unique<view_t>(*macro_state_);
 
         // A device run keeps the authoritative layer on the GPU; observers read
-        // host memory, so ask the engine to publish it first.
-        engine_.sync_to_host();
+        // host memory, so ask the engine to publish it first.  This is shared
+        // with the engine-native quantities so a step pays for it once.
+        ensure_host_synced();
 
         auto cur = engine_.current_view();
         const auto &force = engine_.body_force();
@@ -92,16 +96,38 @@ public:
     /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
     std::size_t macro_rebuilds() const { return macro_rebuilds_; }
 
+    /// 本步触发 sync_to_host 的次数；同一 (step, parity) 内只加一。
+    std::size_t host_syncs() const { return host_syncs_; }
+
+    /// 保证当前 (step, parity) 的权威层已发布到主机。宏观快照、动能与
+    /// 能谱 staging 共用这一入口，同一步内至多同步一次。
+    void ensure_host_synced() const
+    {
+        const core::Index step =
+            static_cast<core::Index>(engine_.step_index());
+        const int parity = engine_.storage().current_index();
+        if (host_synced_ && step == host_sync_step_ &&
+            parity == host_sync_parity_)
+            return;
+
+        engine_.sync_to_host();
+        host_sync_step_ = step;
+        host_sync_parity_ = parity;
+        host_synced_ = true;
+        ++host_syncs_;
+    }
+
     double kinetic_energy() const override
     {
-        engine_.sync_to_host();
+        ensure_host_synced();
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
     void stage_spectrum(MomentSpectrumStage& stage) const override
     {
-        // 设备层先同步到主机，否则拷到的是上一步的数据。
-        engine_.sync_to_host();
+        // 设备层先同步到主机，否则拷到的是上一步的数据；同一步内复用
+        // 宏观快照已经触发的同步。
+        ensure_host_synced();
         stage.nx = nx_;
         stage.ny = ny_;
         stage.nz = nz_;
@@ -166,6 +192,10 @@ private:
     mutable core::Index snapshot_step_ = 0;
     mutable int snapshot_parity_ = 0;
     mutable std::size_t macro_rebuilds_ = 0;
+    mutable bool host_synced_ = false;
+    mutable core::Index host_sync_step_ = 0;
+    mutable int host_sync_parity_ = 0;
+    mutable std::size_t host_syncs_ = 0;
 };
 
 } // namespace opencal::observers::moment
