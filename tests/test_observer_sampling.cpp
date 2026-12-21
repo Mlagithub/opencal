@@ -452,6 +452,9 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
             view.set_pi(idx, c, real_t(0));
     });
 
+    std::size_t downloads = 0;
+    engine.set_host_sync([&]() { ++downloads; });
+
     opencal::observers::moment::MomentObservationServices<Lattice> services(
         engine, NX * NY, 2, NX, NY, 1);
 
@@ -466,11 +469,26 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     ASSERT_TRUE(services.macro(0).has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
 
-    // 引擎推进后步号变化，快照才失效。
+    // 同一步内的引擎原生量复用宏观快照的同步与快照状态：动能与能谱
+    // staging 不再各自触发 D2H，也不会额外重建宏观场。
+    const double ek = services.kinetic_energy();
+    opencal::observers::MomentSpectrumStage stage;
+    services.stage_spectrum(stage);
+    EXPECT_EQ(downloads, 1u);
+    EXPECT_EQ(services.host_syncs(), 1u);
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_NEAR(ek, 0.5 * static_cast<double>(NX * NY) * UX * UX, 1e-10);
+    ASSERT_TRUE(stage.velocity.size() ==
+                static_cast<std::size_t>(NX * NY * 2));
+    EXPECT_NEAR(stage.velocity[0], UX, 1e-12);
+
+    // 引擎推进后步号变化，同步与快照才失效。
     engine.set_step(engine.step_index() + 1);
     const auto next = services.macro(0);
     ASSERT_TRUE(next.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 2u);
+    EXPECT_EQ(services.host_syncs(), 2u);
+    EXPECT_EQ(downloads, 2u);
     EXPECT_NEAR(next->ux(0), UX, 1e-12);
 }
 

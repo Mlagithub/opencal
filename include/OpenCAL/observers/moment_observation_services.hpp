@@ -60,8 +60,9 @@ public:
             macro_view_ = std::make_unique<view_t>(*macro_state_);
 
         // A device run keeps the authoritative layer on the GPU; observers read
-        // host memory, so ask the engine to publish it first.
-        engine_.sync_to_host();
+        // host memory, so ask the engine to publish it first.  This is shared
+        // with the engine-native quantities so a step pays for it once.
+        ensure_host_synced();
 
         auto cur = engine_.current_view();
         const auto &force = engine_.body_force();
@@ -100,16 +101,38 @@ public:
     /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
     std::size_t macro_rebuilds() const { return macro_rebuilds_; }
 
+    /// 本步触发 sync_to_host 的次数；同一 (step, parity) 内只加一。
+    std::size_t host_syncs() const { return host_syncs_; }
+
+    /// 保证当前 (step, parity) 的权威层已发布到主机。宏观快照、动能与
+    /// 能谱 staging 共用这一入口，同一步内至多同步一次。
+    void ensure_host_synced() const
+    {
+        const core::Index step =
+            static_cast<core::Index>(engine_.step_index());
+        const int parity = engine_.storage().current_index();
+        if (host_synced_ && step == host_sync_step_ &&
+            parity == host_sync_parity_)
+            return;
+
+        engine_.sync_to_host();
+        host_sync_step_ = step;
+        host_sync_parity_ = parity;
+        host_synced_ = true;
+        ++host_syncs_;
+    }
+
     double kinetic_energy() const override
     {
-        engine_.sync_to_host();
+        ensure_host_synced();
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
     void stage_spectrum(MomentSpectrumStage& stage) const override
     {
-        // 设备层先同步到主机，否则拷到的是上一步的数据。
-        engine_.sync_to_host();
+        // 设备层先同步到主机，否则拷到的是上一步的数据；同一步内复用
+        // 宏观快照已经触发的同步。
+        ensure_host_synced();
         stage.nx = nx_;
         stage.ny = ny_;
         stage.nz = nz_;
@@ -174,6 +197,10 @@ private:
     mutable core::Index snapshot_step_ = 0;
     mutable int snapshot_parity_ = 0;
     mutable std::size_t macro_rebuilds_ = 0;
+    mutable bool host_synced_ = false;
+    mutable core::Index host_sync_step_ = 0;
+    mutable int host_sync_parity_ = 0;
+    mutable std::size_t host_syncs_ = 0;
 };
 
 } // namespace opencal::observers::moment
