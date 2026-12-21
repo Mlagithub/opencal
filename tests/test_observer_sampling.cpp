@@ -391,6 +391,10 @@ TEST(ObserverTimeAverage, FinalizeCompactsInnerNodes) {
         EXPECT_EQ(second, "1,1,0,13,0,0");
     }
 
+    // 三个 CSV 都走原子替换：输出目录里不能留下任何临时文件。
+    for (const auto& entry : std::filesystem::directory_iterator(dir))
+        EXPECT_EQ(entry.path().extension().string(), ".csv") << entry.path();
+
     std::filesystem::remove_all(dir);
 }
 
@@ -552,6 +556,12 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
     EXPECT_NEAR(first->ux(0), UX, 1e-12);
 
+    // 缓冲区跨步复用，但读取必须点名步号：别的步或别的层取不到这份数据，
+    // 不会把当前步的缓冲区当成历史快照返回。
+    ASSERT_TRUE(services.macro_at(0, 0).has_value());
+    EXPECT_FALSE(services.macro_at(1, 0).has_value());
+    EXPECT_FALSE(services.macro_at(0, 1).has_value());
+
     // 同一个 (step, parity) 再取两次：命中缓存，不再重建。
     ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
     ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
@@ -570,7 +580,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
                 static_cast<std::size_t>(NX * NY * 2));
     EXPECT_NEAR(stage.velocity[0], UX, 1e-12);
 
-    // 引擎推进后步号变化，同步与快照才失效。
+    // 引擎推进后步号变化，同步与快照才失效：新步重新物化，旧步的读取随标记
+    // 一起被拒绝。
     engine.set_step(engine.step_index() + 1);
     const auto next = services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(next.has_value());
@@ -578,6 +589,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_EQ(services.host_syncs(), 2u);
     EXPECT_EQ(downloads, 2u);
     EXPECT_NEAR(next->ux(0), UX, 1e-12);
+    EXPECT_TRUE(services.macro_at(1, 0).has_value());
+    EXPECT_FALSE(services.macro_at(0, 0).has_value());
 }
 
 // ── 装配期一致性 ─────────────────────────────────────────────────────

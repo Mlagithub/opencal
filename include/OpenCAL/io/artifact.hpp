@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace opencal::io {
@@ -94,5 +95,24 @@ struct StagedArtifact {
     std::size_t bytes = 0;
     std::function<bool()> commit;
 };
+
+/// 拼一份交付请求。
+///
+/// 六个生产点（快照片、清单、运行元数据、断点、时间平均、能谱）填的是同一组
+/// 字段；集中在这里可以保证没有哪一处漏掉类别或步号，否则失败策略与 drain
+/// 的定位信息会悄悄漂移。
+inline StagedArtifact staged_artifact(ArtifactClass cls, core::Index step,
+                                      std::vector<std::string> paths,
+                                      std::size_t bytes,
+                                      std::function<bool()> commit)
+{
+    StagedArtifact artifact;
+    artifact.cls = cls;
+    artifact.step = step;
+    artifact.paths = std::move(paths);
+    artifact.bytes = bytes;
+    artifact.commit = std::move(commit);
+    return artifact;
+}
 
 } // namespace opencal::io

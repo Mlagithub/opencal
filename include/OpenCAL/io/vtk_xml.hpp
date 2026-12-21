@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <cstring>
 #include <map>
+#include <utility>
 
 namespace opencal::io {
 
@@ -103,10 +104,16 @@ inline void append_binary_array(std::string& out, const core::real_t* data,
 //  VtkArrayData / VtkImageSnapshot — 与模拟缓冲区解耦的 VTI piece
 // =============================================================================
 //
-//  主线程把字段拷进 VtkArrayData，之后写文件的线程只看到这份拷贝。这样异步
-//  写盘不会跨步持有模拟视图，也不会在写文件时读到下一步的数据。
+//  异步交付时主线程先把字段拷进 VtkArrayData.values，之后写文件的线程只看
+//  到这份拷贝，不会跨步持有模拟视图；同步写（crash dump）则可以借用现场
+//  字段，写出期间数据必须存活。
 
-/// 一段已经拷出模拟缓冲区的 DataArray。
+/// 一段 DataArray 的数值。
+///
+/// 两种来源，按「是否需要跨线程/跨步存活」选择：
+///   - `values` 自有拷贝：异步交付必须用它，写盘线程不能触碰模拟缓冲区；
+///   - `borrowed` 借用现场字段：同步写（crash dump）直接编码，省掉一份全量
+///     拷贝，代价是写出期间字段必须存活。
 struct VtkArrayData {
     std::string name;
     /// 分量数：`vector == true` 时固定 3，否则为 1。
@@ -116,10 +123,23 @@ struct VtkArrayData {
     bool vector = false;
     /// 节点交错布局：values[node * components + component]。
     std::vector<core::real_t> values;
+    /// 借用来源：按分量给出节点数组（最多 3 个），`values` 为空时使用。
+    /// 只允许在数据仍然存活的同步写出中使用。
+    const core::real_t* borrowed[3] = {nullptr, nullptr, nullptr};
+    /// 借用模式的节点数。
+    std::size_t borrowed_nodes = 0;
+
+    /// 元素总数（节点数 × 分量数）。
+    std::size_t value_count() const
+    {
+        return values.empty()
+                   ? borrowed_nodes * static_cast<std::size_t>(components)
+                   : values.size();
+    }
 };
 
 /// 一份完整的 VTI piece：文件名、extent、Spacing 与 FieldData 都由主线程
-/// 决定，write() 只做编码与落盘。
+/// 决定，write() 只做编码与落盘。数组可以是拷贝，也可以借用现场字段。
 struct VtkImageSnapshot {
     std::string filepath;
     core::Index nx = 0, ny = 0, nz = 1;
@@ -137,9 +157,23 @@ struct VtkImageSnapshot {
     bool write() const;
 };
 
-/// 把一段已经渲染好的文本一次写盘，失败返回 false（错误信息由调用方补充）。
-/// 渲染与落盘分开是为了让清单能被搬进写盘队列：主线程只产出文本。
-bool write_text_file(const std::string& path, const std::string& body);
+/// 把字段拷进快照的 DataArray 列表：向量组成为三分量数组，其余组件成为
+/// 标量。
+///
+/// 分组规则只有这一份定义：`VtkXmlWriter::add_field` 与观察器直接构造快照
+/// 走的是同一条 staging 路径，两条入口因此产出同一组 DataArray。
+void append_field_arrays(VtkImageSnapshot& snapshot,
+                         domain::AnyFieldView field,
+                         const std::string& prefix = "");
+
+/// 写入 `Step` 字段。格式与 `VtkXmlWriter::set_field_data` 相同，直接构造
+/// 快照的路径与写入器路径产出的元数据逐字节一致。
+inline void set_step_field_data(VtkImageSnapshot& snapshot, core::Index step)
+{
+    std::ostringstream oss;
+    oss << std::setprecision(12) << step;
+    snapshot.field_data["Step"] = oss.str();
+}
 
 // =============================================================================
 // VTK XML ImageData (.vti) Writer
@@ -166,15 +200,21 @@ public:
                  domain::AnyFieldView field,
                  core::Index nx, core::Index ny, core::Index nz,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath), num_points_(field.num_nodes()),
-          dx_(dx), dy_(dy), dz_(dz),
-          ox_(0), oy_(0), oz_(0),
-          gnx_min_(0), gny_min_(0), gnz_min_(0),
-          gnx_max_(static_cast<int>(nx) - 1),
-          gny_max_(static_cast<int>(ny) - 1),
-          gnz_max_(static_cast<int>(nz) - 1),
-          nx_(nx), ny_(ny), nz_(nz)
-    {}
+        : num_points_(field.num_nodes())
+    {
+        // 写入器只记录来源，write() 直接编码：同步路径（crash dump）因此不会
+        // 为一份用完即弃的中间快照再分配一遍全量数组。
+        snapshot_.filepath = filepath;
+        snapshot_.nx = nx;
+        snapshot_.ny = ny;
+        snapshot_.nz = nz;
+        snapshot_.dx = dx;
+        snapshot_.dy = dy;
+        snapshot_.dz = dz;
+        snapshot_.gnx_max = static_cast<int>(nx) - 1;
+        snapshot_.gny_max = static_cast<int>(ny) - 1;
+        snapshot_.gnz_max = static_cast<int>(nz) - 1;
+    }
 
     /// Set the global-coordinate extent for this parallel piece.
     /// (ox, oy, oz) is the origin of this block within the global grid
@@ -188,19 +228,25 @@ public:
                            int gny_min, int gny_max,
                            int gnz_min, int gnz_max)
     {
-        ox_ = ox;
-        oy_ = oy;
-        oz_ = oz;
-        gnx_min_ = gnx_min; gnx_max_ = gnx_max;
-        gny_min_ = gny_min; gny_max_ = gny_max;
-        gnz_min_ = gnz_min; gnz_max_ = gnz_max;
+        snapshot_.ox = ox;
+        snapshot_.oy = oy;
+        snapshot_.oz = oz;
+        snapshot_.gnx_min = gnx_min; snapshot_.gnx_max = gnx_max;
+        snapshot_.gny_min = gny_min; snapshot_.gny_max = gny_max;
+        snapshot_.gnz_min = gnz_min; snapshot_.gnz_max = gnz_max;
     }
 
     void add_scalar(const std::string& name,
                     const core::real_t* data,
                     const std::string& /*component_name*/ = "")
     {
-        scalars_.push_back({name, data});
+        VtkArrayData array;
+        array.name = name;
+        array.components = 1;
+        array.vector = false;
+        array.borrowed[0] = data;
+        array.borrowed_nodes = static_cast<std::size_t>(num_points_);
+        snapshot_.arrays.push_back(std::move(array));
     }
 
     void add_vector(const std::string& name,
@@ -208,56 +254,39 @@ public:
                     const core::real_t* uy,
                     const core::real_t* uz)
     {
-        vectors_.push_back({name, ux, uy, uz});
+        VtkArrayData array;
+        array.name = name;
+        array.components = 3;
+        array.vector = true;
+        array.borrowed[0] = ux;
+        array.borrowed[1] = uy;
+        array.borrowed[2] = uz;
+        array.borrowed_nodes = static_cast<std::size_t>(num_points_);
+        snapshot_.arrays.push_back(std::move(array));
     }
 
-    void add_field(domain::AnyFieldView field, const std::string& prefix = "") {
-        std::vector<bool> grouped(field.num_components(), false);
-
-        // 1) Vector groups: combine x/y/z components into a single multi-component array
-        for (int g = 0; g < field.num_vec_groups(); ++g) {
-            domain::VecGroupInfo vg = field.vec_group(g);
-            const core::real_t* uz_ptr = (vg.z_idx >= 0) ? field.data(vg.z_idx) : nullptr;
-            add_vector(prefix + vg.name, field.data(vg.x_idx), field.data(vg.y_idx), uz_ptr);
-            grouped[vg.x_idx] = true;
-            grouped[vg.y_idx] = true;
-            if (vg.z_idx >= 0) grouped[vg.z_idx] = true;
-        }
-
-        // 2) Remaining ungrouped components → scalars
-        for (int c = 0; c < field.num_components(); ++c) {
-            if (grouped[c]) continue;
-            std::string name = prefix + field.name(c);
-            add_scalar(name, field.data(c));
-        }
+    void add_field(domain::AnyFieldView field, const std::string& prefix = "")
+    {
+        append_field_arrays(snapshot_, field, prefix);
     }
 
     template <typename T>
     void set_field_data(const std::string& key, T value) {
         std::ostringstream oss;
         oss << std::setprecision(12) << value;
-        field_data_[key] = oss.str();
+        snapshot_.field_data[key] = oss.str();
     }
 
-    /// 把当前写入器持有的一切（含活动指针指向的数值）拷成快照。
-    /// 同步写与后台写共用同一套字节布局，两条路径因此产出相同文件。
+    /// 把当前持有的一切（含现场指针指向的数值）拷成快照。
+    /// 需要跨线程或跨步保留数据时必须用它；同步写直接调 write() 即可。
     VtkImageSnapshot snapshot() const;
 
-    bool write();
+    /// 同步写出：直接编码写入器借用的现场字段，不再先整体拷一份。
+    bool write() { return snapshot_.write(); }
 
 private:
-    struct SEntry { std::string name; const core::real_t* data; };
-    struct VEntry { std::string name; const core::real_t* ux, *uy, *uz; };
-
-    std::string filepath_;
+    VtkImageSnapshot snapshot_;
     core::Index num_points_;
-    double dx_, dy_, dz_;
-    int ox_, oy_, oz_;
-    int gnx_min_, gnx_max_, gny_min_, gny_max_, gnz_min_, gnz_max_;
-    core::Index nx_, ny_, nz_;
-    std::vector<SEntry> scalars_;
-    std::vector<VEntry> vectors_;
-    std::map<std::string, std::string> field_data_;
 };
 
 // =============================================================================

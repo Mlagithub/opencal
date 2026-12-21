@@ -115,9 +115,9 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         csv_row_ += '\n';
         csv_file_.write(csv_row_.data(),
                         static_cast<std::streamsize>(csv_row_.size()));
-        if (++csv_rows_since_flush_ >= kCsvFlushEveryRows) {
+        if (++csv_rows_since_flush_ >= csv::kFlushEveryRows) {
             OPENCAL_TRACE("StatisticsConvergenceMonitor: flush after ",
-                          kCsvFlushEveryRows, " row(s)");
+                          csv::kFlushEveryRows, " row(s)");
             csv_file_.flush();
             csv_rows_since_flush_ = 0;
         }

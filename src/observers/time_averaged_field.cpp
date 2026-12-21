@@ -1,11 +1,11 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
 
 #include <charconv>
-#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -45,13 +45,11 @@ struct BlockOutput {
                sizeof(core::real_t);
     }
 
+    /// 整文件产物统一走原子替换：读方不会看到半份 CSV，也不会看到文件短暂
+    /// 消失；失败由写入方返回 false，交给产物类别表决定后果。
     static bool write_file(const std::string& path, const std::string& body)
     {
-        std::ofstream out(path);
-        if (!out.is_open())
-            return false;
-        out.write(body.data(), static_cast<std::streamsize>(body.size()));
-        return out.good();
+        return io::write_text_file_atomic(path, body);
     }
 
     bool write() const
@@ -127,14 +125,11 @@ void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
 {
     // 时间平均是本次运行的正式输出，写失败按致命处理：立即模式当场抛出，
     // 绑定执行器后由 drain 带步号报错并让运行失败。
-    io::StagedArtifact artifact;
-    artifact.cls = io::ArtifactClass::AveragedField;
-    artifact.step = step;
-    artifact.paths = {job->mean_velocity_path, job->reynolds_stress_path,
-                      job->mean_density_path};
-    artifact.bytes = job->staged_bytes();
-    artifact.commit = [job]() { return job->write(); };
-    sink.publish(std::move(artifact));
+    sink.publish(io::staged_artifact(
+        io::ArtifactClass::AveragedField, step,
+        {job->mean_velocity_path, job->reynolds_stress_path,
+         job->mean_density_path},
+        job->staged_bytes(), [job]() { return job->write(); }));
 }
 
 } // namespace

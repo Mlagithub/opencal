@@ -20,6 +20,13 @@ namespace opencal::observers::csv {
 /// std::ostream 的默认精度，两种格式共用同一个位数。
 inline constexpr int kPrecision = 6;
 
+/// 攒够这么多行才 flush 一次。
+///
+/// 逐行 flush 会把每个采样点变成一次系统调用；不 flush 又会让强杀丢掉整块
+/// ofstream 缓冲。所有 CSV 观察器共用同一个批量，收尾入口（finalize / 析构）
+/// 负责把不足一批的尾部刷出去。
+inline constexpr core::Index kFlushEveryRows = 128;
+
 /// 默认格式（general），对应未设置 fixed/scientific 的 ostream。
 template <class Float>
 inline void append_value(std::string& out, Float value)

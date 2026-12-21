@@ -14,72 +14,33 @@ namespace opencal::observers {
 
 namespace {
 
-/// 与 VtkXmlWriter::set_field_data 相同的数值格式，Step 元数据逐字节不变。
-void set_step_field_data(io::VtkImageSnapshot& snapshot, core::Index step)
+/// 一块 VTI piece 的快照骨架：文件名、extent 与 Spacing 都由主线程定稿，
+/// 字段数组随后拷进来。单块与多块路径共用这一个构造点。
+std::shared_ptr<io::VtkImageSnapshot> make_snapshot(
+    const std::string& filepath, const domain::MacroFieldView& macro,
+    double dx, double dy, double dz)
 {
-    std::ostringstream oss;
-    oss << std::setprecision(12) << step;
-    snapshot.field_data["Step"] = oss.str();
-}
-
-/// 把字段的分量拷进快照：向量组成为三分量数组，其余组件成为标量。
-/// 分组规则与 VtkXmlWriter::add_field 相同，同步路径与后台路径因此产出
-/// 同一组 DataArray。
-void append_field_arrays(std::vector<io::VtkArrayData>& arrays,
-                         const domain::AnyFieldView& field,
-                         const std::string& prefix)
-{
-    const core::Index nodes = field.num_nodes();
-    std::vector<bool> grouped(
-        static_cast<std::size_t>(field.num_components()), false);
-
-    for (int g = 0; g < field.num_vec_groups(); ++g) {
-        const domain::VecGroupInfo vg = field.vec_group(g);
-        io::VtkArrayData array;
-        array.name = prefix + vg.name;
-        array.components = 3;
-        array.vector = true;
-        array.values.resize(static_cast<std::size_t>(nodes) * 3);
-        const core::real_t* ux = field.data(vg.x_idx);
-        const core::real_t* uy = field.data(vg.y_idx);
-        const core::real_t* uz = (vg.z_idx >= 0) ? field.data(vg.z_idx)
-                                                 : nullptr;
-        for (core::Index i = 0; i < nodes; ++i) {
-            array.values[i * 3 + 0] = ux[i];
-            array.values[i * 3 + 1] = uy[i];
-            array.values[i * 3 + 2] = uz ? uz[i] : core::real_t(0);
-        }
-        grouped[static_cast<std::size_t>(vg.x_idx)] = true;
-        grouped[static_cast<std::size_t>(vg.y_idx)] = true;
-        if (vg.z_idx >= 0)
-            grouped[static_cast<std::size_t>(vg.z_idx)] = true;
-        arrays.push_back(std::move(array));
-    }
-
-    for (int c = 0; c < field.num_components(); ++c) {
-        if (grouped[static_cast<std::size_t>(c)])
-            continue;
-        io::VtkArrayData array;
-        array.name = prefix + field.name(c);
-        array.components = 1;
-        array.vector = false;
-        const core::real_t* src = field.data(c);
-        array.values.assign(src, src + nodes);
-        arrays.push_back(std::move(array));
-    }
+    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
+    snapshot->filepath = filepath;
+    snapshot->nx = macro.nx();
+    snapshot->ny = macro.ny();
+    snapshot->nz = macro.nz();
+    snapshot->dx = dx;
+    snapshot->dy = dy;
+    snapshot->dz = dz;
+    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
+    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
+    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+    return snapshot;
 }
 
 /// 一份快拍的交付请求：路径已在主线程定稿，任务只负责写字节。
 io::StagedArtifact snapshot_artifact(core::Index step,
                                      std::shared_ptr<io::VtkImageSnapshot> snapshot)
 {
-    io::StagedArtifact artifact;
-    artifact.cls = io::ArtifactClass::SnapshotPiece;
-    artifact.step = step;
-    artifact.paths = {snapshot->filepath};
-    artifact.bytes = snapshot->staged_bytes();
-    artifact.commit = [snapshot]() { return snapshot->write(); };
-    return artifact;
+    return io::staged_artifact(io::ArtifactClass::SnapshotPiece, step,
+                               {snapshot->filepath}, snapshot->staged_bytes(),
+                               [snapshot]() { return snapshot->write(); });
 }
 
 } // namespace
@@ -122,20 +83,10 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         naming::piece_stem(channel, step, index_width, key) +
                         ".vti";
 
-    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-    snapshot->filepath = fname;
-    snapshot->nx = macro.nx();
-    snapshot->ny = macro.ny();
-    snapshot->nz = macro.nz();
-    snapshot->dx = dx;
-    snapshot->dy = dy;
-    snapshot->dz = dz;
-    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
-    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
-    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+    auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
     for (const auto& field : fields)
-        append_field_arrays(snapshot->arrays, field, "");
-    set_step_field_data(*snapshot, step);
+        io::append_field_arrays(*snapshot, field);
+    io::set_step_field_data(*snapshot, step);
 
     sink_.publish(snapshot_artifact(step, snapshot));
     // 立即模式的致命失败会在这里抛出，因此走到这行就表示已写成或已受理。
@@ -194,16 +145,11 @@ bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
     const std::string fname = output_dir_ + "/metadata.yaml";
     const std::string body = render_manifest(Nx, Ny, Nz, Re, tau);
 
-    io::StagedArtifact artifact;
-    artifact.cls = io::ArtifactClass::RunManifest;
-    artifact.paths = {fname};
-    artifact.bytes = body.size();
     // 元数据是后处理解析命名与网格的依据：缺文件后处理就无从开始，因此按
     // 正式输出处理——写失败让运行失败，不再静默返回。
-    artifact.commit = [fname, body]() {
-        return io::write_text_file_atomic(fname, body);
-    };
-    sink_.publish(std::move(artifact));
+    sink_.publish(io::staged_artifact(
+        io::ArtifactClass::RunManifest, 0, {fname}, body.size(),
+        [fname, body]() { return io::write_text_file_atomic(fname, body); }));
     return true;
 }
 
@@ -252,20 +198,10 @@ bool ObserverOutput::write_vti_snapshot(
             naming::piece_stem(channel, step, index_width, key) + ".vti";
 
         // 主线程只做 staging：字段拷进快照后，编码与落盘由队列线程完成。
-        auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-        snapshot->filepath = fname;
-        snapshot->nx = macro.nx();
-        snapshot->ny = macro.ny();
-        snapshot->nz = macro.nz();
-        snapshot->dx = dx;
-        snapshot->dy = dy;
-        snapshot->dz = dz;
-        snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
-        snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
-        snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+        auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
         for (const auto& f : fields)
-            append_field_arrays(snapshot->arrays, f.view, f.prefix);
-        set_step_field_data(*snapshot, step);
+            io::append_field_arrays(*snapshot, f.view, f.prefix);
+        io::set_step_field_data(*snapshot, step);
 
         // 分解运行里每块的全局包络来自显式布局：块内数组仍是本块的局部数组，
         // 偏移与整体包络只决定 VTK 如何摆放它。
@@ -346,15 +282,12 @@ bool ObserverOutput::write_vti_snapshot(
         const std::string body = pvti.render();
         const std::string path = pvti_name.str();
 
-        io::StagedArtifact record;
-        record.cls = io::ArtifactClass::SnapshotManifest;
-        record.step = step;
-        record.paths = {path};
-        record.bytes = body.size();
-        record.commit = [path, body]() {
-            return io::write_text_file_atomic(path, body);
-        };
-        sink_.publish_record(group, std::move(record));
+        sink_.publish_record(
+            group, io::staged_artifact(
+                       io::ArtifactClass::SnapshotManifest, step, {path},
+                       body.size(), [path, body]() {
+                           return io::write_text_file_atomic(path, body);
+                       }));
     }
 
     sink_.close_group(group);
