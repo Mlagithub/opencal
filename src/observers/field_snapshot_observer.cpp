@@ -21,9 +21,10 @@ void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& 
         span /= 10;
         ++index_width_;
     }
-    out_ = std::make_unique<ObserverOutput>(args.output_dir);
-    // 快照体积大，写法交给后台队列；队列为空时 ObserverOutput 同步写。
-    out_->set_export_queue(args.sim.io_queue.get());
+    // 快照体积大，写法交给交付入口（未绑定时同步写）；通道与失败策略由
+    // 产物类别决定，观察器不再持有执行器。
+    out_ = std::make_unique<ObserverOutput>(args.output_dir,
+                                            args.sim.export_sink());
     out_->register_vti("field");
 
     // 宏观入口与附加字段在配置期绑定，快照本身不再持有服务指针。

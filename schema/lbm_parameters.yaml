@@ -317,10 +317,11 @@ Execution:
     max: 16
     description: >
       Background export threads. 0 writes every output synchronously inside the
-      observer; 1 uses a single background thread that executes writes in
-      submission order; N>1 adds parallel writers for whole-file outputs while
+      observer, 1 uses a single background thread that executes writes in
+      submission order, N>1 adds parallel writers for whole-file outputs while
       append-style outputs (kinetic-energy spectrum) keep the ordered thread.
-      Small payloads stay synchronous regardless of this value.
+      Write failures are always reported by the end-of-run drain (0 included),
+      never mid-step. Small payloads stay synchronous regardless of this value.
   # ── Convergence monitoring ──
   Convergence:
     Enabled:

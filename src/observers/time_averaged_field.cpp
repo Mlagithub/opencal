@@ -123,22 +123,18 @@ struct BlockOutput {
 };
 
 void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
-                    io::AsyncExportQueue* queue)
+                    io::ExportSink& sink)
 {
-    // 时间平均是本次运行的正式输出，写失败按致命处理：同步路径直接抛出，
-    // 异步路径由队列记账、drain() 带步号报错并让运行失败。
-    if (queue == nullptr) {
-        if (!job->write())
-            throw std::runtime_error("TimeAveragedField: cannot write " +
-                                     job->mean_velocity_path);
-        return;
-    }
-    queue->submit(step, job->staged_bytes(), "finalize", [job]() {
-        if (!job->write())
-            throw std::runtime_error(
-                "TimeAveragedField: cannot write " +
-                job->mean_velocity_path);
-    });
+    // 时间平均是本次运行的正式输出，写失败按致命处理：立即模式当场抛出，
+    // 绑定执行器后由 drain 带步号报错并让运行失败。
+    io::StagedArtifact artifact;
+    artifact.cls = io::ArtifactClass::AveragedField;
+    artifact.step = step;
+    artifact.paths = {job->mean_velocity_path, job->reynolds_stress_path,
+                      job->mean_density_path};
+    artifact.bytes = job->staged_bytes();
+    artifact.commit = [job]() { return job->write(); };
+    sink.publish(std::move(artifact));
 }
 
 } // namespace
@@ -149,7 +145,8 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
-    queue_ = args.sim.io_queue.get();
+    // 交付入口与采样累加分开取：前者是配置期的值语义句柄，后者按块分配。
+    sink_ = args.sim.export_sink();
     start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
@@ -238,7 +235,7 @@ void TimeAveragedField::finalize() {
         // 数据已交付，累加器不再需要：析构阶段不会有任何写盘动作。
         acc = BlockAccumulator{};
 
-        deliver_output(std::move(job), last_step_, queue_);
+        deliver_output(std::move(job), last_step_, sink_);
     }
 }
 

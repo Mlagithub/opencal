@@ -2,7 +2,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
-#include <OpenCAL/io/async_export.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
@@ -89,8 +89,10 @@ class ObserverOutput {
 public:
     /**
      * @param output_dir  Root output directory.
+     * @param sink        产物交付入口；未绑定时快照与清单在调用线程直接写。
      */
-    explicit ObserverOutput(const std::string& output_dir);
+    explicit ObserverOutput(const std::string& output_dir,
+                            io::ExportSink sink = io::ExportSink{});
 
     // =========================================================================
     // Registration
@@ -114,14 +116,13 @@ public:
 
     /// Unified VTK ImageData snapshot.
     ///
-    /// 返回值表示「已提交」：true 意味着每块都已交付（同步路径已写成，异步路径
-    /// 已入队），false 只有一个含义——没有任何一块产出。写盘失败不走返回值：
-    /// 同步路径直接抛异常，异步路径的异常由 IO 队列记账、Simulation 的 drain
-    /// 报告并使运行失败。
+    /// 返回值只表示「已受理」：true 意味着每块都已交付（立即模式已写成，sink
+    /// 模式已入队），false 只有一个含义——没有任何一块产出。落盘成败不走返回值：
+    /// 立即模式下致命失败当场抛出；绑定执行器后（无论 IOThreads 是 0 还是 N）
+    /// 失败由执行器的 drain 统一上报并使运行失败。
     ///
-    /// PVTI 清单走队列的保序通道，piece 走并行通道，两者进的是同一个导出队列
-    /// 但本 rank 内的完成先后没有保证；跨 rank 的可见性只保证在运行结束的统一
-    /// drain 之后。读输出目录应等 drain 完成，不能依赖「清单出现即代表数据就绪」。
+    /// 清单属于同一组产物，执行器保证它在该组全部片提交之后才发布；跨 rank 的
+    /// 完整性只保证在所有 rank 的 drain 之后，下游仍需结合退出码判断。
     ///
     /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
     /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。
@@ -152,18 +153,14 @@ public:
                             int index_width = 8);
 
     // =========================================================================
-    // Async delivery
-    // =========================================================================
-
-    /// 绑定后台写盘队列。未绑定时快照在调用线程直接写（测试与库调用）。
-    void set_export_queue(io::AsyncExportQueue* queue) { queue_ = queue; }
-
-    // =========================================================================
     // Manifest
     // =========================================================================
 
     /// Write metadata.yaml manifest with all registered channels.
-    void write_manifest(core::Index Nx = 0, core::Index Ny = 0, core::Index Nz = 0,
+    ///
+    /// 元数据是后处理解析命名与网格的依据，写失败按致命处理：立即模式抛出，
+    /// 绑定执行器后由 drain 上报，不再静默缺文件。
+    bool write_manifest(core::Index Nx = 0, core::Index Ny = 0, core::Index Nz = 0,
                         double Re = 0, double tau = 0);
 
     // =========================================================================
@@ -179,10 +176,14 @@ private:
         std::vector<std::string> columns;
     };
 
+    /// 元数据文本：渲染在主线程完成，任务只写字节。
+    std::string render_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
+                                double Re, double tau) const;
+
     std::string output_dir_;
     std::map<std::string, Channel> channels_;
-    /// 快照写盘队列；为空时同步写。
-    io::AsyncExportQueue* queue_ = nullptr;
+    /// 产物交付入口；未绑定时同步写。
+    io::ExportSink sink_;
 };
 
 /// Write the end-of-run manifest for the primary macro block, when present.

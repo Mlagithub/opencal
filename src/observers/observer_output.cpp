@@ -6,6 +6,7 @@
 #include <utility>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -68,35 +69,24 @@ void append_field_arrays(std::vector<io::VtkArrayData>& arrays,
     }
 }
 
-/// 交付一份快照：有队列就交给队列（阈值与线程数由队列决定），否则就地写。
-///
-/// 快照是本次运行的正式输出，写失败一律按致命处理：同步路径直接抛出，异步
-/// 路径的异常由队列记账、drain() 带步号报错并让运行失败。两条路径都不能把
-/// write() 的返回值丢掉。
-void deliver_snapshot(io::AsyncExportQueue* queue, core::Index step,
-                      std::shared_ptr<io::VtkImageSnapshot> snapshot)
+/// 一份快拍的交付请求：路径已在主线程定稿，任务只负责写字节。
+io::StagedArtifact snapshot_artifact(core::Index step,
+                                     std::shared_ptr<io::VtkImageSnapshot> snapshot)
 {
-    if (queue == nullptr) {
-        if (!snapshot->write())
-            // write() 已经打印了带路径的 ERROR，这里只负责让运行失败。
-            throw std::runtime_error("VTI snapshot write failed: " +
-                                     snapshot->filepath);
-        return;
-    }
-    queue->submit(step, snapshot->staged_bytes(), "snapshot",
-                  [snapshot]() {
-                      if (!snapshot->write())
-                          // 抛给队列：drain() 会带步号报错并让运行失败。
-                          throw std::runtime_error(
-                              "VTI snapshot write failed: " +
-                              snapshot->filepath);
-                  });
+    io::StagedArtifact artifact;
+    artifact.cls = io::ArtifactClass::SnapshotPiece;
+    artifact.step = step;
+    artifact.paths = {snapshot->filepath};
+    artifact.bytes = snapshot->staged_bytes();
+    artifact.commit = [snapshot]() { return snapshot->write(); };
+    return artifact;
 }
 
 } // namespace
 
-ObserverOutput::ObserverOutput(const std::string& output_dir)
-    : output_dir_(output_dir)
+ObserverOutput::ObserverOutput(const std::string& output_dir,
+                               io::ExportSink sink)
+    : output_dir_(output_dir), sink_(sink)
 {
     std::filesystem::create_directories(output_dir_);
 }
@@ -147,8 +137,8 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         append_field_arrays(snapshot->arrays, field, "");
     set_step_field_data(*snapshot, step);
 
-    deliver_snapshot(queue_, step, std::move(snapshot));
-    // 同步路径失败会在这里抛出，因此走到这行就表示已写成或已入队。
+    sink_.publish(snapshot_artifact(step, snapshot));
+    // 立即模式的致命失败会在这里抛出，因此走到这行就表示已写成或已受理。
     return true;
 }
 
@@ -167,13 +157,11 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                               1.0, 1.0, 1.0, fields, 8, key);
 }
 
-void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
-                    double Re, double tau)
+std::string ObserverOutput::render_manifest(core::Index Nx, core::Index Ny,
+                                            core::Index Nz, double Re,
+                                            double tau) const
 {
-    std::string fname = output_dir_ + "/metadata.yaml";
-    std::ofstream out(fname);
-    if (!out.is_open()) return;
-
+    std::ostringstream out;
     out << "# OpenCAL Observer Output Manifest\n"
         << "output_dir: \"" << output_dir_ << "\"\n"
         << "grid: [" << Nx << ", " << Ny << ", " << Nz << "]\n"
@@ -197,6 +185,26 @@ void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
             out << "]\n";
         }
     }
+    return out.str();
+}
+
+bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
+                    double Re, double tau)
+{
+    const std::string fname = output_dir_ + "/metadata.yaml";
+    const std::string body = render_manifest(Nx, Ny, Nz, Re, tau);
+
+    io::StagedArtifact artifact;
+    artifact.cls = io::ArtifactClass::RunManifest;
+    artifact.paths = {fname};
+    artifact.bytes = body.size();
+    // 元数据是后处理解析命名与网格的依据：缺文件后处理就无从开始，因此按
+    // 正式输出处理——写失败让运行失败，不再静默返回。
+    artifact.commit = [fname, body]() {
+        return io::write_text_file_atomic(fname, body);
+    };
+    sink_.publish(std::move(artifact));
+    return true;
 }
 
 bool ObserverOutput::write_vti_snapshot(
@@ -220,6 +228,10 @@ bool ObserverOutput::write_vti_snapshot(
     auto& mpi = communication::MpiGuard::instance();
     std::vector<SnapshotField> first_fields;
     bool wrote_any = false;
+
+    // 同一步同一通道的片与清单属于一组：执行器保证清单在本组片全部提交之后
+    // 才发布，读方不会看到「清单先于数据」的中间状态。
+    const auto group = sink_.open_group(step, channel);
 
     // 每块写一个 piece：本地数组只属于一块，合成一份会在块边界上把不同块的
     // 数据混在一起。文件名与清单引用都来自同一个 key。
@@ -280,7 +292,7 @@ bool ObserverOutput::write_vti_snapshot(
             }
         }
 
-        deliver_snapshot(queue_, step, std::move(snapshot));
+        sink_.publish_member(group, snapshot_artifact(step, snapshot));
         wrote_any = true;
     }
 
@@ -328,25 +340,24 @@ bool ObserverOutput::write_vti_snapshot(
             pvti.add_piece(name, box.x0, box.x1, box.y0, box.y1, box.z0, box.z1);
         }
 
-        // 清单也交给导出队列（保序通道）：piece 在队列里时，清单若在主线程
-        // 直接写，就会出现「清单已落盘、piece 还没有」的窗口。跨 rank 的可见性
-        // 仍依赖最终的 drain，属于已知限制（barrier 不能替代队列顺序）。
+        // 清单是本组的提交记录：它等待本组全部片提交后才写，成员有失败则
+        // 整份清单不写——引用缺失分片的清单比没有清单更糟。跨 rank 的可见性
+        // 仍依赖所有 rank 完成 drain，后处理必须结合退出码判断。
         const std::string body = pvti.render();
         const std::string path = pvti_name.str();
-        if (queue_ == nullptr) {
-            if (!io::write_text_file(path, body))
-                throw std::runtime_error("PVTI manifest write failed: " + path);
-        } else {
-            queue_->submit_ordered(step, body.size(), "pvti",
-                                   [path, body]() {
-                                       if (!io::write_text_file(path, body))
-                                           throw std::runtime_error(
-                                               "PVTI manifest write failed: " +
-                                               path);
-                                   });
-        }
+
+        io::StagedArtifact record;
+        record.cls = io::ArtifactClass::SnapshotManifest;
+        record.step = step;
+        record.paths = {path};
+        record.bytes = body.size();
+        record.commit = [path, body]() {
+            return io::write_text_file_atomic(path, body);
+        };
+        sink_.publish_record(group, std::move(record));
     }
 
+    sink_.close_group(group);
     return wrote_any;
 }
 

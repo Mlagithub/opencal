@@ -374,8 +374,9 @@ namespace opencal
         }
 
         // 排空必须无条件执行：已入队的任务要么落盘、要么被队列报成失败，
-        // 不能因为收尾阶段出过异常就把它们留在队列里。
-        const bool drained = sim.io_queue ? sim.io_queue->drain() : true;
+        // 不能因为收尾阶段出过异常就把它们留在队列里。没有绑定执行器时
+        // sink 的 drain 是空操作。
+        const bool drained = sim.export_sink().drain();
         finalize_ok_ = finalize_ok_ && drained;
 
         if (finalize_ok_ && config_.checkpoint.enabled)

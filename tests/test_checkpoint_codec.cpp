@@ -4,6 +4,7 @@
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/io/artifact.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/checkpoint_codec_pdf.hpp>
@@ -16,6 +17,10 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <chrono>
+#include <thread>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -259,9 +264,16 @@ TEST(AssemblyCheckpoint, BackgroundWriteIsRestorable) {
     bool published = false;
     io::AsyncExportQueue queue(1, /*threshold_bytes=*/16);
     // 走生产用的发布函数，而不是测试里复刻一份落盘逻辑。
-    queue.submit(10, payload->size(), [payload, path, &published]() {
+    io::StagedArtifact artifact;
+    artifact.cls = io::ArtifactClass::Checkpoint;
+    artifact.step = 10;
+    artifact.paths = {path};
+    artifact.bytes = payload->size();
+    artifact.commit = [payload, path, &published]() {
         published = pipeline::publish_staged_snapshot(path, *payload);
-    });
+        return published;
+    };
+    queue.submit(artifact);
     ASSERT_TRUE(queue.drain());
     ASSERT_TRUE(published);
 
@@ -430,6 +442,122 @@ TEST(AssemblyCheckpoint, ZeroKeepRetainsEverySnapshot) {
     EXPECT_EQ(steps[1], static_cast<Index>(20));
     EXPECT_EQ(steps[2], static_cast<Index>(30));
     EXPECT_EQ(steps[3], static_cast<Index>(40));
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, RetentionIsDeterministicAcrossIoThreads) {
+    // 保留集合只由「步首 + 运行尾」两个主线程边界决定，与后台线程数无关。
+    for (int threads : {1, 2, 4}) {
+        SCOPED_TRACE(threads);
+        const std::string dir =
+            make_temp_dir("ckpt_retention_threads_" + std::to_string(threads));
+        std::filesystem::create_directories(dir);
+
+        auto sim = make_assembly();
+        sim.io_queue = std::make_shared<io::AsyncExportQueue>(
+            /*num_threads=*/threads, /*threshold_bytes=*/0);
+
+        CheckpointSpec spec;
+        spec.directory = dir;
+        spec.keep = 3;
+        pipeline::CheckpointObserver observer(sim, spec, dir);
+
+        for (int n = 1; n <= 9; ++n)
+            observer.process(static_cast<Index>(n * 10), n % 2);
+
+        ASSERT_TRUE(sim.io_queue->drain());
+        pipeline::cleanup_checkpoints(spec, dir);
+
+        io::CheckpointManager manager(dir, spec.keep);
+        const auto steps = manager.list();
+        ASSERT_TRUE(steps.size() == 3u);
+        EXPECT_EQ(steps[0], static_cast<Index>(70));
+        EXPECT_EQ(steps[1], static_cast<Index>(80));
+        EXPECT_EQ(steps[2], static_cast<Index>(90));
+
+        std::filesystem::remove_all(dir);
+    }
+}
+
+TEST(AssemblyCheckpoint, TailCheckpointPrunedAfterDrain) {
+    const std::string dir = make_temp_dir("ckpt_tail_prune");
+    std::filesystem::create_directories(dir);
+
+    auto sim = make_assembly();
+    sim.io_queue = std::make_shared<io::AsyncExportQueue>(
+        /*num_threads=*/2, /*threshold_bytes=*/0);
+
+    CheckpointSpec spec;
+    spec.directory = dir;
+    spec.keep = 2;
+    pipeline::CheckpointObserver observer(sim, spec, dir);
+
+    for (int n = 1; n <= 5; ++n)
+        observer.process(static_cast<Index>(n * 10), 0);
+
+    // 运行尾的裁剪在 drain 之后：在途检查点对裁剪不可见，收敛由这一步保证。
+    ASSERT_TRUE(sim.io_queue->drain());
+    pipeline::cleanup_checkpoints(spec, dir);
+
+    io::CheckpointManager manager(dir, spec.keep);
+    const auto steps = manager.list();
+    ASSERT_TRUE(steps.size() == 2u);
+    EXPECT_EQ(steps[0], static_cast<Index>(40));
+    EXPECT_EQ(steps[1], static_cast<Index>(50));
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, InFlightCheckpointIsNotPruned) {
+    const std::string dir = make_temp_dir("ckpt_in_flight");
+    std::filesystem::create_directories(dir);
+
+    io::CheckpointManager manager(dir, /*keep=*/1);
+    const std::vector<char> body{'a', 'b', 'c'};
+    for (int n = 1; n <= 3; ++n)
+        ASSERT_TRUE(pipeline::publish_staged_snapshot(
+            manager.path_for(static_cast<Index>(n * 10)), body));
+
+    // 第 4 份卡在 rename 之前：它的最终路径此刻还不存在。
+    std::mutex gate_mutex;
+    std::condition_variable gate;
+    bool go = false;
+    std::atomic<bool> started{false};
+    const std::string in_flight = manager.path_for(40);
+    std::thread writer([&] {
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            started = true;
+            gate.notify_all();
+            gate.wait(lock, [&] { return go; });
+        }
+        pipeline::publish_staged_snapshot(in_flight, body);
+    });
+    {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return started.load(); }));
+    }
+
+    // 主线程照常按 keep 裁剪：只处理磁盘上以最终名可见的文件，在途的那一份
+    // 不在列举结果里，因此永远不会被删掉。
+    manager.cleanup();
+    EXPECT_FALSE(std::filesystem::exists(in_flight));
+    EXPECT_TRUE(std::filesystem::exists(manager.path_for(30)));
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        go = true;
+    }
+    gate.notify_all();
+    writer.join();
+
+    EXPECT_TRUE(std::filesystem::exists(in_flight));
+    manager.cleanup();
+    const auto steps = manager.list();
+    ASSERT_TRUE(steps.size() == 1u);
+    EXPECT_EQ(steps[0], static_cast<Index>(40));
 
     std::filesystem::remove_all(dir);
 }
