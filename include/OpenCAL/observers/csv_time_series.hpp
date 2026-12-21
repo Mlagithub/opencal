@@ -2,6 +2,7 @@
 
 #include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -130,11 +131,7 @@ protected:
 
     /// Append MPI rank suffix to prevent write conflicts across ranks.
     static std::string mpi_safe_path(const std::string& path) {
-        auto& mpi = communication::MpiGuard::instance();
-        if (!mpi.enabled()) return path;
-        auto dot = path.find_last_of('.');
-        if (dot == std::string::npos) return path + "_r" + std::to_string(mpi.rank());
-        return path.substr(0, dot) + "_r" + std::to_string(mpi.rank()) + path.substr(dot);
+        return naming::tagged_path(path, naming::local_key(0, false));
     }
 
     bool is_global_reduced_ = true;

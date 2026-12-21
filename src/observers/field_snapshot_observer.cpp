@@ -55,9 +55,13 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         const auto macro = services_->macro();
         if (!macro)
             return;
+        // 力矩引擎把本 rank 的整张网格当作一块推进，快照也只有一份；给整场打
+        // 块号会把文件标成「某一块的数据」。力矩表示当前不支持 MPI 分解，
+        // 因此这里不会出现同 rank 多份快照互相覆盖。
+        const naming::PieceKey key = naming::local_key(0, /*multi_block=*/false);
         std::vector<domain::AnyFieldView> fields{macro->field()};
         out_->write_vti_snapshot("field", *macro, step,
-                                 dx_, dy_, dz_, fields, index_width_);
+                                 dx_, dy_, dz_, fields, index_width_, key);
         return;
     }
 

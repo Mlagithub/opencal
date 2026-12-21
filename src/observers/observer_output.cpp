@@ -3,7 +3,6 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -124,19 +123,16 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         core::Index step,
                         double dx, double dy, double dz,
                         const std::vector<domain::AnyFieldView>& fields,
-                        int index_width)
+                        int index_width,
+                        const naming::PieceKey& key)
 {
-    std::ostringstream fname;
-    fname << output_dir_ << "/" << channel << "_step_"
-          << std::setw(index_width) << std::setfill('0') << step;
-    // MPI: append rank suffix so ranks don't overwrite each other
-    auto& mpi = communication::MpiGuard::instance();
-    if (mpi.enabled())
-        fname << "_" << mpi.rank();
-    fname << ".vti";
+    // 名称由唯一的拼装点给出：清单与实际文件因此不会漂移。
+    std::string fname = output_dir_ + "/" +
+                        naming::piece_stem(channel, step, index_width, key) +
+                        ".vti";
 
     auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-    snapshot->filepath = fname.str();
+    snapshot->filepath = fname;
     snapshot->nx = macro.nx();
     snapshot->ny = macro.ny();
     snapshot->nz = macro.nz();
@@ -158,7 +154,8 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         const domain::MacroFieldView& macro,
                         core::Index step,
-                        const domain::AnyFieldView* extra)
+                        const domain::AnyFieldView* extra,
+                        const naming::PieceKey& key)
 {
     std::vector<domain::AnyFieldView> fields;
     fields.push_back(macro.field());
@@ -166,7 +163,7 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         fields.push_back(*extra);
     }
     return write_vti_snapshot(channel, macro, step,
-                              1.0, 1.0, 1.0, fields);
+                              1.0, 1.0, 1.0, fields, 8, key);
 }
 
 void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
@@ -181,6 +178,11 @@ void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
         << "grid: [" << Nx << ", " << Ny << ", " << Nz << "]\n"
         << "Re: " << Re << "\n"
         << "tau: " << tau << "\n"
+        // 文件名规则写进元数据：分解运行时后缀随拓扑变化，后处理不该靠猜。
+        << "naming:\n"
+        << "  piece: \"" << naming::kPiecePattern << "\"\n"
+        << "  time_average: \"" << naming::kTimeAveragedPattern << "\"\n"
+        << "  performance: \"" << naming::kPerformancePattern << "\"\n"
         << "channels:\n";
     for (auto& [name, ch] : channels_) {
         out << "  - name: \"" << name << "\"\n"
@@ -204,31 +206,6 @@ struct FieldEntry {
     std::string prefix;
 };
 
-/// 一个 rank 持有多个块时，piece 文件名必须带块号，否则同 rank 的块互相覆盖。
-bool multi_block_output(const SimulationAssembly& sim)
-{
-    std::unordered_map<int, int> per_rank;
-    for (const auto& b : sim.mpi_blocks)
-        ++per_rank[b.owner_rank];
-    for (const auto& [rank, count] : per_rank)
-        if (count > 1)
-            return true;
-    return false;
-}
-
-std::string piece_file_name(const std::string& channel, core::Index step,
-                            int index_width, int rank, core::Index block_id,
-                            bool multi)
-{
-    std::ostringstream name;
-    name << channel << "_step_" << std::setw(index_width) << std::setfill('0')
-         << step << "_" << rank;
-    if (multi)
-        name << "_b" << block_id;
-    name << ".vti";
-    return name.str();
-}
-
 } // namespace
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
@@ -239,7 +216,10 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
 {
     auto& mpi = communication::MpiGuard::instance();
     const bool distributed = sim.use_mpi && mpi.enabled();
-    const bool multi = distributed && multi_block_output(sim);
+    // 多块标记按整个分解判定：同一分解下所有 rank（以及 PVTI 清单）对文件名
+    // 要不要带块号必须得出同一结论，否则清单引用不到本 rank 写出的文件。
+    const naming::PieceKey base{mpi.rank(), 0, distributed,
+                                naming::multi_block_output(sim)};
 
     std::vector<FieldEntry> first_fields;
     bool wrote_any = false;
@@ -272,18 +252,15 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
             first_fields = fields;
 
         // Construct local vti filename
-        std::ostringstream fname;
-        fname << output_dir_ << "/" << channel << "_step_"
-              << std::setw(index_width) << std::setfill('0') << step;
-        if (distributed)
-            fname << "_" << mpi.rank();
-        if (multi)
-            fname << "_b" << blk.block_id();
-        fname << ".vti";
+        const naming::PieceKey key{base.rank, blk.block_id(), base.distributed,
+                                   base.multi_block};
+        const std::string fname =
+            output_dir_ + "/" +
+            naming::piece_stem(channel, step, index_width, key) + ".vti";
 
         // 主线程只做 staging：字段拷进快照后，编码与落盘由队列线程完成。
         auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-        snapshot->filepath = fname.str();
+        snapshot->filepath = fname;
         snapshot->nx = macro->nx();
         snapshot->ny = macro->ny();
         snapshot->nz = macro->nz();
@@ -358,16 +335,17 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         // last-listed piece on top.  With correct halo exchange the overlap
         // is harmless because the ghost data equals the neighbour's inner data.
         for (const auto& block : sim.mpi_blocks) {
-            const auto name = piece_file_name(channel, step, index_width,
-                                              block.owner_rank, block.block_id(),
-                                              multi);
+            const naming::PieceKey key{block.owner_rank, block.block_id(),
+                                       base.distributed, base.multi_block};
+            const auto name =
+                naming::piece_stem(channel, step, index_width, key) + ".vti";
             auto b = block.block.global_bounds();
             pvti.add_piece(name, b.x0, b.x1, b.y0, b.y1, b.z0, b.z1);
         }
 
-        // 清单与 piece 走同一条交付路径：piece 在写盘队列里时，清单若在主线程
-        // 直接写，就会先于本 rank 的数据可见。跨 rank 的可见性仍依赖最终的
-        // drain，属于已知限制（barrier 不能替代队列顺序）。
+        // 清单也交给导出队列（保序通道）：piece 在队列里时，清单若在主线程
+        // 直接写，就会出现「清单已落盘、piece 还没有」的窗口。跨 rank 的可见性
+        // 仍依赖最终的 drain，属于已知限制（barrier 不能替代队列顺序）。
         const std::string body = pvti.render();
         const std::string path = pvti_name.str();
         auto* queue = queue_ != nullptr ? queue_ : sim.io_queue.get();

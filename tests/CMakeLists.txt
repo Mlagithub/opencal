@@ -17,6 +17,7 @@ add_executable(opencal_tests
     test_async_export.cpp
     test_csv_format.cpp
     test_force_snapshot.cpp
+    test_output_naming.cpp
     test_observer_sampling.cpp
     test_link_patch_consistency.cpp
     test_moment_collision.cpp

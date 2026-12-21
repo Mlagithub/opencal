@@ -20,6 +20,7 @@
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
@@ -257,6 +258,50 @@ std::vector<core::Index> collect_nodes(const SampleTarget &target, Pred &&pred)
 inline std::vector<core::Index> collect_inner_nodes(const SampleTarget &target)
 {
     return collect_nodes(target, [](int, int, int) { return true; });
+}
+
+/// 本 rank 实际推进的格点数：各块自有区（不含 halo、不含相邻块副本）之和。
+///
+/// 性能吞吐的分母必须是本进程推进的格子数。用全局格点数除以本 rank 的墙钟会
+/// 把吞吐按 rank 数放大，读起来像是每个进程都在推进整张网格。
+inline core::Index owning_node_count(const SimulationAssembly &sim)
+{
+    core::Index nodes = 0;
+    for (const auto &blk : sim.blocks)
+        nodes += blk.domain().num_inner_nodes();
+    return nodes;
+}
+
+/// 一次推导的两个产物：要采样的块，以及这些块对应的输出身份。
+///
+/// 块号与「要不要带块号」只由分解拓扑决定，和某个块能否采到自有区节点无关：
+/// 空块会被跳过采样，但它的存在仍然让同一 rank 的其余块必须带块号，否则同一
+/// 算例在空块出现与否时产出两套文件名。
+struct SamplingOutputLayout
+{
+    std::vector<SampleTarget> targets;
+    std::vector<core::Index> block_ids;
+    /// rank / distributed / multi_block 三项，块号由 block_ids 逐块给出。
+    naming::PieceKey base;
+};
+
+/// 推导本进程的采样目标与输出布局。观测器只能通过这个入口得到布局，
+/// 避免采样过滤与命名各算一次「有没有多块」。
+inline SamplingOutputLayout derive_output_layout(const SimulationAssembly &sim)
+{
+    SamplingOutputLayout layout;
+    layout.base = naming::local_key(0, naming::multi_block_output(sim));
+    for (auto &target : make_sample_targets(sim))
+    {
+        target.nodes = collect_inner_nodes(target);
+        if (target.nodes.empty())
+            continue;
+        layout.block_ids.push_back(target.block != nullptr
+                                       ? target.block->block_id()
+                                       : core::Index(0));
+        layout.targets.push_back(std::move(target));
+    }
+    return layout;
 }
 
 } // namespace opencal::observers
