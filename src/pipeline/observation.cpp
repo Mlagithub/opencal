@@ -175,9 +175,13 @@ void Observation::compile(
 
 void Observation::validate_collective(const SimulationAssembly &sim) const
 {
-    if (sim.observation_services)
-        observers::require_macro_views_everywhere(sim,
-                                                  *sim.observation_services);
+    // 服务对象由装配阶段保证存在；为空说明编译顺序被破坏，此时跳过校验会
+    // 让各 rank 的宏观视图一致性无人检查，只能在这里直接失败。
+    ASSERT_ENSURE(sim.observation_services != nullptr, ConfigValidationFailed,
+                  "Execution.Observers",
+                  "observation services must exist before the collective "
+                  "check; without them no rank verifies the macro views");
+    observers::require_macro_views_everywhere(sim, *sim.observation_services);
 
     // 安装集合用「数量 + 类型名指纹」表示。指纹拆成两个 16 位半字，因为
     // core::real_t 可能是 float：单个半字与常见 rank 数相乘仍在 float 的

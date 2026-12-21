@@ -18,7 +18,6 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
-#include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -67,8 +66,8 @@ struct SampleTarget {
     std::size_t distribution = 0;
     /// 无块目标（单测）的视图尺寸，用于坐标换算与节点枚举。
     std::array<core::Index, 3> shape{0, 0, 1};
-    /// 本块参与采样/统计的本地内存下标；空表示「整个视图」。只有收敛监控
-    /// 使用空表语义，其余采样器在配置期展开成具体下标。
+    /// 本块参与采样/统计的本地内存下标；空表示「整个视图」，只留给没有块状态
+    /// 的目标。收敛监控在编译期按流体节点回填，其余采样器展开成具体下标。
     std::vector<core::Index> nodes;
     /// 本块本步的宏观场入口。为空表示该目标不提供宏观场。
     std::function<std::optional<domain::MacroFieldView>()> macro;
@@ -98,7 +97,11 @@ make_sample_targets(const SimulationAssembly &sim,
     {
         SampleTarget target;
         const IObservationServices *svc = &services;
-        target.macro = [svc]() { return svc->macro(MacroRef{0, 0}); };
+        // 闭包由目标自己的（块, 分布）构造：字段与取数地址只有一个来源。
+        target.macro = [svc, block_index = target.block_index,
+                        distribution = target.distribution]() {
+            return svc->macro(MacroRef{block_index, distribution});
+        };
         targets.push_back(std::move(target));
         return targets;
     }
@@ -111,7 +114,10 @@ make_sample_targets(const SimulationAssembly &sim,
         target.block = &blk;
         target.block_index = bi;
         const IObservationServices *svc = &services;
-        target.macro = [svc, bi]() { return svc->macro(MacroRef{bi, 0}); };
+        target.macro = [svc, block_index = target.block_index,
+                        distribution = target.distribution]() {
+            return svc->macro(MacroRef{block_index, distribution});
+        };
         target.extras = [svc, bi, block = &blk]() {
             // 数组顺序与逐分布遍历一致：每块的标量场紧跟在该分布的宏观场
             // 之后，主分布的宏观场由 PieceSpec 单独提供。
@@ -138,6 +144,24 @@ inline std::optional<domain::MacroFieldView>
 live_macro(const SampleTarget &target)
 {
     return target.macro ? target.macro() : std::nullopt;
+}
+
+/// 收敛监控的节点表按基线口径回填：本块 index_lists 的流体节点。
+///
+/// 残差与平均能量只能覆盖流体节点。空节点表会退回整块视图，把 halo（相邻块
+/// 的副本）与固壁（没有物理速度）一起计入：串行时 halo 为零掩盖了问题，多
+/// rank 时同一个格子随分解被重复统计，残差随分解方式漂移。
+///
+/// 没有块状态的目标（力矩）在构造时已自带内核内部节点表，这里只处理块目标。
+inline void fill_fluid_nodes(std::vector<SampleTarget> &targets)
+{
+    for (auto &target : targets)
+    {
+        if (target.block == nullptr || !target.block->index_lists)
+            continue;
+        const auto fluid = target.block->index_lists->fluid();
+        target.nodes.assign(fluid.begin(), fluid.end());
+    }
 }
 
 /// 装配期不变量：每个 rank 至少拥有一块，且每块都能取到宏观视图。

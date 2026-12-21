@@ -23,6 +23,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 namespace opencal::communication {
 
@@ -81,6 +82,41 @@ struct TestField {
 
 MacroFieldView view_of(TestField& field, Index nx, Index ny, Index nz) {
     return MacroFieldView(AnyFieldView(field), nx, ny, nz);
+}
+
+/// 只提供一个标量分量：用来验证快照的 extras 会作为附加 DataArray 落盘。
+struct ScalarField {
+    std::vector<real_t> values;
+
+    explicit ScalarField(Index n) : values(n, 0.0) {}
+    Index num_nodes() const { return values.size(); }
+    static int num_components() { return 1; }
+    const real_t* component_data(int) const { return values.data(); }
+    static const char* component_name(int) { return "pressure"; }
+    static int num_vec_groups() { return 0; }
+    opencal::domain::VecGroupInfo vec_group(int) const { return {}; }
+};
+
+std::string read_text(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    return std::string{std::istreambuf_iterator<char>(in),
+                       std::istreambuf_iterator<char>()};
+}
+
+/// XML 里所有 Name="..." 的出现顺序，用来比较 DataArray 集合。
+std::vector<std::string> array_names(const std::string& text) {
+    std::vector<std::string> names;
+    const std::string key = "Name=\"";
+    for (auto p = text.find(key); p != std::string::npos;
+         p = text.find(key, p + key.size())) {
+        p += key.size();
+        const auto end = text.find('"', p);
+        if (end == std::string::npos)
+            break;
+        names.push_back(text.substr(p, end - p));
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 std::filesystem::path fresh_dir(const char* name) {
@@ -213,6 +249,78 @@ TEST(OutputNaming, MultiBlockPiecesAreWrittenSeparately) {
     EXPECT_EQ(piece3.filename().string(),
               opencal::observers::naming::piece_stem(
                   "field", 7, 4, PieceKey{0, 3, true, true}) + ".vti");
+
+    std::filesystem::remove_all(dir);
+}
+
+/// 分解快照的完整落盘：两片 + extras 写两个 .vti 与一个 .pvti，清单里的
+/// Source 全部命中磁盘，WholeExtent 与 piece 边界来自显式布局而不是块尺寸。
+TEST(OutputNaming, DecomposedSnapshotWritesPiecesAndManifestFromLayout) {
+    const auto dir = fresh_dir("opencal_output_naming_decomposed");
+    ObserverOutput out(dir.string());
+
+    TestField f1(2, 2, 1);
+    TestField f2(2, 2, 1);
+    ScalarField s1(4);
+    ScalarField s2(4);
+    s1.values = {1.0, 2.0, 3.0, 4.0};
+    s2.values = {5.0, 6.0, 7.0, 8.0};
+
+    std::vector<opencal::observers::PieceSpec> pieces{
+        {view_of(f1, 2, 2, 1), PieceKey{0, 3, true, true}},
+        {view_of(f2, 2, 2, 1), PieceKey{0, 4, true, true}}};
+    std::vector<std::vector<opencal::observers::SnapshotField>> extras{
+        {{AnyFieldView(s1), ""}},
+        {{AnyFieldView(s2), ""}}};
+
+    opencal::observers::SnapshotLayout layout;
+    layout.global = {4, 2, 1};
+    layout.halo = {1, 1, 0};
+    layout.pieces = {
+        {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
+        {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+
+    ASSERT_TRUE(out.write_vti_snapshot("field", pieces, 7, 1.0, 1.0, 1.0,
+                                       extras, layout, 4));
+
+    const auto piece3 = dir / "field_step_0007_r0_b3.vti";
+    const auto piece4 = dir / "field_step_0007_r0_b4.vti";
+    const auto manifest = dir / "field_step_0007.pvti";
+    ASSERT_TRUE(std::filesystem::exists(piece3));
+    ASSERT_TRUE(std::filesystem::exists(piece4));
+    ASSERT_TRUE(std::filesystem::exists(manifest));
+
+    // 附加字段与主宏观场一起落盘：基线（单块同步写）的 DataArray 集合相同。
+    std::vector<AnyFieldView> baseline_fields{AnyFieldView(f1),
+                                              AnyFieldView(s1)};
+    out.write_vti_snapshot("baseline", view_of(f1, 2, 2, 1), 7, 1.0, 1.0, 1.0,
+                           baseline_fields, 4);
+    const auto expected = array_names(read_text(dir / "baseline_step_0007.vti"));
+    EXPECT_EQ(array_names(read_text(piece3)), expected);
+    EXPECT_EQ(array_names(read_text(piece4)), expected);
+
+    // 清单只声明一片的字段，但 Source 必须全部指向真实落盘文件；WholeExtent
+    // 与每片的 Extent 来自 layout（含 halo），不是块内数组尺寸。
+    const std::string pvti = read_text(manifest);
+    EXPECT_NE(pvti.find("WholeExtent=\"-1 4 -1 2 0 0\""), std::string::npos);
+    EXPECT_NE(pvti.find("Extent=\"0 2 0 1 0 0\" Source=\"field_step_0007_r0_b3.vti\""),
+              std::string::npos);
+    EXPECT_NE(pvti.find("Extent=\"2 4 0 1 0 0\" Source=\"field_step_0007_r0_b4.vti\""),
+              std::string::npos);
+    // 清单没有 FieldData 段（Step 只属于每片），其余数组集合与 piece 一致。
+    auto manifest_names = array_names(pvti);
+    manifest_names.erase(
+        std::remove(manifest_names.begin(), manifest_names.end(), "Step"),
+        manifest_names.end());
+    auto piece_names = expected;
+    piece_names.erase(
+        std::remove(piece_names.begin(), piece_names.end(), "Step"),
+        piece_names.end());
+    EXPECT_EQ(manifest_names, piece_names);
+
+    for (const char* source : {"field_step_0007_r0_b3.vti",
+                               "field_step_0007_r0_b4.vti"})
+        EXPECT_TRUE(std::filesystem::exists(dir / source));
 
     std::filesystem::remove_all(dir);
 }
