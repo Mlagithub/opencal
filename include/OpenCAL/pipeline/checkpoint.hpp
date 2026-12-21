@@ -18,6 +18,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/io/ICheckpointCodec.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 
 #include <iosfwd>
 #include <string>
@@ -137,6 +138,8 @@ namespace opencal::pipeline
         SimulationAssembly &sim_;
         CheckpointSpec spec_;
         std::string output_dir_;
+        /// 断点交付入口：类别固定为 Checkpoint，失败只作废这一份。
+        io::ExportSink sink_;
     };
 
 } // namespace opencal::pipeline

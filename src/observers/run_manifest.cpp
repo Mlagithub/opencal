@@ -18,7 +18,9 @@ void write_run_manifest(const SimulationAssembly& sim,
     if (mpi.enabled() && mpi.rank() != 0)
         return;
 
-    ObserverOutput out(output_dir);
+    // 元数据与快照走同一条交付路径：类别表把它定为正式产物，写失败会经
+    // drain 上报（立即模式当场抛出），不再静默少写一个文件。
+    ObserverOutput out(output_dir, sim.export_sink());
     out.register_vti(channel);
 
     // 网格取全局域：它在预处理阶段就定稿，PDF 与力矩两种表示都会赋值，力矩

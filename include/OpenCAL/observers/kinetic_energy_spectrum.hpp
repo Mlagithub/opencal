@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 
@@ -8,10 +9,6 @@
 
 namespace opencal::pipeline {
 struct ObserverFactoryArgs;
-}
-
-namespace opencal::io {
-class AsyncExportQueue;
 }
 
 namespace opencal::observers {
@@ -32,7 +29,8 @@ public:
 
 private:
     const IObservationServices* services_ = nullptr;
-    io::AsyncExportQueue* queue_ = nullptr;
+    /// 追加行的交付入口：能谱追加按类别固定走保序通道。
+    io::ExportSink sink_;
     /// 输出文件路径；打开失败时留空，process 直接跳过。
     std::string path_;
 };

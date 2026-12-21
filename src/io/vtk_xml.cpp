@@ -1,5 +1,7 @@
 #include <OpenCAL/io/vtk_xml.hpp>
 
+#include <OpenCAL/io/atomic_file.hpp>
+
 #include <utility>
 
 namespace opencal::io {
@@ -95,7 +97,9 @@ bool VtkImageSnapshot::write() const {
 
     body += "</VTKFile>\n";
 
-    if (!write_text_file(filepath, body)) {
+    // 快照在运行中就可能被外部读到：临时名落盘后原子替换，读方不会看到半份
+    // XML，也不会看到文件短暂消失。
+    if (!write_text_file_atomic(filepath, body)) {
         OPENCAL_ERROR("VtkImageSnapshot: write failed for ", filepath);
         return false;
     }

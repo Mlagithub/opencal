@@ -16,7 +16,7 @@ void KineticEnergySpectrum::configure_impl(
     const pipeline::ObserverFactoryArgs& args)
 {
     services_ = &args.services;
-    queue_ = args.sim.io_queue.get();
+    sink_ = args.sim.export_sink();
     path_ = args.output_path;
 
     std::ofstream out(path_);
@@ -53,21 +53,25 @@ void KineticEnergySpectrum::process(core::Index step, int /*parity*/) const
     const std::string path = path_;
     const std::size_t payload =
         stage->velocity.size() * sizeof(core::real_t);
-    auto task = [stage, path, step]() {
+    auto task = [stage, path, step]() -> bool {
         std::ofstream out(path, std::ios::app);
         if (!out.is_open())
-            throw std::runtime_error(
-                "KineticEnergySpectrum: cannot open " + path);
+            return false;
         opencal::observers::moment::write_spectrum(
             stage->velocity, stage->nx, stage->ny, stage->nz, stage->dim,
             step, out);
+        return static_cast<bool>(out);
     };
 
     // 追加型输出必须保序：多个采样步写同一个文件，乱序会破坏可复现性。
-    if (queue_ != nullptr)
-        queue_->submit_ordered(step, payload, "spectrum", std::move(task));
-    else
-        task();
+    // 通道由产物类别决定，观察器不再自己判断有没有队列。
+    io::StagedArtifact artifact;
+    artifact.cls = io::ArtifactClass::SpectrumAppend;
+    artifact.step = step;
+    artifact.paths = {path};
+    artifact.bytes = payload;
+    artifact.commit = std::move(task);
+    sink_.publish(std::move(artifact));
 }
 
 } // namespace opencal::observers

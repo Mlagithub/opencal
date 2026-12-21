@@ -33,6 +33,7 @@ namespace opencal::backend {
 #endif
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/io/async_export.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -417,6 +418,13 @@ namespace opencal
         /// 的调用方），此时观察器同步写。声明在 driver 之前，保证析构时队列
         /// 比持有它的观察器活得久。
         std::shared_ptr<io::AsyncExportQueue> io_queue;
+
+        /// 生产者面向的交付入口：观察器只通过它发布整文件产物，不直接接触
+        /// 执行器（通道与失败策略由产物类别决定）。
+        io::ExportSink export_sink() const
+        {
+            return io::ExportSink(io_queue.get());
+        }
 
         /// Representation-agnostic run loop: observers, time and step driving.
         std::unique_ptr<pipeline::Driver> driver;

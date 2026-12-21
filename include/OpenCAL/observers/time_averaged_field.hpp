@@ -6,6 +6,7 @@
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -72,8 +73,8 @@ private:
     std::vector<core::Index> block_ids_;
     /// 输出身份的 rank / distributed / multi_block：块号逐块取自 block_ids_。
     naming::PieceKey output_base_;
-    /// 收尾文件写入的通道；为空时同步写。
-    io::AsyncExportQueue* queue_ = nullptr;
+    /// 收尾文件的交付入口；未绑定时同步写。
+    io::ExportSink sink_;
     core::Index start_step_ = 0;
     std::string prefix_;
 

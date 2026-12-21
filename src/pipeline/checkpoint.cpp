@@ -1055,7 +1055,10 @@ namespace opencal::pipeline
     CheckpointObserver::CheckpointObserver(SimulationAssembly &sim,
                                            CheckpointSpec spec,
                                            std::string output_dir)
-        : sim_(sim), spec_(spec), output_dir_(std::move(output_dir))
+        : sim_(sim),
+          spec_(spec),
+          output_dir_(std::move(output_dir)),
+          sink_(sim.io_queue.get())
     {
         // 目录在主线程建好：后台任务只写已存在的目录，不做事先的目录创建。
         std::error_code ec;
@@ -1093,40 +1096,17 @@ namespace opencal::pipeline
         auto payload = std::make_shared<std::vector<char>>(std::move(body));
         const std::size_t payload_bytes = payload->size();
 
-        auto write = [payload, path, step]() {
-            if (!publish_staged_snapshot(path, *payload))
-                // 快照是可选的：失败只让这一份作废。队列按 NonFatal 记账，
-                // drain() 带步号打印 ERROR，运行继续。
-                throw std::runtime_error(
-                    "checkpoint: snapshot write failed for step " +
-                    std::to_string(static_cast<unsigned long long>(step)));
+        // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，立即
+        // 模式记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
+        io::StagedArtifact artifact;
+        artifact.cls = io::ArtifactClass::Checkpoint;
+        artifact.step = step;
+        artifact.paths = {path};
+        artifact.bytes = payload_bytes;
+        artifact.commit = [payload, path]() {
+            return publish_staged_snapshot(path, *payload);
         };
-
-        if (sim_.io_queue)
-        {
-            sim_.io_queue->submit(step, payload_bytes, "checkpoint",
-                                  std::move(write),
-                                  io::AsyncExportQueue::FailurePolicy::NonFatal);
-            // 同步队列在 submit 内已写完，可以立即按 keep 裁剪；异步队列的
-            // 收尾由主线程在全部任务排空后统一执行。
-            if (!sim_.io_queue->asynchronous())
-                manager.cleanup();
-            return;
-        }
-
-        // 没有队列时直接写，失败同样只让本次快照作废：与走队列的
-        // NonFatal 策略保持同一语义。
-        try
-        {
-            write();
-            manager.cleanup();
-        }
-        catch (const std::exception &e)
-        {
-            OPENCAL_ERROR("Checkpoint at step ", static_cast<long long>(step),
-                          " failed: ", e.what(),
-                          "; the run continues without a snapshot");
-        }
+        sink_.publish(std::move(artifact));
     }
 
 } // namespace opencal::pipeline

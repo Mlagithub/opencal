@@ -14,6 +14,7 @@ add_executable(opencal_tests
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_checkpoint_codec.cpp
+    test_export_sink.cpp
     test_async_export.cpp
     test_csv_format.cpp
     test_force_snapshot.cpp
