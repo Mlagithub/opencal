@@ -5,6 +5,7 @@
 
 #include <configweave/config.h>
 #include <OpenCAL/core/math/vector.hpp>
+#include <algorithm>
 #include <string_view>
 #include <type_traits>
 #include <optional>
@@ -136,7 +137,7 @@ inline core::Vector<T, N> get_vec_or(const cfg::View& view, std::string_view pat
     if (!arr) return default_vec;
     
     core::Vector<T, N> res = default_vec;
-    for (size_t i = 0; i < std::min(N, arr->size()); ++i) {
+    for (size_t i = 0; i < (std::min)(N, arr->size()); ++i) {
         if (auto n = child.value().at(i)) {
             res[i] = get_val_or<T>(n.value(), res[i]);
         }

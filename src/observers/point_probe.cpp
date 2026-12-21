@@ -4,8 +4,6 @@ namespace opencal::observers {
 
 void PointProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
-    services_ = &args.services;
-
     const auto global = global_dims(args.sim);
     int gx = 0, gy = 0, gz = 0;
 
@@ -36,7 +34,7 @@ void PointProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
                       "probe coordinates exceed the grid extent");
     }
 
-    targets_ = make_sample_targets(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
     target_ = nullptr;
     for (auto& target : targets_) {
         if (auto local = sample_index_at(target, gx, gy, gz)) {
@@ -55,7 +53,7 @@ std::vector<core::real_t> PointProbe::compute(core::Index /*step*/,
 {
     if (target_ == nullptr)
         return {};
-    const auto view = live_macro(*target_, services_);
+    const auto view = live_macro(*target_);
     if (!view)
         return {};
     return {

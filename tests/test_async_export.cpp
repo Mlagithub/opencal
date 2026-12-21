@@ -11,6 +11,7 @@
 
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/io/artifact.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/observers/sampling.hpp>
@@ -27,6 +28,8 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <chrono>
+#include <thread>
 
 namespace {
 
@@ -57,15 +60,34 @@ void write_file(const std::string& path, const std::string& text)
     out << text;
 }
 
+/// 执行器只接受「已分类的产物」：测试也按同一契约构造，避免复刻一套旁路。
+opencal::io::StagedArtifact artifact_of(
+    opencal::io::ArtifactClass cls, Index step, std::size_t bytes,
+    std::string path, std::function<bool()> commit)
+{
+    opencal::io::StagedArtifact artifact;
+    artifact.cls = cls;
+    artifact.step = step;
+    artifact.bytes = bytes;
+    if (!path.empty())
+        artifact.paths.push_back(std::move(path));
+    artifact.commit = std::move(commit);
+    return artifact;
+}
+
 TEST(AsyncExportQueue, QueuesLargePayloadsAndWritesEveryFile) {
     const std::string dir = make_temp_dir("queue");
     {
         opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
         for (int i = 0; i < 3; ++i) {
             const std::string path = dir + "/task_" + std::to_string(i) + ".txt";
-            queue.submit(static_cast<Index>(i),
-                         /*payload_bytes=*/1024,
-                         [path, i]() { write_file(path, "task " + std::to_string(i)); });
+            queue.submit(artifact_of(
+                opencal::io::ArtifactClass::SnapshotPiece, static_cast<Index>(i),
+                /*bytes=*/1024, path,
+                [path, i]() {
+                    write_file(path, "task " + std::to_string(i));
+                    return true;
+                }));
         }
 
         EXPECT_EQ(queue.drain(), true);
@@ -86,7 +108,11 @@ TEST(AsyncExportQueue, SmallPayloadsStaySynchronous) {
     opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/1024);
     const std::string path = dir + "/small.csv";
 
-    queue.submit(4, /*payload_bytes=*/16, [path]() { write_file(path, "Step,V\n4,1\n"); });
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 4,
+                             /*bytes=*/16, path, [path]() {
+                                 write_file(path, "Step,V\n4,1\n");
+                                 return true;
+                             }));
 
     // 提交即完成：不排队，也就没有后台任务；阈值以下只统计同步写的字节数。
     EXPECT_EQ(queue.queued_tasks(), 0u);
@@ -97,20 +123,101 @@ TEST(AsyncExportQueue, SmallPayloadsStaySynchronous) {
     std::filesystem::remove_all(dir);
 }
 
+TEST(AsyncExportQueue, QueuedKindsAreAccounted) {
+    // 入队的产物必须按类别计数：否则「哪些整文件产物走了异步通道」在审计里
+    // 会整类消失，只剩 synchronous kinds。
+    const std::string dir = make_temp_dir("queued_kinds");
+    std::filesystem::create_directories(dir);
+    opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/0);
+
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 10,
+                             /*bytes=*/4096, dir + "/a.vti",
+                             []() { return true; }));
+    queue.submit(artifact_of(opencal::io::ArtifactClass::Checkpoint, 20,
+                             /*bytes=*/4096, dir + "/b.ckpt",
+                             []() { return true; }));
+    ASSERT_TRUE(queue.drain());
+
+    const auto queued = queue.queued_kinds();
+    EXPECT_EQ(queued.count(opencal::io::ArtifactClass::SnapshotPiece), 1u);
+    EXPECT_EQ(queued.count(opencal::io::ArtifactClass::Checkpoint), 1u);
+    EXPECT_EQ(queued.at(opencal::io::ArtifactClass::SnapshotPiece), 1u);
+    EXPECT_EQ(queued.at(opencal::io::ArtifactClass::Checkpoint), 1u);
+    // 阈值 0 表示全部入队：同步侧应当没有记账。
+    EXPECT_TRUE(queue.inline_kinds().empty());
+    EXPECT_EQ(queue.queued_tasks(), 2u);
+
+    // 小负载留在调用线程，同样要按类别记账；两本账不能互相覆盖。
+    // 取普通通道的类别：保序通道（能谱追加）不看阈值，一定入队。
+    opencal::io::AsyncExportQueue small(1, /*threshold_bytes=*/64);
+    small.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 30,
+                             /*bytes=*/16, dir + "/c.vti",
+                             []() { return true; }));
+    ASSERT_TRUE(small.drain());
+    EXPECT_EQ(small.inline_kinds().at(opencal::io::ArtifactClass::SnapshotPiece),
+              1u);
+    EXPECT_TRUE(small.queued_kinds().empty());
+
+    std::filesystem::remove_all(dir);
+}
+
 TEST(AsyncExportQueue, FailureIsReportedWithItsStep) {
     opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
-    queue.submit(320, /*payload_bytes=*/4096, []() {
-        throw std::runtime_error("disk full");
-    });
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 320,
+                             /*bytes=*/4096, "/out/field_step_0320.vti",
+                             []() { return false; }));
 
     EXPECT_FALSE(queue.drain());
     EXPECT_TRUE(queue.failed());
     EXPECT_EQ(queue.failure_step(), static_cast<Index>(320));
+    // 失败记录必须带类别与首个路径：只有步号无法定位是哪一份产物。
+    EXPECT_EQ(queue.failure_class(),
+              opencal::io::ArtifactClass::SnapshotPiece);
+    EXPECT_EQ(queue.failure_path(), "/out/field_step_0320.vti");
 
     // 后续失败不覆盖首个根因。
-    queue.submit(640, 4096, []() { throw std::runtime_error("second"); });
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 640,
+                             /*bytes=*/4096, "/out/second.vti",
+                             []() { return false; }));
     EXPECT_FALSE(queue.drain());
     EXPECT_EQ(queue.failure_step(), static_cast<Index>(320));
+    EXPECT_EQ(queue.failure_path(), "/out/field_step_0320.vti");
+}
+
+TEST(AsyncExportQueue, ThrownTaskIsRecordedWithItsClass) {
+    opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
+    queue.submit(artifact_of(opencal::io::ArtifactClass::AveragedField, 90,
+                             /*bytes=*/4096, "/out/mean_velocity_r0.csv",
+                             []() -> bool {
+                                 throw std::runtime_error("disk full");
+                             }));
+
+    // 抛异常与返回 false 是同一条失败路径：写入方用哪一种都不影响记账。
+    EXPECT_FALSE(queue.drain());
+    EXPECT_EQ(queue.failure_class(),
+              opencal::io::ArtifactClass::AveragedField);
+    EXPECT_EQ(queue.failure_detail(), "disk full");
+}
+
+TEST(AsyncExportQueue, UndrainedQueueLogsLostFailure) {
+    auto& lost = opencal::io::AsyncExportQueue::lost_failure_reports();
+    const auto before = lost.load();
+    {
+        opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
+        queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 5,
+                                 /*bytes=*/4096, "/out/lost.vti",
+                                 []() { return false; }));
+        // 等任务真正执行完：失败已经记账，但没人 drain。
+        // 有界自旋：任务没跑起来时用失败代替无限等待。
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (queue.executed_tasks() == 0 &&
+               std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_TRUE(queue.executed_tasks() > 0);
+    }
+    // 析构时把「失败从未上报」留成可观测的事实，而不是静默丢弃。
+    EXPECT_EQ(lost.load(), before + 1);
 }
 
 TEST(AsyncExportQueue, ZeroThreadsRunsEverythingInTheCaller) {
@@ -119,7 +226,11 @@ TEST(AsyncExportQueue, ZeroThreadsRunsEverythingInTheCaller) {
     EXPECT_FALSE(queue.asynchronous());
 
     const std::string path = dir + "/sync.txt";
-    queue.submit(7, /*payload_bytes=*/1u << 20, [path]() { write_file(path, "sync"); });
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 7,
+                             /*bytes=*/1u << 20, path, [path]() {
+                                 write_file(path, "sync");
+                                 return true;
+                             }));
 
     EXPECT_EQ(queue.queued_tasks(), 0u);
     EXPECT_EQ(queue.inline_tasks(), 1u);
@@ -135,11 +246,14 @@ TEST(AsyncExportQueue, OrderedLaneKeepsSubmissionOrder) {
         // 多线程队列里，保序通道仍必须按提交顺序写同一个文件。
         opencal::io::AsyncExportQueue queue(4, /*threshold_bytes=*/16);
         for (int step = 1; step <= 8; ++step) {
-            queue.submit_ordered(static_cast<Index>(step), /*payload_bytes=*/4096,
-                                 [path, step]() {
-                                     std::ofstream out(path, std::ios::app);
-                                     out << step << "\n";
-                                 });
+            queue.submit(artifact_of(
+                opencal::io::ArtifactClass::SpectrumAppend,
+                static_cast<Index>(step), /*bytes=*/4096, path,
+                [path, step]() {
+                    std::ofstream out(path, std::ios::app);
+                    out << step << "\n";
+                    return static_cast<bool>(out);
+                }));
         }
         EXPECT_EQ(queue.drain(), true);
     }
@@ -164,25 +278,33 @@ TEST(AsyncExportQueue, PendingByteBudgetFallsBackToTheCaller) {
     bool released = false;
     std::atomic<bool> started{false};
     const std::string first = dir + "/first.txt";
-    queue.submit(1, /*payload_bytes=*/4096, [&, first]() {
-        {
-            std::unique_lock<std::mutex> lock(gate_mutex);
-            started = true;
-            gate.notify_all();
-            gate.wait(lock, [&] { return released; });
-        }
-        write_file(first, "first");
-    });
+    queue.submit(artifact_of(opencal::io::ArtifactClass::SnapshotPiece, 1,
+                             /*bytes=*/4096, first, [&, first]() {
+                                 {
+                                     std::unique_lock<std::mutex> lock(gate_mutex);
+                                     started = true;
+                                     gate.notify_all();
+                                     gate.wait(lock, [&] { return released; });
+                                 }
+                                 write_file(first, "first");
+                                 return true;
+                             }));
 
     {
         std::unique_lock<std::mutex> lock(gate_mutex);
-        gate.wait(lock, [&] { return started.load(); });
+        // 有界等待：屏障真的死锁时 10s 内失败，而不是把 CI 挂死。
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return started.load(); }));
     }
 
     for (int i = 0; i < 3; ++i) {
         const std::string path = dir + "/overflow_" + std::to_string(i) + ".txt";
-        queue.submit(static_cast<Index>(10 + i), /*payload_bytes=*/4096,
-                     [path, i]() { write_file(path, "overflow " + std::to_string(i)); });
+        queue.submit(artifact_of(
+            opencal::io::ArtifactClass::SnapshotPiece,
+            static_cast<Index>(10 + i), /*bytes=*/4096, path, [path, i]() {
+                write_file(path, "overflow " + std::to_string(i));
+                return true;
+            }));
     }
 
     {
@@ -207,14 +329,136 @@ TEST(AsyncExportQueue, PendingByteBudgetFallsBackToTheCaller) {
 
 TEST(AsyncExportQueue, NonFatalFailureKeepsTheRunGoing) {
     opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);
-    queue.submit(120, /*payload_bytes=*/4096, []() {
-        throw std::runtime_error("checkpoint write failed");
-    }, opencal::io::AsyncExportQueue::FailurePolicy::NonFatal);
+    // 断点类产物在表里固定为 NonFatal：失败只作废那一份，运行继续。
+    queue.submit(artifact_of(opencal::io::ArtifactClass::Checkpoint, 120,
+                             /*bytes=*/4096, "/out/000000000120_r0.ckpt",
+                             []() { return false; }));
 
     // 非致命失败只作废那一份输出：drain 仍然返回 true，但失败被记录。
     EXPECT_EQ(queue.drain(), true);
     EXPECT_TRUE(queue.failed());
     EXPECT_EQ(queue.failure_step(), static_cast<Index>(120));
+    EXPECT_EQ(queue.failure_class(),
+              opencal::io::ArtifactClass::Checkpoint);
+}
+
+// ── 组：成员先写，清单最后 ────────────────────────────────────────────
+
+TEST(AsyncExportQueue, GroupRecordWaitsForMembers) {
+    const std::string dir = make_temp_dir("group_barrier");
+    std::filesystem::create_directories(dir);
+    const std::string record_path = dir + "/field_step_0010.pvti";
+
+    opencal::io::AsyncExportQueue queue(2, /*threshold_bytes=*/0);
+    const auto gid = queue.open_group(10, "field");
+
+    std::mutex gate_mutex;
+    std::condition_variable gate;
+    bool released = false;
+    std::atomic<bool> member_started{false};
+    std::atomic<bool> record_written{false};
+
+    queue.submit_group_member(gid, artifact_of(
+        opencal::io::ArtifactClass::SnapshotPiece, 10, /*bytes=*/4096,
+        dir + "/field_step_0010_r0_b0.vti", [&]() {
+            {
+                std::unique_lock<std::mutex> lock(gate_mutex);
+                member_started = true;
+                gate.notify_all();
+                gate.wait(lock, [&] { return released; });
+            }
+            write_file(dir + "/field_step_0010_r0_b0.vti", "piece");
+            return true;
+        }));
+
+    queue.submit_group_record(gid, artifact_of(
+        opencal::io::ArtifactClass::SnapshotManifest, 10, /*bytes=*/128,
+        record_path, [&]() {
+            record_written = true;
+            write_file(record_path, "<pvti/>");
+            return true;
+        }));
+    queue.close_group(gid);
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        ASSERT_TRUE(gate.wait_for(lock, std::chrono::seconds(10),
+                                  [&] { return member_started.load(); }));
+    }
+    // 成员还卡着时，清单不能已经出现：读方因此不会拿到「清单先于数据」。
+    EXPECT_FALSE(std::filesystem::exists(record_path));
+    EXPECT_FALSE(record_written.load());
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        released = true;
+    }
+    gate.notify_all();
+
+    EXPECT_TRUE(queue.drain());
+    EXPECT_TRUE(record_written.load());
+    EXPECT_TRUE(std::filesystem::exists(record_path));
+    // 组状态在成员与清单都结束后回收，长跑不会按步累积。
+    EXPECT_EQ(queue.open_group_count(), 0u);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AsyncExportQueue, GroupRecordSkippedWhenMemberFails) {
+    const std::string dir = make_temp_dir("group_fail");
+    std::filesystem::create_directories(dir);
+    const std::string record_path = dir + "/field_step_0010.pvti";
+
+    opencal::io::AsyncExportQueue queue(2, /*threshold_bytes=*/0);
+    const auto gid = queue.open_group(10, "field");
+    queue.submit_group_member(gid, artifact_of(
+        opencal::io::ArtifactClass::SnapshotPiece, 10, /*bytes=*/4096,
+        dir + "/field_step_0010_r0_b0.vti", []() { return false; }));
+    queue.submit_group_record(gid, artifact_of(
+        opencal::io::ArtifactClass::SnapshotManifest, 10, /*bytes=*/128,
+        record_path, [&]() {
+            write_file(record_path, "<pvti/>");
+            return true;
+        }));
+    queue.close_group(gid);
+
+    // 成员失败让运行失败；引用缺失分片的清单比没有清单更糟，因此不写。
+    EXPECT_FALSE(queue.drain());
+    EXPECT_FALSE(std::filesystem::exists(record_path));
+    EXPECT_EQ(queue.open_group_count(), 0u);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AsyncExportQueue, GroupBarrierDoesNotDeadlockWithOneOrFourThreads) {
+    for (int threads : {1, 4}) {
+        const std::string dir = make_temp_dir(
+            "group_deadlock_" + std::to_string(threads));
+        std::filesystem::create_directories(dir);
+        opencal::io::AsyncExportQueue queue(threads, /*threshold_bytes=*/0);
+        const auto gid = queue.open_group(1, "field");
+        for (int i = 0; i < 4; ++i) {
+            const std::string path =
+                dir + "/p" + std::to_string(i) + ".vti";
+            queue.submit_group_member(gid, artifact_of(
+                opencal::io::ArtifactClass::SnapshotPiece, 1, /*bytes=*/1024,
+                path, [path]() {
+                    write_file(path, "piece");
+                    return true;
+                }));
+        }
+        queue.submit_group_record(gid, artifact_of(
+            opencal::io::ArtifactClass::SnapshotManifest, 1, /*bytes=*/64,
+            dir + "/m.pvti", [dir]() {
+                write_file(dir + "/m.pvti", "<pvti/>");
+                return true;
+            }));
+        queue.close_group(gid);
+
+        // 1 线程时成员与清单同通道 FIFO，等待必须立即满足；多线程时成员
+        // 在池里并行，保序线程阻塞不影响它们推进。
+        EXPECT_TRUE(queue.drain()) << "threads=" << threads;
+        EXPECT_TRUE(std::filesystem::exists(dir + "/m.pvti"));
+        std::filesystem::remove_all(dir);
+    }
 }
 
 // ── VTI staging ──────────────────────────────────────────────────────
@@ -348,17 +592,37 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
                                      NX, NY, NZ, 1.0, 1.0, 1.0);
     writer.add_field(opencal::domain::AnyFieldView(field));
     writer.set_field_data("Step", 3);
+
+    // add_field 把字段拷进写入器持有的数组；write() 直接编码，不再整体再拷
+    // 一次。crash dump 走 add_scalar/add_vector，连这次拷贝也省掉。
+    const opencal::io::VtkImageSnapshot materialized = writer.snapshot();
+    EXPECT_FALSE(materialized.arrays.empty());
+    EXPECT_GT(materialized.staged_bytes(), 0u);
+
     ASSERT_TRUE(writer.write());
 
+    // 数组顺序固定为「标量在前、向量在后」，直接按出现位置断言，不排序后比：
+    // 文件头的 Scalars/Vectors 取第一个标量/向量，顺序变化会改变头信息。
+    const std::string direct_text = read_file(direct);
+    const std::size_t rho_pos = direct_text.find("Name=\"rho\"");
+    const std::size_t vel_pos = direct_text.find("Name=\"Velocity\"");
+    ASSERT_TRUE(rho_pos != std::string::npos);
+    ASSERT_TRUE(vel_pos != std::string::npos);
+    EXPECT_TRUE(rho_pos < vel_pos);
+
     // 与后台任务走同一条路径：先拷成快照，再只凭快照写文件。
-    opencal::io::VtkImageSnapshot snapshot = writer.snapshot();
+    opencal::io::VtkImageSnapshot snapshot = materialized;
     snapshot.filepath = staged;
     ASSERT_TRUE(snapshot.write());
 
     EXPECT_GT(snapshot.staged_bytes(), 0u);
+    // 直接写与「拷成快照再写」必须逐字节相同：快照承载的是同一份数据，
+    // 消除第二次拷贝不能改变任何字节。
+    EXPECT_EQ(read_file(direct), read_file(staged));
 
-    // 内容是否正确必须独立解码验证：两条路径都经过 VtkXmlWriter::snapshot()，
-    // 相互比对只能说明代码没变，说明不了文件写对了。这里对两份文件各自解码，
+    // 内容是否正确必须独立解码验证：直接路径编码写入器借用的现场字段，快照
+    // 路径编码显式拷出的数组，两者共用 VtkImageSnapshot 的编码实现。相互比对
+    // 只能说明两条路径一致，说明不了文件写对了；这里对两份文件各自解码，
     // 后台路径产出的文件必须自己站得住。
     for (const std::string& path : {direct, staged}) {
         SCOPED_TRACE(path);
@@ -385,6 +649,60 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
             EXPECT_EQ(velocity[base + 1], field.uy[i]) << "uy " << i;
             EXPECT_EQ(velocity[base + 2], field.uz[i]) << "uz " << i;
         }
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+/// crash dump 走同步写出：标量与速度直接借用现场字段，不先合成中间数组。
+/// 编码结果必须与「先拷成自有数组再写」逐字节相同，否则省掉的拷贝就改变了
+/// 产物。
+TEST(VtiSnapshot, BorrowedArraysEncodeLikeCopiedArrays) {
+    constexpr Index NX = 3, NY = 2, NZ = 1;
+    TestField field(NX * NY * NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        field.rho[i] = 1.0 - 0.125 * static_cast<real_t>(i);
+        field.ux[i] = 0.04 * static_cast<real_t>(i);
+        field.uy[i] = -0.03 * static_cast<real_t>(i);
+        field.uz[i] = 0.02 * static_cast<real_t>(i);
+    }
+
+    const std::string dir = make_temp_dir("vti_borrowed");
+    const std::string borrowed = dir + "/borrowed.vti";
+    const std::string copied = dir + "/copied.vti";
+
+    opencal::io::VtkXmlWriter writer(borrowed, opencal::domain::AnyFieldView(field),
+                                     NX, NY, NZ);
+    writer.add_scalar("density", field.rho.data());
+    writer.add_vector("velocity", field.ux.data(), field.uy.data(),
+                      field.uz.data());
+    writer.set_field_data("Step", 7);
+    ASSERT_TRUE(writer.write());
+
+    // 写入器不拷贝；显式要快照时才落成自有数组。两条路径编码同一份数值。
+    opencal::io::VtkImageSnapshot snapshot = writer.snapshot();
+    snapshot.filepath = copied;
+    ASSERT_TRUE(snapshot.write());
+
+    EXPECT_EQ(read_file(borrowed), read_file(copied));
+
+    // 借用编码本身也要独立解码验证：内容不能因为省拷贝而错位。
+    const auto rho = decode_array(read_file(borrowed), "density",
+                                  static_cast<std::size_t>(field.num_nodes()));
+    ASSERT_TRUE(rho.size() == static_cast<std::size_t>(field.num_nodes()));
+    for (Index i = 0; i < field.num_nodes(); ++i)
+        EXPECT_EQ(rho[static_cast<std::size_t>(i)], field.rho[i]) << "rho " << i;
+
+    const auto velocity = decode_array(
+        read_file(borrowed), "velocity",
+        static_cast<std::size_t>(field.num_nodes()) * 3);
+    ASSERT_TRUE(velocity.size() ==
+                static_cast<std::size_t>(field.num_nodes()) * 3);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        const auto base = static_cast<std::size_t>(i) * 3;
+        EXPECT_EQ(velocity[base + 0], field.ux[i]) << "ux " << i;
+        EXPECT_EQ(velocity[base + 1], field.uy[i]) << "uy " << i;
+        EXPECT_EQ(velocity[base + 2], field.uz[i]) << "uz " << i;
     }
 
     std::filesystem::remove_all(dir);

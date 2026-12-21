@@ -33,7 +33,7 @@ std::string resolve_path(const std::string& configured,
 void compile_convergence(const Config& spec,
                          cfg::View root,
                          SimulationAssembly& sim,
-                         std::vector<observers::MacroSample> samples,
+                         std::vector<observers::SampleTarget> samples,
                          const std::string& output_dir,
                          Observation& observations) {
     if (std::holds_alternative<std::monostate>(spec.convergence.config))

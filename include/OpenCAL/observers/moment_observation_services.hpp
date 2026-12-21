@@ -17,6 +17,41 @@
 
 namespace opencal::observers::moment {
 
+/// 宏观快照的生命周期标记：数据是否完整、属于哪一步、重建过几次。
+///
+/// 与存储分开，是因为「重建中途失败」的行为需要能单独验证：开始重建时先
+/// 撤销标记，只有整份数据写完才重新登记步号。异常穿出重建过程时，旧步的
+/// 读取会落空，重建计数也不增加。
+class StepTaggedSnapshot
+{
+public:
+    /// 开始重建：数据写完之前，缓冲区不代表任何一步。
+    void begin_rebuild() { ready_ = false; }
+
+    /// 重建成功：登记数据所属的步，并计入一次重建。
+    void complete(core::Index step, int parity)
+    {
+        step_ = step;
+        parity_ = parity;
+        ready_ = true;
+        ++rebuilds_;
+    }
+
+    /// 已完整物化，且标记与期望的步一致。
+    bool matches(core::Index step, int parity) const
+    {
+        return ready_ && step == step_ && parity == parity_;
+    }
+
+    std::size_t rebuilds() const { return rebuilds_; }
+
+private:
+    core::Index step_ = 0;
+    int parity_ = 0;
+    bool ready_ = false;
+    std::size_t rebuilds_ = 0;
+};
+
 template <class Lattice>
 class MomentObservationServices final : public IObservationServices,
                                         public IMomentServices {
@@ -25,7 +60,8 @@ public:
 
     MomentObservationServices(Engine& engine, core::Index nodes, int dim,
                               core::Index nx, core::Index ny, core::Index nz)
-        : engine_(engine), nodes_(nodes), dim_(dim), nx_(nx), ny_(ny), nz_(nz)
+        : engine_(engine), nodes_(nodes), dim_(dim), nx_(nx), ny_(ny), nz_(nz),
+          snapshot_(nodes, nx, ny, nz)
     {
     }
 
@@ -34,34 +70,36 @@ public:
     /// Common macro capability: both representations expose rho/u, so the
     /// moment adapter can answer the same queries the PDF one does.
     ///
+    /// 力矩表示整张网格就是唯一块，只有 (0, 0) 有答案；其余地址没有可回答的
+    /// 宏观场，返回空而不是退回第 0 块。
+    ///
     /// 返回的是「本步快照」：同一 (step, parity) 内的调用复用同一份重建结果，
     /// 只有引擎推进后才重新 sync_to_host 并重算。一个 interval 上挂多个采样
-    /// observer 时，全网格重算与设备到主机的同步都只发生一次。
+    /// observer 时，全网格重算与设备到主机的同步都只发生一次。复用的缓冲区
+    /// 自带步标记，`macro_at()` 只回答与标记一致的步。
     std::optional<domain::MacroFieldView>
-    macro(std::size_t block = 0) const override
+    macro(MacroRef where = {}) const override
     {
-        if (block != 0)
+        if (where.block != 0 || where.distribution != 0)
             return std::nullopt;
 
         // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
         // 走完一步后两者都会变，缓存自然失效，不会把上一步的数据当成当前值。
         const core::Index step = static_cast<core::Index>(engine_.step_index());
         const int parity = engine_.storage().current_index();
-        if (macro_view_ && step == snapshot_step_ && parity == snapshot_parity_)
-            return snapshot_view();
+        if (const auto cached = snapshot_.at(step, parity))
+            return cached;
 
         // The stored velocity is the momentum velocity.  Observers see the
         // physical velocity, which adds the half-force correction; the
         // correction is a pure output transformation, so it is written into a
         // private layer and leaves the simulation state untouched.
-        if (!macro_state_)
-            macro_state_ = std::make_unique<state_t>(nodes_, 1);
-        if (!macro_view_)
-            macro_view_ = std::make_unique<view_t>(*macro_state_);
+        auto& view = snapshot_.prepare();
 
         // A device run keeps the authoritative layer on the GPU; observers read
-        // host memory, so ask the engine to publish it first.
-        engine_.sync_to_host();
+        // host memory, so ask the engine to publish it first.  This is shared
+        // with the engine-native quantities so a step pays for it once.
+        ensure_host_synced();
 
         auto cur = engine_.current_view();
         const auto &force = engine_.body_force();
@@ -76,32 +114,61 @@ public:
             }
             dynamics::rules::macro_velocity<Lattice>(rho, u, force_arr,
                                                      u_phys);
-            macro_view_->set_rho(n, rho);
+            view.set_rho(n, rho);
             for (int d = 0; d < dim_; ++d)
-                macro_view_->set_u(n, d, u_phys[d]);
+                view.set_u(n, d, u_phys[d]);
             for (int c = 0; c < view_t::layout::n_pi; ++c)
-                macro_view_->set_pi(n, c, cur.pi(n, c));
+                view.set_pi(n, c, cur.pi(n, c));
         }
 
-        snapshot_step_ = step;
-        snapshot_parity_ = parity;
-        ++macro_rebuilds_;
-        return snapshot_view();
+        snapshot_.mark(step, parity);
+        return snapshot_.at(step, parity);
+    }
+
+    /// 按 (step, parity) 读取已经物化的快照；缓冲区属于别的步（或尚未物化）
+    /// 时返回空，不触发重建。观察器不需要它，它存在是为了让「缓冲区只对当前
+    /// 步有效」成为可验证的约束，而不是只写在注释里。
+    std::optional<domain::MacroFieldView>
+    macro_at(core::Index step, int parity) const
+    {
+        return snapshot_.at(step, parity);
     }
 
     /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
-    std::size_t macro_rebuilds() const { return macro_rebuilds_; }
+    std::size_t macro_rebuilds() const { return snapshot_.rebuilds(); }
+
+    /// 本步触发 sync_to_host 的次数；同一 (step, parity) 内只加一。
+    std::size_t host_syncs() const { return host_syncs_; }
+
+    /// 保证当前 (step, parity) 的权威层已发布到主机。宏观快照、动能与
+    /// 能谱 staging 共用这一入口，同一步内至多同步一次。
+    void ensure_host_synced() const
+    {
+        const core::Index step =
+            static_cast<core::Index>(engine_.step_index());
+        const int parity = engine_.storage().current_index();
+        if (host_synced_ && step == host_sync_step_ &&
+            parity == host_sync_parity_)
+            return;
+
+        engine_.sync_to_host();
+        host_sync_step_ = step;
+        host_sync_parity_ = parity;
+        host_synced_ = true;
+        ++host_syncs_;
+    }
 
     double kinetic_energy() const override
     {
-        engine_.sync_to_host();
+        ensure_host_synced();
         return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
     }
 
     void stage_spectrum(MomentSpectrumStage& stage) const override
     {
-        // 设备层先同步到主机，否则拷到的是上一步的数据。
-        engine_.sync_to_host();
+        // 设备层先同步到主机，否则拷到的是上一步的数据；同一步内复用
+        // 宏观快照已经触发的同步。
+        ensure_host_synced();
         stage.nx = nx_;
         stage.ny = ny_;
         stage.nz = nz_;
@@ -148,12 +215,57 @@ private:
     using state_t = opencal::representation::moment::MomentState<
         Engine::dim, core::real_t, core::real_t>;
 
-    /// 把私有层包装成观察者用的宏观视图。
-    std::optional<domain::MacroFieldView> snapshot_view() const
+    /// 跨步复用的宏观快照缓冲区，带步标记。
+    ///
+    /// 每步重建到同一份存储里，避免逐步分配；代价是「这份数据属于哪一步」
+    /// 必须由类型记住，而不是靠调用方遵守注释。所有读取都要给出期望的
+    /// (step, parity)，与标记不符就返回空——上一步的视图不会被当成当前值
+    /// 交出去。
+    class MacroSnapshot
     {
-        return domain::MacroFieldView(
-            domain::AnyFieldView(*macro_view_), nx_, ny_, nz_);
-    }
+    public:
+        MacroSnapshot(core::Index nodes, core::Index nx, core::Index ny,
+                      core::Index nz)
+            : nx_(nx), ny_(ny), nz_(nz), nodes_(nodes)
+        {
+        }
+
+        /// 读取标记一致且已物化的快照；否则返回空。
+        std::optional<domain::MacroFieldView>
+        at(core::Index step, int parity) const
+        {
+            if (!tag_.matches(step, parity))
+                return std::nullopt;
+            return domain::MacroFieldView(
+                domain::AnyFieldView(*view_), nx_, ny_, nz_);
+        }
+
+        /// 准备写入：首次调用分配私有层。
+        ///
+        /// 重建完成前先撤销标记：中途异常时，缓冲区里是半份新数据，不能被
+        /// 当成任何一步的完整快照读出去。
+        view_t& prepare()
+        {
+            tag_.begin_rebuild();
+            if (!state_)
+                state_ = std::make_unique<state_t>(nodes_, 1);
+            if (!view_)
+                view_ = std::make_unique<view_t>(*state_);
+            return *view_;
+        }
+
+        /// 物化完成，登记这份数据所属的步。
+        void mark(core::Index step, int parity) { tag_.complete(step, parity); }
+
+        std::size_t rebuilds() const { return tag_.rebuilds(); }
+
+    private:
+        core::Index nx_ = 0, ny_ = 0, nz_ = 1;
+        core::Index nodes_ = 0;
+        std::unique_ptr<state_t> state_;
+        std::unique_ptr<view_t> view_;
+        StepTaggedSnapshot tag_;
+    };
 
     Engine& engine_;
     core::Index nodes_;
@@ -161,11 +273,11 @@ private:
     core::Index nx_;
     core::Index ny_;
     core::Index nz_;
-    mutable std::unique_ptr<state_t> macro_state_;
-    mutable std::unique_ptr<view_t> macro_view_;
-    mutable core::Index snapshot_step_ = 0;
-    mutable int snapshot_parity_ = 0;
-    mutable std::size_t macro_rebuilds_ = 0;
+    mutable MacroSnapshot snapshot_;
+    mutable bool host_synced_ = false;
+    mutable core::Index host_sync_step_ = 0;
+    mutable int host_sync_parity_ = 0;
+    mutable std::size_t host_syncs_ = 0;
 };
 
 } // namespace opencal::observers::moment

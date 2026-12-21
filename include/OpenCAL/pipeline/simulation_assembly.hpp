@@ -33,6 +33,7 @@ namespace opencal::backend {
 #endif
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/io/async_export.hpp>
+#include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -418,6 +419,13 @@ namespace opencal
         /// 比持有它的观察器活得久。
         std::shared_ptr<io::AsyncExportQueue> io_queue;
 
+        /// 生产者面向的交付入口：观察器只通过它发布整文件产物，不直接接触
+        /// 执行器（通道与失败策略由产物类别决定）。
+        io::ExportSink export_sink() const
+        {
+            return io::ExportSink(io_queue.get());
+        }
+
         /// Representation-agnostic run loop: observers, time and step driving.
         std::unique_ptr<pipeline::Driver> driver;
 
@@ -436,7 +444,8 @@ namespace opencal
         // ── MPI Parallel I/O Metadata ──
         bool use_mpi = false;
         /// Immutable global domain — single source of truth for VTI/PVTI extent
-        /// computation and other MPI-aware consumers.  Populated from
+        /// computation and other MPI-aware consumers.  Filled from the configured
+        /// grid before decomposition (both representations) and copied from
         /// CompileContext::global_domain during compile_mpi_local_data.
         GridSpec global_domain{};
         std::vector<communication::MpiBlockInfo> mpi_blocks;

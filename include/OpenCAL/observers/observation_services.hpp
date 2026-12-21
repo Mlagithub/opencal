@@ -63,6 +63,18 @@ public:
     }
 };
 
+/// 宏观场的唯一定位：本 rank 的本地块序号 + 该块内的分布序号。
+///
+/// 两个维度正交，必须分别命名：块号是 sim.blocks 的下标（不是
+/// MpiBlockInfo::block_id，跨 rank 不可比），分布号是该块 distributions 的
+/// 下标（多相混合物与热对流会生成多个槽位，部分槽位没有宏观场）。任何
+/// 单参数形式都只能表达其中一维，必然要在某个实现里被重新解释。
+struct MacroRef
+{
+    std::size_t block = 0;
+    std::size_t distribution = 0;
+};
+
 /// Capabilities every observer may query.
 class IObservationServices {
 public:
@@ -71,18 +83,18 @@ public:
     /// Optional moment extension.  Returns nullptr for other representations.
     virtual const IMomentServices* moment() const { return nullptr; }
 
-    /// 本步的宏观快照。Both representations are expected to provide it;
-    /// an unavailable distribution returns std::nullopt.
-    ///
-    /// `distribution` 是**第 0 块**里的分布序号（PDF 每块可有多个分布），
-    /// 不是块号：每 rank 多块时，逐块采样请遍历 sim.blocks 取各块的视图。
+    /// 本步的宏观快照，按（块, 分布）定位：块号或分布号越界、该分布没有
+    /// 宏观场时返回 std::nullopt。
     ///
     /// 同一个仿真步内的多次调用返回同一份数据，实现方负责按步缓存（力矩表示
     /// 的重建与设备同步因此每步至多一次）。快照只在当前步有效：它指向模拟的
     /// 活动缓冲区或其私有副本，下一步就会被覆盖，所以调用方不得跨步保存返回
     /// 的视图，需要跨步留存时必须自己拷出数值。
+    ///
+    /// 默认地址 {0, 0} 同时承担能力探测：只关心「能不能取到宏观场」的观察器
+    /// 用无参调用即可。
     virtual std::optional<domain::MacroFieldView>
-    macro(std::size_t /*distribution*/ = 0) const
+    macro(MacroRef /*where*/ = {}) const
     {
         return std::nullopt;
     }

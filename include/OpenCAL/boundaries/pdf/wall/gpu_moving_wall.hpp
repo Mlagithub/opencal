@@ -21,9 +21,12 @@ void launch_gpu_moving_wall(const backend::GpuBoundaryLaunchArgs& args, cudaStre
     const auto* vel = static_cast<const core::Vector<core::real_t, 3>*>(args.d_params);
     int threads = (Lattice::Q <= 9) ? 128 : 256;
     int blocks = (static_cast<int>(args.N_indices) + threads - 1) / threads;
+    // 壁面查邻居必须看到与宿主相同的周期拓扑。
+    backend::GpuWallTopology topology{args.nx, args.ny, args.nz,
+                                      args.per_x, args.per_y, args.per_z};
     backend::launch_moving_wall_kernel<Lattice><<<blocks, threads, 0, stream>>>(
         args.d_pdfs, args.d_macro, args.d_flags, args.d_indices,
-        args.N_indices, args.N_total, *vel, args.parity);
+        args.N_indices, args.N_total, *vel, topology, args.parity);
 }
 
 } // namespace opencal::boundaries::pdf::wall

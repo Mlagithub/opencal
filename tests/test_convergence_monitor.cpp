@@ -1,5 +1,6 @@
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -35,7 +36,7 @@ using opencal::domain::AnyFieldView;
 using opencal::domain::MacroFieldView;
 using opencal::domain::VecGroupInfo;
 using opencal::observers::ConvergenceMonitor;
-using opencal::observers::MacroSample;
+using opencal::observers::SampleTarget;
 using opencal::observers::StatisticsConvergenceMonitor;
 
 /// Minimal field exposing the components MacroFieldView needs.
@@ -75,9 +76,10 @@ MacroFieldView view_of(const TestField& field) {
 }
 
 /// 一块的采样输入；空节点表表示整块视图。
-MacroSample sample_of(const TestField& field, std::vector<Index> nodes = {}) {
-    MacroSample sample;
-    sample.view = [&field]() -> std::optional<MacroFieldView> {
+SampleTarget sample_of(const TestField& field, std::vector<Index> nodes = {}) {
+    SampleTarget sample;
+    sample.shape = {field.num_nodes(), 1, 1};
+    sample.macro = [&field]() -> std::optional<MacroFieldView> {
         return view_of(field);
     };
     sample.nodes = std::move(nodes);

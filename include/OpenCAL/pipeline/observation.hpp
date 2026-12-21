@@ -50,6 +50,11 @@ struct ObserverFactoryArgs {
     observers::IObservationServices& services;
 };
 
+/// 编译流程需要的宏观能力入口：未安装服务时按表示补一个默认实现。
+/// 收敛监控与观测器共用同一个服务对象，视图缓存的装配前提因此只有一处。
+observers::IObservationServices&
+ensure_observation_services(SimulationAssembly& sim);
+
 /// Every observer of one compiled case.  Termination inputs (convergence
 /// monitors, divergence probe) live on the Driver and are registered there
 /// directly by the builders that own them.
@@ -87,6 +92,15 @@ public:
         for (auto &observer : observers_)
             driver.add_observer(observer);
     }
+
+    /// 装配期一致性检查，必须在 install() 之前、观测器集合定稿之后调用。
+    ///
+    /// 1) 每个 rank 至少一块，且每块都能提供宏观视图；
+    /// 2) 各 rank 安装的观测器集合完全一致。
+    ///
+    /// 两个判定都走集合通信，使不一致在所有 rank 上同时失败。否则某一
+    /// rank 会在采样时本地返回、跳过后续归约，其余 rank 永远等不到它。
+    void validate_collective(const SimulationAssembly &sim) const;
 
 private:
     std::vector<std::shared_ptr<core::IObserver>> observers_;

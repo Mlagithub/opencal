@@ -14,9 +14,11 @@ add_executable(opencal_tests
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_checkpoint_codec.cpp
+    test_export_sink.cpp
     test_async_export.cpp
     test_csv_format.cpp
     test_force_snapshot.cpp
+    test_output_naming.cpp
     test_observer_sampling.cpp
     test_link_patch_consistency.cpp
     test_moment_collision.cpp
@@ -29,6 +31,7 @@ add_executable(opencal_tests
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
     test_boundary_condition.cpp
+    test_wall_periodic_neighbour.cpp
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
@@ -71,4 +74,5 @@ target_compile_definitions(opencal_tests
 )
 
 include(GoogleTest)
-gtest_discover_tests(opencal_tests)
+# 单个 gtest 用例的上界：异步/组屏障用例里死锁时按失败退出，而不是把 CI 挂死。
+gtest_discover_tests(opencal_tests PROPERTIES TIMEOUT 120)

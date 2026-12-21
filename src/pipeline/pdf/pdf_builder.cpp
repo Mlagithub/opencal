@@ -1116,7 +1116,9 @@ static void compile_boundaries(CompileContext& ctx)
                          N_total = bd.N_total,
                          N_idx   = N_indices,
                          d_idx   = d_idx_ptr,
-                         d_par   = d_param_ptr]
+                         d_par   = d_param_ptr,
+                         Nx = blk.nx, Ny = blk.ny, Nz = blk.nz,
+                         PerX = blk.per_x, PerY = blk.per_y, PerZ = blk.per_z]
                         (int parity, void* st_void) {
                             backend::GpuBoundaryLaunchArgs args{};
                             args.d_pdfs    = d_pdf;
@@ -1128,6 +1130,12 @@ static void compile_boundaries(CompileContext& ctx)
                             args.d_params  = d_par.get();
                             args.d_spatial_field = nullptr;
                             args.parity    = parity;
+                            args.nx        = Nx;
+                            args.ny        = Ny;
+                            args.nz        = Nz;
+                            args.per_x     = PerX;
+                            args.per_y     = PerY;
+                            args.per_z     = PerZ;
                             launcher(args, static_cast<cudaStream_t>(st_void));
                         },
                         sim.device_assemblies.empty() ? nullptr
@@ -1219,12 +1227,16 @@ static void compile_convergence(
     CompileContext& ctx,
     pipeline::Observation& observations)
 {
-    // 收敛判据覆盖本 rank 的全部块：每块一份宏观视图与各自的流体节点表。
-    // 只取第一块会在多块分解下漏掉其他块的贡献，残差随分解方式变化。
+    // 收敛判据覆盖本 rank 的全部块：每块一份宏观入口，节点表回填为本块的
+    // 流体节点。只取第一块会漏掉其他块的贡献；用整块视图（含 halo 与固壁）
+    // 会让同一格子随分解被重复统计，残差随分解方式漂移。
     if (std::holds_alternative<std::monostate>(ctx.spec.convergence.config))
         return;
 
-    auto samples = observers::make_macro_samples(ctx.sim);
+    // 监控与观测器共用同一个服务对象；PDF 的视图缓存前提因此只有一处。
+    auto& services = pipeline::ensure_observation_services(ctx.sim);
+    auto samples = observers::make_sample_targets(ctx.sim, services);
+    observers::fill_fluid_nodes(samples);
     pipeline::compile_convergence(ctx.spec, ctx.root, ctx.sim,
                                   std::move(samples), ctx.output_dir,
                                   observations);

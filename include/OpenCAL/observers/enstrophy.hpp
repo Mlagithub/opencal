@@ -51,8 +51,7 @@ public:
     void configure_impl(const pipeline::ObserverFactoryArgs& args) override
     {
         configure_csv(std::string(args.output_path), args.interval, {"Enstrophy"});
-        services_ = &args.services;
-        targets_ = make_sample_targets(args.sim);
+        targets_ = make_sample_targets(args.sim, args.services);
     }
 
 protected:
@@ -60,8 +59,6 @@ protected:
 
 private:
     std::vector<SampleTarget> targets_;
-    /// 采样时用它取当前步的宏观场；力矩表示没有常驻宏观场。
-    const IObservationServices* services_ = nullptr;
 };
 
 } // namespace opencal::observers

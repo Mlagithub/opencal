@@ -19,6 +19,7 @@ import argparse
 import csv
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,10 @@ class GateError(RuntimeError):
     """算例无法产出可判定的结果（崩溃、超时、缺列）。"""
 
 
+class GateSkip(RuntimeError):
+    """当前环境缺少运行该门禁所需的组件（例如 MPI 启动器）。"""
+
+
 # ── CSV / 序列工具 ──────────────────────────────────────────────────
 
 
@@ -54,6 +59,43 @@ def read_rows(path: Path) -> list[dict[str, str]]:
     rows = list(csv.DictReader(lines))
     if not rows:
         raise GateError(f"{path} 只有表头，没有数据行（观测器间隔大于总步数？）")
+    return rows
+
+
+# 逐 rank 分片的名字是 `<stem>_r<rank>[_b<block>]<suffix>`：`_b<block>` 只在
+# 一个 rank 持有多块时出现（例如时间平均字段）。只认 `_r<rank>` 而不认块号
+# 会把带块号的分片当成非 rank 文件，静默丢掉这些行。
+RANK_SHARD_RE = re.compile(r"^(?P<stem>.+)_r(?P<rank>\d+)(?:_b(?P<block>\d+))?$")
+
+
+def shard_rank_and_block(path: Path) -> tuple[int, int] | None:
+    """返回分片的 (rank, block)；没有块号时 block 记为 -1，不是分片则返回 None。"""
+    match = RANK_SHARD_RE.match(path.stem)
+    if match is None:
+        return None
+    block = match.group("block")
+    return int(match.group("rank")), int(block) if block is not None else -1
+
+
+def read_rank_rows(out_dir: Path, filename: str) -> list[dict[str, str]]:
+    """读取探针输出；MPI 运行时每个 rank 各写一个分片，按 rank 号拼接。"""
+    direct = out_dir / filename
+    if direct.exists():
+        return read_rows(direct)
+
+    stem, suffix = os.path.splitext(filename)
+    parts: list[tuple[int, int, Path]] = []
+    for path in out_dir.glob(f"{stem}_r*{suffix}"):
+        parsed = shard_rank_and_block(path)
+        if parsed is not None:
+            parts.append((parsed[0], parsed[1], path))
+    if not parts:
+        raise GateError(f"缺少输出文件 {filename}（或它的逐 rank 分片）")
+
+    rows: list[dict[str, str]] = []
+    # 同一 rank 的多个块按块号排序，拼接结果与分解布局一致。
+    for _, _, path in sorted(parts):
+        rows.extend(read_rows(path))
     return rows
 
 
@@ -221,9 +263,21 @@ def find_executable(build_dir: Path) -> Path:
     return found[0]
 
 
+def mpi_prefix(ranks: int) -> list[str]:
+    """返回 MPI 启动前缀；ranks <= 1 时直接运行算例，不经过启动器。"""
+    if ranks <= 1:
+        return []
+    launcher = shutil.which("mpiexec") or shutil.which("mpirun")
+    if launcher is None:
+        raise GateSkip(
+            f"该门禁需要 {ranks} 个 rank，但找不到 mpiexec/mpirun；"
+            "跳过，未计 PASS/FAIL")
+    return [launcher, "-n", str(ranks)]
+
+
 def run_simulation(
     exe: Path, cfg_path: Path, out_dir: Path, overrides: dict, timeout: float,
-    fresh: bool = True,
+    fresh: bool = True, ranks: int = 1, omp_threads: int | None = None,
 ) -> RunResult:
     """`fresh=False` keeps the directory, which is how a resumed phase finds
     the snapshot written by the phase before it."""
@@ -231,9 +285,19 @@ def run_simulation(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    command = [str(exe), "--config", str(cfg_path), "--output-dir", str(out_dir)]
+    command = mpi_prefix(ranks) + [
+        str(exe), "--config", str(cfg_path), "--output-dir", str(out_dir)
+    ]
     for key, value in overrides.items():
         command += ["--set", f"{key}={format_override(value)}"]
+
+    env = os.environ.copy()
+    if omp_threads is not None:
+        env["OMP_NUM_THREADS"] = str(omp_threads)
+    elif ranks > 1:
+        # 多 rank 各自按核数展开 OpenMP 会占满机器，自旋等待让 halo 交换无法
+        # 推进；分解一致性判据与线程数无关，这里每个 rank 只保留一个线程。
+        env.setdefault("OMP_NUM_THREADS", "1")
 
     started = time.time()
     try:
@@ -245,6 +309,7 @@ def run_simulation(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise GateError(f"{cfg_path.name} 超过 {timeout:.0f}s 未结束") from None
@@ -363,6 +428,254 @@ def couette_profile(ctx: Ctx) -> dict[str, float]:
         "u_bottom": ux[0],
         "u_top": ux[-1],
     }
+
+
+def step_profiles(
+    out_dir: Path, filename: str,
+) -> dict[int, dict[int, dict[str, float]]]:
+    """按步分组读取 x 方向探针；MPI 分片先按 rank 拼接再分组。"""
+    grouped: dict[int, dict[int, dict[str, float]]] = {}
+    for row in read_rank_rows(out_dir, filename):
+        step = int(float(row["Step"]))
+        grouped.setdefault(step, {})[int(float(row["X"]))] = {
+            "rho": float(row["rho"]),
+            "ux": float(row["ux"]),
+            "uy": float(row["uy"]),
+        }
+    if not grouped:
+        raise GateError(f"{filename} 没有采样")
+    for step, profile in grouped.items():
+        if len(profile) < 2:
+            raise GateError(f"{filename} 在步 {step} 的周期方向采样点不足")
+    return grouped
+
+
+def step_series(out_dir: Path, filename: str, name: str) -> dict[int, float]:
+    """读取逐时间步的标量列，按步号成表。"""
+    series = {
+        int(float(row["Step"])): float(row[name])
+        for row in read_rank_rows(out_dir, filename)
+    }
+    if not series:
+        raise GateError(f"{filename} 没有采样")
+    return series
+
+
+def max_x_deviation(profile: dict[int, dict[str, float]], field: str) -> float:
+    values = [sample[field] for sample in profile.values()]
+    average = mean(values)
+    return max(abs(value - average) for value in values)
+
+
+def relative_difference(a: float, b: float) -> float:
+    """以 1 为尺度下界，零真值处退化成绝对差。
+
+    周期稳态的 uy 真值为 0，除以 |a| 或 |b| 只会把舍入噪声放大成任意大的
+    比值；取与 1 的较大者后，这类字段实际比较的是绝对差。
+    """
+    scale = max(abs(a), abs(b), 1.0)
+    return abs(a - b) / scale
+
+
+def rank_shards(out_dir: Path, filename: str) -> set[int]:
+    """返回逐 rank 分片的 rank 号集合；没有分片时为空集。"""
+    stem, suffix = os.path.splitext(filename)
+    ranks: set[int] = set()
+    for path in out_dir.glob(f"{stem}_r*{suffix}"):
+        parsed = shard_rank_and_block(path)
+        if parsed is not None:
+            ranks.add(parsed[0])
+    return ranks
+
+
+def assert_wall_shards(out_dir: Path, filename: str, ranks: int,
+                       label: str) -> None:
+    """确认多 rank 运行确实按 rank 写了分片。
+
+    MPI=OFF 时进程报告 1 个 rank，两个进程会写同一个无后缀文件；只检查
+    “文件存在”会把这种假分解当成通过，因此这里要求 rank 集合完整。
+    """
+    expected = set(range(ranks))
+    actual = rank_shards(out_dir, filename)
+    if actual != expected:
+        raise GateError(
+            f"{label} 运行没有完整的 rank 分片 {filename}："
+            f"期望 {sorted(expected)}，实际 {sorted(actual)}；"
+            "可执行文件可能未启用 MPI（Blocks 在 MPI=OFF 时被忽略）")
+
+
+# 日志行格式即契约：块数断言只认这一行的字段顺序与措辞，输出格式变更时
+# 这里直接失败，而不是悄悄退回“没有布局行”的假通过。
+MPI_LAYOUT_RE = re.compile(
+    r"MPI:\s*rank\s+(\d+)\s*/\s*(\d+)\s+owns\s+(\d+)\s+block\(s\)"
+    r"\s*\(global:\s*(\d+)\s*[×x]\s*(\d+)\s*[×x]\s*(\d+)\s*\)")
+
+
+def read_mpi_layout(
+    out_dir: Path,
+) -> tuple[int, dict[int, int], tuple[int, int, int]]:
+    """从运行日志读回全局网格与每个 rank 的块数。
+
+    日志文件只保留 rank 0 的 INFO_ALL 行（logger 对文件端固定 rank 0），
+    因此这里读到的是 rank 0 视角的块布局；各 rank 都有分片由
+    assert_wall_shards 另行确认。
+    """
+    ranks = 0
+    owns: dict[int, int] = {}
+    dims: tuple[int, int, int] | None = None
+    for log in sorted(out_dir.glob("*.log")):
+        text = log.read_text(encoding="utf-8", errors="replace")
+        for match in MPI_LAYOUT_RE.finditer(text):
+            rank, size, count = (int(match.group(i)) for i in (1, 2, 3))
+            ranks = max(ranks, size)
+            owns[rank] = count
+            if dims is None:
+                dims = tuple(int(match.group(i)) for i in (4, 5, 6))
+    if not owns or dims is None:
+        raise GateError(f"{out_dir} 的运行日志里没有 MPI 块布局行")
+    return ranks, owns, dims
+
+
+def assert_block_layout(out_dir: Path, ranks: int, blocks_per_rank: int,
+                        label: str) -> tuple[int, int, int]:
+    """断言日志里的块数确实等于 --set 指定的分解。
+
+    “两个 rank 都有分片”区分不了 split 与 split4：若 `Blocks[i]` 覆盖没
+    生效，两条运行都会退回默认布局、给出完全相同的场，逐点一致性判据恒
+    为 0 却什么也没验证。这里直接读日志的 `MPI: rank r/s owns N block(s)`，
+    要求启动的 rank 数与每个 rank 的块数同时对上，块数一致性才有意义。
+    """
+    reported, owns, dims = read_mpi_layout(out_dir)
+    if reported != ranks:
+        raise GateError(
+            f"{label} 运行报告 {reported} 个 rank，期望 {ranks}；"
+            "Blocks 覆盖只在 MPI 启用时生效")
+    if 0 not in owns:
+        raise GateError(f"{label} 运行的日志缺少 rank 0 的块布局")
+    wrong = {rank: count for rank, count in owns.items()
+             if count != blocks_per_rank}
+    if wrong:
+        raise GateError(
+            f"{label} 运行的每 rank 块数与配置不符：期望 {blocks_per_rank}，"
+            f"日志为 {wrong}；Domain.Decomposition.Blocks 覆盖可能未生效")
+    return dims
+
+
+def couette_decomposition(ctx: Ctx) -> dict[str, float]:
+    """单块、2 块与 4 块分解在 200~2000 步采样上的一致性。
+
+    周期方向的稳态解与 x 无关：三种分解都必须在每个采样步、两条探针线上
+    给出沿 x 不变的场；逐节点、逐时间步的流量与动能还要相对一致。分解只
+    改变节点归属，所以三条路径应当给出逐位相同的离散结果。
+    """
+    labels = ("single", "split", "split4")
+    expected_blocks = {"single": 1, "split": 2, "split4": 4}
+    if len(ctx.runs) != len(labels):
+        raise GateError("couette_decomposition 需要单块、2 块与 4 块三条运行")
+    specs = {spec["name"]: int(spec.get("ranks", 1))
+             for spec in ctx.case.get("runs", [])}
+
+    first, last = 200, 2000
+    values: dict[str, float] = {}
+    layouts: dict[str, tuple[int, int, int]] = {}
+    probes: list[tuple[dict[int, dict[int, dict[str, float]]],
+                       dict[int, dict[int, dict[str, float]]],
+                       list[int]]] = []
+    for index, label in enumerate(labels):
+        ranks = specs.get(label, 1)
+        blocks = expected_blocks[label]
+        if ranks < 1 or blocks % ranks:
+            raise GateError(
+                f"{label} 的块数 {blocks} 无法均分到 {ranks} 个 rank")
+        if ranks > 1:
+            layouts[label] = assert_block_layout(ctx.out(index), ranks,
+                                                 blocks // ranks, label)
+            assert_wall_shards(ctx.out(index), "x_profile_upper.csv", ranks, label)
+            assert_wall_shards(ctx.out(index), "x_profile_lower.csv", ranks, label)
+        upper = step_profiles(ctx.out(index), "x_profile_upper.csv")
+        lower = step_profiles(ctx.out(index), "x_profile_lower.csv")
+        sampled = [step for step in sorted(set(upper) & set(lower))
+                   if first <= step <= last]
+        if len(sampled) < 2:
+            raise GateError(f"{label} 在 {first}~{last} 步的采样点不足")
+        probes.append((upper, lower, sampled))
+        for field in ("rho", "ux", "uy"):
+            values[f"{label}_{field}_dev"] = max(
+                max_x_deviation(profiles[step], field)
+                for profiles in (upper, lower) for step in sampled
+            )
+
+    grids = {dims[0] for dims in layouts.values()}
+    if len(layouts) < 2 or len(grids) != 1:
+        raise GateError(f"分解运行的全局网格不一致：{sorted(grids)}")
+    nx = grids.pop()
+    # 周期方向的判据只有在探针铺满整行时才成立：缺采样点时，沿 x 不变
+    # 可能只是“没采到变化的那一段”。
+    expected_x = set(range(nx))
+    for label, (upper, lower, _) in zip(labels, probes):
+        for probe, profiles in (("upper", upper), ("lower", lower)):
+            for step, profile in profiles.items():
+                if set(profile) != expected_x:
+                    missing = sorted(expected_x - set(profile))[:3]
+                    extra = sorted(set(profile) - expected_x)[:3]
+                    raise GateError(
+                        f"{label} 的 {probe} 探针在步 {step} 未覆盖整个周期"
+                        f"方向：期望 0..{nx - 1}，缺 {missing}，多 {extra}")
+
+    for a, b, ia, ib in (
+        ("single", "split", 0, 1),
+        ("single", "split4", 0, 2),
+        ("split", "split4", 1, 2),
+    ):
+        upper_a, lower_a, steps_a = probes[ia]
+        upper_b, lower_b, steps_b = probes[ib]
+        steps = sorted(set(steps_a) & set(steps_b))
+        if len(steps) < 2:
+            raise GateError(f"{a} 与 {b} 的采样步没有重叠")
+        for field in ("rho", "ux", "uy"):
+            diffs: list[float] = []
+            rels: list[float] = []
+            for step in steps:
+                for profiles_a, profiles_b in (
+                    (upper_a[step], upper_b[step]),
+                    (lower_a[step], lower_b[step]),
+                ):
+                    common = sorted(set(profiles_a) & set(profiles_b))
+                    if len(common) < 2:
+                        raise GateError(f"{a} 与 {b} 的探针采样点没有重叠")
+                    diffs.append(max(
+                        abs(profiles_a[x][field] - profiles_b[x][field])
+                        for x in common))
+                    rels.append(max(
+                        relative_difference(profiles_a[x][field],
+                                            profiles_b[x][field])
+                        for x in common))
+            values[f"{a}_{b}_{field}_diff"] = max(diffs)
+            values[f"{a}_{b}_{field}_rel"] = max(rels)
+
+    series: dict[str, tuple[dict[int, float], dict[int, float]]] = {}
+    for index, label in enumerate(labels):
+        mass = step_series(ctx.out(index), "mass_flow.csv", "mass_flow")
+        energy = step_series(ctx.out(index), "ke.csv", "KineticEnergy")
+        series[label] = (
+            {s: v for s, v in mass.items() if first <= s <= last},
+            {s: v for s, v in energy.items() if first <= s <= last},
+        )
+    for a, b, *_ in (
+        ("single", "split"),
+        ("single", "split4"),
+        ("split", "split4"),
+    ):
+        mass_a, energy_a = series[a]
+        mass_b, energy_b = series[b]
+        for name, sa, sb in (("mass_flow", mass_a, mass_b),
+                             ("ke", energy_a, energy_b)):
+            common = sorted(set(sa) & set(sb))
+            if len(common) < 2:
+                raise GateError(f"{a} 与 {b} 的 {name} 采样步没有重叠")
+            values[f"{a}_{b}_{name}_rel"] = max(
+                relative_difference(sa[step], sb[step]) for step in common)
+    return values
 
 
 def flux_balance(ctx: Ctx) -> dict[str, float]:
@@ -596,6 +909,7 @@ METRICS = {
     "tgv_stability": tgv_stability,
     "poiseuille_profile": poiseuille_profile,
     "couette_profile": couette_profile,
+    "couette_decomposition": couette_decomposition,
     "flux_balance": flux_balance,
     "mass_balance": mass_balance,
     "cavity_refinement": cavity_refinement,
@@ -668,6 +982,8 @@ def run_case(case: dict, exe: Path, keep: bool, run_root: Path) -> list[CheckRes
         out_dir = run_root / case["name"] / spec["name"]
         result = run_simulation(
             exe, config, out_dir, overrides, float(case.get("timeout", 600)),
+            ranks=int(spec.get("ranks", 1)),
+            omp_threads=case.get("omp_threads"),
         )
         # A "resume" block runs the same case a second time in the same
         # directory, so the second process finds the snapshots of the first.
@@ -678,6 +994,8 @@ def run_case(case: dict, exe: Path, keep: bool, run_root: Path) -> list[CheckRes
             result = run_simulation(
                 exe, config, out_dir, resumed,
                 float(case.get("timeout", 600)), fresh=False,
+                ranks=int(spec.get("ranks", 1)),
+                omp_threads=case.get("omp_threads"),
             )
         results.append(result)
     elapsed = time.time() - started
@@ -715,6 +1033,9 @@ def format_value(value: float) -> str:
 
 
 def print_report(checks: list[CheckResult], total_seconds: float) -> None:
+    if not checks:
+        print(f"\n没有执行任何判据，耗时 {total_seconds:.1f}s。")
+        return
     width = max((len(check.what) for check in checks), default=10)
     print()
     print(f"{'结果':<6}{'门禁':<{width}}  {'实测':>12}  {'判据':>18}")
@@ -733,7 +1054,8 @@ def print_report(checks: list[CheckResult], total_seconds: float) -> None:
                   f"（要求 {check.op} {format_value(check.limit)}）")
 
 
-def write_markdown(checks: list[CheckResult], path: Path, total_seconds: float) -> None:
+def write_markdown(checks: list[CheckResult], path: Path, total_seconds: float,
+                   skipped: list[tuple[str, str]] | None = None) -> None:
     lines = ["# OpenCAL 验证报告", "",
              f"共 {len(checks)} 项判据，耗时 {total_seconds:.1f}s。", "",
              "| 结果 | 门禁 | 指标 | 实测 | 判据 |", "|---|---|---|---|---|"]
@@ -743,6 +1065,12 @@ def write_markdown(checks: list[CheckResult], path: Path, total_seconds: float) 
             f"`{check.field}` | {format_value(check.value)} | "
             f"{check.op} {format_value(check.limit)} |"
         )
+    if skipped:
+        lines += ["", "## 跳过（未计 PASS/FAIL）", "",
+                  "| 门禁 | 原因 |", "|---|---|"]
+        for name, reason in skipped:
+            cell = reason.replace("|", "\\|")
+            lines.append(f"| {name} | {cell} |")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -773,20 +1101,28 @@ def main() -> int:
     run_root = ROOT / args.build_dir / "verify_runs"
 
     all_checks: list[CheckResult] = []
+    skipped: list[tuple[str, str]] = []
     failures = 0
     started = time.time()
     for case in cases:
         print(f"运行 {case['name']} ...", flush=True)
         try:
             all_checks.extend(run_case(case, exe, args.keep_runs, run_root))
+        except GateSkip as skip:
+            skipped.append((case["name"], str(skip)))
+            print(f"  SKIP {skip}")
+            shutil.rmtree(run_root / case["name"], ignore_errors=True)
         except GateError as error:
             failures += 1
             print(f"  ERROR {error}", file=sys.stderr)
 
     total = time.time() - started
     print_report(all_checks, total)
+    if skipped:
+        names = ", ".join(name for name, _ in skipped)
+        print(f"\n跳过 {len(skipped)} 个门禁（未计 PASS/FAIL）：{names}")
     if args.report:
-        write_markdown(all_checks, Path(args.report), total)
+        write_markdown(all_checks, Path(args.report), total, skipped)
         print(f"报告写入 {args.report}")
 
     failed = sum(1 for check in all_checks if not check.passed)

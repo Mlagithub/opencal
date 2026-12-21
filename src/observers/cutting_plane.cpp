@@ -14,14 +14,19 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
     configure_csv(std::string(args.output_path), args.interval, build_columns());
 
-    services_ = &args.services;
     plane_axis_ = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));
     plane_pos_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "plane_pos", int64_t(0)));
 
-    targets_ = make_sample_targets(args.sim);
-    build_indices();
+    ASSERT_ENSURE(plane_axis_ >= 0 && plane_axis_ < 3, InvalidArgument,
+                  "CuttingPlane", "plane_axis must be 0, 1 or 2");
+    // 切面位置是全局下标，截断也必须用全局轴长：按本 rank 的块范围截断
+    // 会让分解后的各块落在不同平面上，拼出来的统计既不是同一个面，也不
+    // 随分解方式收敛到串行结果。
+    const auto global = global_dims(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
+    build_indices(global[static_cast<std::size_t>(plane_axis_)]);
 }
 
 core::Index CuttingPlane::num_plane_nodes() const
@@ -32,37 +37,16 @@ core::Index CuttingPlane::num_plane_nodes() const
     return n;
 }
 
-void CuttingPlane::build_indices()
+void CuttingPlane::build_indices(core::Index axis_extent)
 {
     ASSERT_ENSURE(plane_axis_ >= 0 && plane_axis_ < 3, InvalidArgument,
                   "CuttingPlane", "plane_axis must be 0, 1 or 2");
-
-    // 位置越界时钳到最后一层而不是越界访问。切面位置是全局下标，所以先按
-    // 各块自有区推出这条轴的全局长度。
-    int extent = 0;
-    for (const auto& target : targets_) {
-        if (target.block != nullptr) {
-            const auto dom = target.block->domain();
-            const int axis_begin =
-                plane_axis_ == 0 ? static_cast<int>(dom.off_x())
-                : plane_axis_ == 1 ? static_cast<int>(dom.off_y())
-                                   : static_cast<int>(dom.off_z());
-            const int axis_phys =
-                plane_axis_ == 0 ? static_cast<int>(dom.Nx_phys())
-                : plane_axis_ == 1 ? static_cast<int>(dom.Ny_phys())
-                                   : static_cast<int>(dom.Nz_phys());
-            extent = std::max(extent, axis_begin + axis_phys);
-        } else if (target.view) {
-            extent = std::max(extent, static_cast<int>(
-                plane_axis_ == 0 ? target.view->nx()
-                : plane_axis_ == 1 ? target.view->ny()
-                                   : target.view->nz()));
-        }
-    }
-    ASSERT_ENSURE(extent > 0, InvalidArgument, "CuttingPlane",
+    ASSERT_ENSURE(axis_extent > 0, InvalidArgument, "CuttingPlane",
                   "plane axis has no extent");
+    // 位置越界时钳到最后一层而不是越界访问。所有 rank 用同一个全局轴长，
+    // 所以截断结果一致，平面不会被拆到不同的层上。
     const core::Index pos = std::min(
-        plane_pos_, static_cast<core::Index>(extent - 1));
+        plane_pos_, axis_extent - 1);
 
     for (auto& target : targets_) {
         target.nodes = collect_nodes(target, [this, pos](int gx, int gy, int gz) {
@@ -79,7 +63,7 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index step, int /*parity*/
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     for (const auto& target : targets_)
-        views.push_back(live_macro(target, services_));
+        views.push_back(live_macro(target));
 
     core::real_t rho_sum = 0.0;
     core::real_t node_count = 0.0;

@@ -2,6 +2,7 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
 
 #include <algorithm>
@@ -11,6 +12,17 @@
 #include <utility>
 
 namespace opencal::observers {
+
+StatisticsConvergenceMonitor::StatisticsConvergenceMonitor(
+    std::vector<SampleTarget> samples, core::Index check_interval,
+    core::Index window_size, core::real_t tolerance, core::Index warmup_steps)
+    : ObserverBase(check_interval), samples_(std::move(samples)),
+      window_size_(window_size), tolerance_(tolerance),
+      warmup_steps_(warmup_steps)
+{
+}
+
+StatisticsConvergenceMonitor::~StatisticsConvergenceMonitor() = default;
 
 void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) const {
     // Mirrors should_execute: interval samples, plus early samples until the
@@ -26,7 +38,7 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
     core::real_t local_sum = core::real_t(0);
     core::real_t local_count = core::real_t(0);
     for (const auto& sample : samples_) {
-        const auto view = sample.view ? sample.view() : std::nullopt;
+        const auto view = live_macro(sample);
         if (!view)
             return;
         // 空节点表表示整个视图；非空时只统计列出的本块节点。
@@ -103,9 +115,9 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         csv_row_ += '\n';
         csv_file_.write(csv_row_.data(),
                         static_cast<std::streamsize>(csv_row_.size()));
-        if (++csv_rows_since_flush_ >= kCsvFlushEveryRows) {
+        if (++csv_rows_since_flush_ >= csv::kFlushEveryRows) {
             OPENCAL_TRACE("StatisticsConvergenceMonitor: flush after ",
-                          kCsvFlushEveryRows, " row(s)");
+                          csv::kFlushEveryRows, " row(s)");
             csv_file_.flush();
             csv_rows_since_flush_ = 0;
         }

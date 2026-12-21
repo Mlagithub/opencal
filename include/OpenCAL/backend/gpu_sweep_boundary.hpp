@@ -33,7 +33,8 @@ class GpuBoundarySweep : public core::ISweep {
 public:
     /// Per-boundary-op callback: invoked as launcher(parity, stream).
     /// The launcher captures all per-distribution device pointers and calls
-    /// launch_gpu_boundary() internally — matching the GpuCollisionSweep pattern.
+    /// the registered GPU boundary kernel directly — matching the
+    /// GpuCollisionSweep pattern.
     using BoundaryLauncher = std::function<void(int parity, void* stream)>;
 
     GpuBoundarySweep() = default;

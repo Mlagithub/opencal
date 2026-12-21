@@ -12,6 +12,9 @@
 
 namespace opencal::observers {
 
+/// 一块在本步的宏观采样输入，定义在 block_sampling.hpp。
+struct SampleTarget;
+
 /**
  * @brief Convergence monitor based on statistical stationarity of
  *        the total kinetic energy (OpenLB ValueTracer pattern).
@@ -42,15 +45,13 @@ public:
     /// @param check_interval  Steps between energy evaluations
     /// @param window_size     Number of recent samples in the sliding window
     /// @param tolerance       σ/Ē threshold for convergence
-    StatisticsConvergenceMonitor(std::vector<MacroSample> samples,
+    StatisticsConvergenceMonitor(std::vector<SampleTarget> samples,
                                  core::Index check_interval = 100,
                                  core::Index window_size = 10,
                                  core::real_t tolerance = 1e-5,
-                                 core::Index warmup_steps = 150)
-        : ObserverBase(check_interval), samples_(std::move(samples)),
-          window_size_(window_size), tolerance_(tolerance),
-          warmup_steps_(warmup_steps)
-    {}
+                                 core::Index warmup_steps = 150);
+
+    ~StatisticsConvergenceMonitor() override;
 
     /// Sample on the interval; before the window is full, sample every step so
     /// the statistic becomes available early instead of after
@@ -76,14 +77,14 @@ public:
     void enable_csv_output(const std::string& path) { csv_file_.open(path); }
 
     /// 收尾把最后不到一批的样本行刷出去：CSV 走批量缓冲后，正常退出靠析构
-    /// 兜底，被强杀时会丢掉尾部 ≤kCsvFlushEveryRows 行。
+    /// 兜底，被强杀时会丢掉尾部不足一批的行。
     void finalize() override {
         if (csv_file_.is_open())
             csv_file_.flush();
     }
 
 private:
-    std::vector<MacroSample> samples_;
+    std::vector<SampleTarget> samples_;
     core::Index window_size_;
     core::real_t tolerance_;
     core::Index warmup_steps_;
@@ -96,7 +97,6 @@ private:
     mutable std::ofstream csv_file_;
     /// 行拼装缓冲与 flush 计数：CSV 不再每样本 flush 一次。
     mutable std::string csv_row_;
-    static constexpr core::Index kCsvFlushEveryRows = 64;
     mutable core::Index csv_rows_since_flush_ = 0;
 };
 

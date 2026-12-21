@@ -7,8 +7,6 @@ namespace opencal::observers {
 
 void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
-    services_ = &args.services;
-
     const auto global = global_dims(args.sim);
     LineSpec spec;
     spec.axis = static_cast<int>(
@@ -49,7 +47,7 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
                       "transverse index exceeds axis extent");
     }
 
-    targets_ = make_sample_targets(args.sim);
+    targets_ = make_sample_targets(args.sim, args.services);
     samples_.clear();
     for (std::size_t ti = 0; ti < targets_.size(); ++ti) {
         auto& target = targets_[ti];
@@ -89,7 +87,7 @@ std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     for (const auto& target : targets_)
-        views.push_back(live_macro(target, services_));
+        views.push_back(live_macro(target));
 
     std::vector<core::real_t> vals;
     vals.reserve(samples_.size() * 3);
@@ -115,7 +113,7 @@ void LineProbe::write_rows(core::Index step, int parity) const
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     for (const auto& target : targets_)
-        views.push_back(live_macro(target, services_));
+        views.push_back(live_macro(target));
 
     // 整条线的所有行攒进同一块缓冲区再一次写出：逐行流插入会让每个值都走
     // 一遍格式化状态机，这条线越长开销越明显。

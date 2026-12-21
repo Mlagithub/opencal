@@ -1,6 +1,8 @@
 #pragma once
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/io/artifact.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <atomic>
@@ -20,41 +22,38 @@
 namespace opencal::io {
 
 /**
- * @brief 后台写盘队列：主线程只交付已与模拟缓冲区脱钩的数据，写文件在后台完成。
+ * @brief 后台写盘执行器：主线程只交付已与模拟缓冲区脱钩的数据，写文件在后台完成。
  *
- * 观测器与检查点都不允许把指向活动模拟缓冲区的视图带进任务：主线程必须先把
- * 数据拷进任务自有的缓冲区（staging），再提交。队列只执行任务，从不读模拟
- * 状态，也不做集合通信。
+ * 生产者不直接面对这个类，而是经 `ExportSink` 发布产物；执行器据此只接受
+ * 「已分类的产物」（`StagedArtifact`），通道与失败策略都由 `ArtifactClass`
+ * 的类别表决定，调用方没有机会自行指定。
  *
  * 两个通道：
- *   - 普通通道（`submit`）：任务写互不相同的文件，完成顺序不影响内容；
- *   - 保序通道（`submit_ordered`）：单个线程按提交顺序执行，供追加型输出
- *     （例如能谱的 `Step,Shell,Energy` 行）使用，保证同一输入两次运行的文件
- *     逐字节相同。保序通道不看负载阈值也不受在途上限约束：一旦某一步的行
- *     已经排队，后一步的行插到它前面就会破坏可复现性。
+ *   - 普通通道：任务写互不相同的文件，完成顺序不影响内容；
+ *   - 保序通道：单个线程按提交顺序执行，供追加型产物（能谱的
+ *     `Step,Shell,Energy` 行）使用，保证同一输入两次运行的文件逐字节相同。
+ *     保序通道不看负载阈值也不受在途上限约束：一旦某一步的行已经排队，后一步
+ *     的行插到它前面就会破坏可复现性。
  *
- * 负载阈值：小于阈值的任务在调用线程同步执行，小 CSV 这类写入不值得付排队
+ * 负载阈值：小于阈值的普通任务在调用线程同步执行，小 CSV 这类写入不值得付排队
  * 与唤醒的开销。`num_threads == 0` 表示完全同步：所有任务都在调用线程执行。
  *
  * 背压：在途任务的 staging 字节数有上限，超过上限的普通任务改为在调用线程
  * 同步执行。快照间隔调小、网格又大时，多份 staging 同时驻留会把内存吃光，
  * 而在调用线程多写一份只是把耗时挪回主线程，不会丢数据，也不会死锁。
  *
- * 失败传播：任务抛出的异常被记录（步号 + 首个失败）而不是吞掉；`drain()` 在
- * 主线程打印带步号的 ERROR 并按任务声明的策略决定结果——`Fatal` 让 `drain()`
- * 返回 false（调用方据此让运行失败），`NonFatal` 只记账（该份输出作废，运行
- * 继续）。worker 内不打日志：同一条消息由主线程在 drain 时统一输出。
+ * 组：`open_group` 建立一组产物的计数，成员提交时登记，记录（清单）提交时
+ * 冻结该组并等待「未完成成员数 == 0」再写；任一成员失败则该记录不写。只有
+ * 记录允许等待组，成员任务等待组会和服务它的线程形成环。
+ *
+ * 失败传播：`commit` 返回 false 或抛异常都被记录（类 + 步号 + 首个路径 +
+ * 原因），`drain()` 在主线程打印并按类别策略决定结果——Fatal 让 `drain()`
+ * 返回 false（调用方据此让运行失败），NonFatal 只记账（该份输出作废，运行
+ * 继续）。worker 内不打日志：同一条消息由主线程在 drain 时统一输出。析构时
+ * 若仍有失败从未上报，会留一条 ERROR（不抛）。
  */
 class AsyncExportQueue {
 public:
-    /// 任务失败后如何影响运行。
-    enum class FailurePolicy {
-        /// 该输出是本次运行的一部分，丢失即视为运行失败。
-        Fatal,
-        /// 该快照本身是可选的（例如断点），作废后运行继续。
-        NonFatal
-    };
-
     /**
      * @param num_threads        后台线程数，0 表示同步执行。
      * @param threshold_bytes    低于此负载的普通任务在调用线程同步执行。
@@ -84,11 +83,20 @@ public:
             stop_ = true;
         }
         work_cv_.notify_all();
+        group_cv_.notify_all();
         for (auto& worker : pool_workers_)
             if (worker.joinable())
                 worker.join();
         if (ordered_worker_.joinable())
             ordered_worker_.join();
+
+        // 没有走到 drain 的运行（构造失败、异常退出、分段驱动后直接销毁）不会
+        // 有人读失败记录；这里留一条 ERROR，否则写失败会被静默吞掉。
+        if (failed() && !drained_.load()) {
+            lost_failure_reports().fetch_add(1);
+            OPENCAL_ERROR("AsyncExportQueue: destroyed without drain(); the "
+                          "recorded write failure was never reported");
+        }
     }
 
     AsyncExportQueue(const AsyncExportQueue&) = delete;
@@ -98,73 +106,151 @@ public:
     bool asynchronous() const { return async_; }
 
     /**
-     * @brief 提交一个写盘任务，完成顺序不受约束。
-     * @param step          任务所属步号，失败日志用它定位。
-     * @param payload_bytes staging 数据的字节数，决定是否值得排队。
+     * @brief 提交一份产物。通道由类别表决定，失败策略同理。
      */
-    void submit(core::Index step, std::size_t payload_bytes,
-                std::function<void()> task)
+    void submit(const StagedArtifact& artifact)
     {
-        enqueue(step, payload_bytes, std::string{}, std::move(task),
-                /*ordered=*/false, FailurePolicy::Fatal);
+        if (!artifact.commit)
+            return;
+        Item item;
+        item.step = artifact.step;
+        item.cls = artifact.cls;
+        item.path = artifact.paths.empty() ? std::string{} : artifact.paths.front();
+        item.payload_bytes = artifact.bytes;
+        item.commit = artifact.commit;
+        enqueue(std::move(item), ordered_of(artifact.cls));
     }
 
-    /// 带种类标签的重载：标签只用于 drain 日志里的任务集合审计，不参与调度。
-    void submit(core::Index step, std::size_t payload_bytes, const char* label,
-                std::function<void()> task)
+    // =========================================================================
+    // Groups: members first, record last
+    // =========================================================================
+
+    /// 建立一组产物，返回执行器分配的组句柄。
+    std::uint64_t open_group(core::Index step, std::string name)
     {
-        submit(step, payload_bytes, label, std::move(task), FailurePolicy::Fatal);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::uint64_t gid = ++next_group_id_;
+        groups_.emplace(gid, GroupState{step, std::move(name)});
+        return gid;
     }
 
-    /// 声明失败策略的重载：`NonFatal` 只让本份输出作废，不改变运行结果。
-    void submit(core::Index step, std::size_t payload_bytes,
-                std::function<void()> task, FailurePolicy policy)
+    /// 提交组成员：走普通通道，失败会记在该组上。
+    void submit_group_member(std::uint64_t gid, const StagedArtifact& artifact)
     {
-        enqueue(step, payload_bytes, std::string{}, std::move(task),
-                /*ordered=*/false, policy);
+        if (!artifact.commit)
+            return;
+        Item item;
+        item.step = artifact.step;
+        item.cls = artifact.cls;
+        item.gid = gid;
+        item.path = artifact.paths.empty() ? std::string{} : artifact.paths.front();
+        item.payload_bytes = artifact.bytes;
+        item.commit = artifact.commit;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = groups_.find(gid);
+            // 组一旦被记录冻结，就不该再有成员加入：晚到的成员不会计入等待
+            // 条件，记录可能已经写完，成员失败也传不到清单上。
+            ASSERT_ENSURE(it == groups_.end() || !it->second.closed,
+                          OrderViolation, "AsyncExportQueue",
+                          "group members must be submitted before the group "
+                          "record closes the group");
+            if (it != groups_.end())
+                ++it->second.pending;
+        }
+        enqueue(std::move(item), /*ordered=*/false);
     }
 
-    /// 声明失败策略的重载：`NonFatal` 只让本份输出作废，不改变运行结果。
-    void submit(core::Index step, std::size_t payload_bytes, const char* label,
-                std::function<void()> task, FailurePolicy policy)
+    /**
+     * @brief 提交组的记录（清单）：冻结该组，等成员全部结束后再写。
+     *
+     * 冻结发生在提交时而不是执行时：否则「主线程还没来得及封组」和「记录已经
+     * 开始等」会形成竞态，等待条件也说不清是哪一个。
+     */
+    void submit_group_record(std::uint64_t gid, const StagedArtifact& artifact)
     {
-        enqueue(step, payload_bytes, std::string(label ? label : ""),
-                std::move(task), /*ordered=*/false, policy);
+        if (!artifact.commit)
+            return;
+        Item item;
+        item.step = artifact.step;
+        item.cls = artifact.cls;
+        item.path = artifact.paths.empty() ? std::string{} : artifact.paths.front();
+        item.payload_bytes = artifact.bytes;
+        item.commit = [this, gid, commit = artifact.commit]() -> bool {
+            // 组状态由作用域退出回收：commit 抛异常时也必须释放，否则等待者
+            // 会永远看不到 pending == 0，后续记录的屏障就挂在死组上。
+            struct Release {
+                AsyncExportQueue* self = nullptr;
+                std::uint64_t gid = 0;
+                ~Release()
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(self->mutex_);
+                        self->groups_.erase(gid);
+                    }
+                    self->group_cv_.notify_all();
+                }
+            } release{this, gid};
+
+            bool write_record = true;
+            core::Index group_step = 0;
+            std::string group_name;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                group_cv_.wait(lock, [this, gid] {
+                    auto it = groups_.find(gid);
+                    return it == groups_.end() || it->second.pending == 0;
+                });
+                auto it = groups_.find(gid);
+                if (it != groups_.end()) {
+                    group_step = it->second.step;
+                    group_name = it->second.name;
+                    if (it->second.failed)
+                        write_record = false;
+                }
+            }
+            if (!write_record) {
+                // 成员失败时清单不写：引用缺失分片的清单比没有清单更糟。
+                // 失败本身已经按成员的策略记过账，这里只记「哪一组没写清单」。
+                record_skipped(group_name, group_step);
+                return true;
+            }
+            return commit();
+        };
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = groups_.find(gid);
+            if (it != groups_.end()) {
+                it->second.closed = true;
+                it->second.has_record = true;
+            }
+        }
+        enqueue(std::move(item), /*ordered=*/true);
     }
 
-    /// 提交追加型输出任务：保证按提交顺序执行。
-    void submit_ordered(core::Index step, std::size_t payload_bytes,
-                        std::function<void()> task)
+    /// 封组：没有未完成成员时回收组状态，避免长跑按步累积。
+    void close_group(std::uint64_t gid)
     {
-        enqueue(step, payload_bytes, std::string{}, std::move(task),
-                /*ordered=*/true, FailurePolicy::Fatal);
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = groups_.find(gid);
+        if (it == groups_.end())
+            return;
+        it->second.closed = true;
+        // 有记录时由记录自己回收：它还要读成员的失败位。
+        if (it->second.pending == 0 && !it->second.has_record)
+            groups_.erase(it);
     }
 
-    void submit_ordered(core::Index step, std::size_t payload_bytes,
-                        const char* label, std::function<void()> task)
+    /// 当前仍存活的组条目数（单测用来确认状态被回收）。
+    std::size_t open_group_count() const
     {
-        submit_ordered(step, payload_bytes, label, std::move(task),
-                       FailurePolicy::Fatal);
-    }
-
-    void submit_ordered(core::Index step, std::size_t payload_bytes,
-                        std::function<void()> task, FailurePolicy policy)
-    {
-        enqueue(step, payload_bytes, std::string{}, std::move(task),
-                /*ordered=*/true, policy);
-    }
-
-    void submit_ordered(core::Index step, std::size_t payload_bytes,
-                        const char* label, std::function<void()> task,
-                        FailurePolicy policy)
-    {
-        enqueue(step, payload_bytes, std::string(label ? label : ""),
-                std::move(task), /*ordered=*/true, policy);
+        std::lock_guard<std::mutex> lock(mutex_);
+        return groups_.size();
     }
 
     /**
      * 等待全部任务结束。
-     * @return false 表示至少有一个 `Fatal` 任务失败（已打印 ERROR）；
+     * @return false 表示至少有一个 `Fatal` 产物失败（已打印 ERROR）；
      *         `NonFatal` 失败只记入摘要，仍返回 true。
      */
     bool drain()
@@ -176,10 +262,11 @@ public:
                        ordered_tasks_.empty();
             });
         }
+        drained_.store(true);
         return report();
     }
 
-    /// 是否有任务失败（含 `NonFatal`）。
+    /// 是否有产物失败（含 `NonFatal`）。
     bool failed() const
     {
         std::lock_guard<std::mutex> lock(error_mutex_);
@@ -190,7 +277,35 @@ public:
     core::Index failure_step() const
     {
         std::lock_guard<std::mutex> lock(error_mutex_);
-        return fatal_failed_ ? failure_step_ : nonfatal_step_;
+        return fatal_failed_ ? fatal_.step : nonfatal_.step;
+    }
+
+    /// 首个失败产物的类别。
+    ArtifactClass failure_class() const
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        return fatal_failed_ ? fatal_.cls : nonfatal_.cls;
+    }
+
+    /// 首个失败产物的首个路径。
+    std::string failure_path() const
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        return fatal_failed_ ? fatal_.path : nonfatal_.path;
+    }
+
+    /// 首个失败的失败原因（写入方给出的文本）。
+    std::string failure_detail() const
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        return fatal_failed_ ? fatal_.detail : nonfatal_.detail;
+    }
+
+    /// 从未上报就析构掉的失败记录数（测试与运行期审计用）。
+    static std::atomic<std::uint64_t>& lost_failure_reports()
+    {
+        static std::atomic<std::uint64_t> counter{0};
+        return counter;
     }
 
     /// 后台线程执行完的任务数（测试与日志用）。
@@ -201,6 +316,18 @@ public:
     std::uint64_t inline_bytes() const { return inline_bytes_.load(); }
     /// 真正进入队列的任务数。
     std::uint64_t queued_tasks() const { return queued_.load(); }
+    /// 已入队的产物按类别计数：异步审计的依据（同一类别是否走了后台通道）。
+    std::map<ArtifactClass, std::uint64_t> queued_kinds() const
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        return queued_by_class_;
+    }
+    /// 在调用线程同步写掉的产物按类别计数。
+    std::map<ArtifactClass, std::uint64_t> inline_kinds() const
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        return inline_by_class_;
+    }
     /// 当前在途 staging 的字节数。
     std::uint64_t pending_bytes() const
     {
@@ -211,9 +338,29 @@ public:
 private:
     struct Item {
         core::Index step = 0;
-        FailurePolicy policy = FailurePolicy::Fatal;
+        ArtifactClass cls = ArtifactClass::SnapshotPiece;
+        /// 所属组；0 表示独立产物。
+        std::uint64_t gid = 0;
         std::size_t payload_bytes = 0;
-        std::function<void()> task;
+        std::string path;
+        std::function<bool()> commit;
+    };
+
+    struct GroupState {
+        core::Index step = 0;
+        std::string name;
+        std::size_t pending = 0;
+        bool closed = false;
+        bool failed = false;
+        /// 组里是否已有记录（清单）：有则组状态由记录回收，不再由封组回收。
+        bool has_record = false;
+    };
+
+    struct Failure {
+        ArtifactClass cls = ArtifactClass::SnapshotPiece;
+        core::Index step = 0;
+        std::string path;
+        std::string detail;
     };
 
     std::queue<Item>& lane(bool ordered)
@@ -228,66 +375,97 @@ private:
         return ordered || pool_workers_.empty();
     }
 
-    void enqueue(core::Index step, std::size_t payload_bytes,
-                 std::string label, std::function<void()> task, bool ordered,
-                 FailurePolicy policy)
+    void enqueue(Item item, bool ordered)
     {
-        if (!task)
-            return;
-
         if (!async_) {
-            run_now(step, payload_bytes, std::move(label), std::move(task),
-                    policy);
+            run_now(std::move(item));
             return;
         }
 
+        const std::size_t payload = item.payload_bytes;
+        const ArtifactClass cls = item.cls;
         bool queued = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // 保序通道既不看阈值也不受在途上限约束：小行一旦绕过队列直接写，
             // 或大行被拉到调用线程写，都会插到已排队的行之前，同输入两次运行
             // 就不再是同一份文件。
-            const bool below_threshold = !ordered && payload_bytes < threshold_;
+            const bool below_threshold = !ordered && payload < threshold_;
             const bool over_budget =
-                !ordered && pending_bytes_ + payload_bytes > max_pending_bytes_;
+                !ordered && pending_bytes_ + payload > max_pending_bytes_;
             if (!below_threshold && !over_budget) {
-                lane(use_ordered_lane(ordered))
-                    .push(Item{step, policy, payload_bytes, std::move(task)});
+                lane(use_ordered_lane(ordered)).push(std::move(item));
                 ++pending_;
-                pending_bytes_ += payload_bytes;
+                pending_bytes_ += payload;
                 queued = true;
             }
         }
 
-        if (!queued) {
+        if (!queued)
             // 在调用线程写：多写一份只是把耗时挪回主线程，既不丢任务也不
             // 占更多 staging 内存。
-            run_now(step, payload_bytes, std::move(label), std::move(task),
-                    policy);
-            return;
+            run_now(std::move(item));
+        else {
+            {
+                std::lock_guard<std::mutex> lock(stats_mutex_);
+                ++queued_by_class_[cls];
+            }
+            // 两个通道共用一个条件变量：notify_one 可能唤醒另一条通道的线程，
+            // 真正的消费者继续睡，任务就卡在队列里。
+            work_cv_.notify_all();
+            queued_.fetch_add(1);
         }
-
-        {
-            std::lock_guard<std::mutex> lock(label_mutex_);
-            ++queued_by_label_[std::move(label)];
-        }
-        queued_.fetch_add(1);
-        // 两个通道共用一个条件变量：notify_one 可能唤醒另一条通道的线程，
-        // 真正的消费者继续睡，任务就卡在队列里。
-        work_cv_.notify_all();
     }
 
-    void run_now(core::Index step, std::size_t payload_bytes,
-                 std::string label, std::function<void()> task,
-                 FailurePolicy policy)
+    void run_now(Item item)
     {
         inline_.fetch_add(1);
-        inline_bytes_.fetch_add(payload_bytes);
+        inline_bytes_.fetch_add(item.payload_bytes);
         {
-            std::lock_guard<std::mutex> lock(label_mutex_);
-            ++inline_by_label_[std::move(label)];
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            ++inline_by_class_[item.cls];
         }
-        guard(step, policy, std::move(task));
+        const bool ok = execute(item);
+        complete(item, ok);
+    }
+
+    /// 执行 commit，把失败转成记录。worker 与调用线程走同一条路径。
+    bool execute(Item& item)
+    {
+        if (!item.commit)
+            return true;
+        try {
+            if (item.commit())
+                return true;
+            // commit 返回 false 表示「写失败，原因由写入方自己打印」；队列只补
+            // 类别、步号与路径，两条失败形式因此共用同一份记账。
+            record_failure(item, std::string{});
+        } catch (const std::exception& e) {
+            record_failure(item, e.what());
+        } catch (...) {
+            record_failure(item, "unknown exception");
+        }
+        return false;
+    }
+
+    void complete(const Item& item, bool ok)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (item.gid != 0) {
+                auto it = groups_.find(item.gid);
+                if (it != groups_.end()) {
+                    if (!ok)
+                        it->second.failed = true;
+                    if (it->second.pending > 0)
+                        --it->second.pending;
+                    if (it->second.closed && it->second.pending == 0 &&
+                        !it->second.has_record)
+                        groups_.erase(it);
+                }
+            }
+        }
+        group_cv_.notify_all();
     }
 
     void lane_loop(bool ordered)
@@ -309,37 +487,29 @@ private:
                 lane(ordered).pop();
             }
 
-            guard(item.step, item.policy, std::move(item.task));
+            const std::size_t payload = item.payload_bytes;
+            const bool ok = execute(item);
+            complete(item, ok);
             executed_.fetch_add(1);
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 --pending_;
-                pending_bytes_ -= item.payload_bytes;
+                pending_bytes_ -= payload;
             }
             done_cv_.notify_all();
         }
     }
 
-    void guard(core::Index step, FailurePolicy policy, std::function<void()> task)
-    {
-        try {
-            task();
-        } catch (const std::exception& e) {
-            record_failure(step, policy, e.what());
-        } catch (...) {
-            record_failure(step, policy, "unknown exception");
-        }
-    }
-
-    void record_failure(core::Index step, FailurePolicy policy,
-                        std::string message)
+    void record_failure(const Item& item, std::string detail)
     {
         std::lock_guard<std::mutex> lock(error_mutex_);
-        if (policy == FailurePolicy::NonFatal) {
+        if (policy_of(item.cls) == FailurePolicy::NonFatal) {
             if (nonfatal_failures_++ == 0) {
-                nonfatal_step_ = step;
-                nonfatal_message_ = std::move(message);
+                nonfatal_.cls = item.cls;
+                nonfatal_.step = item.step;
+                nonfatal_.path = item.path;
+                nonfatal_.detail = std::move(detail);
             }
             return;
         }
@@ -348,22 +518,51 @@ private:
         if (fatal_failed_)
             return;
         fatal_failed_ = true;
-        failure_step_ = step;
-        failure_message_ = std::move(message);
+        fatal_.cls = item.cls;
+        fatal_.step = item.step;
+        fatal_.path = item.path;
+        fatal_.detail = std::move(detail);
     }
 
-    /// 把「种类=次数」拼成一行，供 drain 日志审计任务集合。
-    static std::string label_summary(
-        const std::map<std::string, std::uint64_t>& counts)
+    /// 记一笔「清单因成员失败未写」：组名与步号进收尾摘要，便于对照缺了哪一步。
+    void record_skipped(const std::string& group_name, core::Index step)
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        ++skipped_records_;
+        skipped_name_ = group_name;
+        skipped_step_ = step;
+    }
+
+    /// 把「类别=次数」拼成一行，供 drain 日志审计任务集合。
+    static std::string class_summary(
+        const std::map<ArtifactClass, std::uint64_t>& counts)
     {
         std::string summary;
-        for (const auto& [label, count] : counts) {
+        for (const auto& [cls, count] : counts) {
             if (!summary.empty())
                 summary += ", ";
-            summary += label.empty() ? std::string("<unlabelled>") : label;
+            summary += artifact_class_name(cls);
             summary += "=" + std::to_string(count);
         }
         return summary;
+    }
+
+    /// 失败记录的统一文案：类 + 步号 + 首个路径 + 原因。
+    static std::string failure_text(const Failure& failure)
+    {
+        std::string text = artifact_class_name(failure.cls);
+        text += " write failed at step ";
+        text += std::to_string(static_cast<long long>(failure.step));
+        if (!failure.path.empty()) {
+            text += " (";
+            text += failure.path;
+            text += ")";
+        }
+        if (!failure.detail.empty()) {
+            text += ": ";
+            text += failure.detail;
+        }
+        return text;
     }
 
     bool report()
@@ -376,27 +575,39 @@ private:
         std::string queued_summary;
         std::string inline_summary;
         {
-            std::lock_guard<std::mutex> lock(label_mutex_);
-            queued_summary = label_summary(queued_by_label_);
-            inline_summary = label_summary(inline_by_label_);
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            queued_summary = class_summary(queued_by_class_);
+            inline_summary = class_summary(inline_by_class_);
         }
 
         std::lock_guard<std::mutex> lock(error_mutex_);
         if (fatal_failed_) {
-            OPENCAL_ERROR("AsyncExportQueue: write task at step ",
-                          static_cast<long long>(failure_step_),
-                          " failed: ", failure_message_);
+            OPENCAL_ERROR("AsyncExportQueue: ", failure_text(fatal_));
             return false;
         }
         if (nonfatal_failures_ > 0) {
-            // 非致命失败只让那一份快照作废：运行继续，但必须在主线程留下
-            // 可定位的记录，不能悄悄少写一个文件。
-            OPENCAL_ERROR("AsyncExportQueue: ", nonfatal_failures_,
-                          " non-fatal write task(s) failed at step ",
-                          static_cast<long long>(nonfatal_step_), ": ",
-                          nonfatal_message_,
-                          "; the affected snapshot(s) are discarded and the "
-                          "run continues");
+            // 非致命失败只让那一份产物作废：运行继续，但必须在主线程留下
+            // 可定位的记录，不能悄悄少写一个文件。整句先拼好再交给日志：
+            // 逐参数拼接会被日志的空格分隔拆成双空格。
+            std::string text = failure_text(nonfatal_);
+            if (nonfatal_failures_ > 1)
+                text = std::to_string(nonfatal_failures_) +
+                       " non-fatal write failures, first: " + text;
+            text += "; the affected artifact is discarded and the run continues";
+            OPENCAL_ERROR("AsyncExportQueue: ", text);
+        }
+        if (skipped_records_ > 0) {
+            // 清单不写是成员失败的连带后果：这里补上「哪一组、哪一步」，
+            // 否则只看成员失败无法判断缺的是哪份清单。
+            OPENCAL_INFO("AsyncExportQueue: ",
+                         std::to_string(skipped_records_) +
+                             (skipped_records_ > 1 ? " group manifests" : " group manifest") +
+                             " not written because a member failed (last: " +
+                             (skipped_name_.empty() ? std::string{"<unnamed>"}
+                                                    : skipped_name_) +
+                             " at step " +
+                             std::to_string(static_cast<long long>(skipped_step_)) +
+                             ")");
         }
 
         const auto threads = async_
@@ -405,8 +616,8 @@ private:
         OPENCAL_INFO("AsyncExportQueue: drained ", executed, " background task(s), ",
                      inline_count, " synchronous write(s) (", inline_bytes,
                      " bytes), ", queued, " task(s) queued, threads=", threads);
-        // 任务集合是阈值策略的验收依据：这里只应出现 snapshot / checkpoint /
-        // finalize / spectrum，逐点小 CSV 从不入队。
+        // 任务集合按产物类汇总：逐点小 CSV 从不入队，这里出现的类别就是
+        // 「哪些整文件产物走过异步通道」的验收依据。
         if (!queued_summary.empty())
             OPENCAL_INFO("AsyncExportQueue: queued kinds: ", queued_summary);
         if (!inline_summary.empty())
@@ -427,23 +638,29 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable work_cv_;
     std::condition_variable done_cv_;
+    std::condition_variable group_cv_;
 
     bool stop_ = false;
     std::size_t pending_ = 0;
     std::size_t pending_bytes_ = 0;
+    std::uint64_t next_group_id_ = 0;
+    std::map<std::uint64_t, GroupState> groups_;
 
     mutable std::mutex error_mutex_;
     bool fatal_failed_ = false;
-    core::Index failure_step_ = 0;
-    std::string failure_message_;
+    Failure fatal_;
     std::uint64_t nonfatal_failures_ = 0;
-    core::Index nonfatal_step_ = 0;
-    std::string nonfatal_message_;
+    Failure nonfatal_;
+    /// 因成员失败而未写的清单数，以及最近一组的名字与步号。
+    std::uint64_t skipped_records_ = 0;
+    std::string skipped_name_;
+    core::Index skipped_step_ = 0;
 
-    mutable std::mutex label_mutex_;
-    std::map<std::string, std::uint64_t> queued_by_label_;
-    std::map<std::string, std::uint64_t> inline_by_label_;
+    mutable std::mutex stats_mutex_;
+    std::map<ArtifactClass, std::uint64_t> queued_by_class_;
+    std::map<ArtifactClass, std::uint64_t> inline_by_class_;
 
+    std::atomic<bool> drained_{false};
     std::atomic<std::uint64_t> executed_{0};
     std::atomic<std::uint64_t> inline_{0};
     std::atomic<std::uint64_t> inline_bytes_{0};

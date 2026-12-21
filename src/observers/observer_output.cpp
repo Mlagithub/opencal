@@ -3,9 +3,10 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/domain/block.hpp>
 
@@ -13,90 +14,40 @@ namespace opencal::observers {
 
 namespace {
 
-/// 与 VtkXmlWriter::set_field_data 相同的数值格式，Step 元数据逐字节不变。
-void set_step_field_data(io::VtkImageSnapshot& snapshot, core::Index step)
+/// 一块 VTI piece 的快照骨架：文件名、extent 与 Spacing 都由主线程定稿，
+/// 字段数组随后拷进来。单块与多块路径共用这一个构造点。
+std::shared_ptr<io::VtkImageSnapshot> make_snapshot(
+    const std::string& filepath, const domain::MacroFieldView& macro,
+    double dx, double dy, double dz)
 {
-    std::ostringstream oss;
-    oss << std::setprecision(12) << step;
-    snapshot.field_data["Step"] = oss.str();
+    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
+    snapshot->filepath = filepath;
+    snapshot->nx = macro.nx();
+    snapshot->ny = macro.ny();
+    snapshot->nz = macro.nz();
+    snapshot->dx = dx;
+    snapshot->dy = dy;
+    snapshot->dz = dz;
+    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
+    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
+    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+    return snapshot;
 }
 
-/// 把字段的分量拷进快照：向量组成为三分量数组，其余组件成为标量。
-/// 分组规则与 VtkXmlWriter::add_field 相同，同步路径与后台路径因此产出
-/// 同一组 DataArray。
-void append_field_arrays(std::vector<io::VtkArrayData>& arrays,
-                         const domain::AnyFieldView& field,
-                         const std::string& prefix)
+/// 一份快拍的交付请求：路径已在主线程定稿，任务只负责写字节。
+io::StagedArtifact snapshot_artifact(core::Index step,
+                                     std::shared_ptr<io::VtkImageSnapshot> snapshot)
 {
-    const core::Index nodes = field.num_nodes();
-    std::vector<bool> grouped(
-        static_cast<std::size_t>(field.num_components()), false);
-
-    for (int g = 0; g < field.num_vec_groups(); ++g) {
-        const domain::VecGroupInfo vg = field.vec_group(g);
-        io::VtkArrayData array;
-        array.name = prefix + vg.name;
-        array.components = 3;
-        array.vector = true;
-        array.values.resize(static_cast<std::size_t>(nodes) * 3);
-        const core::real_t* ux = field.data(vg.x_idx);
-        const core::real_t* uy = field.data(vg.y_idx);
-        const core::real_t* uz = (vg.z_idx >= 0) ? field.data(vg.z_idx)
-                                                 : nullptr;
-        for (core::Index i = 0; i < nodes; ++i) {
-            array.values[i * 3 + 0] = ux[i];
-            array.values[i * 3 + 1] = uy[i];
-            array.values[i * 3 + 2] = uz ? uz[i] : core::real_t(0);
-        }
-        grouped[static_cast<std::size_t>(vg.x_idx)] = true;
-        grouped[static_cast<std::size_t>(vg.y_idx)] = true;
-        if (vg.z_idx >= 0)
-            grouped[static_cast<std::size_t>(vg.z_idx)] = true;
-        arrays.push_back(std::move(array));
-    }
-
-    for (int c = 0; c < field.num_components(); ++c) {
-        if (grouped[static_cast<std::size_t>(c)])
-            continue;
-        io::VtkArrayData array;
-        array.name = prefix + field.name(c);
-        array.components = 1;
-        array.vector = false;
-        const core::real_t* src = field.data(c);
-        array.values.assign(src, src + nodes);
-        arrays.push_back(std::move(array));
-    }
-}
-
-/// 交付一份快照：有队列就交给队列（阈值与线程数由队列决定），否则就地写。
-///
-/// 快照是本次运行的正式输出，写失败一律按致命处理：同步路径直接抛出，异步
-/// 路径的异常由队列记账、drain() 带步号报错并让运行失败。两条路径都不能把
-/// write() 的返回值丢掉。
-void deliver_snapshot(io::AsyncExportQueue* queue, core::Index step,
-                      std::shared_ptr<io::VtkImageSnapshot> snapshot)
-{
-    if (queue == nullptr) {
-        if (!snapshot->write())
-            // write() 已经打印了带路径的 ERROR，这里只负责让运行失败。
-            throw std::runtime_error("VTI snapshot write failed: " +
-                                     snapshot->filepath);
-        return;
-    }
-    queue->submit(step, snapshot->staged_bytes(), "snapshot",
-                  [snapshot]() {
-                      if (!snapshot->write())
-                          // 抛给队列：drain() 会带步号报错并让运行失败。
-                          throw std::runtime_error(
-                              "VTI snapshot write failed: " +
-                              snapshot->filepath);
-                  });
+    return io::staged_artifact(io::ArtifactClass::SnapshotPiece, step,
+                               {snapshot->filepath}, snapshot->staged_bytes(),
+                               [snapshot]() { return snapshot->write(); });
 }
 
 } // namespace
 
-ObserverOutput::ObserverOutput(const std::string& output_dir)
-    : output_dir_(output_dir)
+ObserverOutput::ObserverOutput(const std::string& output_dir,
+                               io::ExportSink sink)
+    : output_dir_(output_dir), sink_(sink)
 {
     std::filesystem::create_directories(output_dir_);
 }
@@ -124,41 +75,29 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         core::Index step,
                         double dx, double dy, double dz,
                         const std::vector<domain::AnyFieldView>& fields,
-                        int index_width)
+                        int index_width,
+                        const naming::PieceKey& key)
 {
-    std::ostringstream fname;
-    fname << output_dir_ << "/" << channel << "_step_"
-          << std::setw(index_width) << std::setfill('0') << step;
-    // MPI: append rank suffix so ranks don't overwrite each other
-    auto& mpi = communication::MpiGuard::instance();
-    if (mpi.enabled())
-        fname << "_" << mpi.rank();
-    fname << ".vti";
+    // 名称由唯一的拼装点给出：清单与实际文件因此不会漂移。
+    std::string fname = output_dir_ + "/" +
+                        naming::piece_stem(channel, step, index_width, key) +
+                        ".vti";
 
-    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-    snapshot->filepath = fname.str();
-    snapshot->nx = macro.nx();
-    snapshot->ny = macro.ny();
-    snapshot->nz = macro.nz();
-    snapshot->dx = dx;
-    snapshot->dy = dy;
-    snapshot->dz = dz;
-    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
-    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
-    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
+    auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
     for (const auto& field : fields)
-        append_field_arrays(snapshot->arrays, field, "");
-    set_step_field_data(*snapshot, step);
+        io::append_field_arrays(*snapshot, field);
+    io::set_step_field_data(*snapshot, step);
 
-    deliver_snapshot(queue_, step, std::move(snapshot));
-    // 同步路径失败会在这里抛出，因此走到这行就表示已写成或已入队。
+    sink_.publish(snapshot_artifact(step, snapshot));
+    // 立即模式的致命失败会在这里抛出，因此走到这行就表示已写成或已受理。
     return true;
 }
 
 bool ObserverOutput::write_vti_snapshot(const std::string& channel,
                         const domain::MacroFieldView& macro,
                         core::Index step,
-                        const domain::AnyFieldView* extra)
+                        const domain::AnyFieldView* extra,
+                        const naming::PieceKey& key)
 {
     std::vector<domain::AnyFieldView> fields;
     fields.push_back(macro.field());
@@ -166,21 +105,24 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         fields.push_back(*extra);
     }
     return write_vti_snapshot(channel, macro, step,
-                              1.0, 1.0, 1.0, fields);
+                              1.0, 1.0, 1.0, fields, 8, key);
 }
 
-void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
-                    double Re, double tau)
+std::string ObserverOutput::render_manifest(core::Index Nx, core::Index Ny,
+                                            core::Index Nz, double Re,
+                                            double tau) const
 {
-    std::string fname = output_dir_ + "/metadata.yaml";
-    std::ofstream out(fname);
-    if (!out.is_open()) return;
-
+    std::ostringstream out;
     out << "# OpenCAL Observer Output Manifest\n"
         << "output_dir: \"" << output_dir_ << "\"\n"
         << "grid: [" << Nx << ", " << Ny << ", " << Nz << "]\n"
         << "Re: " << Re << "\n"
         << "tau: " << tau << "\n"
+        // 文件名规则写进元数据：分解运行时后缀随拓扑变化，后处理不该靠猜。
+        << "naming:\n"
+        << "  piece: \"" << naming::kPiecePattern << "\"\n"
+        << "  time_average: \"" << naming::kTimeAveragedPattern << "\"\n"
+        << "  performance: \"" << naming::kPerformancePattern << "\"\n"
         << "channels:\n";
     for (auto& [name, ch] : channels_) {
         out << "  - name: \"" << name << "\"\n"
@@ -194,146 +136,117 @@ void ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
             out << "]\n";
         }
     }
+    return out.str();
 }
 
-namespace {
-
-/// 一个块的一组待写字段。
-struct FieldEntry {
-    domain::AnyFieldView view;
-    std::string prefix;
-};
-
-/// 一个 rank 持有多个块时，piece 文件名必须带块号，否则同 rank 的块互相覆盖。
-bool multi_block_output(const SimulationAssembly& sim)
+bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
+                    double Re, double tau)
 {
-    std::unordered_map<int, int> per_rank;
-    for (const auto& b : sim.mpi_blocks)
-        ++per_rank[b.owner_rank];
-    for (const auto& [rank, count] : per_rank)
-        if (count > 1)
-            return true;
-    return false;
+    const std::string fname = output_dir_ + "/metadata.yaml";
+    const std::string body = render_manifest(Nx, Ny, Nz, Re, tau);
+
+    // 元数据是后处理解析命名与网格的依据：缺文件后处理就无从开始，因此按
+    // 正式输出处理——写失败让运行失败，不再静默返回。
+    sink_.publish(io::staged_artifact(
+        io::ArtifactClass::RunManifest, 0, {fname}, body.size(),
+        [fname, body]() { return io::write_text_file_atomic(fname, body); }));
+    return true;
 }
 
-std::string piece_file_name(const std::string& channel, core::Index step,
-                            int index_width, int rank, core::Index block_id,
-                            bool multi)
-{
-    std::ostringstream name;
-    name << channel << "_step_" << std::setw(index_width) << std::setfill('0')
-         << step << "_" << rank;
-    if (multi)
-        name << "_b" << block_id;
-    name << ".vti";
-    return name.str();
-}
-
-} // namespace
-
-bool ObserverOutput::write_vti_snapshot(const std::string& channel,
-                        const SimulationAssembly& sim,
+bool ObserverOutput::write_vti_snapshot(
+                        const std::string& channel,
+                        const std::vector<PieceSpec>& pieces,
                         core::Index step,
                         double dx, double dy, double dz,
+                        const std::vector<std::vector<SnapshotField>>& extras,
+                        const SnapshotLayout& layout,
                         int index_width)
 {
-    auto& mpi = communication::MpiGuard::instance();
-    const bool distributed = sim.use_mpi && mpi.enabled();
-    const bool multi = distributed && multi_block_output(sim);
+    if (pieces.empty())
+        return false;
 
-    std::vector<FieldEntry> first_fields;
+    // extras 与 pieces 一一对应；长度不同说明调用方漏填或错位，继续写会把
+    // 某一块的附加字段挂到别的块上。
+    ASSERT_ENSURE(extras.size() == pieces.size(), SizeMismatch,
+                  "ObserverOutput",
+                  "extras must hold one entry per piece");
+
+    auto& mpi = communication::MpiGuard::instance();
+    std::vector<SnapshotField> first_fields;
     bool wrote_any = false;
 
-    // 每块写一个 piece：本地数组只属于一块，合成一份会在块边界上把不同块的
-    // 数据混在一起。
-    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
-    {
-        const auto& blk = sim.blocks[bi];
-        auto macro = blk.distributions.empty()
-                         ? std::nullopt
-                         : blk.distributions[0].macro_field();
-        if (!macro)
-            continue;
+    // 同一步同一通道的片与清单属于一组：执行器保证清单在本组片全部提交之后
+    // 才发布，读方不会看到「清单先于数据」的中间状态。
+    const auto group = sink_.open_group(step, channel);
 
-        // Gather fields from all distributions of this block
-        std::vector<FieldEntry> fields;
-        bool is_first = true;
-        for (const auto& d : blk.distributions) {
-            if (auto mf = d.macro_field()) {
-                std::string prefix = is_first ? "" : (d.name + "_");
-                fields.push_back({mf->field(), prefix});
-                is_first = false;
-            }
-            for (const auto& [name, view] : d.scalar_views) {
-                fields.push_back({domain::AnyFieldView(view), ""});
-            }
-        }
+    // 每块写一个 piece：本地数组只属于一块，合成一份会在块边界上把不同块的
+    // 数据混在一起。文件名与清单引用都来自同一个 key。
+    for (std::size_t pi = 0; pi < pieces.size(); ++pi)
+    {
+        const auto& macro = pieces[pi].view;
+        const auto& key = pieces[pi].key;
+
+        std::vector<SnapshotField> fields;
+        fields.push_back({macro.field(), std::string{}});
+        if (pi < extras.size())
+            fields.insert(fields.end(), extras[pi].begin(), extras[pi].end());
         if (first_fields.empty())
             first_fields = fields;
 
-        // Construct local vti filename
-        std::ostringstream fname;
-        fname << output_dir_ << "/" << channel << "_step_"
-              << std::setw(index_width) << std::setfill('0') << step;
-        if (distributed)
-            fname << "_" << mpi.rank();
-        if (multi)
-            fname << "_b" << blk.block_id();
-        fname << ".vti";
+        const std::string fname =
+            output_dir_ + "/" +
+            naming::piece_stem(channel, step, index_width, key) + ".vti";
 
         // 主线程只做 staging：字段拷进快照后，编码与落盘由队列线程完成。
-        auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-        snapshot->filepath = fname.str();
-        snapshot->nx = macro->nx();
-        snapshot->ny = macro->ny();
-        snapshot->nz = macro->nz();
-        snapshot->dx = dx;
-        snapshot->dy = dy;
-        snapshot->dz = dz;
-        snapshot->gnx_max = static_cast<int>(macro->nx()) - 1;
-        snapshot->gny_max = static_cast<int>(macro->ny()) - 1;
-        snapshot->gnz_max = static_cast<int>(macro->nz()) - 1;
+        auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
         for (const auto& f : fields)
-            append_field_arrays(snapshot->arrays, f.view, f.prefix);
-        set_step_field_data(*snapshot, step);
+            io::append_field_arrays(*snapshot, f.view, f.prefix);
+        io::set_step_field_data(*snapshot, step);
 
-        // If MPI is enabled, set the global extent of this block
-        if (distributed && blk.distributed) {
-            auto b = blk.info.block.global_bounds();
-            const auto& g0 = sim.mpi_blocks.empty() ? blk.info.block : sim.mpi_blocks[0].block;
-            int hx_d = g0.halo_x(), hy_d = g0.halo_y(), hz_d = g0.halo_z();
-            snapshot->ox = b.x0;
-            snapshot->oy = b.y0;
-            snapshot->oz = b.z0;
-            snapshot->gnx_min = -hx_d;
-            snapshot->gnx_max = static_cast<int>(sim.global_domain.Nx) + hx_d - 1;
-            snapshot->gny_min = -hy_d;
-            snapshot->gny_max = static_cast<int>(sim.global_domain.Ny) + hy_d - 1;
-            snapshot->gnz_min = -hz_d;
-            snapshot->gnz_max = static_cast<int>(sim.global_domain.Nz) + hz_d - 1;
+        // 分解运行里每块的全局包络来自显式布局：块内数组仍是本块的局部数组，
+        // 偏移与整体包络只决定 VTK 如何摆放它。
+        if (key.distributed)
+        {
+            for (const auto& box : layout.pieces)
+            {
+                if (box.key.rank != key.rank ||
+                    box.key.block_id != key.block_id)
+                    continue;
+                snapshot->ox = box.x0;
+                snapshot->oy = box.y0;
+                snapshot->oz = box.z0;
+                snapshot->gnx_min = -layout.halo[0];
+                snapshot->gny_min = -layout.halo[1];
+                snapshot->gnz_min = -layout.halo[2];
+                snapshot->gnx_max =
+                    static_cast<int>(layout.global[0]) + layout.halo[0] - 1;
+                snapshot->gny_max =
+                    static_cast<int>(layout.global[1]) + layout.halo[1] - 1;
+                snapshot->gnz_max =
+                    static_cast<int>(layout.global[2]) + layout.halo[2] - 1;
+                break;
+            }
         }
 
-        deliver_snapshot(queue_ != nullptr ? queue_ : sim.io_queue.get(), step,
-                         std::move(snapshot));
+        sink_.publish_member(group, snapshot_artifact(step, snapshot));
         wrote_any = true;
     }
 
-    // On Rank 0, write the PVTI manifest
-    if (distributed && mpi.rank() == 0 && wrote_any) {
+    // On Rank 0, write the PVTI manifest. 只有分解运行才有全局 piece 清单。
+    if (wrote_any && !layout.pieces.empty() &&
+        layout.pieces.front().key.distributed && mpi.rank() == 0)
+    {
         std::ostringstream pvti_name;
         pvti_name << output_dir_ << "/" << channel << "_step_"
                   << std::setw(index_width) << std::setfill('0') << step << ".pvti";
 
-        const auto& bd0 = sim.mpi_blocks.empty() ? sim.blocks.front().info.block
-                                                 : sim.mpi_blocks[0].block;
-        int hx_domain = bd0.halo_x();
-        int hy_domain = bd0.halo_y();
-        int hz_domain = bd0.halo_z();
-
         io::VtkPvtiWriter pvti(pvti_name.str(),
-                               -hx_domain, static_cast<int>(sim.global_domain.Nx) + hx_domain - 1,
-                               -hy_domain, static_cast<int>(sim.global_domain.Ny) + hy_domain - 1,
-                               -hz_domain, static_cast<int>(sim.global_domain.Nz) + hz_domain - 1,
+                               -layout.halo[0],
+                               static_cast<int>(layout.global[0]) + layout.halo[0] - 1,
+                               -layout.halo[1],
+                               static_cast<int>(layout.global[1]) + layout.halo[1] - 1,
+                               -layout.halo[2],
+                               static_cast<int>(layout.global[2]) + layout.halo[2] - 1,
                                dx, dy, dz);
 
         // Add fields to declare arrays in the PVTI
@@ -357,34 +270,27 @@ bool ObserverOutput::write_vti_snapshot(const std::string& channel,
         // Adjacent pieces overlap by their halo width; ParaView renders the
         // last-listed piece on top.  With correct halo exchange the overlap
         // is harmless because the ghost data equals the neighbour's inner data.
-        for (const auto& block : sim.mpi_blocks) {
-            const auto name = piece_file_name(channel, step, index_width,
-                                              block.owner_rank, block.block_id(),
-                                              multi);
-            auto b = block.block.global_bounds();
-            pvti.add_piece(name, b.x0, b.x1, b.y0, b.y1, b.z0, b.z1);
+        for (const auto& box : layout.pieces) {
+            const auto name =
+                naming::piece_stem(channel, step, index_width, box.key) + ".vti";
+            pvti.add_piece(name, box.x0, box.x1, box.y0, box.y1, box.z0, box.z1);
         }
 
-        // 清单与 piece 走同一条交付路径：piece 在写盘队列里时，清单若在主线程
-        // 直接写，就会先于本 rank 的数据可见。跨 rank 的可见性仍依赖最终的
-        // drain，属于已知限制（barrier 不能替代队列顺序）。
+        // 清单是本组的提交记录：它等待本组全部片提交后才写，成员有失败则
+        // 整份清单不写——引用缺失分片的清单比没有清单更糟。跨 rank 的可见性
+        // 仍依赖所有 rank 完成 drain，后处理必须结合退出码判断。
         const std::string body = pvti.render();
         const std::string path = pvti_name.str();
-        auto* queue = queue_ != nullptr ? queue_ : sim.io_queue.get();
-        if (queue == nullptr) {
-            if (!io::write_text_file(path, body))
-                throw std::runtime_error("PVTI manifest write failed: " + path);
-        } else {
-            queue->submit_ordered(step, body.size(), "pvti",
-                                  [path, body]() {
-                                      if (!io::write_text_file(path, body))
-                                          throw std::runtime_error(
-                                              "PVTI manifest write failed: " +
-                                              path);
-                                  });
-        }
+
+        sink_.publish_record(
+            group, io::staged_artifact(
+                       io::ArtifactClass::SnapshotManifest, step, {path},
+                       body.size(), [path, body]() {
+                           return io::write_text_file_atomic(path, body);
+                       }));
     }
 
+    sink_.close_group(group);
     return wrote_any;
 }
 

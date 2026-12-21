@@ -1,10 +1,11 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
+#include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
 
 #include <charconv>
-#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -44,13 +45,11 @@ struct BlockOutput {
                sizeof(core::real_t);
     }
 
+    /// 整文件产物统一走原子替换：读方不会看到半份 CSV，也不会看到文件短暂
+    /// 消失；失败由写入方返回 false，交给产物类别表决定后果。
     static bool write_file(const std::string& path, const std::string& body)
     {
-        std::ofstream out(path);
-        if (!out.is_open())
-            return false;
-        out.write(body.data(), static_cast<std::streamsize>(body.size()));
-        return out.good();
+        return io::write_text_file_atomic(path, body);
     }
 
     bool write() const
@@ -122,22 +121,15 @@ struct BlockOutput {
 };
 
 void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
-                    io::AsyncExportQueue* queue)
+                    io::ExportSink& sink)
 {
-    // 时间平均是本次运行的正式输出，写失败按致命处理：同步路径直接抛出，
-    // 异步路径由队列记账、drain() 带步号报错并让运行失败。
-    if (queue == nullptr) {
-        if (!job->write())
-            throw std::runtime_error("TimeAveragedField: cannot write " +
-                                     job->mean_velocity_path);
-        return;
-    }
-    queue->submit(step, job->staged_bytes(), "finalize", [job]() {
-        if (!job->write())
-            throw std::runtime_error(
-                "TimeAveragedField: cannot write " +
-                job->mean_velocity_path);
-    });
+    // 时间平均是本次运行的正式输出，写失败按致命处理：立即模式当场抛出，
+    // 绑定执行器后由 drain 带步号报错并让运行失败。
+    sink.publish(io::staged_artifact(
+        io::ArtifactClass::AveragedField, step,
+        {job->mean_velocity_path, job->reynolds_stress_path,
+         job->mean_density_path},
+        job->staged_bytes(), [job]() { return job->write(); }));
 }
 
 } // namespace
@@ -148,8 +140,8 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
                   {"MeanK", "MaxReynoldsStress", "SampleCount"},
                   /*is_global_reduced=*/false);
 
-    services_ = &args.services;
-    queue_ = args.sim.io_queue.get();
+    // 交付入口与采样累加分开取：前者是配置期的值语义句柄，后者按块分配。
+    sink_ = args.sim.export_sink();
     start_step_ = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
 
@@ -161,16 +153,24 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
         prefix_ = std::string(args.output_path) + "_";
     }
 
+    // 采样过滤与输出命名必须在同一次推导里定稿：块号与多块标记来自分解
+    // 拓扑，空块被跳过采样但不改变其余块的名字。
+    configure_output_layout(args.sim, args.services);
+    allocate_accumulators();
+}
+
+void TimeAveragedField::configure_output_layout(
+    const SimulationAssembly& sim, const IObservationServices& services)
+{
+    auto layout = derive_output_layout(sim, services);
+    output_base_ = layout.base;
+    block_ids_ = std::move(layout.block_ids);
     accumulators_.clear();
-    for (auto& target : make_sample_targets(args.sim)) {
-        target.nodes = collect_inner_nodes(target);
-        if (target.nodes.empty())
-            continue;
+    for (auto& target : layout.targets) {
         BlockAccumulator acc;
         acc.target = std::move(target);
         accumulators_.push_back(std::move(acc));
     }
-    allocate_accumulators();
 }
 
 void TimeAveragedField::finalize() {
@@ -230,7 +230,7 @@ void TimeAveragedField::finalize() {
         // 数据已交付，累加器不再需要：析构阶段不会有任何写盘动作。
         acc = BlockAccumulator{};
 
-        deliver_output(std::move(job), last_step_, queue_);
+        deliver_output(std::move(job), last_step_, sink_);
     }
 }
 
@@ -244,7 +244,7 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(accumulators_.size());
     for (const auto& acc : accumulators_)
-        views.push_back(live_macro(acc.target, services_));
+        views.push_back(live_macro(acc.target));
 
     for (std::size_t bi = 0; bi < views.size(); ++bi) {
         if (views[bi])
@@ -308,7 +308,7 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
                                               acc.Rww[idx]) * n_inv;
                 total_k += k_local;
 
-                core::real_t R_max = std::max({std::abs(acc.Ruu[idx]),
+                core::real_t R_max = (std::max)({std::abs(acc.Ruu[idx]),
                     std::abs(acc.Rvv[idx]), std::abs(acc.Rww[idx]),
                     std::abs(acc.Ruv[idx]), std::abs(acc.Ruw[idx]),
                     std::abs(acc.Rvw[idx])}) * n_inv;
@@ -326,12 +326,12 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
 void TimeAveragedField::allocate_accumulators() {
     for (auto& acc : accumulators_) {
         // 力矩表示没有常驻视图，累加器仍按本块的节点数分配：services 现算的
-        // 宏观场与块内存是同一套下标。
+        // 宏观场与块内存是同一套下标。无块目标（单测）按视图尺寸展开。
         core::Index n = 0;
-        if (acc.target.view)
-            n = acc.target.view->num_nodes();
-        else if (acc.target.block != nullptr)
+        if (acc.target.block != nullptr)
             n = acc.target.block->num_nodes();
+        else
+            n = acc.target.shape[0] * acc.target.shape[1] * acc.target.shape[2];
         acc.mean_ux.resize(n, 0.0);
         acc.mean_uy.resize(n, 0.0);
         acc.mean_uz.resize(n, 0.0);
@@ -347,12 +347,10 @@ void TimeAveragedField::allocate_accumulators() {
 }
 
 std::string TimeAveragedField::block_file(std::size_t index, const char* name) const {
-    std::string base = prefix_;
-    if (accumulators_.size() > 1) {
-        const auto* block = accumulators_[index].target.block;
-        base += "block" + std::to_string(block != nullptr ? block->block_id() : 0) + "_";
-    }
-    return mpi_safe_path(base + name);
+    const core::Index block_id =
+        index < block_ids_.size() ? block_ids_[index] : core::Index(0);
+    return naming::tagged_path(prefix_ + name,
+                               naming::key_for_block(output_base_, block_id));
 }
 
 } // namespace opencal::observers

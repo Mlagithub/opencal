@@ -10,6 +10,7 @@
 
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 
@@ -30,7 +31,7 @@ namespace opencal::pipeline {
 void compile_convergence(const Config& spec,
                          cfg::View root,
                          SimulationAssembly& sim,
-                         std::vector<observers::MacroSample> samples,
+                         std::vector<observers::SampleTarget> samples,
                          const std::string& output_dir,
                          Observation& observations);
 

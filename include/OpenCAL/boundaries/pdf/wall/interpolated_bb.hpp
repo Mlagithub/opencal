@@ -61,8 +61,10 @@ public:
                     // Second fluid neighbor: one step FURTHER into the fluid
                     // (direction i goes from wall → fluid,
                     //  so fluid + c_i is deeper into the fluid domain)
+                    // 同 BounceBack：周期轴回绕，非周期轴越界即无邻居。
                     auto opt_ff = domain::BlockDomain::neighbor_static<Lattice>(
-                        fluid, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                        fluid, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                        pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
                     core::real_t f_opp_ff = opt_ff
                         ? pdfs_.f(*opt_ff, Lattice::opp[i], parity)
                         : f_opp_fluid;  // fallback to fluid value
