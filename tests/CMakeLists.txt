@@ -29,6 +29,7 @@ add_executable(opencal_tests
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
     test_boundary_condition.cpp
+    test_wall_periodic_neighbour.cpp
     test_initial_conditions.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
