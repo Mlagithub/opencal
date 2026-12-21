@@ -593,15 +593,25 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
     writer.add_field(opencal::domain::AnyFieldView(field));
     writer.set_field_data("Step", 3);
 
-    // 写入器本身就是 staging 位置：add_field 已经把数值拷成快照，write() 只
-    // 编码落盘。crash dump 这类一次性路径因此不再多付一份全量拷贝。
-    EXPECT_FALSE(writer.snapshot().arrays.empty());
-    EXPECT_GT(writer.snapshot().staged_bytes(), 0u);
+    // add_field 把字段拷进写入器持有的数组；write() 直接编码，不再整体再拷
+    // 一次。crash dump 走 add_scalar/add_vector，连这次拷贝也省掉。
+    const opencal::io::VtkImageSnapshot materialized = writer.snapshot();
+    EXPECT_FALSE(materialized.arrays.empty());
+    EXPECT_GT(materialized.staged_bytes(), 0u);
 
     ASSERT_TRUE(writer.write());
 
+    // 数组顺序固定为「标量在前、向量在后」，直接按出现位置断言，不排序后比：
+    // 文件头的 Scalars/Vectors 取第一个标量/向量，顺序变化会改变头信息。
+    const std::string direct_text = read_file(direct);
+    const std::size_t rho_pos = direct_text.find("Name=\"rho\"");
+    const std::size_t vel_pos = direct_text.find("Name=\"Velocity\"");
+    ASSERT_TRUE(rho_pos != std::string::npos);
+    ASSERT_TRUE(vel_pos != std::string::npos);
+    EXPECT_TRUE(rho_pos < vel_pos);
+
     // 与后台任务走同一条路径：先拷成快照，再只凭快照写文件。
-    opencal::io::VtkImageSnapshot snapshot = writer.snapshot();
+    opencal::io::VtkImageSnapshot snapshot = materialized;
     snapshot.filepath = staged;
     ASSERT_TRUE(snapshot.write());
 
@@ -610,8 +620,9 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
     // 消除第二次拷贝不能改变任何字节。
     EXPECT_EQ(read_file(direct), read_file(staged));
 
-    // 内容是否正确必须独立解码验证：两条路径都经过 VtkXmlWriter::snapshot()，
-    // 相互比对只能说明代码没变，说明不了文件写对了。这里对两份文件各自解码，
+    // 内容是否正确必须独立解码验证：直接路径编码写入器借用的现场字段，快照
+    // 路径编码显式拷出的数组，两者共用 VtkImageSnapshot 的编码实现。相互比对
+    // 只能说明两条路径一致，说明不了文件写对了；这里对两份文件各自解码，
     // 后台路径产出的文件必须自己站得住。
     for (const std::string& path : {direct, staged}) {
         SCOPED_TRACE(path);

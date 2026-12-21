@@ -17,6 +17,41 @@
 
 namespace opencal::observers::moment {
 
+/// 宏观快照的生命周期标记：数据是否完整、属于哪一步、重建过几次。
+///
+/// 与存储分开，是因为「重建中途失败」的行为需要能单独验证：开始重建时先
+/// 撤销标记，只有整份数据写完才重新登记步号。异常穿出重建过程时，旧步的
+/// 读取会落空，重建计数也不增加。
+class StepTaggedSnapshot
+{
+public:
+    /// 开始重建：数据写完之前，缓冲区不代表任何一步。
+    void begin_rebuild() { ready_ = false; }
+
+    /// 重建成功：登记数据所属的步，并计入一次重建。
+    void complete(core::Index step, int parity)
+    {
+        step_ = step;
+        parity_ = parity;
+        ready_ = true;
+        ++rebuilds_;
+    }
+
+    /// 已完整物化，且标记与期望的步一致。
+    bool matches(core::Index step, int parity) const
+    {
+        return ready_ && step == step_ && parity == parity_;
+    }
+
+    std::size_t rebuilds() const { return rebuilds_; }
+
+private:
+    core::Index step_ = 0;
+    int parity_ = 0;
+    bool ready_ = false;
+    std::size_t rebuilds_ = 0;
+};
+
 template <class Lattice>
 class MomentObservationServices final : public IObservationServices,
                                         public IMomentServices {
@@ -199,7 +234,7 @@ private:
         std::optional<domain::MacroFieldView>
         at(core::Index step, int parity) const
         {
-            if (!has_value_ || step != step_ || parity != parity_)
+            if (!tag_.matches(step, parity))
                 return std::nullopt;
             return domain::MacroFieldView(
                 domain::AnyFieldView(*view_), nx_, ny_, nz_);
@@ -211,7 +246,7 @@ private:
         /// 当成任何一步的完整快照读出去。
         view_t& prepare()
         {
-            has_value_ = false;
+            tag_.begin_rebuild();
             if (!state_)
                 state_ = std::make_unique<state_t>(nodes_, 1);
             if (!view_)
@@ -220,25 +255,16 @@ private:
         }
 
         /// 物化完成，登记这份数据所属的步。
-        void mark(core::Index step, int parity)
-        {
-            step_ = step;
-            parity_ = parity;
-            has_value_ = true;
-            ++rebuilds_;
-        }
+        void mark(core::Index step, int parity) { tag_.complete(step, parity); }
 
-        std::size_t rebuilds() const { return rebuilds_; }
+        std::size_t rebuilds() const { return tag_.rebuilds(); }
 
     private:
         core::Index nx_ = 0, ny_ = 0, nz_ = 1;
         core::Index nodes_ = 0;
         std::unique_ptr<state_t> state_;
         std::unique_ptr<view_t> view_;
-        core::Index step_ = 0;
-        int parity_ = 0;
-        bool has_value_ = false;
-        std::size_t rebuilds_ = 0;
+        StepTaggedSnapshot tag_;
     };
 
     Engine& engine_;

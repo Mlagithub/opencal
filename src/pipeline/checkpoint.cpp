@@ -1108,7 +1108,6 @@ namespace opencal::pipeline
 
         // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，立即
         // 模式记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
-        io::StagedArtifact artifact;
         sink_.publish(io::staged_artifact(
             io::ArtifactClass::Checkpoint, step, {path}, payload_bytes,
             [payload, path]() {

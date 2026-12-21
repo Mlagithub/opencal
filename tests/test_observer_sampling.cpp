@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -646,6 +647,25 @@ void fill_macro(opencal::SimulationAssembly::BlockState& blk,
 
 /// PDF 服务按（块, 分布）回答：多块多分布时每个槽位必须返回自己的宏观场，
 /// 越界地址返回空而不是退回第 0 块。
+/// 重建中途抛异常：标记在写入前已被撤销，旧步读不到，重建计数不增加。
+/// `macro_at()` 与 `macro_rebuilds()` 查询的正是这两个量。
+TEST(ObserverMacroSnapshot, FailedRebuildLeavesNoUsableSnapshot) {
+    opencal::observers::moment::StepTaggedSnapshot tag;
+    tag.complete(7, 1);
+    ASSERT_TRUE(tag.matches(7, 1));
+    const std::size_t before = tag.rebuilds();
+
+    auto rebuild = [&tag]() {
+        tag.begin_rebuild();
+        throw std::runtime_error("rebuild failed");
+        // 异常穿出，complete() 不会执行。
+    };
+    EXPECT_THROW(rebuild(), std::runtime_error);
+
+    EXPECT_FALSE(tag.matches(7, 1));
+    EXPECT_EQ(tag.rebuilds(), before);
+}
+
 TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {
     opencal::SimulationAssembly sim;
     sim.blocks.push_back(make_macro_block(2, 2));

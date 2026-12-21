@@ -41,6 +41,9 @@ inline bool replace_file(const std::string& path, const std::string& temp)
 /// 与 CheckpointManager::save_to_path 同一套写法：先 flush 并检查流状态，
 /// 再 close 并检查关闭是否成功；任何一步失败都删掉临时文件并返回 false。
 /// 不检查就 rename，会把「写到一半被截断」的小文件当成完整产物发布出去。
+///
+/// 固定按二进制打开，文本产物在各平台都写 LF：CI 用 Python 读取 CSV（通用
+/// 换行），换行统一后同一算例在不同平台的产物可以逐字节比较。
 inline bool write_text_file_atomic(const std::string& path,
                                    const std::string& body)
 {
