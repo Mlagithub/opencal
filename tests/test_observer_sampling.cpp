@@ -17,6 +17,9 @@
 #include <OpenCAL/observers/flow_rate.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/pipeline/checkpoint.hpp>
+#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <array>
@@ -783,6 +786,73 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_FALSE(services.macro_at(0, 0).has_value());
 }
 
+/// 恢复可能把时钟设回与缓存相同的 (step, parity)：仅凭键相同不能证明快照
+/// 还代表当前内容，恢复入口必须撤销旧标记，下一次读取重建出恢复后的状态。
+TEST(ObserverMacroSnapshot, RestoreInvalidatesSameKeySnapshotCache) {
+    using Lattice = opencal::core::lattice::D2Q9;
+    using Engine = opencal::scheme::HOMEEngine<Lattice>;
+
+    constexpr Index NX = 4, NY = 3;
+
+    Engine::grid_t grid;
+    grid.nx = static_cast<int>(NX);
+    grid.ny = static_cast<int>(NY);
+    grid.nz = 1;
+    grid.periodic = {true, true, true};
+
+    const std::vector<std::uint8_t> solid(NX * NY, 0);
+    const std::vector<opencal::core::SurfaceData> links;
+
+    auto engine = std::make_unique<Engine>(
+        grid,
+        opencal::core::span<const std::uint8_t>(solid.data(), solid.size()),
+        opencal::core::span<const opencal::core::SurfaceData>(links.data(),
+                                                             links.size()),
+        real_t(1.9));
+    Engine* engine_ptr = engine.get();
+    engine->initialize([&](int, int, int, auto view, Index idx) {
+        view.set_rho(idx, real_t(1));
+        view.set_u(idx, 0, real_t(0));
+        view.set_u(idx, 1, real_t(0));
+        for (int c = 0; c < opencal::representation::moment::MomentLayout<2>::n_pi;
+             ++c)
+            view.set_pi(idx, c, real_t(0));
+    });
+
+    opencal::pipeline::PerformanceRegistry perf;
+    auto scheme = std::make_shared<opencal::scheme::MomentScheme<Lattice>>(
+        std::move(engine), perf);
+
+    opencal::SimulationAssembly sim;
+    sim.scheme = scheme;
+    auto services =
+        std::make_shared<opencal::observers::moment::MomentObservationServices<
+            Lattice>>(*engine_ptr, NX * NY, 2, NX, NY, 1);
+    auto* services_ptr = services.get();
+    sim.observation_services = std::move(services);
+    sim.driver = std::make_unique<opencal::pipeline::Driver>();
+
+    const auto first = services_ptr->macro(
+        opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(first.has_value());
+    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+    EXPECT_EQ(services_ptr->macro_rebuilds(), 1u);
+    ASSERT_TRUE(services_ptr->macro_at(0, 0).has_value());
+
+    // 模拟恢复把当前层整体换成另一份数据，但步号与层号保持不变。
+    auto view = engine_ptr->current_view();
+    for (Index i = 0; i < NX * NY; ++i)
+        view.set_rho(i, real_t(2.5));
+    opencal::pipeline::publish_restored_state(sim, 0, 0);
+
+    EXPECT_FALSE(services_ptr->macro_at(0, 0).has_value());
+    const auto restored = services_ptr->macro(
+        opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_EQ(services_ptr->macro_rebuilds(), 2u);
+    EXPECT_NEAR(restored->rho(0), 2.5, 1e-12);
+}
+
 /// 动能先于宏观场被查询时也必须自行物化快照（含半力修正），随后能谱与
 /// 宏观场查询只命中缓存。
 TEST(ObserverMacroSnapshot, KineticEnergyMaterialisesPhysicalSnapshotFirst) {
@@ -902,8 +972,6 @@ void fill_macro(opencal::SimulationAssembly::BlockState& blk,
 
 } // namespace
 
-/// PDF 服务按（块, 分布）回答：多块多分布时每个槽位必须返回自己的宏观场，
-/// 越界地址返回空而不是退回第 0 块。
 /// 重建中途抛异常：标记在写入前已被撤销，旧步读不到，重建计数不增加。
 /// `macro_at()` 与 `macro_rebuilds()` 查询的正是这两个量。
 TEST(ObserverMacroSnapshot, FailedRebuildLeavesNoUsableSnapshot) {
@@ -931,6 +999,8 @@ TEST(ObserverMacroSnapshot, FailedRebuildLeavesNoUsableSnapshot) {
     EXPECT_EQ(tag.rebuilds(), before + 1);
 }
 
+/// PDF 服务按（块, 分布）回答：多块多分布时每个槽位必须返回自己的宏观场，
+/// 越界地址返回空而不是退回第 0 块。
 TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {
     opencal::SimulationAssembly sim;
     sim.blocks.push_back(make_macro_block(2, 2));
@@ -1028,6 +1098,242 @@ TEST(ObserverMacroSnapshot, MomentServicesRejectNonZeroAddress) {
 
     ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
+}
+
+namespace {
+
+using MomentBlockLattice = opencal::core::lattice::D2Q9;
+using MultiBlockEngine = opencal::scheme::HOMEEngine<MomentBlockLattice>;
+
+constexpr Index kGlobalNx = 4;
+constexpr Index kGlobalNy = 2;
+constexpr Index kGlobalNodes = kGlobalNx * kGlobalNy;
+constexpr real_t kMultiForceX = real_t(0.4);
+
+real_t multi_rho(int gx, int gy, real_t offset)
+{
+    return real_t(1) + real_t(0.1 * gx + 0.01 * gy) + offset;
+}
+
+real_t multi_ux(int gx, int gy, real_t offset)
+{
+    return real_t(0.01 * (gx + 1) + 0.02 * gy) + offset;
+}
+
+real_t multi_uy(int gx, int gy, real_t offset)
+{
+    return real_t(-0.03 * (gx + 1) + 0.01 * gy) + offset;
+}
+
+/// 两块沿 x 方向划分的 2D 力矩引擎：块内 nx 包含两侧各一层 halo。
+std::unique_ptr<MultiBlockEngine> make_two_block_engine()
+{
+    using Block = MultiBlockEngine::block_t;
+    std::vector<std::unique_ptr<Block>> blocks;
+    for (int bi = 0; bi < 2; ++bi)
+    {
+        const Index id = (bi == 0) ? Index{0} : Index{3};
+        const int nx = static_cast<int>(kGlobalNx / 2) + 2;
+        const int ny = static_cast<int>(kGlobalNy);
+        const Index ox = (bi == 0) ? Index{0} : kGlobalNx / 2;
+        opencal::domain::BlockDomain bd(id, nx, ny, 1, 1, 0, 0, ox, 0, 0, 0,
+                                        true, true, true);
+        MultiBlockEngine::grid_t grid;
+        grid.nx = nx;
+        grid.ny = ny;
+        grid.nz = 1;
+        grid.periodic = {true, true, true};
+        std::vector<std::uint8_t> solid(static_cast<std::size_t>(nx * ny), 0);
+        std::vector<opencal::core::SurfaceData> links;
+        blocks.push_back(std::make_unique<Block>(
+            bd, grid, std::move(solid), std::move(links), real_t(1.9)));
+    }
+    opencal::GridSpec spec;
+    spec.Nx = kGlobalNx;
+    spec.Ny = kGlobalNy;
+    spec.Nz = 1;
+    spec.per_x = true;
+    spec.per_y = true;
+    spec.per_z = true;
+    return std::make_unique<MultiBlockEngine>(
+        spec, std::move(blocks), nullptr, real_t(1.9));
+}
+
+void fill_two_block_layer(MultiBlockEngine& engine, int layer, real_t offset)
+{
+    for (int bi = 0; bi < engine.num_local_blocks(); ++bi)
+    {
+        auto& blk = engine.block(bi);
+        const auto& bd = blk.bd;
+        MultiBlockEngine::view_t view(blk.storage->state(layer));
+        for (Index lz = 0; lz < bd.nz(); ++lz)
+            for (Index ly = 0; ly < bd.ny(); ++ly)
+                for (Index lx = 0; lx < bd.nx(); ++lx)
+                {
+                    const int gx = static_cast<int>(lx) - bd.halo_x() +
+                                   static_cast<int>(bd.off_x());
+                    const int gy = static_cast<int>(ly) - bd.halo_y() +
+                                   static_cast<int>(bd.off_y());
+                    const Index n = bd.coord_to_index(
+                        static_cast<int>(lx), static_cast<int>(ly),
+                        static_cast<int>(lz));
+                    view.set_rho(n, multi_rho(gx, gy, offset));
+                    view.set_u(n, 0, multi_ux(gx, gy, offset));
+                    view.set_u(n, 1, multi_uy(gx, gy, offset));
+                    for (int c = 0; c < 3; ++c)
+                        view.set_pi(n, c, real_t(0.01 * (c + 1)) + offset);
+                }
+    }
+}
+
+} // namespace
+
+/// 多块力矩快照：按块回答、halo 写确定零值、动能与能谱在全局格点上与
+/// 解析值逐格一致且不重复累加 halo。
+TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
+    auto engine = make_two_block_engine();
+    fill_two_block_layer(*engine, 0, real_t(0));
+    engine->set_body_force(
+        std::array<real_t, 2>{kMultiForceX, real_t(0)});
+
+    using Services = opencal::observers::moment::MomentObservationServices<
+        MomentBlockLattice>;
+    Services services(*engine, kGlobalNodes, 2, kGlobalNx, kGlobalNy, 1);
+
+    const auto first = services.macro(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_EQ(services.macro_rebuilds(0), 1u);
+    EXPECT_EQ(services.macro_rebuilds(1), 1u);
+    EXPECT_EQ(services.macro_rebuilds(2), 0u);
+
+    const auto second = services.macro(opencal::observers::MacroRef{1, 0});
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{2, 0}).has_value());
+    EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 1}).has_value());
+    EXPECT_TRUE(services.macro_at(0, 0, 0).has_value());
+    EXPECT_TRUE(services.macro_at(1, 0, 0).has_value());
+    EXPECT_FALSE(services.macro_at(2, 0, 0).has_value());
+    EXPECT_FALSE(services.macro_at(0, 1, 0).has_value());
+
+    double expected_ek = 0.0;
+    for (int bi = 0; bi < engine->num_local_blocks(); ++bi)
+    {
+        const auto snapshot = services.macro(
+            opencal::observers::MacroRef{static_cast<std::size_t>(bi), 0});
+        ASSERT_TRUE(snapshot.has_value());
+        const auto& bd = engine->block(bi).bd;
+        for (Index lz = 0; lz < bd.nz(); ++lz)
+            for (Index ly = 0; ly < bd.ny(); ++ly)
+                for (Index lx = 0; lx < bd.nx(); ++lx)
+                {
+                    const int gx = static_cast<int>(lx) - bd.halo_x() +
+                                   static_cast<int>(bd.off_x());
+                    const int gy = static_cast<int>(ly) - bd.halo_y() +
+                                   static_cast<int>(bd.off_y());
+                    const Index n = bd.coord_to_index(
+                        static_cast<int>(lx), static_cast<int>(ly),
+                        static_cast<int>(lz));
+                    const bool inner =
+                        lx >= bd.inner_x_begin() && lx < bd.inner_x_end() &&
+                        ly >= bd.inner_y_begin() && ly < bd.inner_y_end() &&
+                        lz >= bd.inner_z_begin() && lz < bd.inner_z_end();
+                    if (!inner)
+                    {
+                        // halo 不携带有效场值：快照写零，采样/输出只读内区。
+                        EXPECT_EQ(snapshot->rho(n), real_t(0));
+                        EXPECT_EQ(snapshot->ux(n), real_t(0));
+                        EXPECT_EQ(snapshot->uy(n), real_t(0));
+                        continue;
+                    }
+                    const real_t rho = multi_rho(gx, gy, real_t(0));
+                    const real_t ux =
+                        multi_ux(gx, gy, real_t(0)) +
+                        kMultiForceX / (real_t(2) * rho);
+                    const real_t uy = multi_uy(gx, gy, real_t(0));
+                    EXPECT_NEAR(snapshot->rho(n), rho, 1e-12);
+                    EXPECT_NEAR(snapshot->ux(n), ux, 1e-12);
+                    EXPECT_NEAR(snapshot->uy(n), uy, 1e-12);
+                    expected_ek += 0.5 * static_cast<double>(rho) *
+                                   (static_cast<double>(ux) * ux +
+                                    static_cast<double>(uy) * uy);
+                }
+    }
+    EXPECT_NEAR(services.kinetic_energy(), expected_ek, 1e-9);
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+
+    opencal::observers::MomentSpectrumStage stage;
+    services.stage_spectrum(stage);
+    EXPECT_EQ(stage.nx, kGlobalNx);
+    EXPECT_EQ(stage.ny, kGlobalNy);
+    EXPECT_EQ(stage.nz, 1u);
+    EXPECT_EQ(stage.dim, 2);
+    ASSERT_TRUE(stage.velocity.size() ==
+                static_cast<std::size_t>(kGlobalNodes * 2));
+    for (Index gy = 0; gy < kGlobalNy; ++gy)
+        for (Index gx = 0; gx < kGlobalNx; ++gx)
+        {
+            const real_t rho = multi_rho(
+                static_cast<int>(gx), static_cast<int>(gy), real_t(0));
+            const real_t ux = multi_ux(static_cast<int>(gx),
+                                       static_cast<int>(gy), real_t(0)) +
+                              kMultiForceX / (real_t(2) * rho);
+            const real_t uy = multi_uy(static_cast<int>(gx),
+                                       static_cast<int>(gy), real_t(0));
+            const Index global = gx + kGlobalNx * gy;
+            EXPECT_NEAR(stage.velocity[2 * static_cast<std::size_t>(global)],
+                        ux, 1e-12);
+            EXPECT_NEAR(
+                stage.velocity[2 * static_cast<std::size_t>(global) + 1], uy,
+                1e-12);
+        }
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+
+    // 两块同时切到另一层：原层标记失效，目标层按块重建一次。
+    fill_two_block_layer(*engine, 1, real_t(0.25));
+    engine->block(0).storage->set_current_index(1);
+    engine->block(1).storage->set_current_index(1);
+    const auto advanced = services.macro(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(advanced.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 2u);
+    EXPECT_EQ(services.macro_rebuilds(0), 2u);
+    EXPECT_EQ(services.macro_rebuilds(1), 2u);
+    EXPECT_FALSE(services.macro_at(0, 0, 0).has_value());
+    EXPECT_TRUE(services.macro_at(0, 0, 1).has_value());
+    EXPECT_TRUE(services.macro_at(1, 0, 1).has_value());
+    const auto& bd0 = engine->block(0).bd;
+    const Index inner0 = bd0.coord_to_index(
+        static_cast<int>(bd0.inner_x_begin()),
+        static_cast<int>(bd0.inner_y_begin()),
+        static_cast<int>(bd0.inner_z_begin()));
+    EXPECT_NEAR(advanced->rho(inner0), multi_rho(0, 0, real_t(0.25)), 1e-12);
+    EXPECT_NEAR(advanced->ux(inner0),
+                multi_ux(0, 0, real_t(0.25)) +
+                    kMultiForceX / (real_t(2) * multi_rho(0, 0, real_t(0.25))),
+                1e-12);
+}
+
+/// 同一 rank 上局部块层号不一致时必须一致失败：宏观快照、动能与能谱都
+/// 拒绝混用两层状态，而不是各自读到半份数据。
+TEST(ObserverMacroSnapshot, MomentServicesRejectDisagreeingLocalLayers) {
+    auto engine = make_two_block_engine();
+    fill_two_block_layer(*engine, 0, real_t(0));
+    engine->block(0).storage->set_current_index(0);
+    engine->block(1).storage->set_current_index(1);
+
+    using Services = opencal::observers::moment::MomentObservationServices<
+        MomentBlockLattice>;
+    Services services(*engine, kGlobalNodes, 2, kGlobalNx, kGlobalNy, 1);
+
+    EXPECT_THROW(services.macro(opencal::observers::MacroRef{0, 0}),
+                 std::logic_error);
+    EXPECT_THROW((void)services.kinetic_energy(), std::runtime_error);
+    opencal::observers::MomentSpectrumStage stage;
+    EXPECT_THROW(services.stage_spectrum(stage), std::runtime_error);
+    EXPECT_EQ(stage.velocity.size(),
+              static_cast<std::size_t>(kGlobalNodes * 2));
+    EXPECT_EQ(services.macro_rebuilds(), 0u);
 }
 
 namespace {

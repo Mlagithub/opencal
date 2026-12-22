@@ -237,23 +237,25 @@ Physics:
     enum: ["None", "Smagorinsky", "Wale"]
     description: >
       Independent LES wrapper layered on top of Dynamics; it does not select
-      the collision rule. The Moment representation does not support an LES
-      wrapper.
+      the collision rule. Both Pdf and Moment support it. With
+      Execution.Backend=Cuda, Moment supports BGK and CentralMoment with an
+      LES wrapper while Cumulant stays CPU-only; Pdf does not support an LES
+      wrapper on the GPU path.
   # ── SGS model constants ──
   SmagorinskyCs:
     type: number
     required: false
-    default: 0.12
+    default: 0.1
     min: 0.01
     max: 0.3
-    description: Smagorinsky constant (used only when Sgs = "Smagorinsky")
+    description: Smagorinsky constant shared by the Pdf and Moment representations (used only when Sgs = "Smagorinsky")
   WaleCw:
     type: number
     required: false
     default: 0.5
     min: 0.1
     max: 1.0
-    description: WALE model constant (used only when Sgs = "Wale")
+    description: WALE model constant shared by the Pdf and Moment representations (used only when Sgs = "Wale")
   # ── Constant body force (e.g. for body-force-driven channel flow) ──
   BodyForce:
     type: vector_number
@@ -484,7 +486,11 @@ InitialCondition:
 #       ConvectiveOutlet    — convective outflow (vortex-friendly)
 #       ConvectiveOutflow   — alias for ConvectiveOutlet
 #       PressureOutlet      — 定压出口（密度校正）：给速度入口一个密度基准，
-#                             否则速度入口 + 被动出口会让平均密度一直漂移
+#                             否则速度入口 + 被动出口会让平均密度一直漂移。
+#                             Box 区域只应覆盖流体出口节点：在 Moment 表示下，
+#                             若像常见通道算例那样把整条出口边（含上下壁面行）
+#                             都圈进来，壁面/固体节点的 donor 是固体，装配期
+#                             会被严格拒绝，需把出口区域裁到流体行。
 #       Symmetry            — symmetry / slip boundary
 #       Periodic            — periodic boundary (usually handled via with_periodic)
 #
@@ -542,14 +548,21 @@ InitialCondition:
 #
 #   density   : core::real_t (optional, default 1.0)
 #     Target density for PressureOutlet boundary.
+#     In the Moment representation the PressureOutlet zone must cover fluid
+#     outlet nodes only: a node whose donor is a solid (for example a
+#     full-height outlet strip that includes the wall rows) is rejected at
+#     assembly, so trim the box to the fluid rows when walls share the outlet
+#     face.
 #
 #   wall_dir  : int (optional, default 1)
 #     Direction from boundary node toward interior (+1 or -1 along wall_axis).
-#     Used by VelocityInlet and ConvectiveOutlet.
+#     Used by VelocityInlet, ZeroGradientOutlet, ConvectiveOutlet and
+#     PressureOutlet.
 #
 #   wall_axis : int (optional, default 0)
 #     Axis normal to the boundary face: 0 = x, 1 = y, 2 = z.
-#     Used by VelocityInlet and ConvectiveOutlet.
+#     Used by VelocityInlet, ZeroGradientOutlet, ConvectiveOutlet and
+#     PressureOutlet.
 #
 # Example:
 #   Zones:

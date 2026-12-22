@@ -86,6 +86,12 @@ public:
     /// re-upload before its next step reads the state.
     virtual void state_restored() {}
 
+    /// Copy any device-authoritative committed state back to host memory
+    /// before a reader encodes it outside the observer cycle (an explicit
+    /// checkpoint save between steps).  Schemes that keep the host buffers
+    /// authoritative leave this empty so CPU runs pay nothing.
+    virtual void sync_host_state() {}
+
     /// Stability mask produced by the most recent step.  Drivers that run the
     /// scheme through sweeps read it from the sweep, so a scheme forwarding
     /// its collision operator's mask must override this.

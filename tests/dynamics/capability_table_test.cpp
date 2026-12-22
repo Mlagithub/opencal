@@ -61,6 +61,27 @@ TEST(CapabilityTable, LegalCombinationsPass) {
     EXPECT_NO_THROW(validate_physics(RepresentationKind::Pdf,
                                      LatticeTag::D3Q19, "Wale", "None",
                                      BackendKind::CpuSerial));
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q19, "Smagorinsky", "None",
+                                     BackendKind::CpuSerial));
+    // The Moment representation supports an SGS wrapper on every base rule
+    // that has a Moment implementation.
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D2Q9, "BGK", "Smagorinsky",
+                                     BackendKind::CpuSerial));
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q27, "CentralMoment",
+                                     "Wale", BackendKind::CpuOmp));
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q19, "Cumulant",
+                                     "Smagorinsky", BackendKind::CpuSerial));
+    // CUDA Moment supports BGK/CentralMoment with or without an SGS wrapper.
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q19, "BGK", "Smagorinsky",
+                                     BackendKind::Cuda));
+    EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
+                                     LatticeTag::D3Q27, "CentralMoment",
+                                     "Wale", BackendKind::Cuda));
 }
 
 TEST(CapabilityTable, IllegalCombinationsReportFieldName) {
@@ -68,9 +89,11 @@ TEST(CapabilityTable, IllegalCombinationsReportFieldName) {
                     "None", BackendKind::CpuSerial, "Physics.Dynamics");
     EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "MRT",
                     "None", BackendKind::CpuSerial, "Physics.Dynamics");
-    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK",
-                    "Smagorinsky", BackendKind::CpuSerial, "Physics.Sgs");
-    // GPU S1：Moment 的 BGK / CentralMoment 有设备内核，Cumulant 仍只在 CPU。
+    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "MRT",
+                    "Smagorinsky", BackendKind::CpuSerial, "Physics.Dynamics");
+    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D2Q9, "Cumulant",
+                    "Wale", BackendKind::CpuSerial, "Physics.Lattice");
+    // CUDA Moment 的 BGK / CentralMoment 有设备内核，Cumulant 仍只在 CPU。
     EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment,
                                      LatticeTag::D3Q19, "BGK", "None",
                                      BackendKind::Cuda));
@@ -79,6 +102,8 @@ TEST(CapabilityTable, IllegalCombinationsReportFieldName) {
                                      BackendKind::Cuda));
     EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
                     "None", BackendKind::Cuda, "Physics.Dynamics");
+    EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
+                    "Smagorinsky", BackendKind::Cuda, "Physics.Dynamics");
     EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D2Q9, "MRT", "Wale",
                     BackendKind::Cuda, "Execution.Backend");
     EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D3Q27, "BGK",

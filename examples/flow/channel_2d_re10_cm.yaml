@@ -1,0 +1,83 @@
+# 2D 槽道：速度入口 + 定压出口，Moment 中心矩表示。
+# L0 = 槽道长度 = 1.0 m，槽高 0.5 m；上下壁面半格反弹。
+# 出口区域只覆盖流体行：壁面行并入出口补丁会把固体节点当作 donor 而拒绝。
+# 入口与出口都固定在物理边界 x=0 / x=1 上，内部 x 非周期。
+
+Domain:
+  Resolution: 24
+  Size: [1.0, 0.5, 0.0]
+  Periodic: []
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D2Q9"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 10.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "UniformFlow"
+  velocity: [0.02, 0.0, 0.0]
+  rho: 1.0
+
+Execution:
+  MaxSteps: 3000
+  Backend: "CpuOmp"
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 3000
+    - type: "PointProbe"
+      interval: 10
+      output_path: "density_probe.csv"
+      x: 22
+      y: 6
+      z: 0
+    - type: "MassFlowRate"
+      interval: 10
+      output_path: "mass_inlet.csv"
+      normal_dir: 0
+      plane_pos: 1
+    - type: "MassFlowRate"
+      interval: 10
+      output_path: "mass_outlet.csv"
+      normal_dir: 0
+      plane_pos: 23
+    - type: "KineticEnergy"
+      interval: 100
+      output_path: "kinetic_energy.csv"
+    - type: "PerformanceObserver"
+      interval: 500
+      output_path: "perf.csv"
+
+Zones:
+  - name: "south_wall"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 0.0, 0.0] }
+    boundary: "BounceBack"
+  - name: "north_wall"
+    geometry: { type: "Box", min: [0.0, 0.5, 0.0], max: [1.0, 0.5, 0.0] }
+    boundary: "BounceBack"
+  - name: "inlet"
+    geometry:
+      type: "Box"
+      min: [0.0, 0.02, 0.0]
+      max: [0.0, 0.48, 0.0]
+    boundary: "VelocityInlet"
+    velocity: [0.03, 0.0, 0.0]
+    wall_axis: 0
+    wall_dir: 1
+  # 出口是唯一的 PressureOutlet zone；零梯度对照按索引把它的 boundary 覆盖成
+  # ZeroGradientOutlet，调整 zone 顺序会让覆盖落到别的 zone 上，必须同步更新。
+  - name: "outlet"
+    geometry:
+      type: "Box"
+      min: [1.0, 0.02, 0.0]
+      max: [1.0, 0.48, 0.0]
+    boundary: "PressureOutlet"
+    density: 1.0
+    wall_axis: 0
+    wall_dir: -1

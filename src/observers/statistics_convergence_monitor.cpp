@@ -34,13 +34,18 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
 
     // 1. Local kinetic-energy sum and node count.  Each rank contributes its
     //    own blocks; every block has to answer, otherwise the average would
-    //    cover only part of the subdomain.
+    //    cover only part of the subdomain.  A missing view is folded into the
+    //    same reduction instead of returning early, so no rank can enter the
+    //    next collective while another already skipped it.
     core::real_t local_sum = core::real_t(0);
     core::real_t local_count = core::real_t(0);
+    bool local_missing = false;
     for (const auto& sample : samples_) {
         const auto view = live_macro(sample);
-        if (!view)
-            return;
+        if (!view) {
+            local_missing = true;
+            continue;
+        }
         // 空节点表表示整个视图；非空时只统计列出的本块节点。
         const core::Index n = sample.nodes.empty()
                                   ? static_cast<core::Index>(view->num_nodes())
@@ -56,10 +61,22 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
         local_count += static_cast<core::real_t>(n);
     }
 
-    // 2. Global reduction: energy sum and fluid count in one collective.
-    std::array<core::real_t, 2> sums{local_sum, local_count};
+    // 2. Global reduction: energy sum, fluid count and the missing-view flag
+    //    in one packed collective.
+    std::array<core::real_t, 3> sums{
+        local_sum, local_count,
+        local_missing ? core::real_t(1) : core::real_t(0)};
     communication::global_sum_array(
         core::span<core::real_t>(sums.data(), sums.size()));
+    if (sums[2] != core::real_t(0)) {
+        if (warned_step_ != step) {
+            warned_step_ = step;
+            OPENCAL_WARN("StatisticsConvergenceMonitor: macro views unavailable "
+                         "at step ",
+                         step, "; the whole sample is skipped");
+        }
+        return;
+    }
     const core::real_t g_sum = sums[0];
     const core::real_t g_count = sums[1];
     const core::real_t E = g_sum / std::max(g_count, core::real_t{1});

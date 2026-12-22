@@ -7,13 +7,21 @@
 //  created by the moment builder and stored in SimulationAssembly, which is
 //  destroyed before the scheme, so the borrowed pointer stays valid.
 
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
+#include <array>
 #include <cstddef>
+#include <exception>
 #include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace opencal::observers::moment {
 
@@ -52,17 +60,25 @@ private:
     std::size_t rebuilds_ = 0;
 };
 
-template <class Lattice>
+template <class Lattice, class SgsModel = opencal::dynamics::relaxation::NoSgs>
 class MomentObservationServices final : public IObservationServices,
                                         public IMomentServices {
 public:
-    using Engine = scheme::HOMEEngine<Lattice, core::real_t, core::real_t>;
+    using Engine =
+        scheme::HOMEEngine<Lattice, core::real_t, core::real_t, SgsModel>;
 
     MomentObservationServices(Engine& engine, core::Index nodes, int dim,
                               core::Index nx, core::Index ny, core::Index nz)
-        : engine_(engine), nodes_(nodes), dim_(dim), nx_(nx), ny_(ny), nz_(nz),
-          snapshot_(nodes, nx, ny, nz)
+        : engine_(engine), nodes_(nodes), dim_(dim), nx_(nx), ny_(ny), nz_(nz)
     {
+        const int n_blocks = static_cast<int>(engine_.num_local_blocks());
+        snapshots_.reserve(static_cast<std::size_t>(n_blocks));
+        for (int bi = 0; bi < n_blocks; ++bi)
+        {
+            const auto &bd = engine_.block(bi).bd;
+            snapshots_.push_back(std::make_unique<MacroSnapshot>(
+                bd.total_nodes(), bd.nx(), bd.ny(), bd.nz()));
+        }
     }
 
     const IMomentServices* moment() const override { return this; }
@@ -70,75 +86,68 @@ public:
     /// Common macro capability: both representations expose rho/u, so the
     /// moment adapter can answer the same queries the PDF one does.
     ///
-    /// 力矩表示整张网格就是唯一块，只有 (0, 0) 有答案；其余地址没有可回答的
-    /// 宏观场，返回空而不是退回第 0 块。
-    ///
-    /// 返回的是「本步快照」：同一 (step, parity) 内的调用复用同一份重建结果，
-    /// 只有引擎推进后才重新 sync_to_host 并重算。一个 interval 上挂多个采样
-    /// observer 时，全网格重算与设备到主机的同步都只发生一次。复用的缓冲区
-    /// 自带步标记，`macro_at()` 只回答与标记一致的步。
+    /// 每个本地块独立持有快照缓冲区，按（块, 分布）回答；地址越界返回空
+    /// 而不是退回第 0 块。同一 (step, parity) 内首次访问重建整轮全部块，
+    /// 因此一个 interval 上多个 observer 触发的设备同步与宏观重算都只发生
+    /// 一次。返回的缓冲区自带步标记，`macro_at()` 只回答与标记一致的步。
     std::optional<domain::MacroFieldView>
     macro(MacroRef where = {}) const override
     {
-        if (where.block != 0 || where.distribution != 0)
+        if (where.distribution != 0 ||
+            where.block >= snapshots_.size())
             return std::nullopt;
 
         // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
         // 走完一步后两者都会变，缓存自然失效，不会把上一步的数据当成当前值。
         const core::Index step = static_cast<core::Index>(engine_.step_index());
-        const int parity = engine_.storage().current_index();
-        if (const auto cached = snapshot_.at(step, parity))
-            return cached;
-
-        // The stored velocity is the momentum velocity.  Observers see the
-        // physical velocity, which adds the half-force correction; the
-        // correction is a pure output transformation, so it is written into a
-        // private layer and leaves the simulation state untouched.
-        auto& view = snapshot_.prepare();
-
-        // A device run keeps the authoritative layer on the GPU; observers read
-        // host memory, so ask the engine to publish it first.  This is shared
-        // with the engine-native quantities so a step pays for it once.
-        ensure_host_synced();
-
-        auto cur = engine_.current_view();
-        const auto &force = engine_.body_force();
-        for (core::Index n = 0; n < nodes_; ++n) {
-            const core::real_t rho = cur.rho(n);
-            core::real_t u[Engine::dim];
-            core::real_t u_phys[Engine::dim];
-            core::real_t force_arr[Engine::dim];
-            for (int d = 0; d < dim_; ++d) {
-                u[d] = cur.u(n, d);
-                force_arr[d] = force[static_cast<std::size_t>(d)];
-            }
-            dynamics::rules::macro_velocity<Lattice>(rho, u, force_arr,
-                                                     u_phys);
-            view.set_rho(n, rho);
-            for (int d = 0; d < dim_; ++d)
-                view.set_u(n, d, u_phys[d]);
-            for (int c = 0; c < view_t::layout::n_pi; ++c)
-                view.set_pi(n, c, cur.pi(n, c));
-        }
-
-        snapshot_.mark(step, parity);
-        return snapshot_.at(step, parity);
+        const int parity = engine_.current_parity();
+        if (!all_tagged(step, parity))
+            rebuild_all(step, parity);
+        return snapshots_[where.block]->at(step, parity);
     }
 
-    /// 按 (step, parity) 读取已经物化的快照；缓冲区属于别的步（或尚未物化）
-    /// 时返回空，不触发重建。观察器不需要它，它存在是为了让「缓冲区只对当前
-    /// 步有效」成为可验证的约束，而不是只写在注释里。
+    /// 按块读取已经物化的快照；缓冲区属于别的步（或尚未物化）时返回空，
+    /// 不触发重建。观察器不需要它，它存在是为了让「缓冲区只对当前步有效」
+    /// 成为可验证的约束，而不是只写在注释里。
+    std::optional<domain::MacroFieldView>
+    macro_at(std::size_t block, core::Index step, int parity) const
+    {
+        if (block >= snapshots_.size())
+            return std::nullopt;
+        return snapshots_[block]->at(step, parity);
+    }
+
+    /// 单块调用的便捷入口：块号 0。多块调用方必须给出块号，否则无法区分
+    /// 同一 rank 上不同块的快照。
     std::optional<domain::MacroFieldView>
     macro_at(core::Index step, int parity) const
     {
-        return snapshot_.at(step, parity);
+        return macro_at(0, step, parity);
     }
 
-    /// 本步宏观快照的重建（含设备同步）次数；命中缓存时不增加。
-    std::size_t macro_rebuilds() const { return snapshot_.rebuilds(); }
+    /// 本步宏观快照的整轮重建（含设备同步）次数；命中缓存时不增加。
+    /// 整轮重建统一登记所有本地块，因此每个 (step, parity) 首次物化只计一次，
+    /// 与本地块数无关。
+    std::size_t macro_rebuilds() const { return round_rebuilds_; }
+
+    /// 单块被登记为可用的次数：与整轮计数同增，按块查询可验证每块都真正
+    /// 写入了本轮数据，而不是只登记了第 0 块。
+    std::size_t macro_rebuilds(std::size_t block) const
+    {
+        return block < snapshots_.size() ? snapshots_[block]->rebuilds() : 0;
+    }
 
     /// 本步触发 sync_to_host 的次数；同一 (step, parity) 内只加一。
     std::size_t host_syncs() const { return host_syncs_; }
+
+    /// 恢复快照可能落在与缓存相同的 (step, parity) 上：内容已被替换而键没变，
+    /// 必须撤销已物化的宏观快照与同步标记，让下一次读取重新同步并重建。
+    void state_restored() override
+    {
+        for (auto &snapshot : snapshots_)
+            snapshot->invalidate();
+        host_synced_ = false;
+    }
 
     /// 保证当前 (step, parity) 的权威层已发布到主机。宏观快照、动能与
     /// 能谱 staging 共用这一入口，同一步内至多同步一次。
@@ -146,7 +155,7 @@ public:
     {
         const core::Index step =
             static_cast<core::Index>(engine_.step_index());
-        const int parity = engine_.storage().current_index();
+        const int parity = engine_.current_parity();
         if (host_synced_ && step == host_sync_step_ &&
             parity == host_sync_parity_)
             return;
@@ -161,35 +170,228 @@ public:
     double kinetic_energy() const override
     {
         // 与观察器共用同一份宏观快照：速度必须含半力修正，且同一步内
-        // 不再重复同步或重建。快照入口自带缓存，命中时计数不变。
-        const auto snapshot = macro(MacroRef{});
-        if (!snapshot)
-            return 0.0;
-        return opencal::observers::moment::kinetic_energy(*snapshot, dim_);
+        // 不再重复同步或重建。口径为各块内区全部格点：各块自有区恰好划分
+        // 全局网格一次，halo 不在内区因此不会被重复计数；固壁格点速度为
+        // 零、贡献为零，物理边界面格点仍属于全局网格，必须计入才能保持
+        // 单块与任意分解方式下的动能一致。
+        const core::Index step = static_cast<core::Index>(engine_.step_index());
+        // 快照缺失或重建失败只记在本地标志里，与能量在同一数组里归约：
+        // 提前返回会跳过集合通信；只有失败 rank 报错会让其余 rank 用少一块
+        // 的结果继续推进。标志求和让所有 rank 得到同一结论并一致失败。
+        bool complete = !snapshots_.empty();
+        std::string failure;
+        int parity = 0;
+        if (complete)
+        {
+            try
+            {
+                parity = engine_.current_parity();
+                if (!all_tagged(step, parity))
+                    rebuild_all(step, parity);
+            }
+            catch (const std::exception &error)
+            {
+                complete = false;
+                failure = error.what();
+            }
+        }
+
+        double ek = 0.0;
+        const int n_blocks = static_cast<int>(snapshots_.size());
+        for (int bi = 0; bi < n_blocks; ++bi)
+        {
+            const auto snapshot = snapshots_[static_cast<std::size_t>(bi)]->at(
+                step, parity);
+            if (!snapshot)
+            {
+                complete = false;
+                continue;
+            }
+            const auto &bd = engine_.block(bi).bd;
+            for (core::Index lz = bd.inner_z_begin(); lz < bd.inner_z_end(); ++lz)
+                for (core::Index ly = bd.inner_y_begin(); ly < bd.inner_y_end(); ++ly)
+                    for (core::Index lx = bd.inner_x_begin(); lx < bd.inner_x_end(); ++lx)
+                    {
+                        const core::Index i = bd.coord_to_index(
+                            static_cast<int>(lx), static_cast<int>(ly),
+                            static_cast<int>(lz));
+                        double u2 = 0.0;
+                        for (int d = 0; d < dim_; ++d)
+                        {
+                            const double u =
+                                static_cast<double>(snapshot->u(i, d));
+                            u2 += u * u;
+                        }
+                        ek += 0.5 * static_cast<double>(snapshot->rho(i)) * u2;
+                    }
+        }
+        std::array<core::real_t, 2> sums{
+            static_cast<core::real_t>(ek),
+            complete ? core::real_t(0) : core::real_t(1)};
+        communication::global_sum_array(
+            core::span<core::real_t>(sums.data(), sums.size()));
+        if (sums[1] != core::real_t(0))
+            throw std::runtime_error(
+                failure.empty()
+                    ? "MomentObservationServices: kinetic energy needs a "
+                      "macro snapshot for every local block at the current "
+                      "step"
+                    : failure);
+        return static_cast<double>(sums[0]);
     }
 
     void stage_spectrum(MomentSpectrumStage& stage) const override
     {
         // 速度取自宏观快照而不是引擎当前视图：快照已含半力修正，并与
-        // 动能共用同一次设备同步与重建；节点交错布局保持不变。
+        // 动能共用同一次设备同步与重建；节点交错布局保持不变。节点口径
+        // 与动能一致：取各块内区全部格点，内区恰好划分全局网格一次，halo
+        // 不在内区因此不会重复累加；固壁格点速度为零，物理边界面仍属于
+        // 全局网格，所以单块与任意分解方式下的全局速度表一致。
         stage.nx = nx_;
         stage.ny = ny_;
         stage.nz = nz_;
         stage.dim = dim_;
-        stage.velocity.assign(
-            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_),
-            core::real_t(0));
-        const auto snapshot = macro(MacroRef{});
-        if (!snapshot)
+        const std::size_t n_velocity =
+            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_);
+        // 速度缓冲末尾追加两个标志槽，随同一次归约一起汇总：前一个表示本
+        // rank 缺快照，后一个记录是否走单块快路径。集合通信因此始终只有一次，
+        // 且所有 rank 对「是否失败」与「是否选了同一条分支」看到同一个结果。
+        const std::size_t missing_slot = n_velocity;
+        const std::size_t branch_slot = n_velocity + 1;
+        stage.velocity.assign(n_velocity + 2, core::real_t(0));
+
+        const core::Index step = static_cast<core::Index>(engine_.step_index());
+        int parity = 0;
+        bool complete = !snapshots_.empty();
+        std::string failure;
+        if (complete)
+        {
+            try
+            {
+                parity = engine_.current_parity();
+                if (!all_tagged(step, parity))
+                    rebuild_all(step, parity);
+            }
+            catch (const std::exception &error)
+            {
+                complete = false;
+                failure = error.what();
+            }
+        }
+
+        const bool single_global_block = [&]() {
+            if (snapshots_.size() != 1)
+                return false;
+            const auto &first_bd = engine_.block(0).bd;
+            return first_bd.halo_x() == 0 && first_bd.halo_y() == 0 &&
+                   first_bd.halo_z() == 0 &&
+                   first_bd.total_nodes() == nodes_ &&
+                   first_bd.nx() == nx_ && first_bd.ny() == ny_ &&
+                   first_bd.nz() == nz_;
+        }();
+        if (single_global_block)
+        {
+            const auto snapshot =
+                snapshots_[0]->at(step, parity);
+            if (snapshot)
+                for (core::Index i = 0; i < nodes_; ++i)
+                    for (int d = 0; d < dim_; ++d)
+                        stage.velocity[static_cast<std::size_t>(i) *
+                                           static_cast<std::size_t>(dim_) +
+                                       static_cast<std::size_t>(d)] =
+                            snapshot->u(i, d);
+            else
+                complete = false;
+            stage.velocity[missing_slot] =
+                complete ? core::real_t(0) : core::real_t(1);
+            stage.velocity[branch_slot] = core::real_t(1);
+            // 单块快路径也参加一次归约：单 rank 时按 rank 数短路为恒等映射，
+            // 多 rank 时各 rank 无论走哪条分支，集合通信序列都保持一致。
+            communication::global_sum_array(
+                core::span<core::real_t>(stage.velocity.data(),
+                                         stage.velocity.size()));
+            const core::real_t missing = stage.velocity[missing_slot];
+            stage.velocity.resize(n_velocity);
+            if (missing != core::real_t(0))
+                throw std::runtime_error(
+                    failure.empty()
+                        ? "MomentObservationServices: energy spectrum staging "
+                          "needs a macro snapshot at the current step"
+                        : failure);
             return;
-        for (core::Index i = 0; i < nodes_; ++i)
-            for (int d = 0; d < dim_; ++d)
-                stage.velocity[static_cast<std::size_t>(i) *
-                                   static_cast<std::size_t>(dim_) +
-                               static_cast<std::size_t>(d)] =
-                    snapshot->u(i, d);
+        }
+
+        // 多块时把各块内区按全局坐标写入同一张全局速度表，再合并各 rank
+        // 的贡献。全局格点恰好被各块内区覆盖一次，求和只是把 halo 与邻居
+        // 块的值搬到正确位置，不会重复累加同一个物理格点。
+        const int n_blocks = static_cast<int>(snapshots_.size());
+        for (int bi = 0; bi < n_blocks; ++bi)
+        {
+            const auto block_snapshot =
+                snapshots_[static_cast<std::size_t>(bi)]->at(step, parity);
+            if (!block_snapshot)
+            {
+                complete = false;
+                continue;
+            }
+            const auto &bd = engine_.block(bi).bd;
+            for (core::Index lz = bd.inner_z_begin(); lz < bd.inner_z_end(); ++lz)
+                for (core::Index ly = bd.inner_y_begin(); ly < bd.inner_y_end(); ++ly)
+                    for (core::Index lx = bd.inner_x_begin();
+                         lx < bd.inner_x_end(); ++lx)
+                    {
+                        int gx = 0, gy = 0, gz = 0;
+                        bd.local_to_global(
+                            static_cast<int>(lx) - bd.halo_x(),
+                            static_cast<int>(ly) - bd.halo_y(),
+                            static_cast<int>(lz) - bd.halo_z(), gx, gy, gz);
+                        if (gx < 0 || gy < 0 || gz < 0 ||
+                            gx >= static_cast<int>(nx_) ||
+                            gy >= static_cast<int>(ny_) ||
+                            gz >= static_cast<int>(nz_))
+                            continue;
+                        const core::Index local_i = bd.coord_to_index(
+                            static_cast<int>(lx), static_cast<int>(ly),
+                            static_cast<int>(lz));
+                        const core::Index global_i =
+                            static_cast<core::Index>(gx) +
+                            nx_ * (static_cast<core::Index>(gy) +
+                                   ny_ * static_cast<core::Index>(gz));
+                        for (int d = 0; d < dim_; ++d)
+                            stage.velocity[static_cast<std::size_t>(global_i) *
+                                               static_cast<std::size_t>(dim_) +
+                                           static_cast<std::size_t>(d)] =
+                                block_snapshot->u(local_i, d);
+                    }
+        }
+        stage.velocity[missing_slot] =
+            complete ? core::real_t(0) : core::real_t(1);
+        stage.velocity[branch_slot] = core::real_t(0);
+        communication::global_sum_array(
+            core::span<core::real_t>(stage.velocity.data(),
+                                     stage.velocity.size()));
+        const core::real_t missing = stage.velocity[missing_slot];
+        const core::real_t branch = stage.velocity[branch_slot];
+        stage.velocity.resize(n_velocity);
+        if (missing != core::real_t(0))
+            throw std::runtime_error(
+                failure.empty()
+                    ? "MomentObservationServices: energy spectrum staging "
+                      "needs a macro snapshot for every local block at the "
+                      "current step"
+                    : failure);
+        const core::real_t ranks = static_cast<core::real_t>(
+            communication::MpiGuard::instance().size());
+        if (branch != core::real_t(0) && branch != ranks)
+            throw std::runtime_error(
+                "MomentObservationServices: ranks disagree on whether the "
+                "global grid is a single block; the spectrum staging paths "
+                "cannot be mixed");
     }
 
+    // 力累加器在每步边界提交时已把全部本地块累加到同一组总量，并经 MPI
+    // 打包归约成所有 rank 一致的值；zone 数量在装配阶段已校验各 rank 相同，
+    // 因此这里直接读取就是多块、多 rank 的全局结果，不再二次归约。
     std::array<core::real_t, 3> wall_force() const override
     {
         std::array<core::real_t, 3> out{0, 0, 0};
@@ -257,7 +459,7 @@ private:
         /// 当成任何一步的完整快照读出去。
         view_t& prepare()
         {
-            tag_.begin_rebuild();
+            invalidate();
             if (!state_)
                 state_ = std::make_unique<state_t>(nodes_, 1);
             if (!view_)
@@ -265,9 +467,19 @@ private:
             return *view_;
         }
 
+        /// 撤销旧步标记；整轮重建开始前对所有块先调用，任何一块写入抛
+        /// 异常时其余块也不会残留上一轮的标记。
+        void invalidate() { tag_.begin_rebuild(); }
+
         /// 物化完成，登记这份数据所属的步。
         void mark(core::Index step, int parity) { tag_.complete(step, parity); }
 
+        bool matches(core::Index step, int parity) const
+        {
+            return tag_.matches(step, parity);
+        }
+
+        core::Index num_nodes() const { return nodes_; }
         std::size_t rebuilds() const { return tag_.rebuilds(); }
 
     private:
@@ -278,17 +490,95 @@ private:
         StepTaggedSnapshot tag_;
     };
 
+    bool all_tagged(core::Index step, int parity) const
+    {
+        if (snapshots_.empty())
+            return false;
+        for (const auto &snapshot : snapshots_)
+        {
+            if (!snapshot->matches(step, parity))
+                return false;
+        }
+        return true;
+    }
+
+    void rebuild_all(core::Index step, int parity) const
+    {
+        for (auto &snapshot : snapshots_)
+            snapshot->invalidate();
+        ensure_host_synced();
+
+        // The stored velocity is the momentum velocity.  Observers see the
+        // physical velocity, which adds the half-force correction; the
+        // correction is a pure output transformation, so it is written into a
+        // private layer and leaves the simulation state untouched.
+        const auto &force = engine_.body_force();
+        const int n_blocks = static_cast<int>(snapshots_.size());
+        for (int bi = 0; bi < n_blocks; ++bi)
+        {
+            auto &snapshot = *snapshots_[static_cast<std::size_t>(bi)];
+            auto &view = snapshot.prepare();
+            auto cur = engine_.block(bi).current_view();
+            const auto &bd = engine_.block(bi).bd;
+            // halo 节点不会被本步的 gather 写回，仍保留交换前的状态，不是
+            // 有效的当前步物理场；快照显式写零，使输出缓冲区对任意读者都有
+            // 确定值。内区格点按当前状态填充，采样与场输出只消费内区（或
+            // 按 target 节点列表）。
+            for (core::Index lz = 0; lz < bd.nz(); ++lz)
+                for (core::Index ly = 0; ly < bd.ny(); ++ly)
+                    for (core::Index lx = 0; lx < bd.nx(); ++lx)
+                    {
+                        const core::Index n = bd.coord_to_index(
+                            static_cast<int>(lx), static_cast<int>(ly),
+                            static_cast<int>(lz));
+                        const bool inner =
+                            lx >= bd.inner_x_begin() && lx < bd.inner_x_end() &&
+                            ly >= bd.inner_y_begin() && ly < bd.inner_y_end() &&
+                            lz >= bd.inner_z_begin() && lz < bd.inner_z_end();
+                        if (!inner)
+                        {
+                            view.set_rho(n, core::real_t(0));
+                            for (int d = 0; d < dim_; ++d)
+                                view.set_u(n, d, core::real_t(0));
+                            for (int c = 0; c < view_t::layout::n_pi; ++c)
+                                view.set_pi(n, c, core::real_t(0));
+                            continue;
+                        }
+                        const core::real_t rho = cur.rho(n);
+                        core::real_t u[Engine::dim];
+                        core::real_t u_phys[Engine::dim];
+                        core::real_t force_arr[Engine::dim];
+                        for (int d = 0; d < dim_; ++d)
+                        {
+                            u[d] = cur.u(n, d);
+                            force_arr[d] = force[static_cast<std::size_t>(d)];
+                        }
+                        dynamics::rules::macro_velocity<Lattice>(
+                            rho, u, force_arr, u_phys);
+                        view.set_rho(n, rho);
+                        for (int d = 0; d < dim_; ++d)
+                            view.set_u(n, d, u_phys[d]);
+                        for (int c = 0; c < view_t::layout::n_pi; ++c)
+                            view.set_pi(n, c, cur.pi(n, c));
+                    }
+        }
+        for (int bi = 0; bi < n_blocks; ++bi)
+            snapshots_[static_cast<std::size_t>(bi)]->mark(step, parity);
+        ++round_rebuilds_;
+    }
+
     Engine& engine_;
     core::Index nodes_;
     int dim_;
     core::Index nx_;
     core::Index ny_;
     core::Index nz_;
-    mutable MacroSnapshot snapshot_;
+    mutable std::vector<std::unique_ptr<MacroSnapshot>> snapshots_;
     mutable bool host_synced_ = false;
     mutable core::Index host_sync_step_ = 0;
     mutable int host_sync_parity_ = 0;
     mutable std::size_t host_syncs_ = 0;
+    mutable std::size_t round_rebuilds_ = 0;
 };
 
 } // namespace opencal::observers::moment

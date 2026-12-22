@@ -26,6 +26,18 @@ namespace opencal::backend {
 //  DeviceDistribution — device-side fields for one LBM distribution
 // ============================================================================
 
+/// Whether a distribution's collision model has a device kernel and therefore
+/// gets a device mirror at compile time.  Snapshot restore walks the host
+/// distributions in the same order to copy restored data into those mirrors;
+/// both callers must read this one predicate or their indices can drift apart.
+inline bool collision_has_device_mirror(const std::string &collision_type)
+{
+    return collision_type == "BGK" || collision_type == "TRT" ||
+           collision_type == "MRT" || collision_type == "Cumulant" ||
+           collision_type == "Regularized" || collision_type == "Smagorinsky" ||
+           collision_type == "Wale" || collision_type == "CentralMoment";
+}
+
 struct DeviceDistribution {
     /// PDF storage: 2 × Q × N_local (double-buffered for even/odd parity)
     DeviceFieldStorage pdf_storage;

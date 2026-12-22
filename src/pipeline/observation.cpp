@@ -183,6 +183,21 @@ void Observation::validate_collective(const SimulationAssembly &sim) const
                   "check; without them no rank verifies the macro views");
     observers::require_macro_views_everywhere(sim, *sim.observation_services);
 
+    // 每块一个采样目标的集合归约要求各 rank 合计的目标数与全局块数一致：
+    // 少一块会让该块的贡献永远不被采样，多一块会重复计入同一个格点。用
+    // 一次求和把这条装配不变量变成所有 rank 共同的判定。
+    const std::size_t local_targets =
+        observers::make_sample_targets(sim, *sim.observation_services).size();
+    const std::size_t expected_blocks =
+        sim.mpi_blocks.empty() ? std::size_t(1) : sim.mpi_blocks.size();
+    const core::real_t target_total = communication::global_sum(
+        static_cast<core::real_t>(local_targets));
+    ASSERT_ENSURE(target_total == static_cast<core::real_t>(expected_blocks),
+                  ConfigValidationFailed, "Execution.Observers",
+                  "observation sample targets do not cover the global block "
+                  "set; every global block must have exactly one local target "
+                  "on the rank that owns it");
+
     // 安装集合用「数量 + 类型名指纹」表示。指纹拆成两个 16 位半字，因为
     // core::real_t 可能是 float：单个半字与常见 rank 数相乘仍在 float 的
     // 精确整数范围内，而完整 32 位散列转成 float 会丢位。

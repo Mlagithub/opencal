@@ -51,6 +51,9 @@ namespace opencal::domain
         using moment_t = std::array<core::real_t, 3>;
         /// In-place sum of `count` values across all ranks.
         using allreduce_fn = std::function<void(core::real_t *, int)>;
+        /// In-place sum of one contiguous buffer across all ranks.
+        using packed_reduce_fn =
+            std::function<void(core::real_t *, std::size_t)>;
 
         explicit ForceAccumulator(ForceReference<D> ref = {}) : ref_(ref) {}
 
@@ -128,6 +131,71 @@ namespace opencal::domain
                 allreduce_(zone_pressure_[z].data(), D);
                 allreduce_(zone_viscous_[z].data(), D);
                 allreduce_(zone_moment_[z].data(), 3);
+            }
+        }
+
+        /// Sum every accumulated value with one collective over a packed
+        /// buffer.  A per-array reduce issues one collective per vector and
+        /// per zone, so a rank with no wall link would take a different number
+        /// of collective calls than a rank that owns zones.  Packing keeps the
+        /// call count independent of the zone count; all ranks must still hold
+        /// the same zone count so the buffer layouts agree.
+        ///
+        /// Layout: total, pressure, viscous, moment, then for each zone the
+        /// same four groups.  Each group is 3 * D + 3 values.
+        void reduce_packed(const packed_reduce_fn &fn)
+        {
+            if (!fn)
+                return;
+            constexpr std::size_t group =
+                static_cast<std::size_t>(3 * D + 3);
+            const std::size_t total = group * (1 + zone_total_.size());
+            std::vector<core::real_t> buf(total, core::real_t(0));
+
+            for (std::size_t z = 0; z <= zone_total_.size(); ++z)
+            {
+                const std::size_t base = z * group;
+                const force_t &zone_force =
+                    z == 0 ? total_ : zone_total_[z - 1];
+                const force_t &zone_pressure =
+                    z == 0 ? pressure_ : zone_pressure_[z - 1];
+                const force_t &zone_viscous =
+                    z == 0 ? viscous_ : zone_viscous_[z - 1];
+                const moment_t &zone_moment =
+                    z == 0 ? moment_ : zone_moment_[z - 1];
+                for (int d = 0; d < D; ++d)
+                {
+                    buf[base + static_cast<std::size_t>(d)] = zone_force[d];
+                    buf[base + static_cast<std::size_t>(D + d)] =
+                        zone_pressure[d];
+                    buf[base + static_cast<std::size_t>(2 * D + d)] =
+                        zone_viscous[d];
+                }
+                for (int k = 0; k < 3; ++k)
+                    buf[base + static_cast<std::size_t>(3 * D + k)] =
+                        zone_moment[k];
+            }
+
+            fn(buf.data(), buf.size());
+
+            for (std::size_t z = 0; z <= zone_total_.size(); ++z)
+            {
+                const std::size_t base = z * group;
+                force_t &zone_force = z == 0 ? total_ : zone_total_[z - 1];
+                force_t &zone_pressure =
+                    z == 0 ? pressure_ : zone_pressure_[z - 1];
+                force_t &zone_viscous = z == 0 ? viscous_ : zone_viscous_[z - 1];
+                moment_t &zone_moment = z == 0 ? moment_ : zone_moment_[z - 1];
+                for (int d = 0; d < D; ++d)
+                {
+                    zone_force[d] = buf[base + static_cast<std::size_t>(d)];
+                    zone_pressure[d] = buf[base + static_cast<std::size_t>(D + d)];
+                    zone_viscous[d] =
+                        buf[base + static_cast<std::size_t>(2 * D + d)];
+                }
+                for (int k = 0; k < 3; ++k)
+                    zone_moment[k] =
+                        buf[base + static_cast<std::size_t>(3 * D + k)];
             }
         }
 

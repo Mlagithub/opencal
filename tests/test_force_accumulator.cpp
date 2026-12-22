@@ -89,6 +89,49 @@ TEST(ForceAccumulator, AllreduceHookSumsEveryValue)
     EXPECT_EQ(acc.zone_total(1), (force_t{10.0, 12.0}));
 }
 
+TEST(ForceAccumulator, PackedReduceSumsEverySlotInOneBuffer)
+{
+    Acc2 acc;
+    acc.resize_zones(2);
+    acc.add_zone(0, force_t{1.0, 2.0}, force_t{3.0, 4.0},
+                 force_t{5.0, 6.0}, moment_t{7.0, 8.0, 9.0});
+    acc.add_zone(1, force_t{10.0, 20.0}, force_t{30.0, 40.0},
+                 force_t{50.0, 60.0}, moment_t{70.0, 80.0, 90.0});
+
+    const std::vector<opencal::core::real_t> expected{
+        11.0, 22.0, 33.0, 44.0, 55.0, 66.0, 77.0, 88.0, 99.0,
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,
+        10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0};
+
+    int calls = 0;
+    std::vector<opencal::core::real_t> seen;
+    acc.reduce_packed([&](opencal::core::real_t *data, std::size_t count) {
+        ++calls;
+        seen.assign(data, data + count);
+        const opencal::core::real_t addend = opencal::core::real_t(100);
+        for (std::size_t i = 0; i < count; ++i)
+            data[i] += addend;
+    });
+
+    EXPECT_EQ(calls, 1);
+    ASSERT_EQ(seen.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        EXPECT_EQ(seen[i], expected[i]) << "slot " << i;
+
+    EXPECT_EQ(acc.total(), (force_t{111.0, 122.0}));
+    EXPECT_EQ(acc.pressure(), (force_t{133.0, 144.0}));
+    EXPECT_EQ(acc.viscous(), (force_t{155.0, 166.0}));
+    EXPECT_EQ(acc.moment(), (moment_t{177.0, 188.0, 199.0}));
+    EXPECT_EQ(acc.zone_total(0), (force_t{101.0, 102.0}));
+    EXPECT_EQ(acc.zone_pressure(0), (force_t{103.0, 104.0}));
+    EXPECT_EQ(acc.zone_viscous(0), (force_t{105.0, 106.0}));
+    EXPECT_EQ(acc.zone_moment(0), (moment_t{107.0, 108.0, 109.0}));
+    EXPECT_EQ(acc.zone_total(1), (force_t{110.0, 120.0}));
+    EXPECT_EQ(acc.zone_pressure(1), (force_t{130.0, 140.0}));
+    EXPECT_EQ(acc.zone_viscous(1), (force_t{150.0, 160.0}));
+    EXPECT_EQ(acc.zone_moment(1), (moment_t{170.0, 180.0, 190.0}));
+}
+
 TEST(ForceAccumulator, ResetClearsEverything)
 {
     Acc2 acc;

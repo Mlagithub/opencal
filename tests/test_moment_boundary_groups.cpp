@@ -25,6 +25,7 @@ TEST(MomentBoundaryGroups, InletOutletGroup) {
     EXPECT_TRUE(registry.contains(BoundaryKind::VelocityInlet));
     EXPECT_TRUE(registry.contains(BoundaryKind::ZeroGradientOutlet));
     EXPECT_TRUE(registry.contains(BoundaryKind::ConvectiveOutlet));
+    EXPECT_TRUE(registry.contains(BoundaryKind::PressureOutlet));
     EXPECT_FALSE(registry.contains(BoundaryKind::BounceBack));
 }
 
@@ -44,6 +45,7 @@ TEST(MomentBoundaryGroups, BuiltinsCoverAllGroups) {
     EXPECT_TRUE(registry.contains(BoundaryKind::VelocityInlet));
     EXPECT_TRUE(registry.contains(BoundaryKind::ZeroGradientOutlet));
     EXPECT_TRUE(registry.contains(BoundaryKind::ConvectiveOutlet));
+    EXPECT_TRUE(registry.contains(BoundaryKind::PressureOutlet));
     EXPECT_TRUE(registry.contains(BoundaryKind::Periodic));
     EXPECT_TRUE(registry.contains(BoundaryKind::Symmetry));
 }

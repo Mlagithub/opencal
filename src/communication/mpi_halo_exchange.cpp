@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/communication/mpi_halo_exchange.hpp>
+#include <OpenCAL/communication/halo_direction_utils.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -14,26 +15,6 @@
 #include <unordered_map>
 
 namespace opencal::communication {
-
-namespace {
-
-/// 同一对块的两个方向互为镜像：目标块 ghost 层要的值就是源块反方向那侧的
-/// 内侧节点。这里在源块自己的 halo 里找反方向（且邻居正是目标块）的那条。
-const MpiBlockInfo::DirectionalHalo* reverse_halo(
-    const MpiBlockInfo& src, LatticeTag tag, core::Index dst_block, int dir)
-{
-    const auto off = get_lattice_offset(tag, dir);
-    for (const auto& [d2, halo] : src.local_halos) {
-        if (halo.neighbor_block != dst_block)
-            continue;
-        const auto o2 = get_lattice_offset(tag, d2);
-        if (o2.dx == -off.dx && o2.dy == -off.dy && o2.dz == -off.dz)
-            return &halo;
-    }
-    return nullptr;
-}
-
-} // namespace
 
 // ============================================================================
 //  init
@@ -93,31 +74,11 @@ void MpiHaloExchange::init(
             core::Index n_send = static_cast<core::Index>(halo.send_nodes.size());
             core::Index n_recv = static_cast<core::Index>(halo.recv_nodes.size());
 
-            // Symmetric tag: both sides agree on (lo, hi) block pair and on the
-            // shared face, so that a rank's send and its neighbour's recv land on
-            // the same tag.
-            auto lo = std::min(blk.block_id(), halo.neighbor_block);
-            auto hi = std::max(blk.block_id(), halo.neighbor_block);
-            // 方向要按“从低号块指向高号块”规范化：本块是 +x 时这条消息流向 +x，
-            // 对端是 -x 时同一条消息也流向 +x，于是两侧算出的标识相同。只按
-            // |dx|,|dy|,|dz| 分类不够——两个块互相环绕时 ±x 是同一个对、同一类，
-            // 两条内容不同的消息会拿到同一个 tag，接收端只能按投递顺序匹配，
-            // 结果把对侧的同侧面塞进本侧 ghost。
-            auto off = get_lattice_offset(blk.lattice_tag, dir);
-            int flow[3] = {off.dx, off.dy, off.dz};
-            if (blk.block_id() > halo.neighbor_block) {
-                flow[0] = -flow[0];
-                flow[1] = -flow[1];
-                flow[2] = -flow[2];
-            }
-            int face_bits = 0;
-            for (int axis = 0; axis < 3; ++axis) {
-                if (flow[axis] == 0) continue;
-                face_bits |= (flow[axis] > 0 ? 1 : 2) << (2 * axis);
-            }
-            // Tag = pair_id * 64 + face_bits   (6 bits per signed face pattern)
-            int tag = static_cast<int>(static_cast<core::Index>(lo * 1000 + hi) * 64
-                                       + face_bits);
+            // Distribution halos exchange one message per direction entry, so
+            // the full signed flow separates mirrored or diagonal directions
+            // that share a block pair.
+            const int tag = halo_message_tag(
+                blk.block, blk.lattice_tag, halo.neighbor_block, dir, false);
 
             HaloBuffer buf;
             buf.neighbor_rank = halo.neighbor_rank;
@@ -142,7 +103,8 @@ void MpiHaloExchange::init(
                           "HaloExchange",
                           "local halo points at a block this rank does not own");
             const auto& src = domain_.blocks[dst_it->second];
-            const auto* rev = reverse_halo(src, blk.lattice_tag, blk.block_id(), dir);
+            const auto* rev = find_reverse_local_halo(
+                src, blk.lattice_tag, blk.block_id(), dir);
             ASSERT_ENSURE(rev != nullptr, InvalidArgument, "HaloExchange",
                           "local halo has no mirrored direction on the neighbour");
 

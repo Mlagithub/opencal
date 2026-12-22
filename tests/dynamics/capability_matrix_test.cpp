@@ -71,8 +71,11 @@ bool pdf_rule_implemented(LatticeTag lattice, const std::string& dynamics) {
 }
 
 // The moment path has BGK and CentralMoment everywhere; the cumulant closed
-// form is 3D-only.
+// form is 3D-only.  The Smagorinsky/Wale aliases fold into BGK plus a
+// wrapper, and the Moment path supports that wrapper on every lattice.
 bool moment_rule_implemented(LatticeTag lattice, const std::string& dynamics) {
+    if (dynamics == "Smagorinsky" || dynamics == "Wale")
+        return true;
     if (dynamics == "BGK" || dynamics == "CentralMoment")
         return true;
     if (dynamics == "Cumulant")
@@ -80,11 +83,31 @@ bool moment_rule_implemented(LatticeTag lattice, const std::string& dynamics) {
     return false;
 }
 
-// LES wrappers exist on D2Q9/D3Q19 only and only wrap the six base rules.
+// The moment collision registry only keys the base rules; the aliases resolve
+// through validation to BGK plus a wrapper instead of being registry names.
+bool moment_rule_registered(LatticeTag lattice, const std::string& dynamics) {
+    if (dynamics == "BGK" || dynamics == "CentralMoment")
+        return true;
+    if (dynamics == "Cumulant")
+        return lattice != LatticeTag::D2Q9;
+    return false;
+}
+
+// PDF LES wrappers exist on D2Q9/D3Q19 only and wrap the six base rules.
 bool sgs_layered_on(const std::string& base, LatticeTag lattice) {
     return lattice != LatticeTag::D3Q27 &&
            std::find(kBaseRules.begin(), kBaseRules.end(), base) !=
                kBaseRules.end();
+}
+
+// Moment LES wrappers layer on the three Moment base rules and follow the
+// base rule's Moment lattice availability (Cumulant is 3D-only there).
+bool moment_sgs_layered_on(const std::string& base, LatticeTag lattice) {
+    if (base == "BGK" || base == "CentralMoment")
+        return true;
+    if (base == "Cumulant")
+        return lattice != LatticeTag::D2Q9;
+    return false;
 }
 
 std::set<std::string> expected_pdf_keys(LatticeTag lattice) {
@@ -106,7 +129,7 @@ std::set<std::string> expected_pdf_keys(LatticeTag lattice) {
 std::set<std::string> expected_moment_keys(LatticeTag lattice) {
     std::set<std::string> expected;
     for (const std::string& rule : kAllDynamics)
-        if (moment_rule_implemented(lattice, rule))
+        if (moment_rule_registered(lattice, rule))
             expected.insert(rule);
     return expected;
 }
@@ -158,14 +181,22 @@ TEST(CapabilityMatrix, SgsMatrixAcrossRulesAndLattices) {
                           sgs_layered_on(base, lattice))
                     << "Pdf " << std::string(lattice_name(lattice)) << " / "
                     << base << " + " << wrapper;
-                // A wrapper is a PDF-only concept in this release.
-                EXPECT_FALSE(accepts(RepresentationKind::Moment, lattice, base,
-                                     wrapper, BackendKind::CpuSerial))
+                EXPECT_EQ(accepts(RepresentationKind::Moment, lattice, base,
+                                  wrapper, BackendKind::CpuSerial),
+                          moment_sgs_layered_on(base, lattice))
                     << "Moment " << std::string(lattice_name(lattice)) << " / "
                     << base << " + " << wrapper;
-                // The GPU path has no LES wrapper.
+                // The PDF GPU path has no LES wrapper.
                 EXPECT_FALSE(accepts(RepresentationKind::Pdf, lattice, base,
                                      wrapper, BackendKind::Cuda))
+                    << "Cuda " << std::string(lattice_name(lattice)) << " / "
+                    << base << " + " << wrapper;
+                // The Moment GPU path accepts BGK/CentralMoment with a wrapper;
+                // Cumulant stays CPU-only because it has no GPU kernel.
+                EXPECT_EQ(accepts(RepresentationKind::Moment, lattice, base,
+                                  wrapper, BackendKind::Cuda),
+                          moment_sgs_layered_on(base, lattice) &&
+                              base != "Cumulant")
                     << "Cuda " << std::string(lattice_name(lattice)) << " / "
                     << base << " + " << wrapper;
             }
@@ -181,6 +212,14 @@ TEST(CapabilityMatrix, CompatibilityAliasesMatchBaseRulePlusSgs) {
                       lattice != LatticeTag::D3Q27)
                 << "alias " << alias << " on "
                 << std::string(lattice_name(lattice));
+            EXPECT_TRUE(accepts(RepresentationKind::Moment, lattice, alias,
+                                "None", BackendKind::CpuSerial))
+                << "alias " << alias << " on "
+                << std::string(lattice_name(lattice));
+            EXPECT_TRUE(accepts(RepresentationKind::Moment, lattice, alias,
+                                "None", BackendKind::Cuda))
+                << "cuda alias " << alias << " on "
+                << std::string(lattice_name(lattice));
         }
     }
 }
@@ -195,13 +234,19 @@ TEST(CapabilityMatrix, BackendMatrix) {
     }
     EXPECT_TRUE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
                         "None", BackendKind::Cuda));
-    // GPU S1：Moment 的 BGK / CentralMoment 走设备内核，Cumulant 仍被拒绝。
+    // Moment 的 BGK / CentralMoment 走设备内核，Cumulant 仍被拒绝。
     EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D2Q9, "BGK",
                         "None", BackendKind::Cuda));
     EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
                         "CentralMoment", "None", BackendKind::Cuda));
     EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
                          "Cumulant", "None", BackendKind::Cuda));
+    EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK",
+                        "Smagorinsky", BackendKind::Cuda));
+    EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
+                        "CentralMoment", "Wale", BackendKind::Cuda));
+    EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19,
+                         "Cumulant", "Smagorinsky", BackendKind::Cuda));
     EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
                          "Smagorinsky", BackendKind::Cuda));
     EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
@@ -228,6 +273,18 @@ TEST(CapabilityMatrix, RejectionsNameTheOffendingField) {
     EXPECT_NE(rejection(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK",
                         "None", static_cast<BackendKind>(99))
                   .find("Execution.Backend"),
+              std::string::npos);
+    EXPECT_NE(rejection(RepresentationKind::Moment, LatticeTag::D3Q19,
+                        "Cumulant", "Smagorinsky", BackendKind::Cuda)
+                  .find("Physics.Dynamics"),
+              std::string::npos);
+    EXPECT_NE(rejection(RepresentationKind::Moment, LatticeTag::D2Q9,
+                        "Cumulant", "Wale", BackendKind::CpuSerial)
+                  .find("Physics.Lattice"),
+              std::string::npos);
+    EXPECT_NE(rejection(RepresentationKind::Pdf, LatticeTag::D3Q27, "BGK",
+                        "Smagorinsky", BackendKind::CpuSerial)
+                  .find("Physics.Sgs"),
               std::string::npos);
 }
 

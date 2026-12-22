@@ -294,6 +294,102 @@ namespace opencal
                          " local block(s)");
         }
 
+        /// 声明为 Periodic 的 zone 只能落在启用了全局周期的面/体上。
+        ///
+        /// 非周期面上的节点会被 owned 掩码排除，而 Periodic 条件本身不写
+        /// 下一层；若这种节点还存在，用作压力出口 donor 时会读到从未写入
+        /// 的旧值，所以矛盾的配置必须在装配期拒绝。
+        static void validate_periodic_zones(const CompileContext &ctx)
+        {
+            const auto &grid = ctx.global_domain;
+            const int dims[3] = {
+                static_cast<int>(grid.Nx), static_cast<int>(grid.Ny),
+                static_cast<int>(grid.Nz == 0 ? 1 : grid.Nz)};
+            const bool periodic[3] = {grid.per_x, grid.per_y,
+                                      dims[2] > 1 && grid.per_z};
+            static const char *const axis_names[3] = {"x", "y", "z"};
+
+            for (const auto &zd : ctx.prep->zones)
+            {
+                if (zd.boundary_kind.empty() || !zd.indicator)
+                    continue;
+                BoundaryKind kind;
+                try
+                {
+                    kind = boundaries::parse_boundary_kind(zd.boundary_kind);
+                }
+                catch (const std::invalid_argument &)
+                {
+                    continue;
+                }
+                if (kind != BoundaryKind::Periodic)
+                    continue;
+
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    if (periodic[axis] || dims[axis] <= 1)
+                        continue;
+                    bool hits_boundary_face = false;
+                    const int sides[2] = {0, dims[axis] - 1};
+                    for (const int side : sides)
+                    {
+                        for (int outer = 0;
+                             outer < dims[(axis + 2) % 3] && !hits_boundary_face;
+                             ++outer)
+                        {
+                            for (int inner = 0;
+                                 inner < dims[(axis + 1) % 3];
+                                 ++inner)
+                            {
+                                int gx = 0, gy = 0, gz = 0;
+                                if (axis == 0)
+                                {
+                                    gx = side;
+                                    gy = inner;
+                                    gz = outer;
+                                }
+                                else if (axis == 1)
+                                {
+                                    gy = side;
+                                    gz = inner;
+                                    gx = outer;
+                                }
+                                else
+                                {
+                                    gz = side;
+                                    gx = inner;
+                                    gy = outer;
+                                }
+                                const core::Vector<core::real_t, 3> p{
+                                    grid.domain_min[0] +
+                                        static_cast<core::real_t>(gx) * grid.dx[0],
+                                    grid.domain_min[1] +
+                                        static_cast<core::real_t>(gy) * grid.dx[1],
+                                    grid.domain_min[2] +
+                                        static_cast<core::real_t>(gz) * grid.dx[2]};
+                                if (zd.indicator->is_inside(p))
+                                {
+                                    hits_boundary_face = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (hits_boundary_face)
+                            break;
+                    }
+                    ASSERT_ENSURE(
+                        !hits_boundary_face, ConfigValidationFailed,
+                        "Zones.boundary",
+                        "zone '" + zd.name +
+                            "' uses boundary Periodic on the " +
+                            axis_names[axis] +
+                            " face, but Domain.Periodic does not enable " +
+                            axis_names[axis] +
+                            "; enable that axis or remove the Periodic zone");
+                }
+            }
+        }
+
         // ═══ 1. Preprocessing ═══
 
         static void compile_preprocessing(CompileContext &ctx)
@@ -305,7 +401,7 @@ namespace opencal
 
             // 全局域描述在分解之前就定稿：坐标类观测器（PointProbe/LineProbe/
             // FlowRate/MassFlowRate）与输出元数据在两种表示下都按它换算全局
-            // 格点。只有 PDF 会再走一次分解，力矩表示的整张网格就是一块。
+            // 格点；分解只决定本地块，不改变这里的全局尺寸与周期。
             ctx.global_domain.Nx = ctx.global_Nx;
             ctx.global_domain.Ny = ctx.global_Ny;
             ctx.global_domain.Nz = ctx.global_Nz == 0 ? 1 : ctx.global_Nz;
@@ -326,6 +422,7 @@ namespace opencal
             if (auto zv = ctx.root.subobj("Zones"))
                 add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
             ctx.prep = pp.execute();
+            validate_periodic_zones(ctx);
 
             OPENCAL_INFO("Preprocessing: fluid=",
                          static_cast<long long>(ctx.prep->index_lists.fluid().size()),
@@ -568,8 +665,12 @@ namespace opencal
                                              info.communication_halos.size(),
                                              " directions");
                         }
+                        const std::string pack_label =
+                            s.representation == RepresentationKind::Pdf
+                                ? pack_mode_str
+                                : std::string("Moment");
                         OPENCAL_INFO_ALL("MPI: block assignment=", assign_mode_str,
-                                         ", pack=", pack_mode_str);
+                                         ", pack=", pack_label);
                     }
                 }
             }
@@ -707,19 +808,11 @@ namespace opencal
         compile_preprocessing(ctx);
         compile_materials(ctx);
 
-#ifdef OPENCAL_ENABLE_MPI
-        if (config.representation != RepresentationKind::Pdf &&
-            communication::MpiGuard::instance().enabled())
-        {
-            ASSERT_ENSURE(false, ConfigValidationFailed, "Representation",
-                          "the moment representation does not support MPI yet");
-        }
-#endif
-
-        // Spatial decomposition is a PDF-only capability today; moment runs
-        // on the global grid.  Storage allocation is shared by both.
-        if (config.representation == RepresentationKind::Pdf)
-            compile_mpi_decomposition(ctx);
+        // Both representations run over the decomposed block set: PDF exchanges
+        // distributions and the moment scheme exchanges the post-collision
+        // moments, but both consume the same local block metadata.  Without an
+        // MPI environment the step is a no-op and one global block is built.
+        compile_mpi_decomposition(ctx);
         compile_common_storage(ctx);
 
         // The driver is representation-agnostic: it advances whatever scheme

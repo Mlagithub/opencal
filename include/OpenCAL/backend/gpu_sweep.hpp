@@ -176,6 +176,14 @@ public:
     GpuDataFetchPolicy& fetch_policy() { return fetch_policy_; }
     const GpuDataFetchPolicy& fetch_policy() const { return fetch_policy_; }
 
+    /// 显式保存路径不经过观察器的需求门控：把尚未取回的分布与宏观场都
+    /// 同步到宿主，否则快照会包含设备已更新而宿主未刷新的数据。脏标记
+    /// 保证重复保存同一状态时不会重复传输。
+    void sync_host_state() override {
+        fetch_policy_.fetch_pdf_if_needed();
+        fetch_policy_.fetch_macro_if_needed();
+    }
+
     /// 设备侧发散标志的宿主落点。launcher 在同步后把 mask 写进来，scheme 在
     /// 提交点（Swap）读它，与宿主碰撞算子走同一条失败路径。
     std::shared_ptr<std::uint64_t> error_slot() const { return last_error_; }

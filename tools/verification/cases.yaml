@@ -9,3 +9,4 @@ include:
   - cases/cylinder.yaml
   - cases/sphere.yaml
   - cases/checkpoint.yaml
+  - cases/moment.yaml

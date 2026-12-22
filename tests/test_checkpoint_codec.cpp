@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
@@ -558,6 +559,363 @@ TEST(AssemblyCheckpoint, InFlightCheckpointIsNotPruned) {
     const auto steps = manager.list();
     ASSERT_TRUE(steps.size() == 1u);
     EXPECT_EQ(steps[0], static_cast<Index>(40));
+
+    std::filesystem::remove_all(dir);
+}
+
+// ── 多块快照：按块号匹配、层号一致、拒绝时不污染状态 ─────────────────
+
+struct BlockSpec
+{
+    Index id;
+    Index nx;
+    Index ny;
+};
+
+using MomentView2 =
+    representation::moment::MomentView<2, core::real_t, core::real_t>;
+
+void fill_moment_block(SimulationAssembly::BlockState& blk, Index id,
+                       core::real_t base)
+{
+    auto& d = blk.distributions.front();
+    auto& state = d.moment_state<2>().storage();
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        MomentView2 view(state.state(layer));
+        for (Index n = 0; n < view.num_nodes(); ++n)
+        {
+            view.set_rho(n, base + static_cast<core::real_t>(0.001 * n));
+            for (int dim = 0; dim < 2; ++dim)
+                view.set_u(n, dim,
+                           base * (dim == 0 ? 0.01 : -0.02) +
+                               static_cast<core::real_t>(
+                                   0.0001 * static_cast<double>(n)));
+            for (int c = 0; c < 3; ++c)
+                view.set_pi(
+                    n, c,
+                    base * 0.001 +
+                        static_cast<core::real_t>(0.00001 * (n + c)));
+        }
+    }
+    (void)id;
+}
+
+SimulationAssembly make_moment_assembly(
+    const std::vector<BlockSpec>& specs, int current_layer)
+{
+    SimulationAssembly sim;
+    for (const auto& spec : specs)
+    {
+        sim.blocks.emplace_back();
+        auto& blk = sim.blocks.back();
+        blk.nx = spec.nx;
+        blk.ny = spec.ny;
+        blk.nz = 1;
+        blk.distributed = true;
+        blk.info.block = domain::BlockDomain(
+            spec.id, spec.nx, spec.ny, 1, 0, 0, 0, 0, 0, 0);
+        blk.add_moment_distribution("f", LatticeTag::D2Q9);
+        fill_moment_block(blk, spec.id, 1.0 + 0.5 * static_cast<double>(spec.id));
+        blk.distributions.front()
+            .moment_state<2>()
+            .storage()
+            .set_current_index(current_layer);
+        blk.flag_field = std::make_shared<domain::FlagField>(blk.num_nodes());
+        for (Index i = 0; i < blk.num_nodes(); ++i)
+            blk.flag_field->set_flag(
+                i, ((i + spec.id) % 2 == 0) ? NodeFlag::FLUID
+                                            : NodeFlag::SOLID_BOUNCE_BACK);
+    }
+    return sim;
+}
+
+void fill_sentinel(SimulationAssembly& sim, core::real_t value, int layer)
+{
+    for (auto& blk : sim.blocks)
+    {
+        auto& d = blk.distributions.front();
+        auto& state = d.moment_state<2>().storage();
+        for (int l = 0; l < 2; ++l)
+        {
+            MomentView2 view(state.state(l));
+            for (Index n = 0; n < view.num_nodes(); ++n)
+            {
+                view.set_rho(n, value);
+                for (int dim = 0; dim < 2; ++dim)
+                    view.set_u(n, dim, value);
+                for (int c = 0; c < 3; ++c)
+                    view.set_pi(n, c, value);
+            }
+        }
+        state.set_current_index(layer);
+        if (blk.flag_field)
+            for (Index i = 0; i < blk.flag_field->num_nodes(); ++i)
+                blk.flag_field->set_flag(i, NodeFlag::FLUID);
+    }
+}
+
+void expect_moment_block_equal(SimulationAssembly::BlockState& actual,
+                               SimulationAssembly::BlockState& expected)
+{
+    ASSERT_TRUE(actual.nx == expected.nx);
+    ASSERT_TRUE(actual.ny == expected.ny);
+    ASSERT_TRUE(actual.nz == expected.nz);
+    auto& state = actual.distributions.front().moment_state<2>().storage();
+    auto& want = expected.distributions.front().moment_state<2>().storage();
+    EXPECT_EQ(state.current_index(), want.current_index());
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        MomentView2 got(state.state(layer));
+        MomentView2 ref(want.state(layer));
+        ASSERT_TRUE(got.num_nodes() == ref.num_nodes());
+        for (Index n = 0; n < got.num_nodes(); ++n)
+        {
+            EXPECT_EQ(got.rho(n), ref.rho(n));
+            for (int dim = 0; dim < 2; ++dim)
+                EXPECT_EQ(got.u(n, dim), ref.u(n, dim));
+            for (int c = 0; c < 3; ++c)
+                EXPECT_EQ(got.pi(n, c), ref.pi(n, c));
+        }
+    }
+    if (actual.flag_field && expected.flag_field)
+    {
+        ASSERT_TRUE(actual.flag_field->num_nodes() ==
+                    expected.flag_field->num_nodes());
+        for (Index i = 0; i < actual.flag_field->num_nodes(); ++i)
+            EXPECT_EQ(actual.flag_field->get_flag(i),
+                      expected.flag_field->get_flag(i));
+    }
+}
+
+TEST(AssemblyCheckpoint, MultiBlockMomentRoundTripMatchesById) {
+    const std::string dir = make_temp_dir("ckpt_multi_moment");
+    auto source = make_moment_assembly({{3, 3, 2}, {8, 4, 2}}, /*layer=*/1);
+
+    io::CheckpointManager manager(dir, 0);
+    pipeline::AssemblyCheckpointCodec writer(source, 55, 1);
+    ASSERT_TRUE(manager.save(55, writer));
+
+    // 目标块顺序与源相反：恢复必须按块号匹配，而不是按本地序号错位套用。
+    auto target = make_moment_assembly({{8, 4, 2}, {3, 3, 2}}, /*layer=*/0);
+    fill_sentinel(target, 77.0, 0);
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    ASSERT_TRUE(manager.restore(reader));
+
+    EXPECT_EQ(reader.summary().step, static_cast<Index>(55));
+    EXPECT_EQ(reader.summary().parity, 1);
+    ASSERT_TRUE(target.blocks.size() == 2u);
+    // target[0] 是块 8，对应 source[1]；target[1] 是块 3，对应 source[0]。
+    expect_moment_block_equal(target.blocks[0], source.blocks[1]);
+    expect_moment_block_equal(target.blocks[1], source.blocks[0]);
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, RejectedMultiBlockRestoreLeavesStateUntouched) {
+    const std::string dir = make_temp_dir("ckpt_multi_reject");
+    auto source = make_moment_assembly({{0, 2, 2}, {1, 2, 3}}, 0);
+
+    io::CheckpointManager manager(dir, 0);
+    pipeline::AssemblyCheckpointCodec writer(source, 12, 0);
+    ASSERT_TRUE(manager.save(12, writer));
+
+    // 第 0 块尺寸匹配、第 1 块不匹配：校验阶段必须拒绝整份文件，已经读过
+    // 元数据的第 0 块也不能被部分写入。
+    auto target = make_moment_assembly({{0, 2, 2}, {1, 3, 3}}, 0);
+    fill_sentinel(target, 77.0, 0);
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    EXPECT_FALSE(manager.restore(reader));
+
+    for (auto& blk : target.blocks)
+    {
+        auto& state = blk.distributions.front().moment_state<2>().storage();
+        EXPECT_EQ(state.current_index(), 0);
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            MomentView2 view(state.state(layer));
+            for (Index n = 0; n < view.num_nodes(); ++n)
+            {
+                EXPECT_EQ(view.rho(n), 77.0);
+                EXPECT_EQ(view.u(n, 0), 77.0);
+                EXPECT_EQ(view.pi(n, 0), 77.0);
+            }
+        }
+        if (blk.flag_field)
+            for (Index i = 0; i < blk.flag_field->num_nodes(); ++i)
+                EXPECT_EQ(blk.flag_field->get_flag(i), NodeFlag::FLUID);
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, InconsistentMomentLayersAreRejected) {
+    const std::string dir = make_temp_dir("ckpt_bad_layers");
+    auto source = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 1);
+    // 块间层号不一致：即使字节和布局都没问题也必须拒绝。
+    source.blocks[1]
+        .distributions.front()
+        .moment_state<2>()
+        .storage()
+        .set_current_index(0);
+
+    io::CheckpointManager manager(dir, 0);
+    pipeline::AssemblyCheckpointCodec writer(source, 21, 1);
+    ASSERT_TRUE(manager.save(21, writer));
+
+    auto target = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 0);
+    fill_sentinel(target, 88.0, 0);
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    EXPECT_FALSE(manager.restore(reader));
+    for (auto& blk : target.blocks)
+    {
+        MomentView2 view(
+            blk.distributions.front().moment_state<2>().storage().state(0));
+        EXPECT_EQ(view.rho(0), 88.0);
+        EXPECT_EQ(blk.distributions.front()
+                      .moment_state<2>()
+                      .storage()
+                      .current_index(),
+                  0);
+    }
+    std::filesystem::remove_all(dir);
+
+    const std::string dir2 = make_temp_dir("ckpt_bad_parity");
+    auto source2 = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 1);
+    io::CheckpointManager manager2(dir2, 0);
+    // 文件头时钟层号与数据所在层号不同：恢复后会从错误的层继续推进。
+    pipeline::AssemblyCheckpointCodec writer2(source2, 22, 0);
+    ASSERT_TRUE(manager2.save(22, writer2));
+    auto target2 = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 0);
+    fill_sentinel(target2, 99.0, 0);
+    pipeline::AssemblyCheckpointCodec reader2(target2, 0, 0);
+    EXPECT_FALSE(manager2.restore(reader2));
+    for (auto& blk : target2.blocks)
+    {
+        MomentView2 view(
+            blk.distributions.front().moment_state<2>().storage().state(0));
+        EXPECT_EQ(view.rho(0), 99.0);
+    }
+    std::filesystem::remove_all(dir2);
+}
+
+namespace {
+
+SimulationAssembly make_simple_pdf_assembly(core::real_t base)
+{
+    SimulationAssembly sim;
+    sim.blocks.emplace_back();
+    auto& blk = sim.block();
+    blk.nx = 2;
+    blk.ny = 1;
+    blk.nz = 1;
+    auto& d = blk.add_fluid_distribution(
+        "f", LatticeTag::D2Q9, /*has_force=*/false, /*has_macro=*/false);
+    auto& pdfs = *d.pdf_storage();
+    for (Index c = 0; c < pdfs.num_components(); ++c)
+        for (Index i = 0; i < pdfs.padded_nodes(); ++i)
+            pdfs.component(c)[i] =
+                base + static_cast<core::real_t>(100.0 * c + i);
+    blk.flag_field = std::make_shared<domain::FlagField>(blk.num_nodes());
+    blk.flag_field->set_flag(0, NodeFlag::FLUID);
+    blk.flag_field->set_flag(1, NodeFlag::SOLID_BOUNCE_BACK);
+    return sim;
+}
+
+void append_bytes(std::vector<char>& out, const void* data, std::size_t size)
+{
+    const auto* first = static_cast<const char*>(data);
+    out.insert(out.end(), first, first + size);
+}
+
+template <class T>
+void append_value(std::vector<char>& out, T value)
+{
+    append_bytes(out, &value, sizeof(T));
+}
+
+void write_version_one_file(const std::string& path, const SimulationAssembly& sim,
+                            Index step, int parity)
+{
+    const auto& blk = sim.blocks.front();
+    const auto& d = blk.distributions.front();
+    const auto& pdfs = *d.pdf_storage();
+
+    std::vector<char> body;
+    append_value<std::uint64_t>(body, 0x00504B434C41434FULL);
+    append_value<std::uint32_t>(body, 1);
+    append_value<std::uint32_t>(body, sizeof(core::real_t));
+    append_value<std::uint64_t>(body, step);
+    append_value<std::int32_t>(body, parity);
+    append_value<std::uint32_t>(
+        body, static_cast<std::uint32_t>(blk.distributions.size()));
+    append_value<std::uint64_t>(body, blk.nx);
+    append_value<std::uint64_t>(body, blk.ny);
+    append_value<std::uint64_t>(body, blk.nz);
+    append_value<std::uint32_t>(body, 0);
+    append_value<std::uint32_t>(body, 1);
+
+    const std::string name = d.name;
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(name.size()));
+    append_bytes(body, name.data(), name.size());
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(d.lattice_tag));
+    append_value<std::uint8_t>(
+        body, static_cast<std::uint8_t>(d.representation));
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint32_t>(body, 0);
+    append_value<std::uint64_t>(body, pdfs.num_nodes());
+    append_value<std::uint64_t>(body, pdfs.padded_nodes());
+    append_value<std::uint32_t>(
+        body, static_cast<std::uint32_t>(pdfs.num_components()));
+    for (Index c = 0; c < pdfs.num_components(); ++c)
+        append_bytes(body, pdfs.component(c),
+                     static_cast<std::size_t>(pdfs.padded_nodes()) *
+                         sizeof(core::real_t));
+
+    const std::uint64_t n_flags = blk.flag_field->num_nodes();
+    append_value<std::uint64_t>(body, n_flags);
+    for (Index i = 0; i < n_flags; ++i)
+        append_value<std::uint8_t>(
+            body, static_cast<std::uint8_t>(blk.flag_field->get_flag(i)));
+    append_value<std::uint64_t>(body, fnv1a_of(body));
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    ASSERT_TRUE(out.good());
+}
+
+} // namespace
+
+TEST(AssemblyCheckpoint, VersionOneSingleBlockSnapshotIsReadable) {
+    const std::string dir = make_temp_dir("ckpt_assembly_v1");
+    std::filesystem::create_directories(dir);
+    auto source = make_simple_pdf_assembly(1.0);
+    io::CheckpointManager manager(dir, 0);
+    write_version_one_file(manager.path_for(9), source, 9, 1);
+
+    auto target = make_simple_pdf_assembly(50.0);
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    ASSERT_TRUE(manager.restore(reader));
+    EXPECT_EQ(reader.summary().step, static_cast<Index>(9));
+    EXPECT_EQ(reader.summary().parity, 1);
+
+    auto& got = *target.block().distributions.front().pdf_storage();
+    auto& want = *source.block().distributions.front().pdf_storage();
+    for (Index c = 0; c < got.num_components(); ++c)
+        for (Index i = 0; i < got.padded_nodes(); ++i)
+            EXPECT_EQ(got.component(c)[i], want.component(c)[i]);
+    EXPECT_EQ(target.block().flag_field->get_flag(0), NodeFlag::FLUID);
+    EXPECT_EQ(target.block().flag_field->get_flag(1),
+              NodeFlag::SOLID_BOUNCE_BACK);
+
+    // 版本 1 只有单块布局：多块算例必须明确拒绝而不是把数据套到第 0 块。
+    auto multi = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 0);
+    pipeline::AssemblyCheckpointCodec multi_reader(multi, 0, 0);
+    EXPECT_FALSE(manager.restore(multi_reader));
 
     std::filesystem::remove_all(dir);
 }

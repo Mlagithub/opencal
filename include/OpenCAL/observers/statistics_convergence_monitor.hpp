@@ -1,11 +1,13 @@
 #pragma once
 
 #include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <deque>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,7 +76,14 @@ public:
     /// before it: the initial transient must not be mistaken for stationarity.
     void set_warmup_steps(core::Index steps) { warmup_steps_ = steps; }
 
-    void enable_csv_output(const std::string& path) { csv_file_.open(path); }
+    void enable_csv_output(const std::string& path) {
+        // 能量均值与 σ/E 已是全局归约结果，单份 CSV 只由 rank 0 打开与
+        // 追加，其余 rank 不碰文件，避免截断与交错写入。
+        const auto& mpi = communication::MpiGuard::instance();
+        if (mpi.enabled() && mpi.rank() != 0)
+            return;
+        csv_file_.open(path);
+    }
 
     /// 收尾把最后不到一批的样本行刷出去：CSV 走批量缓冲后，正常退出靠析构
     /// 兜底，被强杀时会丢掉尾部不足一批的行。
@@ -98,6 +107,8 @@ private:
     /// 行拼装缓冲与 flush 计数：CSV 不再每样本 flush 一次。
     mutable std::string csv_row_;
     mutable core::Index csv_rows_since_flush_ = 0;
+    /// 上一次「缺宏观视图」告警的步号：同一步内只提示一次。
+    mutable std::optional<core::Index> warned_step_;
 };
 
 } // namespace opencal::observers

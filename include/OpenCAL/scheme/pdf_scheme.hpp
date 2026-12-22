@@ -122,6 +122,7 @@ public:
     void set_clock(core::Index step, int parity) override {
         time_step_.set_step(step, parity);
     }
+    void sync_host_state() override;
     std::uint64_t last_error_mask() const override { return last_error_mask_; }
 
     // =========================================================================

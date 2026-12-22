@@ -1,39 +1,36 @@
 // ============================================================================
-//  moment_kernels.cu — Moment 表示的两段式 GPU 内核（S1/S2）
+//  moment_kernels.cu — Moment 表示的设备侧内核与宿主同步外壳
 // ============================================================================
 //
-//  边界：周期面（非周期面仍由宿主 sweep 负责）、任意固体节点、任意 cut link；
-//  BGK 与 CentralMoment 两种松弛规则；FP64 全链路。
+//  覆盖周期面、任意固体节点与 cut link，以及速度入口、零梯度/对流/定压
+//  出口补丁；碰撞支持 BGK 与 CentralMoment，可叠加 Smagorinsky 或 Wale
+//  亚格子模型；浮点链路为 FP64。
 //
-//  三个内核与 CPU 端的分段一一对应：
+//  内核分段与宿主的 Moment 推进步骤一一对应：
 //
-//    moment_collide_kernel     节点局部：松弛 Pi，写 pi_post + omega_eff
-//    moment_gather_tile_kernel 邻居拉取：shared tile 里缓存重建输入，
-//                              按方向累加 (rho, rho*u, 二阶矩) 写下一层
+//    moment_collide_kernel       节点局部：松弛 Pi，写 pi_post + omega_eff
+//    moment_gather_tile_kernel   邻居拉取：shared tile 缓存重建输入，按方向
+//                                累加 (rho, rho*u, 二阶矩) 写下一层
 //    moment_cut_link_wall_kernel 每个 cut link 重建反弹值，把矩贡献加到目标点，
-//                              并把动量交换累计成壁面力
+//                                并把动量交换累计成壁面力
+//    非周期面补丁内核           按记录写入口/出口节点，排在壁面之后
 //
 //  重建公式（平衡态、Pi 的二阶 Hermite 投影、三阶张量、Guo 力增量）在本文件
-//  里独立实现，与以下三个头文件逐表达式对应：
-//
-//    dynamics/rules/bgk_rule.hpp            equilibrium_from / relax_pi
-//    dynamics/rules/central_moment_rule.hpp  relax_pi
-//    dynamics/rules/force_rule.hpp           effective/post_velocity,
-//                                            moment_pi_increment
-//    dynamics/relaxation/moment_relaxation_kernel.hpp  make_terms / parts
-//    boundaries/moment/cut_link_wall.hpp     apply_cut_link_wall
-//
-//  之所以不直接调用它们：这些函数带 OPENCAL_FORCEINLINE，在 nvcc 的 Windows
-//  宿主下会展开成 MSVC 的 __forceinline，不能用于 device 代码。公式本身很短，
-//  复制过来由 tests/test_moment_gpu_parity.cpp 的对拍测试保证不漂移。
+//  里独立实现，与规则头文件里的宿主公式逐表达式一致。之所以不直接调用宿主
+//  函数：它们带 OPENCAL_FORCEINLINE，在 nvcc 的 Windows 宿主下会展开成 MSVC
+//  的 __forceinline，不能用于 device 代码；两边的一致性靠逐项对拍守住。
 
 #include <OpenCAL/backend/moment_gpu.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
 
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
+#include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
+#include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 
 #include <cuda_runtime.h>
@@ -46,6 +43,7 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace opencal::backend {
@@ -54,8 +52,8 @@ namespace {
 using core::Index;
 using core::real_t;
 
-/// CUDA 调用的统一检查。本文件不依赖 backend/gpu_memory.hpp：那里的宿主定义
-/// 在 PDF 内核恢复之前不参与构建，Moment 设备引擎自带所需的全部缓冲。
+/// CUDA 调用的统一检查：Moment 设备引擎的缓冲分配、拷贝与内核启动都走
+/// runtime API，所有错误必须带上下文字符串抛出，避免只留下一句失败返回。
 inline void cuda_ok(cudaError_t status, const char *what)
 {
     if (status != cudaSuccess)
@@ -406,13 +404,14 @@ __device__ __forceinline__ DeviceTerms<D> make_node_terms(real_t rho,
 /// 分量（反弹值是流体点上的量），跳过既是正确的，也省掉一次无用的松弛。
 /// HAS_SOLID 是编译期开关：没有固体几何时这一句直接消失，周期算例的吞吐不受
 /// 影响。
-template <class Lattice, MomentGpuCollision KIND, bool ORDER3, bool HAS_SOLID>
+template <class Lattice, MomentGpuCollision KIND, MomentGpuSgs SGS,
+          bool ORDER3, bool HAS_SOLID>
 __global__ void __launch_bounds__(256) moment_collide_kernel(
     const real_t *__restrict__ macro_in, const real_t *__restrict__ pi_in,
     real_t *__restrict__ pi_post, real_t *__restrict__ omega_eff,
     real_t *__restrict__ t3_out, const std::uint8_t *__restrict__ solid,
-    Index num_nodes, Index stride, real_t omega, real_t fx, real_t fy,
-    real_t fz)
+    Index num_nodes, Index stride, real_t omega, real_t smag_cs,
+    real_t wale_cw, real_t fx, real_t fy, real_t fz)
 {
     constexpr int D = Lattice::D;
     constexpr int NPI = D * (D + 1) / 2;
@@ -436,9 +435,47 @@ __global__ void __launch_bounds__(256) moment_collide_kernel(
     for (int c = 0; c < NPI; ++c)
         pi[c] = pi_in[static_cast<Index>(c) * stride + n];
 
-    // 松弛：BGK 全部按 (1-omega) 衰减；CentralMoment 先去掉迹再衰减。
+    // 亚格子模型：与宿主 fill_relaxation_rates 同一算式，由当前 Pi 估计
+    // 应变率并得到有效松弛率。nu_t=0 时保留分子 omega，使关闭模型（零系数）
+    // 与无 SGS 路径逐位一致，而不是经过 1/tau0 往返舍入。
+    real_t omega_node = omega;
+    if constexpr (SGS != MomentGpuSgs::None)
+    {
+        if (rho > real_t(0))
+        {
+            const real_t tau0 = real_t(1) / omega;
+            const real_t factor =
+                -real_t(1) / (real_t(2) * rho * Lattice::cs_sq * tau0);
+            core::Tensor2<D, real_t> S;
+            for (int a = 0; a < D; ++a)
+                for (int b = 0; b < D; ++b)
+                    S(a, b) = pi[pidx<D>(a, b)] * factor;
+            real_t nu_t = real_t(0);
+            if constexpr (SGS == MomentGpuSgs::Smagorinsky)
+            {
+                const dynamics::SmagorinskySgs model(smag_cs);
+                nu_t = model.compute_nu_t(S);
+            }
+            else
+            {
+                const dynamics::WaleSgs model(wale_cw);
+                nu_t = model.compute_nu_t(S);
+            }
+            if (nu_t != real_t(0))
+            {
+                real_t tau_eff = tau0 + real_t(3) * nu_t;
+                tau_eff = tau_eff < real_t(0.5001)
+                              ? real_t(0.5001)
+                              : (real_t(100) < tau_eff ? real_t(100)
+                                                       : tau_eff);
+                omega_node = real_t(1) / tau_eff;
+            }
+        }
+    }
+
+    // 松弛：BGK 全部按 (1-omega_eff) 衰减；CentralMoment 先去掉迹再衰减。
     real_t relaxed[NPI];
-    const real_t relax = real_t(1) - omega;
+    const real_t relax = real_t(1) - omega_node;
     if constexpr (KIND == MomentGpuCollision::Bgk)
     {
         for (int c = 0; c < NPI; ++c)
@@ -469,13 +506,14 @@ __global__ void __launch_bounds__(256) moment_collide_kernel(
         }
     }
 
-    omega_eff[n] = omega;
+    omega_eff[n] = omega_node;
 
     // 后碰撞速度：有力时就是 CPU rules::post_velocity 的结果，gather 的平衡态
     // 与三阶项都以它为准。
     real_t u_terms[3] = {u[0], u[1], u[2]};
 
-    // Guo 源对二阶矩的增量。与 CPU stage_i_collide 的加力分支同式。
+    // Guo 源对二阶矩的增量。与 CPU stage_i_collide 的加力分支同式，半力系数
+    // 使用该点实际生效的 omega_eff（与 CPU moment_pi_increment 一致）。
     const bool has_force = fx != real_t(0) || fy != real_t(0) || fz != real_t(0);
     if (has_force && rho > real_t(0))
     {
@@ -491,12 +529,12 @@ __global__ void __launch_bounds__(256) moment_collide_kernel(
             u_terms[d] = u_post[d];
         }
 
-        const real_t half = real_t(1) - real_t(0.5) * omega;
+        const real_t half = real_t(1) - real_t(0.5) * omega_node;
         for (int a = 0; a < D; ++a)
             for (int b = a; b < D; ++b)
             {
                 const real_t velocity_part = relax * u[a] * u[b] +
-                                             omega * u_phys[a] * u_phys[b] -
+                                             omega_node * u_phys[a] * u_phys[b] -
                                              u_post[a] * u_post[b];
                 const real_t force_part =
                     half * (u_phys[a] * force[b] + force[a] * u_phys[b]);
@@ -563,8 +601,9 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
     real_t *__restrict__ macro_out, real_t *__restrict__ pi_out,
     const real_t *__restrict__ macro_in, const real_t *__restrict__ pi_post,
     const real_t *__restrict__ t3_in, const std::uint8_t *__restrict__ solid,
-    int nx, int ny, int nz, Index stride, real_t fx, real_t fy, real_t fz,
-    int pmask, int *__restrict__ diverge)
+    const std::uint8_t *__restrict__ owned, int nx, int ny, int nz,
+    Index stride, real_t fx, real_t fy, real_t fz, int pmask,
+    int *__restrict__ diverge)
 {
     constexpr int D = Lattice::D;
     constexpr int Q = Lattice::Q;
@@ -681,6 +720,15 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
                 continue;
         }
 
+        const Index n = static_cast<Index>(gx) +
+                        static_cast<Index>(nx) *
+                            (static_cast<Index>(gy) +
+                             static_cast<Index>(ny) * static_cast<Index>(gz));
+        // 归属掩码只决定这个点是否写出下一层；非归属的 halo 或物理面点仍要
+        // 参与上面的 shared 装载，因为它们是内部点的合法邻居。
+        if (owned != nullptr && owned[n] == 0)
+            continue;
+
         real_t sum_rho = real_t(0);
         real_t sum_u[3] = {real_t(0), real_t(0), real_t(0)};
         real_t sum_m[3][3] = {{real_t(0), real_t(0), real_t(0)},
@@ -779,11 +827,6 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
         for (int d = 0; d < D; ++d)
             u[d] = sum_u[d] / rho;
 
-        const Index n = static_cast<Index>(gx) +
-                        static_cast<Index>(nx) *
-                            (static_cast<Index>(gy) +
-                             static_cast<Index>(ny) * static_cast<Index>(gz));
-
         macro_out[n] = rho;
         for (int d = 0; d < D; ++d)
             macro_out[static_cast<Index>(1 + d) * stride + n] = u[d];
@@ -798,6 +841,98 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
         // 把这一步的行刑结果告诉宿主。
         if (!isfinite(rho))
             atomicOr(diverge, 1);
+    }
+}
+
+// ============================================================================
+//  halo 打包/解包：设备侧交换载荷与 ghost 缓存刷新
+// ============================================================================
+//
+// 载荷布局与宿主 MomentHaloPack 一致：每个节点依次是 rho、D 个速度、n_pi 个
+// pi_post、omega_eff。发送节点需要的是后碰撞状态；固体发送节点没有碰撞结果，
+// 写当前层的 rho/u、零 pi 与分子 omega，既不读未初始化内存，也与宿主 kernel
+// 构造时的初值一致。
+//
+// 解包除了写回当前层的 rho/u、pi_post 与 omega_eff，还要重算三阶缓存：宿主
+// 在 gather 里按节点现场算三阶项，设备把三阶项缓存在全局数组里，ghost 点的
+// t3 不刷新时 gather 会读到交换前的值。
+
+template <class Lattice>
+__global__ void __launch_bounds__(256) moment_halo_pack_kernel(
+    const real_t *__restrict__ macro_in, const real_t *__restrict__ pi_post,
+    const real_t *__restrict__ omega_eff,
+    const std::uint8_t *__restrict__ solid, const Index *__restrict__ nodes,
+    Index count, Index stride, int payload, real_t omega,
+    real_t *__restrict__ out)
+{
+    constexpr int D = Lattice::D;
+    constexpr int NPI = D * (D + 1) / 2;
+    const Index slot =
+        static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (slot >= count)
+        return;
+
+    const Index n = nodes[slot];
+    real_t *dst = out + slot * static_cast<Index>(payload);
+    dst[0] = macro_in[n];
+    for (int d = 0; d < D; ++d)
+        dst[1 + d] = macro_in[static_cast<Index>(1 + d) * stride + n];
+
+    const bool is_solid = solid != nullptr && solid[n] != 0;
+    for (int c = 0; c < NPI; ++c)
+        dst[1 + D + c] =
+            is_solid ? real_t(0)
+                     : pi_post[static_cast<Index>(c) * stride + n];
+    dst[1 + D + NPI] = is_solid ? omega : omega_eff[n];
+}
+
+template <class Lattice, bool ORDER3>
+__global__ void __launch_bounds__(256) moment_halo_unpack_kernel(
+    const real_t *__restrict__ in, const Index *__restrict__ nodes,
+    Index count, Index stride, int payload, real_t *__restrict__ macro_out,
+    real_t *__restrict__ pi_post, real_t *__restrict__ omega_eff,
+    real_t *__restrict__ t3_out, real_t fx, real_t fy, real_t fz)
+{
+    constexpr int D = Lattice::D;
+    constexpr int NPI = D * (D + 1) / 2;
+    constexpr int NT3 = (D == 2) ? 2 : 7;
+    const Index slot =
+        static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (slot >= count)
+        return;
+
+    const Index n = nodes[slot];
+    const real_t *src = in + slot * static_cast<Index>(payload);
+    const real_t rho = src[0];
+    macro_out[n] = rho;
+    real_t u[3] = {src[1], D >= 2 ? src[2] : real_t(0),
+                   D >= 3 ? src[3] : real_t(0)};
+    for (int d = 0; d < D; ++d)
+        macro_out[static_cast<Index>(1 + d) * stride + n] = u[d];
+    for (int c = 0; c < NPI; ++c)
+        pi_post[static_cast<Index>(c) * stride + n] = src[1 + D + c];
+    omega_eff[n] = src[1 + D + NPI];
+
+    if constexpr (ORDER3)
+    {
+        real_t t3_local[NT3] = {};
+        if (rho > real_t(0))
+        {
+            const real_t force[3] = {fx, fy, fz};
+            if (force[0] != real_t(0) || force[1] != real_t(0) ||
+                force[2] != real_t(0))
+            {
+                const real_t invrho = real_t(1) / rho;
+                for (int d = 0; d < D; ++d)
+                    u[d] += force[d] * invrho;
+            }
+            real_t pi_local[NPI];
+            for (int c = 0; c < NPI; ++c)
+                pi_local[c] = src[1 + D + c];
+            compute_third<D>(rho, u, pi_local, t3_local);
+        }
+        for (int c = 0; c < NT3; ++c)
+            t3_out[static_cast<Index>(c) * stride + n] = t3_local[c];
     }
 }
 
@@ -1173,14 +1308,15 @@ __global__ void __launch_bounds__(256) moment_wall_force_reduce_kernel(
 }
 
 // ============================================================================
-//  第四段：非周期面补丁（入口 / 零梯度出口 / 对流出口）
+//  第四段：非周期面补丁（入口 / 零梯度出口 / 对流出口 / 定压出口）
 // ============================================================================
 //
-//  一条记录一个节点，写下一层；三种算式与宿主侧对应类的 post_stream 逐行一致：
+//  一条记录一个节点，写下一层；四种算式与宿主侧对应类的 post_stream 逐行一致：
 //
 //    kind 0  入口：rho、u 取给定值，Pi 清零
 //    kind 1  零梯度：把 donor 的下一层（gather 刚写完）整份拷过来
 //    kind 2  对流：(cur + c * nxt[donor]) / (1 + c)，rho/u/Pi 同一支
+//    kind 3  定压出口：rho 取给定目标，u 与 Pi 取 donor 的下一层
 //
 //  与壁面内核先后有序：gather 写完下一层 -> 壁面纠正 -> 补丁，正是宿主侧
 //  Stream -> 壁面 -> ApplyBoundary 的顺序。
@@ -1240,20 +1376,38 @@ __global__ void __launch_bounds__(256) moment_patch_kernel(
         return;
     }
 
-    // 对流出口：当前层与新一层的 donor 按 1:(c) 混合。
-    const real_t c = e.coefficient;
-    const real_t inv = real_t(1) / (real_t(1) + c);
-    macro_out[n] = (macro_cur[n] + c * macro_out[dn]) * inv;
-    for (int d = 0; d < D; ++d)
+    if (e.kind == 3)
     {
-        const Index off = static_cast<Index>(1 + d) * stride;
-        macro_out[off + n] = (macro_cur[off + n] + c * macro_out[off + dn]) * inv;
+        macro_out[n] = e.rho;
+        for (int d = 0; d < D; ++d)
+            macro_out[static_cast<Index>(1 + d) * stride + n] =
+                macro_out[static_cast<Index>(1 + d) * stride + dn];
+        for (int c = 0; c < NPI; ++c)
+            pi_out[static_cast<Index>(c) * stride + n] =
+                pi_out[static_cast<Index>(c) * stride + dn];
+        return;
     }
-    for (int ci = 0; ci < NPI; ++ci)
+
+    if (e.kind == 2)
     {
-        const Index off = static_cast<Index>(ci) * stride;
-        pi_out[off + n] = (pi_cur[off + n] + c * pi_out[off + dn]) * inv;
+        // 对流出口：当前层与新一层的 donor 按 1:(c) 混合。
+        const real_t c = e.coefficient;
+        const real_t inv = real_t(1) / (real_t(1) + c);
+        macro_out[n] = (macro_cur[n] + c * macro_out[dn]) * inv;
+        for (int d = 0; d < D; ++d)
+        {
+            const Index off = static_cast<Index>(1 + d) * stride;
+            macro_out[off + n] =
+                (macro_cur[off + n] + c * macro_out[off + dn]) * inv;
+        }
+        for (int ci = 0; ci < NPI; ++ci)
+        {
+            const Index off = static_cast<Index>(ci) * stride;
+            pi_out[off + n] = (pi_cur[off + n] + c * pi_out[off + dn]) * inv;
+        }
     }
+    // 未识别的补丁类型保持原值，不能落入对流公式：宿主与设备的类型编号
+    // 一旦不一致，套用任何写入公式都会把节点状态改坏。
 }
 
 // ============================================================================
@@ -1269,6 +1423,13 @@ public:
                         const MomentGpuHostLayers &layers)
         : cfg_(config), host_(layers)
     {
+        if (cfg_.sgs != MomentGpuSgs::None &&
+            cfg_.sgs != MomentGpuSgs::Smagorinsky &&
+            cfg_.sgs != MomentGpuSgs::Wale)
+            throw std::invalid_argument(
+                "moment gpu: unsupported SGS model for the collide kernel");
+        if (cfg_.halo_payload <= 0)
+            cfg_.halo_payload = 1 + cfg_.dimension + cfg_.n_pi + 1;
         for (int layer = 0; layer < 2; ++layer)
         {
             macro_[layer].reset(cfg_.stride, cfg_.n_macro);
@@ -1314,6 +1475,11 @@ public:
                 solid_.upload(cfg_.solid, stream_);
             else
                 solid_.zero(stream_); // 没给位图就当作全流体
+            if (cfg_.owned != nullptr)
+            {
+                owned_.reset(nodes * sizeof(std::uint8_t));
+                owned_.upload(cfg_.owned, stream_);
+            }
         }
         build_wall_links();
         // gather 的两条判断（固体、域外）共用同一个 shared 标记位，所以只要
@@ -1325,12 +1491,18 @@ public:
                             record_size(),
                         real_t(0));
 
+        const char *sgs_name = "None";
+        if (cfg_.sgs == MomentGpuSgs::Smagorinsky)
+            sgs_name = "Smagorinsky";
+        else if (cfg_.sgs == MomentGpuSgs::Wale)
+            sgs_name = "Wale";
         std::string label = "GPU moment q=" + std::to_string(cfg_.q) +
                             " order=" + std::to_string(cfg_.reconstruction_order) +
                             " collision=" +
                             (cfg_.collision == MomentGpuCollision::Bgk
                                  ? "BGK"
-                                 : "CentralMoment");
+                                 : "CentralMoment") +
+                            " sgs=" + sgs_name;
         label_ = std::move(label);
     }
 
@@ -1419,6 +1591,11 @@ public:
 
     void swap() override { parity_ ^= 1; }
 
+    void set_parity(int parity) override
+    {
+        parity_ = parity != 0 ? 1 : 0;
+    }
+
     void set_body_force(const std::array<real_t, 3> &force) override
     {
         cfg_.body_force = force;
@@ -1481,9 +1658,68 @@ public:
         }
     }
 
+    /// 从设备当前层的后碰撞状态打包 halo 载荷。宿主层在两次同步之间不
+    /// 是权威，所以这里不能让调用方从宿主视图取数；节点表与载荷都经设备
+    /// 暂存缓冲，两次拷贝在同一流上并等待完成后再交给传输层。
+    void pack_halo(const Index *nodes, Index count, real_t *buffer) override
+    {
+        if (count <= 0)
+            return;
+        ensure_halo_scratch(count);
+        cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
+                                static_cast<std::size_t>(count) * sizeof(Index),
+                                cudaMemcpyHostToDevice, stream_),
+                "halo nodes upload");
+        dispatch_halo_pack(count, static_cast<real_t *>(halo_values_.data()));
+        cuda_ok(cudaMemcpyAsync(buffer, halo_values_.data(),
+                                static_cast<std::size_t>(count) *
+                                    static_cast<std::size_t>(cfg_.halo_payload) *
+                                    sizeof(real_t),
+                                cudaMemcpyDeviceToHost, stream_),
+                "halo pack download");
+        cuda_ok(cudaStreamSynchronize(stream_), "halo pack sync");
+    }
+
+    /// 把收到的 halo 载荷写进 ghost 节点的当前层与内核缓存，并刷新三阶缓存。
+    /// 等待上传与内核完成，调用方可以立即复用宿主缓冲。
+    void unpack_halo(const Index *nodes, Index count,
+                     const real_t *buffer) override
+    {
+        if (count <= 0)
+            return;
+        ensure_halo_scratch(count);
+        cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
+                                static_cast<std::size_t>(count) * sizeof(Index),
+                                cudaMemcpyHostToDevice, stream_),
+                "halo nodes upload");
+        cuda_ok(cudaMemcpyAsync(halo_values_.data(), buffer,
+                                static_cast<std::size_t>(count) *
+                                    static_cast<std::size_t>(cfg_.halo_payload) *
+                                    sizeof(real_t),
+                                cudaMemcpyHostToDevice, stream_),
+                "halo payload upload");
+        dispatch_halo_unpack(count);
+        cuda_ok(cudaStreamSynchronize(stream_), "halo unpack sync");
+    }
+
     const char *name() const override { return label_.c_str(); }
 
 private:
+    void ensure_halo_scratch(Index count)
+    {
+        if (cfg_.halo_payload <= 0)
+            throw std::logic_error("moment gpu: halo payload layout is missing");
+        const std::size_t node_bytes =
+            static_cast<std::size_t>(count) * sizeof(Index);
+        if (halo_nodes_.bytes() < node_bytes)
+            halo_nodes_.reset(node_bytes);
+        const std::size_t value_bytes =
+            static_cast<std::size_t>(count) *
+            static_cast<std::size_t>(cfg_.halo_payload) * sizeof(real_t);
+        if (halo_values_.bytes() < value_bytes)
+            halo_values_.reset(value_bytes);
+    }
+
     void copy_h2d(const real_t *src, DeviceBuffer &dst, int comps)
     {
         const std::size_t bytes = static_cast<std::size_t>(comps) *
@@ -1505,28 +1741,56 @@ private:
         cuda_ok(cudaStreamSynchronize(stream_), "download sync");
     }
 
-    template <class Lattice, bool ORDER3, bool HAS_SOLID>
-    void launch_collide(unsigned blocks)
+    template <class Lattice, MomentGpuCollision KIND, MomentGpuSgs SGS,
+              bool ORDER3, bool HAS_SOLID>
+    void launch_collide_one(unsigned blocks)
     {
         const real_t fx = cfg_.body_force[0];
         const real_t fy = cfg_.body_force[1];
         const real_t fz = cfg_.body_force[2];
         const auto *solid =
             static_cast<const std::uint8_t *>(solid_.data());
-        if (cfg_.collision == MomentGpuCollision::Bgk)
-            moment_collide_kernel<Lattice, MomentGpuCollision::Bgk, ORDER3,
-                                  HAS_SOLID><<<blocks, kThreads, 0, stream_>>>(
+        moment_collide_kernel<Lattice, KIND, SGS, ORDER3, HAS_SOLID>
+            <<<blocks, kThreads, 0, stream_>>>(
                 macro_[parity_].data(), pi_[parity_].data(), pi_post_.data(),
                 omega_.data(), t3_.data(), solid, cfg_.num_nodes, cfg_.stride,
-                cfg_.omega, fx, fy, fz);
-        else
-            moment_collide_kernel<Lattice, MomentGpuCollision::CentralMoment,
-                                  ORDER3, HAS_SOLID>
-                <<<blocks, kThreads, 0, stream_>>>(
-                    macro_[parity_].data(), pi_[parity_].data(),
-                    pi_post_.data(), omega_.data(), t3_.data(), solid,
-                    cfg_.num_nodes, cfg_.stride, cfg_.omega, fx, fy, fz);
+                cfg_.omega, cfg_.smagorinsky_cs, cfg_.wale_cw, fx, fy, fz);
         cuda_ok(cudaGetLastError(), "collide launch");
+    }
+
+    template <class Lattice, bool ORDER3, bool HAS_SOLID>
+    void launch_collide(unsigned blocks)
+    {
+        // 碰撞规则与亚格子模型各自选择内核特化；None 的实例在编译期去掉
+        // 全部 SGS 分支，保持无模型路径的代码形态。
+        const auto launch_for = [&](auto tag) {
+            constexpr MomentGpuSgs SGS = decltype(tag)::value;
+            if (cfg_.collision == MomentGpuCollision::Bgk)
+                launch_collide_one<Lattice, MomentGpuCollision::Bgk, SGS,
+                                   ORDER3, HAS_SOLID>(blocks);
+            else
+                launch_collide_one<Lattice,
+                                   MomentGpuCollision::CentralMoment, SGS,
+                                   ORDER3, HAS_SOLID>(blocks);
+        };
+        switch (cfg_.sgs)
+        {
+        case MomentGpuSgs::None:
+            launch_for(std::integral_constant<MomentGpuSgs,
+                                              MomentGpuSgs::None>{});
+            break;
+        case MomentGpuSgs::Smagorinsky:
+            launch_for(std::integral_constant<MomentGpuSgs,
+                                              MomentGpuSgs::Smagorinsky>{});
+            break;
+        case MomentGpuSgs::Wale:
+            launch_for(std::integral_constant<MomentGpuSgs,
+                                              MomentGpuSgs::Wale>{});
+            break;
+        default:
+            throw std::invalid_argument(
+                "moment gpu: unsupported SGS model for the collide kernel");
+        }
     }
 
     template <class Lattice>
@@ -1562,10 +1826,86 @@ private:
             <<<dim3(gx, gy, gz), threads, shared_bytes, stream_>>>(
                 macro_[parity_ ^ 1].data(), pi_[parity_ ^ 1].data(),
                 macro_[parity_].data(), pi_post_.data(), t3_.data(),
-                static_cast<const std::uint8_t *>(solid_.data()), cfg_.nx,
-                cfg_.ny, cfg_.nz, cfg_.stride, cfg_.body_force[0],
+                static_cast<const std::uint8_t *>(solid_.data()),
+                owned_.bytes() > 0
+                    ? static_cast<const std::uint8_t *>(owned_.data())
+                    : nullptr,
+                cfg_.nx, cfg_.ny, cfg_.nz, cfg_.stride, cfg_.body_force[0],
                 cfg_.body_force[1], cfg_.body_force[2], pmask_, diverge_);
         cuda_ok(cudaGetLastError(), "gather launch");
+    }
+
+    template <class Lattice>
+    void launch_halo_pack(Index count, real_t *out)
+    {
+        const unsigned blocks = static_cast<unsigned>(
+            (static_cast<std::size_t>(count) + kThreads - 1) / kThreads);
+        moment_halo_pack_kernel<Lattice><<<blocks, kThreads, 0, stream_>>>(
+            macro_[parity_].data(), pi_post_.data(), omega_.data(),
+            static_cast<const std::uint8_t *>(solid_.data()),
+            static_cast<const Index *>(halo_nodes_.data()), count, cfg_.stride,
+            cfg_.halo_payload, cfg_.omega, out);
+        cuda_ok(cudaGetLastError(), "halo pack launch");
+    }
+
+    void dispatch_halo_pack(Index count, real_t *out)
+    {
+        switch (cfg_.q)
+        {
+        case 9:
+            launch_halo_pack<core::lattice::D2Q9>(count, out);
+            return;
+        case 19:
+            launch_halo_pack<core::lattice::D3Q19>(count, out);
+            return;
+        case 27:
+            launch_halo_pack<core::lattice::D3Q27>(count, out);
+            return;
+        default:
+            throw std::invalid_argument("moment gpu: unsupported lattice");
+        }
+    }
+
+    template <class Lattice, bool ORDER3>
+    void launch_halo_unpack(Index count)
+    {
+        const unsigned blocks = static_cast<unsigned>(
+            (static_cast<std::size_t>(count) + kThreads - 1) / kThreads);
+        moment_halo_unpack_kernel<Lattice, ORDER3>
+            <<<blocks, kThreads, 0, stream_>>>(
+                static_cast<const real_t *>(halo_values_.data()),
+                static_cast<const Index *>(halo_nodes_.data()), count,
+                cfg_.stride, cfg_.halo_payload, macro_[parity_].data(),
+                pi_post_.data(), omega_.data(), t3_.data(), cfg_.body_force[0],
+                cfg_.body_force[1], cfg_.body_force[2]);
+        cuda_ok(cudaGetLastError(), "halo unpack launch");
+    }
+
+    template <class Lattice>
+    void launch_halo_unpack(Index count)
+    {
+        if (cfg_.reconstruction_order >= 3)
+            launch_halo_unpack<Lattice, true>(count);
+        else
+            launch_halo_unpack<Lattice, false>(count);
+    }
+
+    void dispatch_halo_unpack(Index count)
+    {
+        switch (cfg_.q)
+        {
+        case 9:
+            launch_halo_unpack<core::lattice::D2Q9>(count);
+            return;
+        case 19:
+            launch_halo_unpack<core::lattice::D3Q19>(count);
+            return;
+        case 27:
+            launch_halo_unpack<core::lattice::D3Q27>(count);
+            return;
+        default:
+            throw std::invalid_argument("moment gpu: unsupported lattice");
+        }
     }
 
     template <class Lattice, bool ORDER3>
@@ -1730,6 +2070,8 @@ private:
     /// 负责，内核不写它，壁面也不在它上面作用。
     bool owns_node(Index n) const
     {
+        if (cfg_.owned != nullptr)
+            return cfg_.owned[n] != 0;
         Index rem = n;
         for (int d = 0; d < cfg_.dimension; ++d)
         {
@@ -1839,6 +2181,9 @@ private:
     DeviceBuffer omega_;
     DeviceBuffer t3_;
     DeviceRaw solid_;
+    DeviceRaw owned_;
+    DeviceRaw halo_nodes_;
+    DeviceRaw halo_values_;
     DeviceRaw wall_links_;
     DeviceRaw wall_nodes_data_;
     DeviceRaw wall_offsets_;
@@ -1885,6 +2230,18 @@ std::unique_ptr<MomentGpuEngine> make_moment_gpu_engine(
         error =
             "Execution.Backend: no CUDA device is available; choose CpuSerial "
             "or CpuOmp";
+        return nullptr;
+    }
+    // 一个 rank 固定落在一张卡上：同一 rank 的多个块共用一张设备，不同
+    // rank 按模设备数错开，避免多进程争用同一张卡。
+    const int rank = communication::MpiGuard::instance().rank();
+    const int device = ((rank % devices) + devices) % devices;
+    const cudaError_t device_status = cudaSetDevice(device);
+    if (device_status != cudaSuccess)
+    {
+        error = std::string("Execution.Backend: cannot select CUDA device ") +
+                std::to_string(device) + ": " +
+                cudaGetErrorString(device_status);
         return nullptr;
     }
 

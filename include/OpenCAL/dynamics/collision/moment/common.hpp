@@ -59,6 +59,14 @@ inline void fill_relaxation_rates(const View &cur,
             const real_t factor = -real_t(1) / (real_t(2) * rho * cs2 * tau0);
             const real_t nu_t = sgs.compute_nu_t(Pi * factor);
 
+            // Zero eddy viscosity keeps the molecular rate bit for bit rather
+            // than round-tripping through 1 / tau0.  Disabling the model by a
+            // zero constant therefore reproduces the no-SGS run exactly.
+            if (nu_t == real_t(0)) {
+                omega_eff[n] = omega;
+                return;
+            }
+
             real_t tau_eff = tau0 + real_t(3) * nu_t;
             tau_eff = std::clamp(tau_eff, real_t(0.5001), real_t(100));
             omega_eff[n] = real_t(1) / tau_eff;

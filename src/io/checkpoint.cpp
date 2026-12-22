@@ -9,6 +9,7 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <algorithm>
@@ -122,15 +123,25 @@ bool CheckpointManager::save_to_path(const std::string &filepath,
             std::filesystem::remove(tmp, ec);
             return false;
         }
+        // 关闭阶段也可能报告写失败（例如磁盘写满时缓冲在 close 才刷出）：
+        // 不检查会先替换最终文件，留下无法解析的快照。
+        out.close();
+        if (out.fail())
+        {
+            OPENCAL_ERROR("CheckpointManager: stream error while closing ", tmp,
+                          " — discarded");
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
     }
 
-    std::error_code ec;
-    std::filesystem::remove(filepath, ec);
-    std::filesystem::rename(tmp, filepath, ec);
-    if (ec)
+    // 临时文件落盘后原子替换到最终名：先删再改名会让已有快照短暂消失，
+    // 期间恢复或清理都可能把它当成不存在的文件。
+    if (!io::replace_file(filepath, tmp))
     {
-        OPENCAL_ERROR("CheckpointManager: cannot publish ", filepath, ": ",
-                      ec.message());
+        std::error_code ec;
+        OPENCAL_ERROR("CheckpointManager: cannot publish ", filepath);
         std::filesystem::remove(tmp, ec);
         return false;
     }

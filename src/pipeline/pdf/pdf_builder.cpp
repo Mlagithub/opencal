@@ -486,15 +486,9 @@ static void compile_gpu_setup(CompileContext& ctx)
             // 否则两边可能对同一个 block 用不同的碰撞类型。
             const std::string& collision_type = d.collision_type;
 
-            // 所有碰撞类型现在均通过 combinator 路径支持 GPU
-            if (collision_type != "BGK" &&
-                collision_type != "TRT" &&
-                collision_type != "MRT" &&
-                collision_type != "Cumulant" &&
-                collision_type != "Regularized" &&
-                collision_type != "Smagorinsky" &&
-                collision_type != "Wale" &&
-                collision_type != "CentralMoment")
+            // 所有碰撞类型现在均通过 combinator 路径支持 GPU；是否建镜像
+            // 与恢复端的判定共用同一个谓词，避免两侧的分布下标错位。
+            if (!backend::collision_has_device_mirror(collision_type))
             {
                 OPENCAL_INFO("GPU: collision type '", collision_type,
                              "' not GPU-accelerated; using CPU for '", d.name, "'");

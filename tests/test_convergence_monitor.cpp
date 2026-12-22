@@ -1,16 +1,32 @@
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #include <type_traits>
+
+namespace opencal::communication {
+
+/// 单测改写本进程的 rank 观测量，用来验证多 rank 输出只由 rank 0 创建。
+struct MpiGuardTestAccess {
+    static void set(int rank, int size, bool enabled) {
+        MpiGuard::instance().set(rank, size, enabled);
+    }
+};
+
+} // namespace opencal::communication
 
 namespace
 {
@@ -328,6 +344,132 @@ TEST(ConvergenceMonitor, EmptySampleContributesZeroWithoutInvalidating) {
 
     EXPECT_NEAR(monitor.residual(), 0.0, kRealTol);
     EXPECT_TRUE(monitor.has_converged());
+}
+
+namespace {
+
+struct MpiRankScope {
+    MpiRankScope(int rank, int size) {
+        opencal::communication::MpiGuardTestAccess::set(rank, size, size > 1);
+    }
+    ~MpiRankScope() {
+        opencal::communication::MpiGuardTestAccess::set(0, 1, false);
+    }
+    MpiRankScope(const MpiRankScope&) = delete;
+    MpiRankScope& operator=(const MpiRankScope&) = delete;
+};
+
+std::filesystem::path monitor_temp_dir(const char* name) {
+    auto dir = std::filesystem::temp_directory_path() / name;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+} // namespace
+
+/// 残差 CSV 是全局归约结果：非 root 打开会截断/交错同一文件，因此只有
+/// rank 0 创建与追加。
+TEST(ConvergenceMonitor, CsvOutputOnlyOpenedByRootRank) {
+    const auto dir = monitor_temp_dir("opencal_convergence_csv_rank");
+    const auto path = dir / "convergence.csv";
+
+    {
+        MpiRankScope mpi(1, 2);
+        TestField field;
+        ConvergenceMonitor monitor({sample_of(field)}, 1, 1e-3);
+        monitor.set_csv_output(path.string());
+        EXPECT_FALSE(std::filesystem::exists(path));
+    }
+    {
+        TestField field;
+        ConvergenceMonitor monitor({sample_of(field)}, 1, 1e-3);
+        monitor.process(1, 0);
+        EXPECT_FALSE(std::filesystem::exists(path));
+    }
+
+    {
+        MpiRankScope mpi(0, 2);
+        TestField field;
+        ConvergenceMonitor monitor({sample_of(field)}, 1, 1e-3);
+        monitor.set_csv_output(path.string());
+        EXPECT_TRUE(std::filesystem::exists(path));
+    }
+    {
+        TestField field;
+        ConvergenceMonitor monitor({sample_of(field)}, 1, 1e-3);
+        // 以 root 打开并写一行，用于验证非 root 没有改写这份内容。
+        monitor.set_csv_output(path.string());
+        monitor.process(2, 0);
+        monitor.process(4, 0);
+    }
+    const auto read_all = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+    };
+    const std::string root_written = read_all(path);
+    std::ifstream in(path);
+    std::string header;
+    std::getline(in, header);
+    EXPECT_EQ(header, "Step,ResidualL2,ResidualLinf,MaxVelocity");
+    std::string row;
+    EXPECT_TRUE(static_cast<bool>(std::getline(in, row)));
+    in.close();
+
+    // 非 root 即使拿到同一路径也不能打开（截断/改写）这份已有文件。
+    {
+        MpiRankScope mpi(1, 2);
+        TestField field;
+        ConvergenceMonitor monitor({sample_of(field)}, 1, 1e-3);
+        monitor.set_csv_output(path.string());
+    }
+    EXPECT_EQ(read_all(path), root_written);
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(StatisticsConvergenceMonitor, CsvOutputOnlyOpenedByRootRank) {
+    const auto dir = monitor_temp_dir("opencal_stat_convergence_csv_rank");
+    const auto path = dir / "stats.csv";
+
+    {
+        MpiRankScope mpi(1, 2);
+        TestField field;
+        StatisticsConvergenceMonitor monitor({sample_of(field)}, 2, 3, 1e-3,
+                                             0);
+        monitor.enable_csv_output(path.string());
+        EXPECT_FALSE(std::filesystem::exists(path));
+    }
+    {
+        TestField field;
+        StatisticsConvergenceMonitor monitor({sample_of(field)}, 2, 2, 1e-3,
+                                             0);
+        monitor.enable_csv_output(path.string());
+        EXPECT_TRUE(std::filesystem::exists(path));
+        monitor.process(2, 0);
+        monitor.process(4, 0);
+        monitor.finalize();
+    }
+    const auto read_all = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+    };
+    const std::string root_written = read_all(path);
+    EXPECT_FALSE(root_written.empty());
+
+    // 非 root 对同一路径执行打开与收尾，文件内容不得被截断或追加。
+    {
+        MpiRankScope mpi(1, 2);
+        TestField field;
+        StatisticsConvergenceMonitor monitor({sample_of(field)}, 2, 2, 1e-3,
+                                             0);
+        monitor.enable_csv_output(path.string());
+        monitor.finalize();
+    }
+    EXPECT_EQ(read_all(path), root_written);
+    std::filesystem::remove_all(dir);
 }
 
 } // namespace

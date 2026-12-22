@@ -261,8 +261,13 @@ bool ObserverOutput::write_vti_snapshot(
         // Add pieces — include ghost/halo layers so that the union of all
         // pieces exactly covers WholeExtent (required by VTK ImageData).
         // Adjacent pieces overlap by their halo width; ParaView renders the
-        // last-listed piece on top.  With correct halo exchange the overlap
-        // is harmless because the ghost data equals the neighbour's inner data.
+        // last-listed piece on top.  Whether the overlap carries valid
+        // neighbour data depends on the snapshot provider: a provider that
+        // leaves halo cells as placeholders (the moment adapter zeroes them
+        // because halo is not part of a block's committed layer) overlaps with
+        // placeholders instead of neighbour values.  Consumers must therefore
+        // restrict analysis to each piece's owned/inner region rather than
+        // trusting the overlap.
         for (const auto& box : layout.pieces) {
             const auto name =
                 naming::piece_stem(channel, step, index_width, box.key) + ".vti";

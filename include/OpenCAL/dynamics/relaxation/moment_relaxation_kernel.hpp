@@ -33,8 +33,12 @@
 //
 //  A node on a non-periodic face is a prescribed boundary: the gather leaves
 //  it alone and a boundary layer refills it after the wall pass.  Periodic
-//  faces wrap instead, so the interior test is the only place that decides
-//  which nodes this kernel is responsible for.
+//  faces wrap instead.  On a single block the faces of the grid are the
+//  domain faces, so the owned set follows from the periodic flags.  A
+//  halo-padded block instead needs the domain boundary to be expressed in
+//  global coordinates, because its local faces are halo cells; the owned set
+//  is therefore supplied explicitly when a block has halos, while the
+//  periodic flags keep describing only the wrap inside the block.
 
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
@@ -178,11 +182,16 @@ namespace opencal::dynamics::relaxation
     /// No subgrid model: the molecular relaxation rate is used everywhere.
     struct NoSgs
     {
+        static constexpr SgsVariant variant = SgsVariant::None;
+
         template <int D>
-        core::real_t compute_nu_t(const core::Tensor2<D, core::real_t> &) const
+        OPENCAL_HOST_DEV core::real_t
+        compute_nu_t(const core::Tensor2<D, core::real_t> &) const
         {
             return core::real_t(0);
         }
+
+        core::real_t coefficient() const { return core::real_t(0); }
     };
 
     template <typename Lattice = core::lattice::D3Q19,
@@ -314,6 +323,15 @@ namespace opencal::dynamics::relaxation
 
         const char *collision_name() const { return collision_name_.c_str(); }
 
+        /// Subgrid model identity and its configured constant.  The device
+        /// engine reads these to instantiate the same model with the same
+        /// coefficient instead of duplicating the configuration mapping.
+        static constexpr SgsVariant sgs_variant()
+        {
+            return SgsModel::variant;
+        }
+        core::real_t sgs_coefficient() const { return sgs_.coefficient(); }
+
         /// 2 keeps the classical second-order reconstruction; 3 adds the
         /// third-order Hermite term.  A single order is used for the whole
         /// grid, so the branch is uniform and cheap.
@@ -330,6 +348,21 @@ namespace opencal::dynamics::relaxation
         /// turning the lanes off is how a wide kernel is validated against the
         /// scalar node loop.
         void set_use_simd(bool enabled) { use_simd_ = enabled; }
+
+        /// Replace the derived interior test with an explicit owned mask.
+        /// A halo-padded block cannot infer the domain boundary from its local
+        /// faces, so its builder marks the inner non-solid nodes that are not
+        /// on a global non-periodic boundary.  The mask also decides which
+        /// nodes take the bulk fast path, so it is applied before any step.
+        void set_owned_mask(std::vector<std::uint8_t> mask)
+        {
+            if (mask.size() !=
+                static_cast<std::size_t>(grid_.num_nodes()))
+                throw std::invalid_argument(
+                    "MomentRelaxationKernel: owned mask must have one entry per node");
+            owned_ = std::move(mask);
+            recompute_bulk();
+        }
 
         // ── stage II ────────────────────────────────────────────────────────
 
@@ -416,10 +449,15 @@ namespace opencal::dynamics::relaxation
 
         const Grid &grid() const { return grid_; }
 
-        /// True when the node is not on a prescribed (non-periodic) face, so
-        /// the kernel is the one that writes it.
+        /// True when the node is owned by the gather.  Without an explicit
+        /// mask this is the single-block rule: every node not on a prescribed
+        /// (non-periodic) face is written by the kernel.  A halo-padded block
+        /// supplies a mask because its local faces are halo cells, not the
+        /// domain faces.
         bool owns_node(core::Index idx) const
         {
+            if (!owned_.empty())
+                return owned_[idx] != 0;
             core::Index rem = idx;
             for (int d = 0; d < dim; ++d)
             {
@@ -431,6 +469,12 @@ namespace opencal::dynamics::relaxation
             }
             return true;
         }
+
+        /// Explicit owned mask supplied by the builder; empty means the
+        /// single-block rule in owns_node() applies.  Device backends read the
+        /// same mask so their gather and wall kernels write the same node set
+        /// as the host kernel.
+        const std::vector<std::uint8_t> &owned_mask() const { return owned_; }
 
         /// Fluid nodes this kernel writes, in storage order.
         std::vector<core::Index> interior_nodes() const
@@ -855,10 +899,22 @@ namespace opencal::dynamics::relaxation
 
             // A node is bulk when every one of its Q padded neighbours is an
             // available fluid cell, so the gather can skip the mask entirely.
+            recompute_bulk();
+        }
+
+        /// Classify which owned fluid nodes can skip the neighbour mask.  It
+        /// depends on the owned set, so it is recomputed whenever a mask is
+        /// installed.
+        void recompute_bulk()
+        {
+            const core::Index n_nodes = grid_.num_nodes();
             for (core::Index i = 0; i < n_nodes; ++i)
             {
                 if (solid_[i] || !owns_node(i))
+                {
+                    bulk_[i] = 0;
                     continue;
+                }
                 const core::Index p = pidx_of_[i];
                 bool all = true;
                 for (int k = 0; k < Q && all; ++k)
@@ -1265,6 +1321,9 @@ namespace opencal::dynamics::relaxation
     private:
         Grid grid_;
         core::span<const std::uint8_t> solid_;
+        /// Explicit owned mask for a halo-padded block; empty selects the
+        /// single-block rule derived from the periodic flags.
+        std::vector<std::uint8_t> owned_;
         real_t omega_;
         SgsModel sgs_;
         std::vector<real_t> omega_eff_;

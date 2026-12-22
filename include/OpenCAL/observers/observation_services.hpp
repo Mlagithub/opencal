@@ -98,6 +98,10 @@ public:
     {
         return std::nullopt;
     }
+
+    /// 宿主状态被快照整体替换后调用。按 (step, parity) 缓存的结果可能在恢复
+    /// 后与键相同却属于旧内容，实现必须撤销这些缓存。
+    virtual void state_restored() {}
 };
 
 /// Neutral fallback used before a representation installs its services.

@@ -15,6 +15,7 @@
 
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 
 #include <stdexcept>
 #include <string>
@@ -51,11 +52,7 @@ inline constexpr RuleInfo kRuleTable[] = {
     {"Wale",           true, false, true, true, false, false, true},
 };
 
-inline constexpr const char* kDynamicsValueList =
-    "BGK, MRT, TRT, Regularized, Cumulant, CentralMoment, Smagorinsky, Wale";
-inline constexpr const char* kSgsValueList = "None, Smagorinsky, Wale";
-
-constexpr const RuleInfo* find_rule(std::string_view name)
+inline constexpr const RuleInfo* find_rule(std::string_view name)
 {
     for (const auto& rule : kRuleTable)
         if (std::string_view(rule.name) == name)
@@ -96,34 +93,36 @@ constexpr bool rule_supports(RepresentationKind representation,
 /// names the configuration field so the user can point at the YAML key.
 inline void validate_physics(RepresentationKind representation,
                              LatticeTag lattice,
-                             std::string_view dynamics,
-                             std::string_view sgs,
+                             const NormalizedPhysics& physics,
                              BackendKind backend,
                              bool has_body_force = false)
 {
-    std::string rule_name(dynamics);
-    std::string sgs_name = sgs.empty() ? std::string("None") : std::string(sgs);
-
-    // "Smagorinsky"/"Wale" as Dynamics are compatibility aliases for the base
-    // rule plus that LES wrapper.  Normalise before checking, so the alias and
-    // the orthogonal spelling follow the same path.
-    if ((rule_name == "Smagorinsky" || rule_name == "Wale") &&
-        sgs_name == "None") {
-        sgs_name = rule_name;
-        rule_name = "BGK";
-    }
-
-    if (sgs_name != "None" && sgs_name != "Smagorinsky" && sgs_name != "Wale") {
-        throw std::invalid_argument(
-            "Physics.Sgs: unknown value '" + sgs_name + "'; valid values: " +
-            kSgsValueList);
-    }
+    const std::string& rule_name = physics.dynamics;
+    const SgsVariant sgs_variant = physics.sgs;
+    const std::string sgs_name =
+        std::string(sgs_variant_name(sgs_variant));
 
     const RuleInfo* rule = find_rule(rule_name);
     if (rule == nullptr) {
         throw std::invalid_argument(
             "Physics.Dynamics: unknown value '" + rule_name +
             "'; valid values: " + kDynamicsValueList);
+    }
+
+    // Smagorinsky and Wale are both alias names for BGK plus their wrapper.
+    // An explicit Physics.Sgs leaves the alias as the base rule, which has no
+    // row of its own; explain how to split the two fields instead of letting
+    // the generic SGS-on-rule error hide the alias.
+    if ((rule_name == "Smagorinsky" || rule_name == "Wale") &&
+        sgs_variant != SgsVariant::None) {
+        throw std::invalid_argument(
+            "Physics.Dynamics: '" + rule_name +
+            "' is an SGS alias that already selects the " + rule_name +
+            " wrapper and cannot be combined with Physics.Sgs='" + sgs_name +
+            "'; either keep Physics.Sgs='" + sgs_name +
+            "' and set Physics.Dynamics to a base rule (BGK, MRT, TRT, "
+            "Regularized, Cumulant or CentralMoment), or set Physics.Sgs to "
+            "None to use the alias");
     }
 
     if (!rule_supports(representation, lattice, rule_name)) {
@@ -154,19 +153,18 @@ inline void validate_physics(RepresentationKind representation,
             " representation; valid lattices: D2Q9, D3Q19, D3Q27");
     }
 
-    if (sgs_name != "None") {
-        if (representation == RepresentationKind::Moment) {
-            throw std::invalid_argument(
-                "Physics.Sgs: '" + sgs_name +
-                "' is not available for the Moment representation; use None");
-        }
+    if (sgs_variant != SgsVariant::None) {
         if (!rule->supports_sgs) {
             throw std::invalid_argument(
                 "Physics.Sgs: '" + sgs_name + "' cannot be layered on rule '" +
                 rule_name + "'; use BGK, MRT, TRT, Regularized, Cumulant or "
                 "CentralMoment as the base rule");
         }
-        if (!rule_supports(RepresentationKind::Pdf, lattice, sgs_name)) {
+        // The PDF wrappers only exist for D2Q9 and D3Q19.  The Moment
+        // wrapper is lattice-agnostic because the base rule's Moment lattice
+        // support was already checked above.
+        if (representation == RepresentationKind::Pdf &&
+            !rule_supports(RepresentationKind::Pdf, lattice, sgs_name)) {
             throw std::invalid_argument(
                 "Physics.Sgs: '" + sgs_name + "' is not supported on " +
                 std::string(lattice_name(lattice)) +
@@ -195,23 +193,38 @@ inline void validate_physics(RepresentationKind representation,
             "CpuOmp, Cuda");
     }
 
-    if (backend == BackendKind::Cuda && sgs_name != "None") {
+    if (representation == RepresentationKind::Pdf &&
+        backend == BackendKind::Cuda && sgs_variant != SgsVariant::None) {
         throw std::invalid_argument(
-            "Execution.Backend: the GPU path does not apply an LES wrapper; "
-            "use CpuSerial or CpuOmp, or set Physics.Sgs to None");
+            "Execution.Backend: the GPU path does not apply an LES wrapper to "
+            "the Pdf representation; use CpuSerial or CpuOmp, or set "
+            "Physics.Sgs to None");
     }
 
     if (representation == RepresentationKind::Moment &&
         backend == BackendKind::Cuda) {
-        // S1 设备后端只实现 BGK 与 CentralMoment 的松弛：Cumulant 需要完整
-        // 的 cumulant 变换链，仍留在 CPU 上。
+        // Cumulant needs the full cumulant transform chain, which has no GPU
+        // kernel yet; SGS does not change that because the base rule still
+        // has to relax on the device.
         if (rule_name == "Cumulant") {
             throw std::invalid_argument(
-                "Physics.Dynamics: 'Cumulant' has no GPU kernel yet; use BGK "
-                "or CentralMoment with Execution.Backend=Cuda, or choose "
-                "CpuSerial/CpuOmp");
+                "Physics.Dynamics: 'Cumulant' has no GPU kernel yet (with or "
+                "without Physics.Sgs); use BGK or CentralMoment with "
+                "Execution.Backend=Cuda, or choose CpuSerial/CpuOmp");
         }
     }
+}
+
+inline void validate_physics(RepresentationKind representation,
+                             LatticeTag lattice,
+                             std::string_view dynamics,
+                             std::string_view sgs,
+                             BackendKind backend,
+                             bool has_body_force = false)
+{
+    validate_physics(representation, lattice,
+                     normalize_physics(dynamics, sgs), backend,
+                     has_body_force);
 }
 
 } // namespace opencal::dynamics

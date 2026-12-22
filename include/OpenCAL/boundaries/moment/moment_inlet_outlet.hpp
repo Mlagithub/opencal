@@ -2,6 +2,7 @@
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/boundaries/moment/convective_outlet.hpp>
+#include <OpenCAL/boundaries/moment/pressure_outlet.hpp>
 #include <OpenCAL/boundaries/moment/velocity_inlet.hpp>
 #include <OpenCAL/boundaries/moment/zero_gradient.hpp>
 
@@ -17,6 +18,8 @@ void register_inlet_outlet_conditions(BoundaryRegistry<D, MacroT, PiT> &registry
                  &ZeroGradientOutlet<D, MacroT, PiT>::make);
     registry.add(BoundaryKind::ConvectiveOutlet,
                  &ConvectiveOutlet<D, MacroT, PiT>::make);
+    registry.add(BoundaryKind::PressureOutlet,
+                 &PressureOutlet<D, MacroT, PiT>::make);
 }
 
 } // namespace opencal::boundaries::moment

@@ -126,8 +126,9 @@ namespace opencal::pipeline
 
         void process(core::Index step, int parity) const override;
 
-        /// The PDF payload is half of a snapshot, so the state must be host
-        /// resident before process() reads it.
+        /// 分布负载（PDF 分布或力矩两层）是快照的一半，读取前权威层必须
+        /// 已在宿主：申报这项需求让 driver 在调度到本观察器前触发设备到
+        /// 宿主同步；分布与力矩后端都把抓取回调接到各自的同步入口。
         bool needs_host_pdf() const override { return true; }
 
         /// 快照读的是分布函数与标量缓冲，从不读宏观场：命中步上不值得为它

@@ -92,7 +92,9 @@ core::real_t global_max(core::real_t local_val) {
 void global_sum_array(core::span<core::real_t> values) {
 #ifdef OPENCAL_ENABLE_MPI
     auto& guard = MpiGuard::instance();
-    if (guard.enabled() && !values.empty()) {
+    // rank 数在所有 rank 上一致，单 rank 时各 rank 会同时走短路分支，结果
+    // 与一次只有自身的归约完全相同，省去整段缓冲的打包与收拢。
+    if (guard.enabled() && guard.size() > 1 && !values.empty()) {
         // 计数日志：每行对应一次逻辑归约（一次 allgatherv），用来核对
         // 「每样本集合通信次数」与观测量个数无关。
         OPENCAL_TRACE("global_reduce: SUM packed count=", values.size());
@@ -106,7 +108,8 @@ void global_sum_array(core::span<core::real_t> values) {
 void global_max_array(core::span<core::real_t> values) {
 #ifdef OPENCAL_ENABLE_MPI
     auto& guard = MpiGuard::instance();
-    if (guard.enabled() && !values.empty()) {
+    // 与求和相同：rank 数为 1 时归约是恒等映射，全体 rank 一致短路。
+    if (guard.enabled() && guard.size() > 1 && !values.empty()) {
         OPENCAL_TRACE("global_reduce: MAX packed count=", values.size());
         allreduce_packed(values.data(), values.size(),
                          [](core::real_t a, core::real_t b) {

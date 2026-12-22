@@ -12,12 +12,14 @@
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
+#include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -575,6 +577,210 @@ TEST(OutputNaming, PerformanceObserverKeepsPlainNameWhenSerial) {
 
     EXPECT_EQ(observer.output_path(), "perf.csv");
     EXPECT_EQ(observer.counted_nodes(), 4u);
+}
+
+/// 能谱的全局结果只有一份：rank 0 负责创建与追加文件，其他 rank 仍必须
+/// 走 stage_spectrum（集合归约不能跳过），但不能创建或改写同一路径。
+struct SpectrumStubServices final : opencal::observers::IObservationServices,
+                                    opencal::observers::IMomentServices {
+    mutable int stage_calls = 0;
+
+    const IMomentServices* moment() const override { return this; }
+    double kinetic_energy() const override { return 0.0; }
+    void stage_spectrum(
+        opencal::observers::MomentSpectrumStage& stage) const override {
+        ++stage_calls;
+        stage.nx = 4;
+        stage.ny = 4;
+        stage.nz = 1;
+        stage.dim = 2;
+        stage.velocity.assign(4 * 4 * 2, real_t(1));
+    }
+    std::array<real_t, 3> wall_force() const override {
+        return {real_t(0), real_t(0), real_t(0)};
+    }
+};
+
+void run_spectrum_rank(int rank, const std::filesystem::path& path,
+                       const std::filesystem::path& dir,
+                       SpectrumStubServices& services) {
+    MpiGuardScope mpi(rank, 2);
+    opencal::SimulationAssembly sim;
+    opencal::Config run_config;
+    opencal::preprocessing::PreprocessingResult prep;
+    opencal::pipeline::Driver driver;
+    opencal::pipeline::ObserverFactoryArgs args{
+        cfg::View{nullptr}, 1, path.string(), dir.string(),
+        sim, run_config, prep, driver, services};
+    opencal::observers::KineticEnergySpectrum observer;
+    observer.configure_impl(args);
+    observer.process(1, 0);
+}
+
+TEST(OutputNaming, KineticEnergySpectrumOnlyRootRankWritesFile) {
+    const auto dir = fresh_dir("opencal_output_spectrum_writer");
+    const auto path = dir / "energy_spectrum.csv";
+
+    SpectrumStubServices root;
+    run_spectrum_rank(0, path, dir, root);
+    ASSERT_TRUE(std::filesystem::exists(path));
+    const std::string written = read_text(path);
+    EXPECT_NE(written.find("Step,Shell,Energy"), std::string::npos);
+    EXPECT_GT(written.size(), std::string("Step,Shell,Energy\n").size());
+    EXPECT_EQ(root.stage_calls, 1);
+
+    // 非 root：仍然参与 staging 归约，但既不打开也不追加 rank 0 的文件。
+    SpectrumStubServices worker;
+    run_spectrum_rank(1, path, dir, worker);
+    EXPECT_EQ(worker.stage_calls, 1);
+    EXPECT_EQ(read_text(path), written);
+
+    // 非 root 单独指向另一路径时也不能创建文件。
+    const auto worker_only = dir / "worker_only.csv";
+    SpectrumStubServices worker2;
+    run_spectrum_rank(1, worker_only, dir, worker2);
+    EXPECT_FALSE(std::filesystem::exists(worker_only));
+
+    std::filesystem::remove_all(dir);
+}
+
+/// 能谱文件打开失败属于 Fatal：立即模式在发布时抛出，绑定执行器时由 drain
+/// 上报；所有 rank 仍先参与集合归约，不因 root 失败而跳过或挂死。
+TEST(OutputNaming, KineticEnergySpectrumOpenFailureIsFatal) {
+    const auto dir = fresh_dir("opencal_output_spectrum_open_failure");
+    const auto path = dir / "energy_spectrum.csv";
+    // 同名目录占位：ofstream 打开必然失败，不依赖权限设置且可移植。
+    std::filesystem::create_directories(path);
+
+    // 立即模式：configure 不抛（否则其余 rank 等不到 root 的归约），
+    // process 先参与归约再抛出。
+    {
+        MpiGuardScope mpi(0, 1);
+        opencal::SimulationAssembly sim;
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        EXPECT_NO_THROW(observer.configure_impl(args));
+        EXPECT_THROW(observer.process(1, 0), std::runtime_error);
+        EXPECT_EQ(services.stage_calls, 1);
+    }
+
+    // 绑定执行器：process 不抛，失败由 drain 按 SpectrumAppend Fatal 上报。
+    {
+        MpiGuardScope mpi(0, 2);
+        opencal::SimulationAssembly sim;
+        sim.io_queue = std::make_shared<opencal::io::AsyncExportQueue>(
+            /*num_threads=*/1, /*threshold_bytes=*/0);
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        observer.configure_impl(args);
+        EXPECT_NO_THROW(observer.process(1, 0));
+        EXPECT_EQ(services.stage_calls, 1);
+        EXPECT_FALSE(sim.io_queue->drain());
+        EXPECT_EQ(sim.io_queue->failure_class(),
+                  opencal::io::ArtifactClass::SpectrumAppend);
+        EXPECT_EQ(sim.io_queue->failure_step(), static_cast<Index>(1));
+        EXPECT_EQ(sim.io_queue->failure_path(), path.string());
+    }
+
+    // 非 root：即使路径打不开也不触碰文件，仍走完 stage_spectrum 归约。
+    {
+        MpiGuardScope mpi(1, 2);
+        opencal::SimulationAssembly sim;
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        observer.configure_impl(args);
+        EXPECT_NO_THROW(observer.process(1, 0));
+        EXPECT_EQ(services.stage_calls, 1);
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+/// configure 打开失败但在运行结束前从未被调度时，finalize 仍须按
+/// SpectrumAppend Fatal 上报；只由写出 rank 发布一次，非 root 不误报。
+TEST(OutputNaming, KineticEnergySpectrumOpenFailureReportedWithoutSampling) {
+    const auto dir = fresh_dir("opencal_output_spectrum_open_failure_unsampled");
+    const auto path = dir / "energy_spectrum.csv";
+    std::filesystem::create_directories(path);
+
+    // 立即模式：finalize 发布必败产物并抛出；重复调用保持幂等。
+    {
+        MpiGuardScope mpi(0, 1);
+        opencal::SimulationAssembly sim;
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        EXPECT_NO_THROW(observer.configure_impl(args));
+        EXPECT_EQ(services.stage_calls, 0);
+        EXPECT_THROW(observer.finalize(), std::runtime_error);
+        EXPECT_NO_THROW(observer.finalize());
+        EXPECT_EQ(services.stage_calls, 0);
+    }
+
+    // 绑定执行器：finalize 只入队，失败由 drain 按类别/步号/路径上报。
+    {
+        MpiGuardScope mpi(0, 2);
+        opencal::SimulationAssembly sim;
+        sim.io_queue = std::make_shared<opencal::io::AsyncExportQueue>(
+            /*num_threads=*/1, /*threshold_bytes=*/0);
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        observer.configure_impl(args);
+        EXPECT_NO_THROW(observer.finalize());
+        EXPECT_FALSE(sim.io_queue->drain());
+        EXPECT_EQ(sim.io_queue->failure_class(),
+                  opencal::io::ArtifactClass::SpectrumAppend);
+        EXPECT_EQ(sim.io_queue->failure_step(), static_cast<Index>(0));
+        EXPECT_EQ(sim.io_queue->failure_path(), path.string());
+    }
+
+    // 非 root：不打开文件也不发布失败，仍不触碰路径。
+    {
+        MpiGuardScope mpi(1, 2);
+        opencal::SimulationAssembly sim;
+        opencal::Config run_config;
+        opencal::preprocessing::PreprocessingResult prep;
+        opencal::pipeline::Driver driver;
+        SpectrumStubServices services;
+        opencal::pipeline::ObserverFactoryArgs args{
+            cfg::View{nullptr}, 1, path.string(), dir.string(),
+            sim, run_config, prep, driver, services};
+        opencal::observers::KineticEnergySpectrum observer;
+        observer.configure_impl(args);
+        EXPECT_NO_THROW(observer.finalize());
+        EXPECT_EQ(services.stage_calls, 0);
+    }
+
+    std::filesystem::remove_all(dir);
 }
 
 /// 吞吐分母只统计自有区：halo 是相邻块的副本，计入会把其他 rank 的格子算到

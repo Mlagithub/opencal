@@ -27,6 +27,7 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/scalar_bgk_collision.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
 #include <OpenCAL/dynamics/pdf_collision_operator.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/dynamics/transform/central_moment_transform.hpp>
@@ -329,15 +330,15 @@ inline std::unique_ptr<core::IPdfEngine> create_fluid_scheme(
 {
     // PhaseMRT is a multiphase composition chosen by the phase-field model,
     // not a user-facing Dynamics value; it has no capability row.
-    if (collision_type != "PhaseMRT")
-        validate_physics(RepresentationKind::Pdf, tag, collision_type, sgs,
-                         backend, has_body_force);
-
     std::string rule = collision_type;
     std::string sgs_name = sgs.empty() ? std::string("None") : sgs;
-    if ((rule == "Smagorinsky" || rule == "Wale") && sgs_name == "None") {
-        sgs_name = rule;
-        rule = "BGK";
+    if (collision_type != "PhaseMRT") {
+        const NormalizedPhysics normalized =
+            normalize_physics(collision_type, sgs);
+        validate_physics(RepresentationKind::Pdf, tag, normalized, backend,
+                         has_body_force);
+        rule = normalized.dynamics;
+        sgs_name = std::string(sgs_variant_name(normalized.sgs));
     }
     std::string key = rule;
     if (sgs_name != "None")

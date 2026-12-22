@@ -24,6 +24,21 @@ void PdfScheme::run_sweeps(const std::vector<LabeledSweep>& sweeps,
     }
 }
 
+void PdfScheme::sync_host_state()
+{
+    // 设备碰撞扫部按脏标记取回宿主副本，宿主扫部是空操作；遍历全部阶段桶
+    // 是为了覆盖内区与外侧等不同批次注册的扫部。
+    auto sync_bucket = [](const std::vector<LabeledSweep>& sweeps) {
+        for (const auto& ls : sweeps)
+            if (ls.sweep) ls.sweep->sync_host_state();
+    };
+    sync_bucket(pre_collision_sweeps_);
+    sync_bucket(boundary_sweeps_);
+    sync_bucket(inner_collision_sweeps_);
+    sync_bucket(outer_collision_sweeps_);
+    sync_bucket(post_collision_sweeps_);
+}
+
 void PdfScheme::execute(StepStage stage,
                         core::span<const core::Index> /*nodes*/,
                         int parity)

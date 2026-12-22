@@ -16,16 +16,32 @@
 
 #include <gtest/gtest.h>
 
+#include <OpenCAL/communication/halo_topology_builder.hpp>
+#include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/communication/moment_halo_exchange.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/domain/domain_decomposer.hpp>
+#include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/pipeline/moment_block.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
+
+#include "../src/pipeline/moment/moment_block_geometry.hpp"
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -247,6 +263,152 @@ TEST(MomentGpuParity, TwoDimensionalLatticeMatchesCpu)
 // ============================================================================
 //  设备内部可重复：两次相同的设备运行逐位一致
 // ============================================================================
+
+/// 把源引擎同步后的宿主两层原样拷进目标引擎：模拟断点文件保存后再读入
+/// 新装配的宿主存储，目标设备尚未上传。
+template <class Lattice>
+void copy_host_layers(Engine<Lattice> &src, Engine<Lattice> &dst)
+{
+    auto copy_storage = [](const auto &from, auto &to) {
+        for (core::Index c = 0; c < from.num_components(); ++c)
+        {
+            const auto *a = from.component(c);
+            auto *b = to.component(c);
+            std::copy(a, a + from.padded_nodes(), b);
+        }
+    };
+    src.sync_to_host();
+    auto &s = src.storage();
+    auto &d = dst.storage();
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        copy_storage(s.state(layer).macro, d.state(layer).macro);
+        copy_storage(s.state(layer).pi, d.state(layer).pi);
+    }
+}
+
+template <class Lattice>
+void expect_restored_run_matches(int restore_step, int total_steps)
+{
+    auto reference = make_tgv<Lattice>(12, 3, /*use_simd=*/true);
+    auto restored = make_tgv<Lattice>(12, 3, /*use_simd=*/true);
+
+    std::string error;
+    if (!reference->enable_gpu(error))
+        GTEST_SKIP() << error;
+    if (!restored->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*reference, restore_step);
+    copy_host_layers(*reference, *restored);
+
+    pipeline::PerformanceRegistry perf;
+    scheme::MomentScheme<Lattice> scheme(std::move(restored), perf);
+    scheme.set_clock(static_cast<core::Index>(restore_step),
+                     restore_step & 1);
+    scheme.state_restored();
+    EXPECT_EQ(scheme.current_parity(), restore_step & 1);
+
+    pipeline::Driver driver;
+    driver.set_clock(static_cast<core::Index>(restore_step),
+                     restore_step & 1);
+    while (scheme.step_index() < static_cast<core::Index>(total_steps))
+        driver.execute_step(scheme);
+
+    run(*reference, total_steps - restore_step);
+    const Diff diff = compare_states(*reference, scheme.engine());
+    EXPECT_EQ(diff.max_abs, 0.0)
+        << "restore at step " << restore_step << " diverged from the "
+        << "uninterrupted run (max|Δ|=" << diff.max_abs << ")";
+    EXPECT_EQ(scheme.step_index(), static_cast<core::Index>(total_steps));
+    EXPECT_EQ(scheme.current_parity(), total_steps & 1);
+}
+
+TEST(MomentGpuParity, RestoreOnOddStepMatchesUninterruptedRun)
+{
+    expect_restored_run_matches<core::lattice::D3Q19>(5, 12);
+}
+
+TEST(MomentGpuParity, RestoreOnEvenStepMatchesUninterruptedRun)
+{
+    expect_restored_run_matches<core::lattice::D3Q19>(6, 12);
+}
+
+/// 挂载设备引擎时宿主可能停在非 0 层：设备层号必须跟随宿主当前层，否则
+/// 首次上传与碰撞会读错层并覆盖另一层。
+TEST(MomentGpuParity, EnableGpuAlignsParityWithCurrentHostLayer)
+{
+    using Lattice = core::lattice::D3Q19;
+
+    auto cpu = make_tgv<Lattice>(12, 3, /*use_simd=*/false);
+    auto gpu = make_tgv<Lattice>(12, 3, /*use_simd=*/true);
+
+    const auto fill_layers = [](Engine<Lattice> &sim, double scale) {
+        auto &storage = sim.storage();
+        constexpr int n_pi =
+            representation::moment::MomentLayout<Lattice::D>::n_pi;
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            typename Engine<Lattice>::view_t view(storage.state(layer));
+            for (core::Index i = 0; i < view.num_nodes(); ++i)
+            {
+                const double f = 1.0 + 0.01 * scale * (layer + 1);
+                view.set_rho(i, f);
+                for (int d = 0; d < Lattice::D; ++d)
+                    view.set_u(i, d,
+                               0.02 * scale * (layer + 1) * (d + 1));
+                for (int c = 0; c < n_pi; ++c)
+                    view.set_pi(i, c,
+                                0.001 * scale * (layer + 1) * (c + 1));
+            }
+        }
+    };
+    fill_layers(*cpu, 1.0);
+    fill_layers(*gpu, 1.0);
+    cpu->storage().set_current_index(1);
+    gpu->storage().set_current_index(1);
+
+    std::string error;
+    if (!gpu->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    step(*cpu);
+    step(*gpu);
+    EXPECT_EQ(gpu->current_parity(), cpu->current_parity());
+    const Diff diff = compare_states(*cpu, *gpu);
+    EXPECT_LT(diff.max_abs, 1e-13)
+        << "distance from the CPU run on the restored layer " << diff.max_abs;
+}
+
+/// 同一 (step, parity) 内重复同步不得再整层回写：观察器与检查点同命中时
+/// 第二次请求直接复用已取回的数据；步推进或恢复置脏后必须重新取回。
+TEST(MomentGpuParity, SyncToHostSkipsRepeatedDownloadWithinStep)
+{
+    using Lattice = core::lattice::D3Q19;
+
+    auto gpu = make_tgv<Lattice>(12, 3, /*use_simd=*/true);
+    std::string error;
+    if (!gpu->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*gpu, 3);
+    gpu->sync_to_host();
+    const core::real_t reference = gpu->current_view().rho(0);
+
+    // 改写宿主副本而不改变 (step, parity)：只有去重生效时第二次同步才会
+    // 保留这个值；若重复回写则会被设备上的旧值覆盖。
+    const core::real_t sentinel = reference + 123.0;
+    gpu->current_view().set_rho(0, sentinel);
+    gpu->sync_to_host();
+    EXPECT_EQ(gpu->current_view().rho(0), sentinel);
+
+    // 推进到下一步后步号与层号变化，缓存失效，必须重新取回设备状态并丢掉
+    // 宿主副本上的哨兵值。
+    step(*gpu);
+    gpu->sync_to_host();
+    EXPECT_LT(std::fabs(gpu->current_view().rho(0) - reference), 1.0);
+    EXPECT_NE(gpu->current_view().rho(0), sentinel);
+}
 
 TEST(MomentGpuParity, TwoDeviceRunsAreBitwiseIdentical)
 {
@@ -471,7 +633,535 @@ Diff compare_force(Engine<Lattice> &lhs, Engine<Lattice> &rhs)
     return out;
 }
 
+// ============================================================================
+//  多块设备后端：每块一个引擎、分解 halo 与设备侧交换
+// ============================================================================
+
+template <class Lattice>
+struct DecomposedFixture
+{
+    std::unique_ptr<Engine<Lattice>> engine;
+    std::vector<communication::MpiBlockInfo> infos;
+};
+
+template <class Lattice, class Init>
+DecomposedFixture<Lattice> make_decomposed_fixture(
+    core::Index nx, core::Index ny, core::Index nz,
+    std::array<int, 3> block_counts, std::array<bool, 3> periodic,
+    int order, bool use_simd,
+    const std::vector<std::uint8_t> *global_solid, Init init)
+{
+    constexpr int dim = Lattice::D;
+    opencal::GridSpec global;
+    global.Nx = nx;
+    global.Ny = ny;
+    global.Nz = nz;
+    global.per_x = periodic[0];
+    global.per_y = periodic[1];
+    global.per_z = periodic[2];
+
+    domain::BlockDecompositionSpec dspec;
+    dspec.blocks = block_counts;
+    dspec.halo_radius = 1;
+    dspec.per_x = periodic[0];
+    dspec.per_y = periodic[1];
+    dspec.per_z = periodic[2];
+    auto forest = domain::DomainDecomposer::generate_uniform(nx, ny, nz,
+                                                             dspec);
+    const std::size_t n_blocks = static_cast<std::size_t>(block_counts[0]) *
+                                 static_cast<std::size_t>(block_counts[1]) *
+                                 static_cast<std::size_t>(block_counts[2]);
+    std::vector<std::vector<core::Index>> ranks(1);
+    for (std::size_t bi = 0; bi < n_blocks; ++bi)
+        ranks[0].push_back(static_cast<core::Index>(bi));
+    LatticeTag tag = LatticeTag::D3Q19;
+    if constexpr (dim == 2)
+        tag = LatticeTag::D2Q9;
+    else if constexpr (Lattice::Q == 27)
+        tag = LatticeTag::D3Q27;
+    auto infos = communication::HaloTopologyBuilder::build(forest, ranks, tag);
+    EXPECT_EQ(infos.size(), n_blocks);
+
+    std::vector<std::unique_ptr<typename Engine<Lattice>::block_t>> blocks;
+    blocks.reserve(n_blocks);
+    for (std::size_t bi = 0; bi < n_blocks; ++bi)
+    {
+        const auto &bd = infos[bi].block;
+        const core::Index total = bd.total_nodes();
+        std::vector<std::uint8_t> local_solid(
+            static_cast<std::size_t>(total), 0);
+        for (core::Index n = 0; n < total; ++n)
+        {
+            int gx = 0, gy = 0, gz = 0;
+            if (!bd.local_to_global_wrapped(n, global, gx, gy, gz))
+            {
+                local_solid[static_cast<std::size_t>(n)] = 1;
+                continue;
+            }
+            if (global_solid != nullptr && !global_solid->empty())
+                local_solid[static_cast<std::size_t>(n)] =
+                    (*global_solid)[static_cast<std::size_t>(
+                        domain::BlockDomain::global_index(gx, gy, gz, nx, ny))];
+        }
+
+        std::vector<std::uint8_t> owned(static_cast<std::size_t>(total), 0);
+        for (core::Index n = 0; n < total; ++n)
+        {
+            if (local_solid[static_cast<std::size_t>(n)] != 0)
+                continue;
+            int lx = 0, ly = 0, lz = 0;
+            bd.index_to_coord(n, lx, ly, lz);
+            if (lx < static_cast<int>(bd.inner_x_begin()) ||
+                lx >= static_cast<int>(bd.inner_x_end()) ||
+                ly < static_cast<int>(bd.inner_y_begin()) ||
+                ly >= static_cast<int>(bd.inner_y_end()) ||
+                lz < static_cast<int>(bd.inner_z_begin()) ||
+                lz >= static_cast<int>(bd.inner_z_end()))
+                continue;
+            int gx = 0, gy = 0, gz = 0;
+            bd.local_to_global(lx - bd.halo_x(), ly - bd.halo_y(),
+                               lz - bd.halo_z(), gx, gy, gz);
+            if (gx < 0 || gx >= static_cast<int>(nx) || gy < 0 ||
+                gy >= static_cast<int>(ny) || gz < 0 ||
+                gz >= static_cast<int>(nz))
+                continue;
+            if (!periodic[0] &&
+                (gx == 0 || gx == static_cast<int>(nx) - 1))
+                continue;
+            if (!periodic[1] &&
+                (gy == 0 || gy == static_cast<int>(ny) - 1))
+                continue;
+            if constexpr (dim >= 3)
+            {
+                if (!periodic[2] &&
+                    (gz == 0 || gz == static_cast<int>(nz) - 1))
+                    continue;
+            }
+            owned[static_cast<std::size_t>(n)] = 1;
+        }
+
+        typename Engine<Lattice>::grid_t grid;
+        grid.nx = static_cast<int>(bd.nx());
+        grid.ny = static_cast<int>(bd.ny());
+        grid.nz = static_cast<int>(bd.nz());
+        grid.periodic = {
+            bd.halo_x() > 0 ? false : periodic[0],
+            bd.halo_y() > 0 ? false : periodic[1],
+            dim == 3 ? (bd.halo_z() > 0 ? false : periodic[2]) : false};
+        auto block = std::make_unique<typename Engine<Lattice>::block_t>(
+            bd, grid, std::move(local_solid),
+            std::vector<core::SurfaceData>{}, kOmega);
+        block->kernel->set_reconstruction_order(order);
+        block->kernel->set_use_simd(use_simd);
+        block->kernel->set_owned_mask(std::move(owned));
+        block->update_nodes = block->kernel->interior_nodes();
+        blocks.push_back(std::move(block));
+    }
+
+    std::vector<typename Engine<Lattice>::block_t *> ptrs;
+    ptrs.reserve(blocks.size());
+    for (auto &block : blocks)
+        ptrs.push_back(block.get());
+    using Halo = communication::MomentMpiHalo<
+        Lattice, core::real_t, core::real_t,
+        dynamics::relaxation::NoSgs>;
+    auto halo = std::make_unique<Halo>();
+    halo->init(ptrs, infos,
+               std::make_unique<communication::IntraRankTransport>());
+
+    auto engine = std::make_unique<Engine<Lattice>>(
+        global, std::move(blocks), std::move(halo), kOmega);
+    engine->initialize(init);
+    return {std::move(engine), std::move(infos)};
+}
+
+template <class Lattice>
+Diff compare_inner_states(Engine<Lattice> &lhs, Engine<Lattice> &rhs)
+{
+    lhs.sync_to_host();
+    rhs.sync_to_host();
+    EXPECT_EQ(lhs.num_local_blocks(), rhs.num_local_blocks());
+
+    double max_abs = 0.0;
+    double num = 0.0;
+    double den = 0.0;
+    auto acc = [&](double va, double vb) {
+        const double d = va - vb;
+        max_abs = std::max(max_abs, std::fabs(d));
+        num += d * d;
+        den += vb * vb;
+    };
+    const std::size_t n_blocks =
+        std::min(lhs.num_local_blocks(), rhs.num_local_blocks());
+    for (std::size_t bi = 0; bi < n_blocks; ++bi)
+    {
+        const auto &bd = lhs.block(static_cast<int>(bi)).bd;
+        EXPECT_EQ(bd.nx(), rhs.block(static_cast<int>(bi)).bd.nx());
+        auto a = lhs.block(static_cast<int>(bi)).current_view();
+        auto b = rhs.block(static_cast<int>(bi)).current_view();
+        for (core::Index iz = bd.inner_z_begin(); iz < bd.inner_z_end(); ++iz)
+            for (core::Index iy = bd.inner_y_begin();
+                 iy < bd.inner_y_end(); ++iy)
+                for (core::Index ix = bd.inner_x_begin();
+                     ix < bd.inner_x_end(); ++ix)
+                {
+                    const core::Index n = bd.coord_to_index(
+                        static_cast<int>(ix), static_cast<int>(iy),
+                        static_cast<int>(iz));
+                    acc(a.rho(n), b.rho(n));
+                    for (int d = 0; d < Lattice::D; ++d)
+                        acc(a.u(n, d), b.u(n, d));
+                    for (int c = 0;
+                         c < opencal::representation::moment::MomentLayout<
+                                 Lattice::D>::n_pi;
+                         ++c)
+                        acc(a.pi(n, c), b.pi(n, c));
+                }
+    }
+
+    Diff out;
+    out.max_abs = max_abs;
+    out.rel_l2 = den > 0.0 ? std::sqrt(num / den) : std::sqrt(num);
+    return out;
+}
+
+template <class Lattice>
+void copy_host_layers_multi(Engine<Lattice> &src, Engine<Lattice> &dst)
+{
+    src.sync_to_host();
+    ASSERT_TRUE(src.num_local_blocks() == dst.num_local_blocks());
+    auto copy_storage = [](const auto &from, auto &to) {
+        for (core::Index c = 0; c < from.num_components(); ++c)
+        {
+            const auto *a = from.component(c);
+            auto *b = to.component(c);
+            std::copy(a, a + from.padded_nodes(), b);
+        }
+    };
+    for (std::size_t bi = 0; bi < src.num_local_blocks(); ++bi)
+    {
+        auto &s = *src.block(static_cast<int>(bi)).storage;
+        auto &d = *dst.block(static_cast<int>(bi)).storage;
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            copy_storage(s.state(layer).macro, d.state(layer).macro);
+            copy_storage(s.state(layer).pi, d.state(layer).pi);
+        }
+    }
+}
+
 } // namespace
+
+TEST(MomentGpuParity, DecomposedSingleBlockWithHaloMatchesCpu)
+{
+    using Lattice = core::lattice::D3Q19;
+    const core::Index nx = 8, ny = 4, nz = 4;
+    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
+                             core::Index idx) {
+        const double x = 2.0 * kPi * (gx + 0.5) / nx;
+        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+        view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+
+    auto cpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, false, nullptr, init);
+    auto gpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, true, nullptr, init);
+    ASSERT_TRUE(gpu.engine->num_local_blocks() == 2u);
+    ASSERT_TRUE(gpu.infos[0].block.halo_x() > 0);
+
+    std::string error;
+    if (!gpu.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*cpu.engine, 5);
+    run(*gpu.engine, 5);
+
+    const Diff diff = compare_inner_states(*cpu.engine, *gpu.engine);
+    std::printf("[parity] 多块 2x1x1（每 rank 1 块带分解 halo）5 步：max|Δ| = %.3e\n",
+                diff.max_abs);
+    EXPECT_LT(diff.max_abs, 1e-12) << "多块 halo 最大绝对误差 " << diff.max_abs;
+}
+
+TEST(MomentGpuParity, DecomposedEightBlocksD3Q27MatchesCpu)
+{
+    using Lattice = core::lattice::D3Q27;
+    const core::Index n = 8;
+    auto init = [n](int gx, int gy, int gz, auto view, core::Index idx) {
+        const double x = 2.0 * kPi * (gx + 0.5) / n;
+        const double y = 2.0 * kPi * (gy + 0.5) / n;
+        const double z = 2.0 * kPi * (gz + 0.5) / n;
+        view.set_rho(idx, 1.0 + 0.01 * std::sin(x) * std::cos(y));
+        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+        view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+
+    auto cpu = make_decomposed_fixture<Lattice>(
+        n, n, n, {2, 2, 2}, {true, true, true}, 3, false, nullptr, init);
+    auto gpu = make_decomposed_fixture<Lattice>(
+        n, n, n, {2, 2, 2}, {true, true, true}, 3, true, nullptr, init);
+    ASSERT_TRUE(gpu.engine->num_local_blocks() == 8u);
+
+    std::string error;
+    if (!gpu.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*cpu.engine, 4);
+    run(*gpu.engine, 4);
+
+    const Diff diff = compare_inner_states(*cpu.engine, *gpu.engine);
+    std::printf("[parity] 多块 2x2x2 D3Q27 order3 4 步：max|Δ| = %.3e\n",
+                diff.max_abs);
+    EXPECT_LT(diff.max_abs, 1e-12) << "八块 D3Q27 最大绝对误差 " << diff.max_abs;
+}
+
+TEST(MomentGpuParity, DecomposedTwoDimensionalMatchesCpu)
+{
+    using Lattice = core::lattice::D2Q9;
+    const core::Index nx = 16, ny = 8, nz = 1;
+    auto init = [nx, ny](int gx, int gy, int, auto view, core::Index idx) {
+        const double x = 2.0 * kPi * (gx + 0.5) / nx;
+        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
+        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<2>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+
+    auto cpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 2, 1}, {true, true, false}, 3, false, nullptr, init);
+    auto gpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 2, 1}, {true, true, false}, 3, true, nullptr, init);
+    ASSERT_TRUE(gpu.engine->num_local_blocks() == 4u);
+
+    std::string error;
+    if (!gpu.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*cpu.engine, 4);
+    run(*gpu.engine, 4);
+
+    const Diff diff = compare_inner_states(*cpu.engine, *gpu.engine);
+    std::printf("[parity] 多块 2x2x1 2D 4 步：max|Δ| = %.3e\n", diff.max_abs);
+    EXPECT_LT(diff.max_abs, 1e-12) << "多块 2D 最大绝对误差 " << diff.max_abs;
+}
+
+TEST(MomentGpuParity, DecomposedDeviceRunsAreBitwiseIdentical)
+{
+    using Lattice = core::lattice::D3Q19;
+    const core::Index nx = 8, ny = 4, nz = 4;
+    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
+                             core::Index idx) {
+        const double x = 2.0 * kPi * (gx + 0.5) / nx;
+        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+        view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+    auto first = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, true, nullptr, init);
+    auto second = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, true, nullptr, init);
+    std::string error;
+    if (!first.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+    if (!second.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    run(*first.engine, 4);
+    run(*second.engine, 4);
+
+    const Diff diff = compare_inner_states(*first.engine, *second.engine);
+    EXPECT_EQ(diff.max_abs, 0.0);
+}
+
+TEST(MomentGpuParity, DecomposedRestoreMatchesUninterruptedRun)
+{
+    using Lattice = core::lattice::D3Q19;
+    const core::Index nx = 8, ny = 4, nz = 4;
+    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
+                             core::Index idx) {
+        const double x = 2.0 * kPi * (gx + 0.5) / nx;
+        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+        view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+    auto reference = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, true, nullptr, init);
+    auto restored = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {true, true, true}, 3, true, nullptr, init);
+    std::string error;
+    if (!reference.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+    if (!restored.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    constexpr int restore_step = 5;
+    constexpr int total_steps = 11;
+    run(*reference.engine, restore_step);
+    copy_host_layers_multi(*reference.engine, *restored.engine);
+    restored.engine->set_current_parity(restore_step & 1);
+    restored.engine->mark_host_dirty();
+
+    run(*reference.engine, total_steps - restore_step);
+    run(*restored.engine, total_steps - restore_step);
+
+    const Diff diff = compare_inner_states(*reference.engine, *restored.engine);
+    EXPECT_EQ(diff.max_abs, 0.0)
+        << "多块恢复与连续运行的最大差 " << diff.max_abs;
+}
+
+TEST(MomentGpuParity, DecomposedOpenChannelMatchesCpuWithPatches)
+{
+    using Lattice = core::lattice::D3Q19;
+    const core::Index nx = 8, ny = 4, nz = 4;
+    auto init = [ny](int gx, int gy, int, auto view, core::Index idx) {
+        const double phase = 2.0 * kPi * (gy + 0.5) / ny;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 + 0.005 * std::sin(phase) * (gx + 1));
+        view.set_u(idx, 1, 0.002 * std::cos(phase));
+        view.set_u(idx, 2, 0.0);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    };
+
+    auto cpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {false, true, true}, 3, false, nullptr, init);
+    auto gpu = make_decomposed_fixture<Lattice>(
+        nx, ny, nz, {2, 1, 1}, {false, true, true}, 3, true, nullptr, init);
+    ASSERT_TRUE(gpu.engine->num_local_blocks() == 2u);
+
+    std::string error;
+    if (!gpu.engine->enable_gpu(error))
+        GTEST_SKIP() << error;
+
+    pipeline::moment_geometry::BlockLayout layout;
+    for (const auto &info : gpu.infos)
+    {
+        layout.global_domains.push_back(info.block);
+        layout.local_domains.push_back(info.block);
+    }
+    pipeline::moment_geometry::GlobalExtent extent;
+    extent.nx = nx;
+    extent.ny = ny;
+    extent.nz = nz;
+    extent.per_x = false;
+    extent.per_y = true;
+    extent.per_z = true;
+
+    boundaries::moment::BoundarySpec inlet;
+    inlet.name = "VelocityInlet";
+    inlet.velocity = {0.1, 0.0, 0.0};
+    inlet.rho = 1.0;
+    inlet.axis = 0;
+    inlet.wall_dir = 1;
+    inlet.zone_id = 0;
+    boundaries::moment::BoundarySpec outlet;
+    outlet.name = "ZeroGradientOutlet";
+    outlet.axis = 0;
+    outlet.wall_dir = -1;
+    outlet.zone_id = 1;
+    auto index_of = [nx, ny](int x, int y, int z) {
+        return static_cast<core::Index>(x) +
+               nx * (static_cast<core::Index>(y) +
+                     ny * static_cast<core::Index>(z));
+    };
+    for (int z = 0; z < static_cast<int>(nz); ++z)
+        for (int y = 0; y < static_cast<int>(ny); ++y)
+        {
+            inlet.patch.push_back({index_of(0, y, z), 0, false});
+            const core::Index n = index_of(static_cast<int>(nx) - 1, y, z);
+            outlet.patch.push_back({n, n - 1, true});
+        }
+
+    auto project = [&](Engine<Lattice> &engine, BoundaryKind kind,
+                       const boundaries::moment::BoundarySpec &spec) {
+        std::vector<const std::vector<std::uint8_t> *> solids;
+        for (std::size_t bi = 0; bi < engine.num_local_blocks(); ++bi)
+            solids.push_back(&engine.block(static_cast<int>(bi)).solid);
+        auto projected = pipeline::moment_geometry::project_boundary_spec(
+            layout, extent, solids, spec.name, spec.name, kind, spec);
+        EXPECT_TRUE(projected.error.empty()) << projected.error;
+        return projected.specs;
+    };
+    const auto inlet_specs = project(*cpu.engine, BoundaryKind::VelocityInlet,
+                                     inlet);
+    const auto outlet_specs = project(
+        *cpu.engine, BoundaryKind::ZeroGradientOutlet, outlet);
+    ASSERT_TRUE(inlet_specs.size() == 2u);
+    ASSERT_TRUE(outlet_specs.size() == 2u);
+    EXPECT_TRUE(!inlet_specs[0].patch.empty());
+    EXPECT_TRUE(inlet_specs[1].patch.empty());
+    EXPECT_TRUE(outlet_specs[0].patch.empty());
+    EXPECT_TRUE(!outlet_specs[1].patch.empty());
+
+    pipeline::PerformanceRegistry perf_cpu;
+    pipeline::PerformanceRegistry perf_gpu;
+    auto cpu_scheme = std::make_unique<scheme::MomentScheme<Lattice>>(
+        std::move(cpu.engine), perf_cpu);
+    auto gpu_scheme = std::make_unique<scheme::MomentScheme<Lattice>>(
+        std::move(gpu.engine), perf_gpu);
+    for (std::size_t bi = 0; bi < 2; ++bi)
+    {
+        if (!inlet_specs[bi].patch.empty())
+        {
+            cpu_scheme->add_boundary(static_cast<int>(bi),
+                                     BoundaryKind::VelocityInlet,
+                                     inlet_specs[bi]);
+            gpu_scheme->add_boundary(static_cast<int>(bi),
+                                     BoundaryKind::VelocityInlet,
+                                     inlet_specs[bi]);
+        }
+        if (!outlet_specs[bi].patch.empty())
+        {
+            cpu_scheme->add_boundary(static_cast<int>(bi),
+                                     BoundaryKind::ZeroGradientOutlet,
+                                     outlet_specs[bi]);
+            gpu_scheme->add_boundary(static_cast<int>(bi),
+                                     BoundaryKind::ZeroGradientOutlet,
+                                     outlet_specs[bi]);
+        }
+    }
+
+    pipeline::Driver driver_cpu;
+    pipeline::Driver driver_gpu;
+    for (int step = 0; step < 4; ++step)
+    {
+        driver_cpu.execute_step(*cpu_scheme);
+        driver_gpu.execute_step(*gpu_scheme);
+    }
+
+    const Diff diff =
+        compare_inner_states(cpu_scheme->engine(), gpu_scheme->engine());
+    std::printf("[parity] 多块 2x1x1 入口/零梯度出口补丁 4 步：max|Δ| = %.3e\n",
+                diff.max_abs);
+    EXPECT_LT(diff.max_abs, 1e-12);
+}
 
 TEST(MomentGpuParity, SolidWallMatchesCpuSingleStep)
 {
@@ -651,13 +1341,21 @@ pipeline::PerformanceRegistry &test_perf()
     return registry;
 }
 
-/// 一个沿 x 的通道：x=0 是速度入口，x=nx-1 是出口（零梯度或对流），其余周期。
-/// 补丁节点与 preprocessing 的 patch_from_zone 同构：入口只有 node，出口的
-/// donor 向内部退一格。
+/// Outlet condition on the x = nx-1 face of the channel.
+enum class OutletMode
+{
+    ZeroGradient,
+    Convective,
+    Pressure
+};
+
+/// 一个沿 x 的通道：x=0 是速度入口，x=nx-1 是出口（零梯度、对流或定压），
+/// 其余周期。补丁节点与 preprocessing 的 patch_from_zone 同构：入口只有 node，
+/// 出口的 donor 向内部退一格。
 template <class Lattice>
 std::unique_ptr<scheme::MomentScheme<Lattice>> make_open_channel(
-    int nx, int ny, int nz, bool convective, core::real_t coefficient, int order,
-    bool use_simd, bool enable_device, std::string &error)
+    int nx, int ny, int nz, OutletMode outlet_mode, core::real_t coefficient,
+    int order, bool use_simd, bool enable_device, std::string &error)
 {
     constexpr int dim = Lattice::D;
     using engine_t = Engine<Lattice>;
@@ -707,8 +1405,22 @@ std::unique_ptr<scheme::MomentScheme<Lattice>> make_open_channel(
     inlet.zone_id = 0;
 
     boundaries::moment::BoundarySpec outlet;
-    outlet.name = convective ? "ConvectiveOutlet" : "ZeroGradientOutlet";
-    outlet.coefficient = coefficient;
+    switch (outlet_mode)
+    {
+    case OutletMode::ZeroGradient:
+        outlet.name = "ZeroGradientOutlet";
+        break;
+    case OutletMode::Convective:
+        outlet.name = "ConvectiveOutlet";
+        outlet.coefficient = coefficient;
+        break;
+    case OutletMode::Pressure:
+        outlet.name = "PressureOutlet";
+        // A target away from the inlet density keeps the pinned value visible
+        // in the state comparison instead of matching by coincidence.
+        outlet.rho = 1.05;
+        break;
+    }
     outlet.axis = 0;
     outlet.wall_dir = -1;
     outlet.zone_id = 1;
@@ -725,10 +1437,13 @@ std::unique_ptr<scheme::MomentScheme<Lattice>> make_open_channel(
             outlet.patch.push_back({n, n - 1, true});
         }
 
+    BoundaryKind outlet_kind = BoundaryKind::ZeroGradientOutlet;
+    if (outlet_mode == OutletMode::Convective)
+        outlet_kind = BoundaryKind::ConvectiveOutlet;
+    else if (outlet_mode == OutletMode::Pressure)
+        outlet_kind = BoundaryKind::PressureOutlet;
     scheme->add_boundary(BoundaryKind::VelocityInlet, inlet);
-    scheme->add_boundary(convective ? BoundaryKind::ConvectiveOutlet
-                                    : BoundaryKind::ZeroGradientOutlet,
-                         outlet);
+    scheme->add_boundary(outlet_kind, outlet);
     return scheme;
 }
 
@@ -747,13 +1462,13 @@ TEST(MomentGpuParity, InletAndZeroGradientOutletMatchCpu)
     using Lattice = core::lattice::D3Q19;
 
     std::string error;
-    auto gpu = make_open_channel<Lattice>(16, 8, 8, false, 1.0, 3,
-                                          /*use_simd=*/true,
+    auto gpu = make_open_channel<Lattice>(16, 8, 8, OutletMode::ZeroGradient,
+                                          1.0, 3, /*use_simd=*/true,
                                           /*enable_device=*/true, error);
     if (!gpu)
         GTEST_SKIP() << error;
-    auto cpu = make_open_channel<Lattice>(16, 8, 8, false, 1.0, 3,
-                                          /*use_simd=*/false,
+    auto cpu = make_open_channel<Lattice>(16, 8, 8, OutletMode::ZeroGradient,
+                                          1.0, 3, /*use_simd=*/false,
                                           /*enable_device=*/false, error);
 
     // 单步：先跑几步让 Pi 与面条件都进入状态，再比一步的绝对值。
@@ -781,12 +1496,14 @@ TEST(MomentGpuParity, ConvectiveOutletMatchesCpuTwoDimensional)
     using Lattice = core::lattice::D2Q9;
 
     std::string error;
-    auto gpu = make_open_channel<Lattice>(32, 16, 1, true, core::real_t(0.6), 3,
+    auto gpu = make_open_channel<Lattice>(32, 16, 1, OutletMode::Convective,
+                                          core::real_t(0.6), 3,
                                           /*use_simd=*/true,
                                           /*enable_device=*/true, error);
     if (!gpu)
         GTEST_SKIP() << error;
-    auto cpu = make_open_channel<Lattice>(32, 16, 1, true, core::real_t(0.6), 3,
+    auto cpu = make_open_channel<Lattice>(32, 16, 1, OutletMode::Convective,
+                                          core::real_t(0.6), 3,
                                           /*use_simd=*/false,
                                           /*enable_device=*/false, error);
 
@@ -807,18 +1524,274 @@ TEST(MomentGpuParity, ConvectiveOutletMatchesCpuTwoDimensional)
     EXPECT_LT(many.rel_l2, 1e-10) << "对流出口 31 步相对 L2 " << many.rel_l2;
 }
 
+TEST(MomentGpuParity, PressureOutletMatchesCpu)
+{
+    using Lattice = core::lattice::D3Q19;
+
+    constexpr int nx = 16;
+    constexpr int ny = 8;
+    constexpr int nz = 8;
+
+    std::string error;
+    auto gpu = make_open_channel<Lattice>(nx, ny, nz, OutletMode::Pressure, 1.0,
+                                          3, /*use_simd=*/true,
+                                          /*enable_device=*/true, error);
+    if (!gpu)
+        GTEST_SKIP() << error;
+    auto cpu = make_open_channel<Lattice>(nx, ny, nz, OutletMode::Pressure, 1.0,
+                                          3, /*use_simd=*/false,
+                                          /*enable_device=*/false, error);
+
+    run_scheme(*cpu, 5);
+    run_scheme(*gpu, 5);
+    run_scheme(*cpu, 1);
+    run_scheme(*gpu, 1);
+    const Diff single = compare_states(cpu->engine(), gpu->engine());
+
+    // The outlet face carries the target density on both paths; a match that
+    // only copied the donor would leave it near the inlet density of 1.0.
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+        {
+            const core::Index n =
+                static_cast<core::Index>(nx - 1) +
+                static_cast<core::Index>(nx) *
+                    (static_cast<core::Index>(y) +
+                     static_cast<core::Index>(ny) *
+                         static_cast<core::Index>(z));
+            EXPECT_NEAR(cpu->engine().current_view().rho(n), 1.05, 1e-12);
+            EXPECT_NEAR(gpu->engine().current_view().rho(n), 1.05, 1e-12);
+        }
+
+    run_scheme(*cpu, 25);
+    run_scheme(*gpu, 25);
+    const Diff many = compare_states(cpu->engine(), gpu->engine());
+
+    std::printf("[parity] 定压出口：max|Δ| = %.3e；31 步 rel L2 = %.3e\n",
+                single.max_abs, many.rel_l2);
+    EXPECT_LT(single.max_abs, 1e-13) << "定压出口单步最大绝对误差 "
+                                     << single.max_abs;
+    EXPECT_LT(many.rel_l2, 1e-10) << "定压出口 31 步相对 L2 " << many.rel_l2;
+}
+
+TEST(MomentGpuParity, PressureOutletMatchesCpuTwoDimensional)
+{
+    using Lattice = core::lattice::D2Q9;
+
+    constexpr int nx = 32;
+    constexpr int ny = 16;
+
+    std::string error;
+    auto gpu = make_open_channel<Lattice>(nx, ny, 1, OutletMode::Pressure, 1.0,
+                                          3, /*use_simd=*/true,
+                                          /*enable_device=*/true, error);
+    if (!gpu)
+        GTEST_SKIP() << error;
+    auto cpu = make_open_channel<Lattice>(nx, ny, 1, OutletMode::Pressure, 1.0,
+                                          3, /*use_simd=*/false,
+                                          /*enable_device=*/false, error);
+
+    run_scheme(*cpu, 5);
+    run_scheme(*gpu, 5);
+    run_scheme(*cpu, 1);
+    run_scheme(*gpu, 1);
+    const Diff single = compare_states(cpu->engine(), gpu->engine());
+
+    for (int y = 0; y < ny; ++y)
+    {
+        const core::Index n =
+            static_cast<core::Index>(nx - 1) +
+            static_cast<core::Index>(nx) * static_cast<core::Index>(y);
+        EXPECT_NEAR(cpu->engine().current_view().rho(n), 1.05, 1e-12);
+        EXPECT_NEAR(gpu->engine().current_view().rho(n), 1.05, 1e-12);
+    }
+
+    run_scheme(*cpu, 25);
+    run_scheme(*gpu, 25);
+    const Diff many = compare_states(cpu->engine(), gpu->engine());
+
+    std::printf("[parity] 2D 定压出口：max|Δ| = %.3e；31 步 rel L2 = %.3e\n",
+                single.max_abs, many.rel_l2);
+    EXPECT_LT(single.max_abs, 1e-13) << "2D 定压出口单步最大绝对误差 "
+                                     << single.max_abs;
+    EXPECT_LT(many.rel_l2, 1e-10) << "2D 定压出口 31 步相对 L2 " << many.rel_l2;
+}
+
+/// A channel bounded by solid walls on y = 0 and y = ny - 1.  Cut links are
+/// generated from every solid node to its fluid neighbours, the same shape the
+/// preprocessing stage emits, so one gather pass walks the wall links and the
+/// pressure outlet patch together.
+template <class Lattice>
+std::unique_ptr<scheme::MomentScheme<Lattice>> make_walled_channel(
+    int nx, int ny, int nz, int order, bool use_simd, bool enable_device,
+    std::string &error)
+{
+    constexpr int dim = Lattice::D;
+    using engine_t = Engine<Lattice>;
+
+    typename engine_t::grid_t grid;
+    grid.nx = nx;
+    grid.ny = ny;
+    grid.nz = nz;
+    grid.periodic = {false, true, dim == 3};
+
+    const core::Index nxu = static_cast<core::Index>(nx);
+    const core::Index nyu = static_cast<core::Index>(ny);
+    const core::Index nodes = nxu * nyu * static_cast<core::Index>(nz);
+    const auto index_of = [nxu, nyu](int x, int y, int z) {
+        return static_cast<core::Index>(x) +
+               nxu * (static_cast<core::Index>(y) +
+                      nyu * static_cast<core::Index>(z));
+    };
+
+    std::vector<std::uint8_t> solid(nodes, 0);
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x)
+                if (y == 0 || y == ny - 1)
+                    solid[index_of(x, y, z)] = 1;
+
+    std::vector<core::SurfaceData> links;
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x)
+            {
+                const core::Index w = index_of(x, y, z);
+                if (!solid[w])
+                    continue;
+                for (int i = 0; i < Lattice::Q; ++i)
+                {
+                    const int fx = x + Lattice::c_at(i, 0);
+                    const int fy = y + (dim >= 2 ? Lattice::c_at(i, 1) : 0);
+                    const int fz = z + (dim >= 3 ? Lattice::c_at(i, 2) : 0);
+                    if (fx < 0 || fx >= nx || fy < 0 || fy >= ny || fz < 0 ||
+                        fz >= nz)
+                        continue;
+                    const core::Index f = index_of(fx, fy, fz);
+                    if (solid[f])
+                        continue;
+                    core::SurfaceData link;
+                    link.wall_idx = w;
+                    link.fluid_idx = f;
+                    link.direction = i;
+                    link.q = 0.5;
+                    link.zone_id = 0;
+                    links.push_back(link);
+                }
+            }
+
+    auto sim = std::make_unique<engine_t>(grid, solid, links, kOmega);
+    sim->kernel().set_reconstruction_order(order);
+    sim->kernel().set_use_simd(use_simd);
+
+    sim->initialize([ny](int, int gy, int, auto view, core::Index idx) {
+        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+        view.set_rho(idx, 1.0);
+        view.set_u(idx, 0, kU0 * (1.0 + 0.1 * std::sin(y)));
+        view.set_u(idx, 1, kU0 * 0.05 * std::sin(y));
+        if constexpr (dim == 3)
+            view.set_u(idx, 2, 0.0);
+        for (int c = 0;
+             c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
+            view.set_pi(idx, c, 0.0);
+    });
+
+    if (enable_device && !sim->enable_gpu(error))
+        return nullptr;
+
+    auto scheme = std::make_unique<scheme::MomentScheme<Lattice>>(
+        std::move(sim), test_perf());
+
+    boundaries::moment::BoundarySpec inlet;
+    inlet.name = "VelocityInlet";
+    inlet.velocity = {kU0, 0, 0};
+    inlet.rho = 1.0;
+    inlet.axis = 0;
+    inlet.wall_dir = 1;
+    inlet.zone_id = 0;
+
+    boundaries::moment::BoundarySpec outlet;
+    outlet.name = "PressureOutlet";
+    outlet.rho = 1.05;
+    outlet.axis = 0;
+    outlet.wall_dir = -1;
+    outlet.zone_id = 1;
+
+    // Only fluid rows carry face patches; the solid rows are closed by walls.
+    for (int z = 0; z < nz; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+        {
+            inlet.patch.push_back({index_of(0, y, z), 0, false});
+            const core::Index n = index_of(nx - 1, y, z);
+            outlet.patch.push_back({n, n - 1, true});
+        }
+
+    scheme->add_boundary(BoundaryKind::VelocityInlet, inlet);
+    scheme->add_boundary(BoundaryKind::PressureOutlet, outlet);
+    return scheme;
+}
+
+TEST(MomentGpuParity, PressureOutletWithSolidLinksMatchesCpu)
+{
+    using Lattice = core::lattice::D3Q19;
+
+    constexpr int nx = 16;
+    constexpr int ny = 10;
+    constexpr int nz = 8;
+
+    std::string error;
+    auto gpu = make_walled_channel<Lattice>(nx, ny, nz, 3, /*use_simd=*/true,
+                                            /*enable_device=*/true, error);
+    if (!gpu)
+        GTEST_SKIP() << error;
+    auto cpu = make_walled_channel<Lattice>(nx, ny, nz, 3, /*use_simd=*/false,
+                                            /*enable_device=*/false, error);
+
+    run_scheme(*cpu, 5);
+    run_scheme(*gpu, 5);
+    run_scheme(*cpu, 1);
+    run_scheme(*gpu, 1);
+    const Diff single = compare_states(cpu->engine(), gpu->engine());
+
+    for (int z = 0; z < nz; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+        {
+            const core::Index n =
+                static_cast<core::Index>(nx - 1) +
+                static_cast<core::Index>(nx) *
+                    (static_cast<core::Index>(y) +
+                     static_cast<core::Index>(ny) *
+                         static_cast<core::Index>(z));
+            EXPECT_NEAR(cpu->engine().current_view().rho(n), 1.05, 1e-12);
+            EXPECT_NEAR(gpu->engine().current_view().rho(n), 1.05, 1e-12);
+        }
+
+    run_scheme(*cpu, 25);
+    run_scheme(*gpu, 25);
+    const Diff many = compare_states(cpu->engine(), gpu->engine());
+
+    std::printf(
+        "[parity] 带固壁 cut link 定压出口：max|Δ| = %.3e；31 步 rel L2 = %.3e\n",
+        single.max_abs, many.rel_l2);
+    EXPECT_LT(single.max_abs, 1e-13) << "带壁定压出口单步最大绝对误差 "
+                                     << single.max_abs;
+    EXPECT_LT(many.rel_l2, 1e-10) << "带壁定压出口 31 步相对 L2 " << many.rel_l2;
+}
+
 TEST(MomentGpuParity, OpenFaceRunsAreBitwiseIdentical)
 {
     using Lattice = core::lattice::D3Q19;
 
     std::string error;
-    auto first = make_open_channel<Lattice>(16, 8, 8, true, core::real_t(1.5), 3,
+    auto first = make_open_channel<Lattice>(16, 8, 8, OutletMode::Convective,
+                                            core::real_t(1.5), 3,
                                             /*use_simd=*/true,
                                             /*enable_device=*/true, error);
     if (!first)
         GTEST_SKIP() << error;
-    auto second = make_open_channel<Lattice>(16, 8, 8, true, core::real_t(1.5),
-                                             3, /*use_simd=*/true,
+    auto second = make_open_channel<Lattice>(16, 8, 8, OutletMode::Convective,
+                                             core::real_t(1.5), 3,
+                                             /*use_simd=*/true,
                                              /*enable_device=*/true, error);
     if (!second)
         GTEST_SKIP() << error;
@@ -840,6 +1813,193 @@ TEST(MomentGpuParity, OpenFaceRunsAreBitwiseIdentical)
              ++c)
             ASSERT_TRUE(a.pi(i, c) == b.pi(i, c));
     }
+}
+
+// ============================================================================
+//  公开保存 API：编码前同步设备权威层
+// ============================================================================
+
+namespace {
+
+std::filesystem::path explicit_checkpoint_root(const char *tag)
+{
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    auto dir = std::filesystem::temp_directory_path() /
+               ("opencal_moment_ckpt_" + std::string(tag) + "_" +
+                std::to_string(stamp));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+std::string explicit_checkpoint_yaml(bool restart)
+{
+    std::string yaml = R"YAML(
+Domain:
+  Resolution: 16
+  Size: [1.0, 1.0, 1.0]
+  Periodic: ["x", "y", "z"]
+
+Physics:
+  Model: "IsothermalFlow"
+  Representation: "Moment"
+  Lattice: "D3Q19"
+  ReconstructionOrder: 3
+  Dynamics: "CentralMoment"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.01
+
+Execution:
+  MaxSteps: 20
+  Backend: "Cuda"
+  IOThreads: 1
+  Convergence:
+    Enabled: false
+  Checkpoint:
+    Enabled: false
+    Restart: @@RESTART@@
+    Interval: 1000
+    Keep: 3
+    Directory: "checkpoints"
+
+Zones: []
+)YAML";
+    const std::string placeholder = "@@RESTART@@";
+    yaml.replace(yaml.find(placeholder), placeholder.size(),
+                 restart ? "true" : "false");
+    return yaml;
+}
+
+/// 保存步没有任何观察器命中，宿主层只会在编码前显式同步时更新；恢复后
+/// 运行到同一终点必须与不中断运行逐值一致。
+void expect_explicit_checkpoint_roundtrip(bool via_pipeline, const char *tag)
+{
+#ifndef OPENCAL_ENABLE_CUDA
+    (void)via_pipeline;
+    (void)tag;
+    GTEST_SKIP() << "CUDA backend is not compiled in";
+#endif
+#ifdef OPENCAL_ENABLE_CUDA
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices <= 0)
+        GTEST_SKIP() << "no CUDA device is available";
+#endif
+    if (communication::MpiGuard::instance().enabled())
+        GTEST_SKIP() << "the explicit checkpoint cases run on a single rank";
+
+    const auto root = explicit_checkpoint_root(tag);
+    const auto ref_out = root / "ref";
+    const auto work_out = root / "work";
+    const auto ref_cfg = root / "ref.yaml";
+    const auto work_cfg = root / "work.yaml";
+    const auto restart_cfg = root / "restart.yaml";
+    {
+        std::ofstream(ref_cfg, std::ios::binary | std::ios::trunc)
+            << explicit_checkpoint_yaml(false);
+        std::ofstream(work_cfg, std::ios::binary | std::ios::trunc)
+            << explicit_checkpoint_yaml(false);
+        std::ofstream(restart_cfg, std::ios::binary | std::ios::trunc)
+            << explicit_checkpoint_yaml(true);
+    }
+
+    {
+        paramweave::Parameter ref_params;
+        ref_params.load(ref_cfg.string());
+        paramweave::Parameter work_params;
+        work_params.load(work_cfg.string());
+        paramweave::Parameter restart_params;
+        restart_params.load(restart_cfg.string());
+
+        auto reference = Simulation::init(ref_params.view(), "ckpt_case",
+                                          ref_out.string());
+        ASSERT_TRUE(reference.run_to(12));
+
+        {
+            auto work = Simulation::init(work_params.view(), "ckpt_case",
+                                         work_out.string());
+            ASSERT_TRUE(work.run_to(5));
+            if (via_pipeline)
+            {
+                ASSERT_TRUE(pipeline::save_checkpoint(
+                    work.assembly(), static_cast<core::Index>(5),
+                    work.assembly().driver->current_parity(),
+                    work.config().checkpoint, work.output_dir()));
+            }
+            else
+            {
+                ASSERT_TRUE(work.save_checkpoint());
+            }
+        }
+
+        auto restarted = Simulation::init(restart_params.view(), "ckpt_case",
+                                          work_out.string());
+        EXPECT_EQ(restarted.assembly().driver->current_step(),
+                  static_cast<core::Index>(5));
+        EXPECT_EQ(restarted.assembly().driver->current_parity(), 1);
+        ASSERT_TRUE(restarted.run_to(12));
+
+        reference.assembly().scheme->sync_host_state();
+        restarted.assembly().scheme->sync_host_state();
+
+        auto &ref_state = reference.assembly()
+                               .blocks.front()
+                               .distributions.front()
+                               .moment_state<3>()
+                               .storage();
+        auto &res_state = restarted.assembly()
+                               .blocks.front()
+                               .distributions.front()
+                               .moment_state<3>()
+                               .storage();
+        EXPECT_EQ(ref_state.current_index(), res_state.current_index());
+        representation::moment::MomentView<3> ref_view(
+            ref_state.state(ref_state.current_index()));
+        representation::moment::MomentView<3> res_view(
+            res_state.state(res_state.current_index()));
+        EXPECT_EQ(ref_view.num_nodes(), res_view.num_nodes());
+
+        std::size_t mismatches = 0;
+        for (core::Index i = 0; i < ref_view.num_nodes(); ++i)
+        {
+            mismatches += ref_view.rho(i) != res_view.rho(i);
+            for (int d = 0; d < 3; ++d)
+                mismatches += ref_view.u(i, d) != res_view.u(i, d);
+            for (int c = 0;
+                 c < representation::moment::MomentLayout<3>::n_pi; ++c)
+                mismatches += ref_view.pi(i, c) != res_view.pi(i, c);
+        }
+        EXPECT_EQ(mismatches, 0u)
+            << (via_pipeline ? "pipeline::save_checkpoint"
+                             : "Simulation::save_checkpoint")
+            << " diverged from the uninterrupted run";
+        EXPECT_EQ(reference.assembly().driver->current_step(),
+                  static_cast<core::Index>(12));
+        EXPECT_EQ(restarted.assembly().driver->current_step(),
+                  static_cast<core::Index>(12));
+        EXPECT_EQ(reference.assembly().driver->current_parity(),
+                  restarted.assembly().driver->current_parity());
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+} // namespace
+
+TEST(MomentGpuParity, PublicSaveCheckpointRestoresGpuMomentRun)
+{
+    expect_explicit_checkpoint_roundtrip(/*via_pipeline=*/false, "sim");
+}
+
+TEST(MomentGpuParity, PipelineSaveCheckpointRestoresGpuMomentRun)
+{
+    expect_explicit_checkpoint_roundtrip(/*via_pipeline=*/true, "pipeline");
 }
 
 // ============================================================================

@@ -4,6 +4,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <configweave/config.h>
@@ -80,14 +81,19 @@ public:
         }
         if constexpr (CollisionOp::has_sgs) {
             if constexpr (CollisionOp::sgs_variant == SgsVariant::Smagorinsky) {
+                // Only an explicit key overrides the coefficient; an absent
+                // key keeps whatever the model was constructed with (which is
+                // the shared default unless the caller chose otherwise).
                 if (auto cs = cfg.lookup("SmagorinskyCs")) {
-                    auto val = cs->get_number();
-                    if (val) collision_.sgs_model.set_Cs(static_cast<core::real_t>(*val));
+                    if (auto value = cs->get_number())
+                        collision_.sgs_model.set_Cs(
+                            static_cast<core::real_t>(*value));
                 }
             } else if constexpr (CollisionOp::sgs_variant == SgsVariant::Wale) {
                 if (auto cw = cfg.lookup("WaleCw")) {
-                    auto val = cw->get_number();
-                    if (val) collision_.sgs_model.set_Cw(static_cast<core::real_t>(*val));
+                    if (auto value = cw->get_number())
+                        collision_.sgs_model.set_Cw(
+                            static_cast<core::real_t>(*value));
                 }
             }
         }

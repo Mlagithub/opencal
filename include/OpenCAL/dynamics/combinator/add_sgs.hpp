@@ -14,6 +14,7 @@
 //    6. Base::operator()(f_in, rho, u, force, &modified_params, f_out)
 // ============================================================================
 
+#include <OpenCAL/core/lattice/lattice_macros.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>

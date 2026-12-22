@@ -1,6 +1,7 @@
 #include <OpenCAL/observers/convergence_monitor.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 
@@ -37,6 +38,11 @@ constexpr std::size_t kMaxVel = 1;
 } // namespace
 
 void ConvergenceMonitor::set_csv_output(const std::string& path) {
+    // 残差是全局归约后的单份结果，只让 rank 0 打开并追加同一路径；多 rank
+    // 同时打开会互相截断或交错写出，破坏多次运行的逐字节稳定性。
+    const auto& mpi = communication::MpiGuard::instance();
+    if (mpi.enabled() && mpi.rank() != 0)
+        return;
     csv_file_.open(path);
     if (csv_file_.is_open())
         csv_file_ << "Step,ResidualL2,ResidualLinf,MaxVelocity\n";

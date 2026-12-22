@@ -29,6 +29,11 @@ add_executable(opencal_tests
     test_force_accumulator.cpp
     test_moment_kernel.cpp
     test_moment_boundaries.cpp
+    test_moment_pressure_outlet.cpp
+    test_moment_block_assembly.cpp
+    test_moment_config_validation.cpp
+    test_moment_sgs_assembly.cpp
+    test_moment_les.cpp
     test_moment_gpu_parity.cpp
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
@@ -38,8 +43,10 @@ add_executable(opencal_tests
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
     communication/test_global_reduce.cpp
+    communication/test_moment_mpi_halo.cpp
     dynamics/capability_table_test.cpp
     dynamics/capability_matrix_test.cpp
+    dynamics/physics_config_test.cpp
     dynamics/isothermal_physics_config_test.cpp
     dynamics/rules_bgk_test.cpp
     dynamics/rules_central_moment_test.cpp

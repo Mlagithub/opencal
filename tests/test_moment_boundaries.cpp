@@ -85,10 +85,11 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
     Reg2 reg;
     mb::register_builtin_boundaries(reg);
 
-    const std::array<BoundaryKind, 7> kinds{
+    const std::array<BoundaryKind, 8> kinds{
         BoundaryKind::VelocityInlet,
         BoundaryKind::ZeroGradientOutlet,
         BoundaryKind::ConvectiveOutlet,
+        BoundaryKind::PressureOutlet,
         BoundaryKind::Symmetry,
         BoundaryKind::Periodic,
         BoundaryKind::BounceBack,
@@ -212,6 +213,66 @@ TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
     expect_close(nxt.u(node, 0), 0.3);
     expect_close(nxt.u(node, 1), 0.1);
     expect_close(nxt.pi(node, 0), 0.2);
+}
+
+TEST(MomentBoundaries, PressureOutletPinsDensityAndCopiesDonor)
+{
+    Reg2 reg;
+    mb::register_builtin_boundaries(reg);
+
+    Storage2 storage(N);
+    fill(storage, 9.0, 9.0, 9.0, 9.0);
+
+    const Index node = 2 * NX + 7;
+    const Index donor = node - 1;
+    const Index skipped = 4 * NX + 5;
+
+    View2 nxt(storage.next());
+    nxt.set_rho(donor, 1.5);
+    nxt.set_u(donor, 0, 0.3);
+    nxt.set_u(donor, 1, -0.4);
+    nxt.set_pi(donor, 0, 0.01);
+    nxt.set_pi(donor, 1, 0.02);
+    nxt.set_pi(donor, 2, 0.03);
+
+    mb::BoundarySpec s = spec(BoundaryKind::PressureOutlet);
+    s.rho = 1.25;
+    s.patch.push_back({node, donor, true});
+    s.patch.push_back({skipped, 0, false});
+
+    auto boundary = reg.create(BoundaryKind::PressureOutlet, s);
+    auto ctx = context(storage);
+    boundary->post_stream(ctx);
+
+    // The target density replaces the donor's density while momentum and
+    // stress still come from the donor's next layer.
+    expect_close(nxt.rho(node), 1.25);
+    expect_close(nxt.u(node, 0), 0.3);
+    expect_close(nxt.u(node, 1), -0.4);
+    expect_close(nxt.pi(node, 0), 0.01);
+    expect_close(nxt.pi(node, 1), 0.02);
+    expect_close(nxt.pi(node, 2), 0.03);
+
+    // A node without a donor is left alone rather than copying cell zero.
+    expect_close(nxt.rho(skipped), 9.0);
+    expect_close(nxt.u(skipped, 0), 9.0);
+    expect_close(nxt.pi(skipped, 0), 9.0);
+}
+
+TEST(MomentBoundaries, PressureOutletRejectsNonPositiveTargetDensity)
+{
+    Reg2 reg;
+    mb::register_builtin_boundaries(reg);
+
+    Storage2 storage(N);
+    mb::BoundarySpec s = spec(BoundaryKind::PressureOutlet);
+    s.rho = 0.0;
+    s.patch.push_back({0, 1, true});
+
+    // The constructor guards direct registry construction even when the
+    // assembly-time check is bypassed.
+    EXPECT_THROW(reg.create(BoundaryKind::PressureOutlet, s),
+                 std::invalid_argument);
 }
 
 TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)

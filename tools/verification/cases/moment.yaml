@@ -1,0 +1,940 @@
+# 力矩表示的多块、GPU 定压出口与 LES 回归矩阵。
+#
+# 内区一致性按逐点双精度值比较，不做归一化：分解只改变节点归属，周期/
+# 固体/入口出口算例在内区上应与单块逐位相同。GPU 与 CPU 的归约顺序不同，
+# 因此 GPU 对拍给 1e-12 的浮点容差。每条多块运行的全局块数由合并后的配置
+# 推出（基础配置的 Blocks 列表与逐轴覆盖合并），指标先核对运行输出里每个
+# rank 报告的块数，再核对 PVTI piece 总数与每 rank piece 数；piece 数不符
+# 直接让该用例以 ERROR 失败，不设恒真判据。
+#
+# 需要 CUDA 构建的运行标 requires: cuda：默认构建启用 CUDA 时用默认构建，
+# 否则用 --cuda-build-dir 指定的构建；没有 CUDA 构建、构建未启用 CUDA 或
+# 没有 GPU 设备时该用例以 GateSkip 记录而不是失败。多 rank 运行在构建未
+# 启用 MPI 或找不到 mpiexec 时同样跳过。
+cases:
+  - name: moment_tgv_2d_d2q9_decomposition
+    tier: B
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Representation: "Moment"
+      Physics.Lattice: "D2Q9"
+      Physics.Dynamics: "CentralMoment"
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      Execution.Convergence.Enabled: false
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 100
+      "Execution.Observers[3].interval": 100
+      "Execution.Observers[4].interval": 1000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split4
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split4_rank4
+        ranks: 4
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: split_max_abs, op: "abs<=", limit: 0.0, what: "D2Q9 TGV 单块与 2 块内区逐位一致" }
+      - { field: split_bit_diff, op: "abs<=", limit: 0.0, what: "D2Q9 TGV 单块与 2 块内区逐值相同" }
+      - { field: split4_max_abs, op: "abs<=", limit: 0.0, what: "D2Q9 TGV 单块与每 rank 多块内区逐位一致" }
+      - { field: split4_bit_diff, op: "abs<=", limit: 0.0, what: "D2Q9 TGV 每 rank 多块内区逐值相同" }
+      - { field: split4_rank4_max_abs, op: "abs<=", limit: 0.0, what: "D2Q9 TGV -n4 内区逐位一致" }
+      - { field: split4_rank4_bit_diff, op: "abs<=", limit: 0.0, what: "D2Q9 TGV -n4 内区逐值相同" }
+
+  - name: moment_tgv_3d_d3q27_decomposition
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split8
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: split8_rank4
+        ranks: 4
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: split8_rank8
+        ranks: 8
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+    metric: field_snapshot_parity
+    checks:
+      - { field: split_max_abs, op: "abs<=", limit: 0.0, what: "D3Q27 TGV 单块与 2 块内区逐位一致" }
+      - { field: split_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q27 TGV 单块与 2 块内区逐值相同" }
+      - { field: split8_max_abs, op: "abs<=", limit: 0.0, what: "D3Q27 TGV 单块与 8 块（每 rank 4 块）内区逐位一致" }
+      - { field: split8_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q27 TGV 每 rank 多块内区逐值相同" }
+      - { field: split8_rank4_max_abs, op: "abs<=", limit: 0.0, what: "D3Q27 TGV -n4 内区逐位一致" }
+      - { field: split8_rank4_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q27 TGV -n4 内区逐值相同" }
+      - { field: split8_rank8_max_abs, op: "abs<=", limit: 0.0, what: "D3Q27 TGV -n8（每 rank 1 块）内区逐位一致" }
+      - { field: split8_rank8_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q27 TGV -n8 内区逐值相同" }
+
+  - name: moment_tgv_3d_d3q19_decomposition
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q19"
+      Physics.Dynamics: "BGK"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split8
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: split8_rank4
+        ranks: 4
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: split8_rank8
+        ranks: 8
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+    metric: field_snapshot_parity
+    checks:
+      - { field: split_max_abs, op: "abs<=", limit: 0.0, what: "D3Q19 TGV 单块与 2 块内区逐位一致" }
+      - { field: split_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q19 TGV 单块与 2 块内区逐值相同" }
+      - { field: split8_max_abs, op: "abs<=", limit: 0.0, what: "D3Q19 TGV 单块与 8 块（每 rank 4 块）内区逐位一致" }
+      - { field: split8_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q19 TGV 每 rank 多块内区逐值相同" }
+      - { field: split8_rank4_max_abs, op: "abs<=", limit: 0.0, what: "D3Q19 TGV -n4 内区逐位一致" }
+      - { field: split8_rank4_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q19 TGV -n4 内区逐值相同" }
+      - { field: split8_rank8_max_abs, op: "abs<=", limit: 0.0, what: "D3Q19 TGV -n8（每 rank 1 块）内区逐位一致" }
+      - { field: split8_rank8_bit_diff, op: "abs<=", limit: 0.0, what: "D3Q19 TGV -n8 内区逐值相同" }
+
+  - name: moment_tgv_residual_parity
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 1000
+      "Execution.Observers[1].interval": 1000
+      "Execution.Observers[2].interval": 1000
+      Execution.Convergence.Enabled: true
+      Execution.Convergence.Mode: "Absolute"
+      Execution.Convergence.Interval: 5
+      Execution.Convergence.Tolerance: 0.0
+      Execution.Convergence.Warmup: 1000000
+      Execution.Convergence.OutputPath: "residual.csv"
+    runs:
+      - name: single
+        ranks: 1
+      - name: split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split8
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+    metric: numeric_table_parity
+    metric_options:
+      file: "residual.csv"
+      min_rows: 2
+    checks:
+      - { field: split_max_abs, op: "abs<=", limit: 1.0e-12, what: "D3Q27 残差单块与 2 块绝对差" }
+      - { field: split_max_rel, op: "abs<=", limit: 1.0e-10, what: "D3Q27 残差单块与 2 块相对差" }
+      - { field: split8_max_abs, op: "abs<=", limit: 1.0e-12, what: "D3Q27 残差单块与 8 块绝对差" }
+      - { field: split8_max_rel, op: "abs<=", limit: 1.0e-10, what: "D3Q27 残差单块与 8 块相对差" }
+      - { field: split_samples, op: ">=", limit: 2, what: "残差表 2 块运行采样步数完整" }
+      - { field: split8_samples, op: ">=", limit: 2, what: "残差表 8 块运行采样步数完整" }
+
+  - name: moment_sphere_decomposition
+    tier: B
+    config: examples/flow/sphere_3d_re20.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 6
+      Execution.MaxSteps: 5
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 5
+      "Execution.Observers[1].type": "FieldSnapshot"
+      "Execution.Observers[1].interval": 5
+      "Execution.Observers[2].interval": 5
+    runs:
+      - name: single
+        ranks: 1
+      - name: split_x2
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split8
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: split8_rank4
+        ranks: 4
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: cuda_single
+        ranks: 1
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: cuda_split_x2
+        ranks: 2
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    metric_options:
+      compare_forces: true
+    checks:
+      - { field: split_x2_max_abs, op: "abs<=", limit: 0.0, what: "绕球算例单块与 2 块内区逐位一致" }
+      - { field: split_x2_bit_diff, op: "abs<=", limit: 0.0, what: "绕球算例单块与 2 块内区逐值相同" }
+      - { field: split8_max_abs, op: "abs<=", limit: 0.0, what: "绕球算例单块与 8 块内区逐位一致" }
+      - { field: split8_bit_diff, op: "abs<=", limit: 0.0, what: "绕球算例单块与 8 块内区逐值相同" }
+      - { field: split8_rank4_max_abs, op: "abs<=", limit: 0.0, what: "绕球算例 -n4 内区逐位一致" }
+      - { field: split8_rank4_bit_diff, op: "abs<=", limit: 0.0, what: "绕球算例 -n4 内区逐值相同" }
+      - { field: cuda_single_max_abs, op: "abs<=", limit: 1.0e-12, what: "绕球算例 CPU/GPU 单块内区一致" }
+      - { field: cuda_split_x2_max_abs, op: "abs<=", limit: 1.0e-12, what: "绕球算例 CPU/GPU 多块内区一致" }
+      - { field: split_x2_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "绕球算例单块与 2 块壁面力一致" }
+      - { field: split8_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "绕球算例单块与 8 块壁面力一致" }
+      - { field: split8_rank4_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "绕球算例 -n4 壁面力一致" }
+      - { field: cuda_single_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "绕球算例 CPU/GPU 单块壁面力一致" }
+      - { field: cuda_split_x2_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "绕球算例 CPU/GPU 多块壁面力一致" }
+
+  - name: moment_pressure_outlet_long
+    tier: B
+    config: examples/flow/channel_2d_re10_cm.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 3000
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 100000
+    runs:
+      - name: pressure_cpu
+        ranks: 1
+        role: pressure
+      - name: pressure_split_cpu
+        ranks: 2
+        role: pressure
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: pressure_cuda
+        ranks: 1
+        role: pressure
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: gradient_cpu
+        ranks: 1
+        role: gradient
+        overrides:
+          "Zones[3].boundary": "ZeroGradientOutlet"
+    metric: pressure_outlet_channel
+    metric_options:
+      rho_target: 1.0
+    checks:
+      - { field: pressure_cpu_density_target_dev, op: "abs<=", limit: 0.005, what: "定压出口单块尾窗平均密度接近目标" }
+      - { field: pressure_cpu_density_tail_drift, op: "abs<=", limit: 1.0e-6, what: "定压出口单块尾窗密度不漂移" }
+      - { field: pressure_cpu_flux_tail_rel, op: "abs<=", limit: 1.0e-4, what: "定压出口单块尾窗进出口通量闭合" }
+      - { field: pressure_cpu_flux_early_rel, op: ">=", limit: 0.01, what: "定压出口单块存在可观测的启动期通量差" }
+      - { field: pressure_cpu_flux_convergence_ratio, op: "abs<=", limit: 0.05, what: "定压出口单块通量差随时间收敛" }
+      - { field: pressure_split_cpu_density_target_dev, op: "abs<=", limit: 0.005, what: "定压出口 2 块尾窗平均密度接近目标" }
+      - { field: pressure_split_cpu_density_tail_drift, op: "abs<=", limit: 1.0e-6, what: "定压出口 2 块尾窗密度不漂移" }
+      - { field: pressure_split_cpu_flux_tail_rel, op: "abs<=", limit: 1.0e-4, what: "定压出口 2 块尾窗进出口通量闭合" }
+      - { field: pressure_split_cpu_flux_early_rel, op: ">=", limit: 0.01, what: "定压出口 2 块存在可观测的启动期通量差" }
+      - { field: pressure_split_cpu_flux_convergence_ratio, op: "abs<=", limit: 0.05, what: "定压出口 2 块通量差随时间收敛" }
+      - { field: pressure_cuda_density_target_dev, op: "abs<=", limit: 0.005, what: "定压出口 GPU 尾窗平均密度接近目标" }
+      - { field: pressure_cuda_density_tail_drift, op: "abs<=", limit: 1.0e-6, what: "定压出口 GPU 尾窗密度不漂移" }
+      - { field: pressure_cuda_flux_tail_rel, op: "abs<=", limit: 1.0e-4, what: "定压出口 GPU 尾窗进出口通量闭合" }
+      - { field: pressure_cuda_flux_early_rel, op: ">=", limit: 0.01, what: "定压出口 GPU 存在可观测的启动期通量差" }
+      - { field: pressure_cuda_flux_convergence_ratio, op: "abs<=", limit: 0.05, what: "定压出口 GPU 通量差随时间收敛" }
+      - { field: gradient_cpu_density_target_dev, op: ">=", limit: 0.01, what: "零梯度出口尾窗平均密度明显偏离目标" }
+      - { field: pressure_cpu_vs_gradient_density_dev_ratio, op: "abs<=", limit: 0.25, what: "定压出口密度偏差显著小于零梯度出口" }
+      - { field: pressure_split_cpu_vs_pressure_cpu_density_probe_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口探针序列单块与 2 块逐值一致" }
+      - { field: pressure_split_cpu_vs_pressure_cpu_mass_inlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口入口流量序列单块与 2 块逐值一致" }
+      - { field: pressure_split_cpu_vs_pressure_cpu_mass_outlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口出口流量序列单块与 2 块逐值一致" }
+      - { field: pressure_cuda_vs_pressure_cpu_density_probe_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口探针序列 CPU/GPU 逐值一致" }
+      - { field: pressure_cuda_vs_pressure_cpu_mass_inlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口入口流量序列 CPU/GPU 逐值一致" }
+      - { field: pressure_cuda_vs_pressure_cpu_mass_outlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "定压出口出口流量序列 CPU/GPU 逐值一致" }
+
+  - name: moment_pressure_outlet_parity
+    tier: B
+    config: examples/flow/channel_2d_re10_cm.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 200
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 200
+      "Execution.Observers[1].interval": 200
+      "Execution.Observers[2].interval": 200
+      "Execution.Observers[3].interval": 200
+      "Execution.Observers[4].interval": 200
+      "Execution.Observers[5].interval": 200
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: cpu_split4
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 4
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: cuda_single
+        ranks: 1
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: cuda_split
+        ranks: 2
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "定压出口单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "定压出口单块与 2 块内区逐值相同" }
+      - { field: cpu_split4_max_abs, op: "abs<=", limit: 0.0, what: "定压出口单块与每 rank 多块内区逐位一致" }
+      - { field: cpu_split4_bit_diff, op: "abs<=", limit: 0.0, what: "定压出口每 rank 多块内区逐值相同" }
+      - { field: cuda_single_max_abs, op: "abs<=", limit: 1.0e-12, what: "定压出口 CPU/GPU 单块内区一致" }
+      - { field: cuda_split_max_abs, op: "abs<=", limit: 1.0e-12, what: "定压出口 CPU/GPU 多块内区一致" }
+
+  - name: moment_les_smagorinsky_bgk_parity
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q19"
+      Physics.Dynamics: "BGK"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Smagorinsky"
+      Physics.SmagorinskyCs: 0.17
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: cpu_single
+        ranks: 1
+        overrides:
+          Execution.Backend: CpuOmp
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          Execution.Backend: CpuOmp
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: cuda_single
+        ranks: 1
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: cuda_split
+        ranks: 2
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "Smagorinsky LES CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "Smagorinsky LES CPU 多块内区逐值相同" }
+      - { field: cuda_single_max_abs, op: "abs<=", limit: 1.0e-12, what: "Smagorinsky LES CPU/GPU 单块内区一致" }
+      - { field: cuda_split_max_abs, op: "abs<=", limit: 1.0e-12, what: "Smagorinsky LES CPU/GPU 多块内区一致" }
+
+  - name: moment_les_wale_cm_parity
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Wale"
+      Physics.WaleCw: 0.5
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: cpu_single
+        ranks: 1
+        overrides:
+          Execution.Backend: CpuOmp
+      - name: cpu_eight
+        ranks: 2
+        overrides:
+          Execution.Backend: CpuOmp
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+      - name: cuda_single
+        ranks: 1
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: cuda_eight
+        ranks: 2
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 2
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_eight_max_abs, op: "abs<=", limit: 0.0, what: "Wale LES CPU 单块与 8 块内区逐位一致" }
+      - { field: cpu_eight_bit_diff, op: "abs<=", limit: 0.0, what: "Wale LES CPU 多块内区逐值相同" }
+      - { field: cuda_single_max_abs, op: "abs<=", limit: 1.0e-12, what: "Wale LES CPU/GPU 单块内区一致" }
+      - { field: cuda_eight_max_abs, op: "abs<=", limit: 1.0e-12, what: "Wale LES CPU/GPU 多块内区一致" }
+
+  - name: moment_les_d2q9_cpu
+    tier: B
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Representation: "Moment"
+      Physics.Lattice: "D2Q9"
+      Physics.Dynamics: "BGK"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Smagorinsky"
+      Physics.SmagorinskyCs: 0.17
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      Execution.Convergence.Enabled: false
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+      "Execution.Observers[3].interval": 1000
+      "Execution.Observers[4].interval": 1000
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "D2Q9 Smagorinsky LES CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "D2Q9 Smagorinsky LES CPU 多块内区逐值相同" }
+
+  - name: moment_les_cumulant_smagorinsky_cpu
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "Cumulant"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Smagorinsky"
+      Physics.SmagorinskyCs: 0.17
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "Cumulant+Smagorinsky CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "Cumulant+Smagorinsky CPU 多块内区逐值相同" }
+
+  - name: moment_les_open_boundary_cpu
+    tier: B
+    config: examples/flow/channel_2d_re10_cm.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Physics.Sgs: "Smagorinsky"
+      Physics.SmagorinskyCs: 0.17
+      Execution.MaxSteps: 50
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 50
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "SGS+入口/定压出口 CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "SGS+入口/定压出口 CPU 多块内区逐值相同" }
+
+  - name: moment_les_solid_cpu
+    tier: B
+    config: examples/flow/sphere_3d_re20.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 6
+      Physics.Sgs: "Wale"
+      Physics.WaleCw: 0.5
+      Execution.MaxSteps: 5
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 5
+      "Execution.Observers[1].type": "FieldSnapshot"
+      "Execution.Observers[1].interval": 5
+      "Execution.Observers[2].interval": 5
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split_x2
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    metric_options:
+      compare_forces: true
+    checks:
+      - { field: cpu_split_x2_max_abs, op: "abs<=", limit: 0.0, what: "SGS+绕球固体 CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_x2_bit_diff, op: "abs<=", limit: 0.0, what: "SGS+绕球固体 CPU 多块内区逐值相同" }
+      - { field: cpu_split_x2_force_max_abs, op: "abs<=", limit: 1.0e-4, what: "SGS+绕球固体单块与 2 块壁面力一致" }
+
+  - name: moment_les_100step_parity
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q19"
+      Physics.Dynamics: "BGK"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Smagorinsky"
+      Physics.SmagorinskyCs: 0.17
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 100
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 100
+      "Execution.Observers[1].interval": 100
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: cpu_single
+        ranks: 1
+        overrides:
+          Execution.Backend: CpuOmp
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          Execution.Backend: CpuOmp
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: cuda_single
+        ranks: 1
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+      - name: cuda_split
+        ranks: 2
+        requires: cuda
+        overrides:
+          Execution.Backend: Cuda
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: cpu_split_max_abs, op: "abs<=", limit: 0.0, what: "100 步 Smagorinsky LES CPU 单块与 2 块内区逐位一致" }
+      - { field: cpu_split_bit_diff, op: "abs<=", limit: 0.0, what: "100 步 Smagorinsky LES CPU 多块内区逐值相同" }
+      - { field: cuda_single_max_abs, op: "abs<=", limit: 1.0e-12, what: "100 步 Smagorinsky LES CPU/GPU 单块内区一致" }
+      - { field: cuda_split_max_abs, op: "abs<=", limit: 1.0e-12, what: "100 步 Smagorinsky LES CPU/GPU 多块内区一致" }
+
+  - name: moment_les_high_re_cpu
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 2000.0
+      Physics.LatticeVelocity: 0.05
+      Physics.Sgs: "Wale"
+      Physics.WaleCw: 0.5
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 100
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 100
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].interval": 1000
+    metric: tgv_stability
+    checks:
+      - { field: energy_min, op: ">=", limit: 0.0, what: "高 Re LES 100 步动能保持非负" }
+      - { field: max_relative_increase, op: "<=", limit: 1.0e-3, what: "高 Re LES 100 步动能不回升" }
+      - { field: energy_final_ratio, op: "<=", limit: 1.0, what: "高 Re LES 100 步总动能未发散" }
+
+  - name: moment_scalar_observers_parity
+    tier: B
+    config: examples/flow/channel_2d_re10_cm.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 200
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 100000
+    runs:
+      - name: cpu_single
+        ranks: 1
+      - name: cpu_split
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: cpu_split4
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 4
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: scalar_series_parity
+    metric_options:
+      files:
+        - { name: "density_probe", file: "density_probe.csv", column: "Density" }
+        - { name: "mass_inlet", file: "mass_inlet.csv", column: "MassFlowRate" }
+        - { name: "mass_outlet", file: "mass_outlet.csv", column: "MassFlowRate" }
+        - { name: "kinetic_energy", file: "kinetic_energy.csv", column: "KineticEnergy" }
+    checks:
+      - { field: cpu_split_density_probe_max_abs, op: "abs<=", limit: 1.0e-9, what: "密度探针单块与 2 块逐值一致" }
+      - { field: cpu_split_mass_inlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "入口流量单块与 2 块逐值一致" }
+      - { field: cpu_split_mass_outlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "出口流量单块与 2 块逐值一致" }
+      - { field: cpu_split_kinetic_energy_max_abs, op: "abs<=", limit: 1.0e-9, what: "动能单块与 2 块逐值一致" }
+      - { field: cpu_split4_density_probe_max_abs, op: "abs<=", limit: 1.0e-9, what: "密度探针单块与 4 块逐值一致" }
+      - { field: cpu_split4_mass_inlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "入口流量单块与 4 块逐值一致" }
+      - { field: cpu_split4_mass_outlet_max_abs, op: "abs<=", limit: 1.0e-9, what: "出口流量单块与 4 块逐值一致" }
+      - { field: cpu_split4_kinetic_energy_max_abs, op: "abs<=", limit: 1.0e-9, what: "动能单块与 4 块逐值一致" }
+
+  - name: moment_sgs_rejection
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 120
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 8
+      Execution.MaxSteps: 2
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+    runs:
+      - name: bad_zero_smag
+        expect_failure: true
+        expect_error: ["SmagorinskyCs"]
+        overrides:
+          Physics.Sgs: "Smagorinsky"
+          Physics.SmagorinskyCs: 0.0
+      - name: bad_zero_wale
+        expect_failure: true
+        expect_error: ["WaleCw"]
+        overrides:
+          Physics.Sgs: "Wale"
+          Physics.WaleCw: 0.0
+      - name: bad_mrt_sgs
+        expect_failure: true
+        expect_error: ["MRT", "Moment"]
+        overrides:
+          Physics.Dynamics: "MRT"
+          Physics.Sgs: "Smagorinsky"
+      - name: bad_alias_conflict
+        expect_failure: true
+        expect_error: ["SGS alias", "Wale"]
+        overrides:
+          Physics.Dynamics: "Smagorinsky"
+          Physics.Sgs: "Wale"
+      - name: bad_unknown_sgs
+        expect_failure: true
+        expect_error: ["Bogus"]
+        overrides:
+          Physics.Sgs: "Bogus"
+      # Cumulant+Cuda 在能力表/物理校验阶段就拒绝，发生在设备创建之前，
+      # 所以用默认（CPU）构建即可验证同一条拒绝，不依赖 CUDA 构建。
+      - name: bad_cumulant_cuda_sgs
+        expect_failure: true
+        expect_error: ["Cumulant", "Cuda"]
+        overrides:
+          Execution.Backend: Cuda
+          Physics.Dynamics: "Cumulant"
+          Physics.Sgs: "Smagorinsky"
+    metric: config_rejections
+    checks:
+      - { field: rejection_failures, op: "abs<=", limit: 0.0, what: "全部非法 Moment/LES 组合被非零退出码拒绝" }
+      - { field: rejections_checked, op: ">=", limit: 6, what: "拒绝用例数量" }
+      - { field: bad_zero_smag_rejected, op: ">=", limit: 1, what: "零 Smagorinsky 系数被拒绝" }
+      - { field: bad_zero_wale_rejected, op: ">=", limit: 1, what: "零 Wale 系数被拒绝" }
+      - { field: bad_mrt_sgs_rejected, op: ">=", limit: 1, what: "MRT + Moment 被拒绝" }
+      - { field: bad_alias_conflict_rejected, op: ">=", limit: 1, what: "SGS 别名与显式 Sgs 冲突被拒绝" }
+      - { field: bad_unknown_sgs_rejected, op: ">=", limit: 1, what: "未知 Sgs 被拒绝" }
+      - { field: bad_cumulant_cuda_sgs_rejected, op: ">=", limit: 1, what: "GPU Cumulant + SGS 被拒绝" }
+
+  - name: moment_sgs_rejection_d2q9
+    tier: B
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 120
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 8
+      Physics.Representation: "Moment"
+      Physics.Lattice: "D2Q9"
+      Physics.Dynamics: "Cumulant"
+      Physics.Sgs: "Wale"
+      Execution.MaxSteps: 2
+      Execution.Backend: CpuOmp
+      Execution.Convergence.Enabled: false
+    runs:
+      - name: bad_cumulant_d2q9
+        expect_failure: true
+        expect_error: ["Cumulant", "D2Q9"]
+    metric: config_rejections
+    checks:
+      - { field: bad_cumulant_d2q9_rejected, op: ">=", limit: 1, what: "D2Q9 Cumulant 被拒绝" }
+      - { field: rejection_failures, op: "abs<=", limit: 0.0, what: "D2Q9 Cumulant 拒绝无失败" }
+
+  - name: moment_multiblock_restart
+    tier: B
+    config: examples/flow/tgv_3d_re2000.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Lattice: "D3Q27"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      InitialCondition.u0: 0.05
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 5
+      "Execution.Observers[2].interval": 1000
+      "Domain.Decomposition.Blocks[0]": 2
+      "Domain.Decomposition.Blocks[1]": 1
+      "Domain.Decomposition.Blocks[2]": 1
+    runs:
+      - name: reference
+        ranks: 2
+        overrides:
+          Execution.MaxSteps: 10
+      - name: resumed
+        ranks: 2
+        overrides:
+          Execution.MaxSteps: 5
+          Execution.Checkpoint.Enabled: true
+          Execution.Checkpoint.Interval: 5
+          Execution.Checkpoint.Keep: 2
+        resume:
+          Execution.MaxSteps: 10
+          Execution.Checkpoint.Restart: true
+    metric: bytewise_restart_consistency
+    checks:
+      - { field: final_step, op: ">=", limit: 10, what: "多块续算与参考结束在最终步" }
+      - { field: restart_log_found, op: ">=", limit: 1, what: "续算日志确认从快照恢复" }
+      - { field: restart_step, op: ">=", limit: 5, what: "续算从保存步恢复" }
+      - { field: restart_step_offset, op: "abs<=", limit: 0.0, what: "续算日志恢复步号等于第一阶段最后保存步" }
+      - { field: restored_step_offset, op: "abs<=", limit: 0.0, what: "Checkpoint restored 路径步号等于恢复步" }
+      - { field: restart_before_final, op: ">=", limit: 1, what: "恢复步早于最终步" }
+      - { field: piece_count, op: ">=", limit: 2, what: "最终快照 PVTI piece 数覆盖全部块" }
+      - { field: snapshot_files_compared, op: ">=", limit: 3, what: "比较了 PVTI 与各 piece 文件" }
+      - { field: snapshot_missing_files, op: "abs<=", limit: 0.0, what: "续算未丢失或多出快照文件" }
+      - { field: snapshot_hash_mismatches, op: "abs<=", limit: 0.0, what: "续算最终快照逐字节一致" }
+
+  - name: moment_spectrum_writer
+    tier: B
+    config: examples/flow/tgv_2d_re100.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 16
+      Physics.Representation: "Moment"
+      Physics.Lattice: "D2Q9"
+      Physics.Dynamics: "CentralMoment"
+      Physics.Re: 100.0
+      Physics.LatticeVelocity: 0.05
+      InitialCondition.u0: 0.05
+      Execution.MaxSteps: 10
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      Execution.Convergence.Enabled: false
+      "Execution.Observers[0].interval": 10
+      "Execution.Observers[1].interval": 10
+      "Execution.Observers[2].type": "KineticEnergySpectrum"
+      "Execution.Observers[2].output_path": "energy_spectrum.csv"
+      "Execution.Observers[2].interval": 5
+      "Execution.Observers[3].interval": 1000
+      "Execution.Observers[4].interval": 1000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split_a
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split_b
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split_c
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: spectrum_consistency
+    checks:
+      - { field: spectrum_rows, op: ">=", limit: 2, what: "能谱文件有实际采样行" }
+      - { field: spectrum_steps, op: ">=", limit: 2, what: "能谱覆盖至少两个时间采样步" }
+      - { field: spectrum_shells, op: ">=", limit: 1, what: "能谱包含至少一个壳层" }
+      - { field: repeats_sha_equal, op: ">=", limit: 1, what: "多 rank 重复运行能谱文件逐字节稳定" }
+      - { field: split_a_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱与单块数值一致" }
+      - { field: split_b_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱重复运行 a/b 一致" }
+      - { field: split_c_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱重复运行 a/c 一致" }
