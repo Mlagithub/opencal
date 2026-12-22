@@ -70,7 +70,7 @@
     {
       "name": "cpu-release-serial",
       "displayName": "CPU Release（无 MPI，与 build-ci 一致）",
-      "description": "与 tools/build.ps1 使用的 build-ci 配置对齐，用于快速跑 ctest 门禁。",
+      "description": "无 MPI 的 CPU Release 配置，用于快速跑 ctest 门禁。",
       "inherits": "base-cpu",
       "cacheVariables": {
         "OPENCAL_ENABLE_MPI": "OFF"

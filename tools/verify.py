@@ -477,6 +477,50 @@ def relative_difference(a: float, b: float) -> float:
     return abs(a - b) / scale
 
 
+def strict_relative_difference(a: float, b: float) -> float:
+    """以两者较大幅值为尺度，两边都为 0 时返回 0。
+
+    残差和统计量本身就是小数，用 1 作下界会把相对差压成绝对差；只有两边
+    都是 0 时相对尺度才不存在，此时两边确实相等，差值为 0。
+    """
+    scale = max(abs(a), abs(b))
+    if scale == 0.0:
+        return abs(a - b)
+    return abs(a - b) / scale
+
+
+def read_numeric_table(path: Path) -> dict[int, list[float]]:
+    """读取数值 CSV，按首列步号成表；首行非数值时当作表头跳过。
+
+    统计收敛的 convergence.csv 直接写数值行没有表头，而残差文件有表头，
+    两种格式都由同一套数值比较消费。
+    """
+    if not path.exists():
+        raise GateError(f"缺少输出文件 {path}")
+    table: dict[int, list[float]] = {}
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        cells = [cell.strip() for cell in next(csv.reader([line]))]
+        if not cells:
+            continue
+        try:
+            values = [float(cell) for cell in cells]
+        except ValueError:
+            if table:
+                raise GateError(f"{path} 含非数值数据行：{line}") from None
+            continue
+        if len(values) < 2:
+            raise GateError(f"{path} 的数据行列数不足：{line}")
+        if not all(math.isfinite(value) for value in values):
+            raise GateError(f"{path} 的数据行含 NaN/Inf：{line}")
+        table[int(values[0])] = values[1:]
+    if not table:
+        raise GateError(f"{path} 没有数据行")
+    return table
+
+
 def rank_shards(out_dir: Path, filename: str) -> set[int]:
     """返回逐 rank 分片的 rank 号集合；没有分片时为空集。"""
     stem, suffix = os.path.splitext(filename)
@@ -675,6 +719,65 @@ def couette_decomposition(ctx: Ctx) -> dict[str, float]:
                 raise GateError(f"{a} 与 {b} 的 {name} 采样步没有重叠")
             values[f"{a}_{b}_{name}_rel"] = max(
                 relative_difference(sa[step], sb[step]) for step in common)
+    return values
+
+
+def couette_decomposition_convergence(ctx: Ctx) -> dict[str, float]:
+    """单块、2 块与 4 块分解在残差与统计收敛序列上的一致性。
+
+    收敛量是全局归约后的标量，分解只改变节点归属，三条路径在同一步必须给
+    出相同的数值；残差与统计模式分别落盘 residual.csv 与 convergence.csv，
+    两个文件都按步号对齐比较全部数值列。
+    """
+    labels = ("single", "split", "split4")
+    expected_blocks = {"single": 1, "split": 2, "split4": 4}
+    specs = {spec["name"]: spec for spec in ctx.case.get("runs", [])}
+    order = {spec["name"]: index
+             for index, spec in enumerate(ctx.case.get("runs", []))}
+
+    values: dict[str, float] = {}
+    for suffix, filename in (("residual", "residual.csv"),
+                             ("convergence", "convergence.csv")):
+        tables: dict[str, dict[int, list[float]]] = {}
+        for label in labels:
+            run_name = f"{label}_{suffix}"
+            spec = specs.get(run_name)
+            if spec is None:
+                raise GateError(
+                    f"couette_decomposition_convergence 缺少运行 {run_name}")
+            ranks = int(spec.get("ranks", 1))
+            blocks = expected_blocks[label]
+            if ranks < 1 or blocks % ranks:
+                raise GateError(
+                    f"{run_name} 的块数 {blocks} 无法均分到 {ranks} 个 rank")
+            index = order[run_name]
+            if ranks > 1:
+                assert_block_layout(ctx.out(index), ranks, blocks // ranks,
+                                    run_name)
+            tables[label] = read_numeric_table(ctx.out(index) / filename)
+
+        for a, b in (("single", "split"), ("single", "split4"),
+                     ("split", "split4")):
+            table_a, table_b = tables[a], tables[b]
+            common = sorted(set(table_a) & set(table_b))
+            if len(common) < 2:
+                raise GateError(
+                    f"{a} 与 {b} 的 {filename} 重叠步不足两行")
+            max_abs = 0.0
+            max_rel = 0.0
+            for step in common:
+                row_a, row_b = table_a[step], table_b[step]
+                if len(row_a) != len(row_b):
+                    raise GateError(
+                        f"{filename} 在步 {step} 的列数不一致："
+                        f"{len(row_a)} 与 {len(row_b)}")
+                for value_a, value_b in zip(row_a, row_b):
+                    max_abs = max(max_abs, abs(value_a - value_b))
+                    max_rel = max(
+                        max_rel, strict_relative_difference(value_a, value_b))
+            values[f"{a}_{b}_{suffix}_rel"] = max_rel
+            values[f"{a}_{b}_{suffix}_abs"] = max_abs
+            values[f"{a}_{b}_{suffix}_samples"] = float(len(common))
     return values
 
 
@@ -910,6 +1013,7 @@ METRICS = {
     "poiseuille_profile": poiseuille_profile,
     "couette_profile": couette_profile,
     "couette_decomposition": couette_decomposition,
+    "couette_decomposition_convergence": couette_decomposition_convergence,
     "flux_balance": flux_balance,
     "mass_balance": mass_balance,
     "cavity_refinement": cavity_refinement,

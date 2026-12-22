@@ -593,13 +593,18 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
     writer.add_field(opencal::domain::AnyFieldView(field));
     writer.set_field_data("Step", 3);
 
-    // add_field 把字段拷进写入器持有的数组；write() 直接编码，不再整体再拷
-    // 一次。crash dump 走 add_scalar/add_vector，连这次拷贝也省掉。
-    const opencal::io::VtkImageSnapshot materialized = writer.snapshot();
-    EXPECT_FALSE(materialized.arrays.empty());
-    EXPECT_GT(materialized.staged_bytes(), 0u);
+    // 后台路径只走 VtkImageSnapshot 这一种构造入口：几何由 piece 工厂给出，
+    // 字段拷进自有数组后再编码。写入器直接写与预构造快照必须逐字节相同。
+    opencal::io::VtkImageSnapshot snapshot =
+        opencal::io::VtkImageSnapshot::piece(staged, NX, NY, NZ);
+    opencal::io::append_field_arrays(snapshot,
+                                     opencal::domain::AnyFieldView(field));
+    opencal::io::set_step_field_data(snapshot, 3);
+    EXPECT_FALSE(snapshot.arrays.empty());
+    EXPECT_GT(snapshot.staged_bytes(), 0u);
 
     ASSERT_TRUE(writer.write());
+    ASSERT_TRUE(snapshot.write());
 
     // 数组顺序固定为「标量在前、向量在后」，直接按出现位置断言，不排序后比：
     // 文件头的 Scalars/Vectors 取第一个标量/向量，顺序变化会改变头信息。
@@ -610,12 +615,6 @@ TEST(VtiSnapshot, PreStagedSnapshotMatchesDirectWrite) {
     ASSERT_TRUE(vel_pos != std::string::npos);
     EXPECT_TRUE(rho_pos < vel_pos);
 
-    // 与后台任务走同一条路径：先拷成快照，再只凭快照写文件。
-    opencal::io::VtkImageSnapshot snapshot = materialized;
-    snapshot.filepath = staged;
-    ASSERT_TRUE(snapshot.write());
-
-    EXPECT_GT(snapshot.staged_bytes(), 0u);
     // 直接写与「拷成快照再写」必须逐字节相同：快照承载的是同一份数据，
     // 消除第二次拷贝不能改变任何字节。
     EXPECT_EQ(read_file(direct), read_file(staged));
@@ -679,8 +678,9 @@ TEST(VtiSnapshot, BorrowedArraysEncodeLikeCopiedArrays) {
     writer.set_field_data("Step", 7);
     ASSERT_TRUE(writer.write());
 
-    // 写入器不拷贝；显式要快照时才落成自有数组。两条路径编码同一份数值。
-    opencal::io::VtkImageSnapshot snapshot = writer.snapshot();
+    // 写入器不拷贝；只读访问后经 materialized() 落成自有数组，两条路径编码
+    // 同一份数值。
+    opencal::io::VtkImageSnapshot snapshot = writer.snapshot().materialized();
     snapshot.filepath = copied;
     ASSERT_TRUE(snapshot.write());
 

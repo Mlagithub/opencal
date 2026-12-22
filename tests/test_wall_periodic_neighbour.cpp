@@ -4,6 +4,8 @@
 #include <OpenCAL/boundaries/pdf/wall/interpolated_bb.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall_op.hpp>
+#include <OpenCAL/boundaries/pdf/wall/partial_bb.hpp>
+#include <OpenCAL/boundaries/pdf/wall/specular_reflection.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -30,6 +32,12 @@ constexpr int kDiagMxPy = 6; // {-1, +1}
 constexpr int kMx = 3;       // {-1,  0}
 
 Index at(Index x, Index y) { return x + y * kNx; }
+
+int dir_of(int cx, int cy) {
+    for (int d = 0; d < Lattice::Q; ++d)
+        if (Lattice::c[d][0] == cx && Lattice::c[d][1] == cy) return d;
+    return -1;
+}
 
 /// 4×4 周期 x 网格：底排是壁面，其余是流体。
 struct PeriodicWallGrid {
@@ -148,6 +156,50 @@ TEST(WallPeriodicNeighbour, InterpolatedBbWrapsSecondFluidNeighbour) {
     apply(bc);
 
     EXPECT_NEAR(pdfs.f(wall, kDiagMxPy, 0), 3.5, 1e-12);
+}
+
+TEST(WallPeriodicNeighbour, PartialBbWritesWrappedDiagonalAtLeftEdge) {
+    PeriodicWallGrid grid(true);
+    auto pdfs = grid.view();
+    const int refl = dir_of(-1, -1);
+    ASSERT_TRUE(refl >= 0);
+    pdfs.f(at(3, 1), Lattice::opp_at(kDiagMxPy), 0) = 2.0;
+    pdfs.f(at(3, 1), refl, 0) = 4.0;
+
+    boundaries::pdf::wall::PartialBB<Lattice> bc(
+        pdfs, grid.flags, wall_span(grid), 0.5, 1);
+    apply(bc);
+
+    // 0.5 反弹 + 0.5 镜面：回绕到 (3,1) 的流体邻居同时提供两项。
+    EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), 3.0, 1e-12);
+}
+
+TEST(WallPeriodicNeighbour, SpecularReflectionWritesWrappedDiagonalAtLeftEdge) {
+    PeriodicWallGrid grid(true);
+    auto pdfs = grid.view();
+    const int refl = dir_of(-1, -1);
+    ASSERT_TRUE(refl >= 0);
+    pdfs.f(at(3, 1), refl, 0) = 7.0;
+
+    boundaries::pdf::wall::SpecularReflection<Lattice> bc(
+        pdfs, grid.flags, wall_span(grid), 1, -1);
+    apply(bc);
+
+    EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), 7.0, 1e-12);
+}
+
+TEST(WallPeriodicNeighbour, SpecularReflectionSkipsWrappedDiagonalWithoutPeriodicity) {
+    PeriodicWallGrid grid(false);
+    auto pdfs = grid.view();
+    const int refl = dir_of(-1, -1);
+    ASSERT_TRUE(refl >= 0);
+    pdfs.f(at(3, 1), refl, 0) = 7.0;
+
+    boundaries::pdf::wall::SpecularReflection<Lattice> bc(
+        pdfs, grid.flags, wall_span(grid), 1, -1);
+    apply(bc);
+
+    EXPECT_DOUBLE_EQ(pdfs.f(at(0, 0), kDiagMxPy, 0), 0.0);
 }
 
 } // namespace

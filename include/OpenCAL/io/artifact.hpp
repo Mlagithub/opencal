@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -113,6 +114,27 @@ inline StagedArtifact staged_artifact(ArtifactClass cls, core::Index step,
     artifact.bytes = bytes;
     artifact.commit = std::move(commit);
     return artifact;
+}
+
+/// 拼一份「自有负载 + 写函数」的交付请求。
+///
+/// staging 的负载必须由任务自己持有，不能捕获模拟缓冲区的视图；把负载放进
+/// `shared_ptr` 并让 `commit` 捕获它，是每处 staging 都一样的信封。集中到
+/// 这里可以保证四处写文件的任务只有写函数不同，负载生命周期与失败返回的
+/// 契约不会各自漂移。
+template <class Payload, class Writer>
+StagedArtifact staged_artifact_with(ArtifactClass cls, core::Index step,
+                                    std::vector<std::string> paths,
+                                    std::size_t bytes,
+                                    std::shared_ptr<Payload> payload,
+                                    Writer&& writer)
+{
+    auto commit = [payload = std::move(payload),
+                   writer = std::forward<Writer>(writer)]() -> bool {
+        return writer(*payload);
+    };
+    return staged_artifact(cls, step, std::move(paths), bytes,
+                           std::move(commit));
 }
 
 } // namespace opencal::io

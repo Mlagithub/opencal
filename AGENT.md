@@ -77,7 +77,21 @@ token 顺序固定，全小写，下划线分隔：
 
 - 一个文件只对应一个物理算例；同一算例的不同分辨率、域尺寸、种子必须由覆盖参数生成，不新增文件。
 - 不符合本规范的配置直接删除，不为单次实验保留旁路目录。
-- 文件名同时决定运行时的算例名与输出目录名，改名必须同步 `tools/run_all_examples.py` 中的算例键、已有基线目录与文档中的复现命令。
+- 文件名同时决定运行时的算例名与输出目录名，改名必须同步已有基线目录与文档中的复现命令。
+
+## tools 目录
+
+只保留可复用的脚本与数据，一次性分析、出图与指标采集脚本不进入仓库。
+
+- `tools/verify.py` + `tools/verification/`：验证门禁清单与运行器（CI 与本地都用它）。
+- `tools/compare_outputs.py`：比较两次运行的输出目录，CSV 按列比数值、其余文件比 SHA-256，用于回归与多 rank 对拍。
+- `tools/csv_viewer/`：本地打开的 CSV 浏览器（ECharts + PapaParse）。
+
+## I/O 失败语义与收尾顺序
+
+产物按类别决定写失败后的后果：`SnapshotPiece`、`SnapshotManifest`、`RunManifest`、`AveragedField`、`SpectrumAppend` 为 Fatal，写失败让运行失败；`Checkpoint` 为 NonFatal，失败记一条 ERROR 并作废该份产物，运行继续。绑定执行器时失败统一由 `drain()` 上报，未绑定执行器的立即模式在 `publish` 内处理（Fatal 抛出、NonFatal 记 ERROR）。失败记录带产物类别、步号与首个路径。
+
+收尾顺序固定为：观察器 finalize → drain → cleanup（断点保留策略清理）→ 显式 MPI barrier → MPI_Finalize（由 `MpiEnvironment` 析构触发）。显式 barrier 让所有 rank 都完成收尾与集合通信后才进入退出，即使本次收尾已失败也必须到达。跨 rank 的产物完整性只保证在所有 rank 的 drain 之后，后处理仍需结合退出码判断。
 
 ## 构建环境
 
@@ -95,7 +109,7 @@ token 顺序固定，全小写，下划线分隔：
 | MPI 运行 | `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` |
 | MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
 
-已有构建目录：`build-ci`（CPU，CUDA/MPI 关闭，跑 ctest）、`build_cuda`（CUDA 开、MPI 关、arch 75）、`build_mpi_cuda`（CUDA + MPI，跑多 rank 对拍）、`build_cuda_f32`（CUDA + float）、`build_f32`（CPU + float）。
+已有构建目录：`build/cpu-release`（CPU + MPI，Release，含 `opencal_tests` 与 `opencal_examples`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI，Release，arch 75）、`build`（旧的 CUDA + MPI 目录，产物可能过期，不要作为验证基线）。`cpu-release-serial`、`cpu-release-f32`、`cuda-release-f32` 等预设按需配置到 `build/<preset 名>`。
 
 五条硬约束：
 
@@ -103,60 +117,51 @@ token 顺序固定，全小写，下划线分隔：
 - **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
 - **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
 - **`VSLANG=1033` 必须设置**，否则中文 locale 下 Ninja 读不到 `注意: 包含文件:`，改头文件不会触发重编。
-- **不要在 CUDA 构建里用 `tools/build.ps1`**：它固定指向 14.51 工具链，只适用于 CPU 构建。
 
 CPU 构建：
 
 ```powershell
-.\tools\build.ps1                              # build-ci 增量构建 + ctest
-.\tools\build.ps1 -BuildDir build -Configure    # 首次配置
+cmake --preset cpu-release
+cmake --build --preset cpu-release --target opencal_tests opencal_examples
+ctest --test-dir build/cpu-release --output-on-failure
 ```
 
 预设（推荐，`CMakePresets.json` 已内置下列环境变量，不必手工设置 `INCLUDE`/`LIB`/`PATH`/`VSLANG`）：
 
 ```powershell
-cmake --preset cpu-release          # CPU + MPI（cl 19.51）
-cmake --preset cpu-release-serial   # CPU 无 MPI，与 build-ci 一致
-cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）
+cmake --preset cpu-release          # CPU + MPI（cl 19.51）→ build/cpu-release
+cmake --preset cpu-release-serial   # CPU 无 MPI → build/cpu-release-serial
+cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）→ build/cuda-release
 cmake --build --preset cuda-release
 ctest --preset cuda-release
 ```
 
-预设的构建目录是 `build/<preset 名>`，与 `build-ci`/`build_cuda` 等既有目录互不影响。
+预设的构建目录是 `build/<preset 名>`，与根下旧的 `build` 目录互不影响。
 
-CUDA 构建（首次配置一次，之后 `cmake --build build_cuda` 即可）：
+CUDA 构建：现有 `build/cuda-release` 由 `cuda-release` 预设生成（CUDA + MPI 均开启），首次配置执行 `cmake --preset cuda-release`，之后 `cmake --build --preset cuda-release`。不使用预设时的等价手工配置：
 
 ```powershell
 $msvc = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
 $sdk  = "C:\Program Files (x86)\Windows Kits\10"; $v = "10.0.26100.0"
+$mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
 $env:VSLANG = "1033"
-$env:INCLUDE = "$msvc\include;$sdk\Include\$v\ucrt;$sdk\Include\$v\um;$sdk\Include\$v\shared;$sdk\Include\$v\winrt"
-$env:LIB = "$msvc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64"
-$env:PATH = "$msvc\bin\Hostx64\x64;$sdk\bin\$v\x64;$env:PATH"
-cmake -S . -B build_cuda -G Ninja `
-  -DCMAKE_MAKE_PROGRAM="C:/PROGRA~1/MIB055~1/18/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe" `
+$env:INCLUDE = "$msvc\include;$sdk\Include\$v\ucrt;$sdk\Include\$v\um;$sdk\Include\$v\shared;$sdk\Include\$v\winrt;$mpiSdk\Include"
+$env:LIB = "$msvc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64;$mpiSdk\Lib\x64"
+$env:PATH = "$msvc\bin\Hostx64\x64;$sdk\bin\$v\x64;C:\Program Files\Microsoft MPI\Bin;$env:PATH"
+cmake -S . -B build/cuda-release -G Ninja `
+  -DCMAKE_MAKE_PROGRAM="C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe" `
   -DCMAKE_C_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
   -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
-  -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=OFF `
+  -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=ON `
   -DCMAKE_CUDA_ARCHITECTURES=75
 ```
 
 编译器路径必须用正斜杠，反斜杠会被 CMake 当成转义写进 `CMakeCCompiler.cmake` 而配置失败。
 
-MPI + CUDA 构建（首次配置一次，`INCLUDE`/`LIB` 要额外加 MS-MPI）：
+CUDA 多 rank 运行（`build/cuda-release` 已启用 MPI）：
 
 ```powershell
-$mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
-$env:INCLUDE = "$env:INCLUDE;$mpiSdk\Include"
-$env:LIB = "$env:LIB;$mpiSdk\Lib\x64"
-$env:PATH = "C:\Program Files\Microsoft MPI\Bin;$env:PATH"
-cmake -S . -B build_mpi_cuda -G Ninja `
-  -DCMAKE_MAKE_PROGRAM="C:/PROGRA~1/MIB055~1/18/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe" `
-  -DCMAKE_C_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
-  -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
-  -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=ON `
-  -DCMAKE_CUDA_ARCHITECTURES=75
-mpiexec -n 2 build_mpi_cuda\bin\opencal_examples.exe --config case.yaml --output-dir out\run
+mpiexec -n 2 build\cuda-release\bin\opencal_examples.exe --config case.yaml --output-dir out\run
 ```
 
 GPU 与域分解的关系（不要退回旧的每节点多卡模型）：

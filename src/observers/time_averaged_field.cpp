@@ -123,13 +123,15 @@ struct BlockOutput {
 void deliver_output(std::shared_ptr<BlockOutput> job, core::Index step,
                     io::ExportSink& sink)
 {
-    // 时间平均是本次运行的正式输出，写失败按致命处理：立即模式当场抛出，
-    // 绑定执行器后由 drain 带步号报错并让运行失败。
-    sink.publish(io::staged_artifact(
+    // 时间平均是本次运行的正式输出，写失败按致命处理：未绑定执行器时当场
+    // 抛出，绑定执行器后由 drain 带步号报错并让运行失败。
+    const std::size_t payload_bytes = job->staged_bytes();
+    sink.publish(io::staged_artifact_with(
         io::ArtifactClass::AveragedField, step,
         {job->mean_velocity_path, job->reynolds_stress_path,
          job->mean_density_path},
-        job->staged_bytes(), [job]() { return job->write(); }));
+        payload_bytes, job,
+        [](const BlockOutput& out) { return out.write(); }));
 }
 
 } // namespace
@@ -235,7 +237,7 @@ void TimeAveragedField::finalize() {
 }
 
 std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*parity*/) const {
-    if (step < start_step_ || accumulators_.empty() || finalized_) {
+    if (step < start_step_ || finalized_) {
         return {0.0, 0.0, 0.0};
     }
 
@@ -243,24 +245,38 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
     // 块会让均值与应力悄悄只覆盖一部分子域，输出看上去仍然是合理数值。
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(accumulators_.size());
-    for (const auto& acc : accumulators_)
-        views.push_back(live_macro(acc.target));
+    // 空块分解下本 rank 可能没有任何累加器，这不算缺视图：它照常参与
+    // 可用性判定与末尾归约，只是贡献为零。
+    bool local_available = true;
+    for (const auto& acc : accumulators_) {
+        auto view = live_macro(acc.target);
+        if (!view)
+            local_available = false;
+        views.push_back(std::move(view));
+    }
 
-    for (std::size_t bi = 0; bi < views.size(); ++bi) {
-        if (views[bi])
-            continue;
+    // 必须在改动累加器与 sample_count_ 之前知道所有 rank 是否都能采样：
+    // 缺视图的 rank 若提前返回，其余 rank 会停在本次采样末尾的求和/最大
+    // 归约上。多这一次逻辑与归约换来无需「先累加再回滚」整份累加器，
+    // 而且可用性判定对全部 rank 一致，作废时本地状态保持原样。
+    if (!communication::global_land(local_available)) {
         // 同一步内多个块缺视图只提示一次，否则每步刷屏。
         if (warned_step_ != step) {
             warned_step_ = step;
-            OPENCAL_WARN("TimeAveragedField: block ",
-                         accumulators_[bi].target.block != nullptr
-                             ? static_cast<long long>(
-                                   accumulators_[bi].target.block->block_id())
-                             : -1LL,
-                         " has no macro field at step ", static_cast<long long>(step),
+            OPENCAL_WARN("TimeAveragedField: macro field unavailable for at "
+                         "least one block at step ",
+                         static_cast<long long>(step),
                          "; the whole sample is skipped");
         }
         return {};
+    }
+
+    if (accumulators_.empty()) {
+        // 没有累加器也要进入末尾两次归约，否则其他 rank 会等在归约上；
+        // 零贡献不改变全局总量，也不计入本 rank 的样本数。
+        (void)communication::global_sum(core::real_t(0));
+        (void)communication::global_max(core::real_t(0));
+        return {0.0, 0.0, 0.0};
     }
 
     ++sample_count_;

@@ -10,6 +10,47 @@ namespace opencal::io {
 // VtkImageSnapshot
 // =============================================================================
 
+VtkImageSnapshot VtkImageSnapshot::piece(std::string filepath, core::Index nx,
+                                         core::Index ny, core::Index nz,
+                                         double dx, double dy, double dz) {
+    VtkImageSnapshot snapshot;
+    snapshot.filepath = std::move(filepath);
+    snapshot.nx = nx;
+    snapshot.ny = ny;
+    snapshot.nz = nz;
+    snapshot.dx = dx;
+    snapshot.dy = dy;
+    snapshot.dz = dz;
+    snapshot.gnx_max = static_cast<int>(nx) - 1;
+    snapshot.gny_max = static_cast<int>(ny) - 1;
+    snapshot.gnz_max = static_cast<int>(nz) - 1;
+    return snapshot;
+}
+
+VtkImageSnapshot VtkImageSnapshot::materialized() const {
+    // 借用来源在这里落成自有拷贝：调用方跨线程或跨步保留快照时，字段可能
+    // 已经推进到下一步。同步写不经过这里，因此不产生这份拷贝。
+    VtkImageSnapshot copy = *this;
+    for (auto& array : copy.arrays) {
+        if (!array.values.empty())
+            continue;
+        const std::size_t nodes = array.borrowed_nodes;
+        const auto components = static_cast<std::size_t>(array.components);
+        array.values.assign(nodes * components, core::real_t(0));
+        for (int c = 0; c < array.components; ++c) {
+            const core::real_t* src = array.borrowed[c];
+            if (src == nullptr)
+                continue;
+            for (std::size_t i = 0; i < nodes; ++i)
+                array.values[i * components + static_cast<std::size_t>(c)] =
+                    src[i];
+        }
+        array.borrowed[0] = array.borrowed[1] = array.borrowed[2] = nullptr;
+        array.borrowed_nodes = 0;
+    }
+    return copy;
+}
+
 std::size_t VtkImageSnapshot::staged_bytes() const {
     std::size_t bytes = 0;
     for (const auto& array : arrays)
@@ -158,30 +199,6 @@ bool VtkImageSnapshot::write() const {
 // =============================================================================
 // VtkXmlWriter
 // =============================================================================
-
-VtkImageSnapshot VtkXmlWriter::snapshot() const {
-    // 借用来源在这里落成自有拷贝：调用方跨线程或跨步保留快照时，字段可能
-    // 已经推进到下一步。同步写不经过这里，因此不产生这份拷贝。
-    VtkImageSnapshot copy = snapshot_;
-    for (auto& array : copy.arrays) {
-        if (!array.values.empty())
-            continue;
-        const std::size_t nodes = array.borrowed_nodes;
-        const auto components = static_cast<std::size_t>(array.components);
-        array.values.assign(nodes * components, core::real_t(0));
-        for (int c = 0; c < array.components; ++c) {
-            const core::real_t* src = array.borrowed[c];
-            if (src == nullptr)
-                continue;
-            for (std::size_t i = 0; i < nodes; ++i)
-                array.values[i * components + static_cast<std::size_t>(c)] =
-                    src[i];
-        }
-        array.borrowed[0] = array.borrowed[1] = array.borrowed[2] = nullptr;
-        array.borrowed_nodes = 0;
-    }
-    return copy;
-}
 
 void append_field_arrays(VtkImageSnapshot& snapshot,
                          domain::AnyFieldView field,

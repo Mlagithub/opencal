@@ -151,6 +151,17 @@ struct VtkImageSnapshot {
     std::vector<VtkArrayData> arrays;
     std::map<std::string, std::string> field_data;
 
+    /// 构造一份 piece 的几何与命名骨架。写入器与观察器都从这里起步，extent、
+    /// Spacing 与 WholeExtent 只在一处推导，两条路径不会悄悄分叉。
+    static VtkImageSnapshot piece(std::string filepath, core::Index nx,
+                                  core::Index ny, core::Index nz,
+                                  double dx = 1.0, double dy = 1.0,
+                                  double dz = 1.0);
+
+    /// 把借用数组物化成自有拷贝。需要跨线程或跨步保留快照时用它；同步写直接
+    /// 调 write()，不经过这里，因而不产生全量拷贝。
+    VtkImageSnapshot materialized() const;
+
     /// staging 数据量（字段值字节数），用于同步/异步阈值判断。
     std::size_t staged_bytes() const;
     /// 编码（大端 + base64 写入预分配缓冲）并一次写出整个文件。
@@ -200,20 +211,11 @@ public:
                  domain::AnyFieldView field,
                  core::Index nx, core::Index ny, core::Index nz,
                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : num_points_(field.num_nodes())
+        : snapshot_(VtkImageSnapshot::piece(filepath, nx, ny, nz, dx, dy, dz)),
+          num_points_(field.num_nodes())
     {
         // 写入器只记录来源，write() 直接编码：同步路径（crash dump）因此不会
         // 为一份用完即弃的中间快照再分配一遍全量数组。
-        snapshot_.filepath = filepath;
-        snapshot_.nx = nx;
-        snapshot_.ny = ny;
-        snapshot_.nz = nz;
-        snapshot_.dx = dx;
-        snapshot_.dy = dy;
-        snapshot_.dz = dz;
-        snapshot_.gnx_max = static_cast<int>(nx) - 1;
-        snapshot_.gny_max = static_cast<int>(ny) - 1;
-        snapshot_.gnz_max = static_cast<int>(nz) - 1;
     }
 
     /// Set the global-coordinate extent for this parallel piece.
@@ -277,9 +279,8 @@ public:
         snapshot_.field_data[key] = oss.str();
     }
 
-    /// 把当前持有的一切（含现场指针指向的数值）拷成快照。
-    /// 需要跨线程或跨步保留数据时必须用它；同步写直接调 write() 即可。
-    VtkImageSnapshot snapshot() const;
+    /// 只读访问当前快照，不拷贝数值；需要自有拷贝时对返回值调 materialized()。
+    const VtkImageSnapshot& snapshot() const { return snapshot_; }
 
     /// 同步写出：直接编码写入器借用的现场字段，不再先整体拷一份。
     bool write() { return snapshot_.write(); }

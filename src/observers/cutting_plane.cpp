@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace opencal::observers {
@@ -62,49 +63,57 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index step, int /*parity*/
     // 块会让平面平均与最大速度悄悄只覆盖平面的一部分，结果看上去合理却偏差。
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
-    for (const auto& target : targets_)
-        views.push_back(live_macro(target));
+    bool local_missing = false;
+    for (const auto& target : targets_) {
+        auto view = live_macro(target);
+        if (!view && !target.nodes.empty())
+            local_missing = true;
+        views.push_back(std::move(view));
+    }
 
     core::real_t rho_sum = 0.0;
     core::real_t node_count = 0.0;
     core::real_t max_speed = 0.0;
 
-    for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
-        const auto& target = targets_[bi];
-        if (target.nodes.empty())
-            continue;
-        const auto& view = views[bi];
-        if (!view) {
-            // 同一步内多个块缺视图只提示一次，否则每步刷屏。
-            if (warned_step_ != step) {
-                warned_step_ = step;
-                OPENCAL_WARN("CuttingPlane: no macro field for block ",
-                             target.block != nullptr
-                                 ? static_cast<long long>(target.block->block_id())
-                                 : -1LL,
-                             " at step ", static_cast<long long>(step),
-                             "; the whole sample is skipped");
+    if (!local_missing) {
+        for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
+            const auto& target = targets_[bi];
+            if (target.nodes.empty())
+                continue;
+            const auto& view = *views[bi];
+            core::real_t local_max = 0.0;
+            for (auto idx : target.nodes) {
+                rho_sum += view.rho(idx);
+                const core::real_t u2 = view.ux(idx) * view.ux(idx) +
+                                        view.uy(idx) * view.uy(idx) +
+                                        view.uz(idx) * view.uz(idx);
+                local_max = std::max(local_max, u2);
             }
-            return {};
+            node_count += static_cast<core::real_t>(target.nodes.size());
+            max_speed = std::max(max_speed, std::sqrt(local_max));
         }
-        core::real_t local_max = 0.0;
-        for (auto idx : target.nodes) {
-            rho_sum += view->rho(idx);
-            const core::real_t u2 = view->ux(idx) * view->ux(idx) +
-                                    view->uy(idx) * view->uy(idx) +
-                                    view->uz(idx) * view->uz(idx);
-            local_max = std::max(local_max, u2);
-        }
-        node_count += static_cast<core::real_t>(target.nodes.size());
-        max_speed = std::max(max_speed, std::sqrt(local_max));
     }
 
-    // 平均值与最大值都是全平面的量：各块先累加，求和量与最大量各一次归约。
-    std::array<core::real_t, 2> sums{rho_sum, node_count};
+    // 缺视图标志并入求和数组：所有 rank 必须同时进入归约，再按同一个全局
+    // 标志一致地作废整次采样，而不是缺视图的 rank 在集合通信前各自返回。
+    std::array<core::real_t, 3> sums{
+        rho_sum, node_count, local_missing ? core::real_t{1} : core::real_t{0}};
     communication::global_sum_array(
         core::span<core::real_t>(sums.data(), sums.size()));
     communication::global_max_array(
         core::span<core::real_t>(&max_speed, 1));
+
+    if (sums[2] != core::real_t{0}) {
+        // 同一步内多个块缺视图只提示一次，否则每步刷屏。
+        if (warned_step_ != step) {
+            warned_step_ = step;
+            OPENCAL_WARN("CuttingPlane: macro field unavailable for at least "
+                         "one block at step ",
+                         static_cast<long long>(step),
+                         "; the whole sample is skipped");
+        }
+        return {};
+    }
 
     rho_sum = sums[0];
     node_count = sums[1];

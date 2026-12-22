@@ -247,4 +247,87 @@ TEST(ConvergenceMonitor, WarmupReportsResidualWithoutVerdict) {
     EXPECT_TRUE(monitor.has_converged());
 }
 
+/// 缺视图时整次采样作废：不能改动参考场或已报告的残差，视图恢复后
+/// 下一次比较仍以作废前的参考为基准。
+TEST(ConvergenceMonitor, MissingViewSkipsSampleWithoutPollutingReference) {
+    TestField field;
+    bool available = true;
+    SampleTarget sample;
+    sample.shape = {field.num_nodes(), 1, 1};
+    sample.macro = [&]() -> std::optional<MacroFieldView> {
+        if (!available)
+            return std::nullopt;
+        return view_of(field);
+    };
+
+    ConvergenceMonitor monitor({sample}, /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+
+    field.ux[0] = 1.0;
+    monitor.process(2, 1); // establishes the reference
+
+    field.ux[0] = 1.1;
+    available = false;
+    monitor.process(4, 0);
+    EXPECT_NEAR(monitor.residual(), 1.0, kRealTol);
+    EXPECT_FALSE(monitor.has_converged());
+
+    available = true;
+    field.ux[0] = 1.2;
+    monitor.process(6, 0);
+    // 参考场仍是 1.0，而不是被跳过的 1.1。
+    EXPECT_NEAR(monitor.residual(), 0.2 / 1.2, kRealTol);
+    EXPECT_NEAR(monitor.residual_linf(), 0.2 / 1.2, kRealTol);
+}
+
+/// 首次采样缺视图时不建立参考；恢复后所有 rank 一起从恢复的那一步建立
+/// 参考，再下一步才给出残差。
+TEST(ConvergenceMonitor, MissingViewAtReferenceSampleRecovers) {
+    TestField field;
+    bool available = false;
+    SampleTarget sample;
+    sample.shape = {field.num_nodes(), 1, 1};
+    sample.macro = [&]() -> std::optional<MacroFieldView> {
+        if (!available)
+            return std::nullopt;
+        return view_of(field);
+    };
+
+    ConvergenceMonitor monitor({sample}, /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+
+    field.ux[0] = 1.0;
+    monitor.process(2, 1);
+    EXPECT_NEAR(monitor.residual(), 1.0, kRealTol);
+
+    available = true;
+    monitor.process(4, 0); // establishes the reference
+    field.ux[0] = 1.1;
+    monitor.process(6, 0);
+    EXPECT_NEAR(monitor.residual(), 0.1 / 1.1, kRealTol);
+}
+
+/// 本 rank 没有可采样节点（count == 0）不算缺视图：贡献 0 并照常参与
+/// 归约，残差仍按全局值更新而不是保留作废前的值。
+TEST(ConvergenceMonitor, EmptySampleContributesZeroWithoutInvalidating) {
+    TestField empty;
+    empty.rho.clear();
+    empty.ux.clear();
+    empty.uy.clear();
+    empty.uz.clear();
+
+    SampleTarget sample;
+    sample.shape = {0, 1, 1};
+    sample.macro = [&empty]() -> std::optional<MacroFieldView> {
+        return view_of(empty);
+    };
+
+    ConvergenceMonitor monitor({sample}, /*interval=*/2, /*tolerance=*/1e-3);
+    monitor.set_warmup_steps(0);
+    monitor.process(2, 1);
+
+    EXPECT_NEAR(monitor.residual(), 0.0, kRealTol);
+    EXPECT_TRUE(monitor.has_converged());
+}
+
 } // namespace

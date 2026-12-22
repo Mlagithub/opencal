@@ -9,6 +9,7 @@
 //  concrete lattice or storage.
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -190,6 +191,27 @@ double kinetic_energy(Simulation &simulation, core::Index nodes, int dim)
         for (int d = 0; d < dim; ++d)
             u2 += view.u(i, d) * view.u(i, d);
         ek += 0.5 * view.rho(i) * u2;
+    }
+    return ek;
+}
+
+/// 从已物化的宏观快照求总动能。
+///
+/// 快照里的速度是含半力修正的物理速度，与观察器看到的宏观场一致；直接读
+/// 引擎当前视图拿到的是动量速度，外力非零时会系统性偏低。
+inline double kinetic_energy(const domain::MacroFieldView &view, int dim)
+{
+    const core::Index nodes = view.num_nodes();
+    double ek = 0.0;
+    for (core::Index i = 0; i < nodes; ++i)
+    {
+        double u2 = 0.0;
+        for (int d = 0; d < dim; ++d)
+        {
+            const double u = static_cast<double>(view.u(i, d));
+            u2 += u * u;
+        }
+        ek += 0.5 * static_cast<double>(view.rho(i)) * u2;
     }
     return ek;
 }

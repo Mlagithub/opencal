@@ -112,6 +112,8 @@ private:
     mutable core::real_t last_raw_diff_ = 0.0;
     mutable bool converged_ = false;
     mutable bool diverged_ = false;
+    /// 上一次「缺视图」告警的步号：同一步内只提示一次。
+    mutable std::optional<core::Index> warned_step_;
 
     // Trend mode state
     Mode mode_ = Mode::Absolute;

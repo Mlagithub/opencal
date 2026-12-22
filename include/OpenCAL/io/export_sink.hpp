@@ -7,11 +7,13 @@
 //  publish。是否排队、走哪条通道、失败在什么时候暴露，全部由 sink 按产物
 //  类别决定，调用方没有机会自行指定通道或策略。
 //
-//  两种执行模式，只由「是否绑定执行器」决定，与线程数无关：
-//    - 立即模式（未绑定）：写入发生在调用线程，Fatal 失败在 publish 内抛出，
-//      NonFatal 只记 ERROR；
+//  两种受支持的执行模式，由「是否绑定执行器」显式选择，与线程数无关：
+//    - 立即模式（未绑定，显式嵌入用法）：写入发生在调用线程，Fatal 失败在
+//      publish 内抛出，NonFatal 只记 ERROR。适合没有执行器、希望当场知道
+//      写盘结果的一次性调用（如单测或嵌入式装配）；生产运行总是绑定执行器，
+//      不依赖这一分支。
 //    - sink 模式（已绑定，含 IOThreads: 0）：写入可能仍在调用线程，但失败统一
-//      由执行器的 drain() 上报。
+//      由执行器的 drain() 上报，调用方只需在收尾检查一次结果。
 //
 //  publish 的返回不表示落盘成功，只表示「已受理」。
 
@@ -80,7 +82,7 @@ public:
         deliver_now(artifact);
     }
 
-    /// 封组：释放组状态。立即模式下无需任何动作。
+    /// 封组：释放组状态。立即模式没有组状态，无需任何动作。
     void close_group(const Group& group) const
     {
         if (queue_ != nullptr)
@@ -102,7 +104,7 @@ public:
         deliver_now(artifact);
     }
 
-    /// 排空执行器；未绑定时没有待办，直接成功。
+    /// 排空执行器；立即模式没有待办，直接成功。
     bool drain()
     {
         return queue_ != nullptr ? queue_->drain() : true;
@@ -119,7 +121,7 @@ public:
     }
 
 private:
-    /// 立即模式：写入就在调用线程完成，失败当场处理。
+    /// 立即模式：显式嵌入用法，写入就在调用线程完成，失败当场处理。
     static void deliver_now(const StagedArtifact& artifact)
     {
         std::string detail;

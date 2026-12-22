@@ -1068,7 +1068,7 @@ namespace opencal::pipeline
         : sim_(sim),
           spec_(spec),
           output_dir_(std::move(output_dir)),
-          sink_(sim.io_queue.get())
+          sink_(sim.export_sink())
     {
         // 目录在主线程建好：后台任务只写已存在的目录，不做事先的目录创建。
         std::error_code ec;
@@ -1106,12 +1106,13 @@ namespace opencal::pipeline
         auto payload = std::make_shared<std::vector<char>>(std::move(body));
         const std::size_t payload_bytes = payload->size();
 
-        // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，立即
-        // 模式记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
-        sink_.publish(io::staged_artifact(
+        // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，未绑定
+        // 执行器时记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
+        sink_.publish(io::staged_artifact_with(
             io::ArtifactClass::Checkpoint, step, {path}, payload_bytes,
-            [payload, path]() {
-                return publish_staged_snapshot(path, *payload);
+            std::move(payload),
+            [path](const std::vector<char>& bytes) {
+                return publish_staged_snapshot(path, bytes);
             }));
     }
 

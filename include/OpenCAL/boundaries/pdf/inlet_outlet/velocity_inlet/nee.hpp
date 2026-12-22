@@ -119,8 +119,10 @@ public:
                 node_u_.empty() ? scaled(u_target_, ramp)
                                 : scaled(node_u_[k], ramp);
             // Find adjacent interior fluid node
+            // 入口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
             auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
             if (!opt_adj) continue;
 
             core::Index adj = *opt_adj;

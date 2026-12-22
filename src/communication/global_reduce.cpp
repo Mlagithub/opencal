@@ -149,4 +149,15 @@ bool global_lor(bool local_val) {
     return local_val;
 }
 
+void global_barrier() {
+#ifdef OPENCAL_ENABLE_MPI
+    auto& guard = MpiGuard::instance();
+    if (guard.enabled()) {
+        auto& ctx = mpi_ctx();
+        (void)ctx.call_mpi([&ctx]() { return MPI_Barrier(ctx.comm()); },
+                           "MPI_Barrier failed");
+    }
+#endif
+}
+
 } // namespace opencal::communication

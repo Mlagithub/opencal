@@ -95,8 +95,10 @@ public:
             return;
 
         for (core::Index idx : indices_) {
+            // 出口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
             auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
             if (!opt_adj || flag_field_.get_flag(*opt_adj) != NodeFlag::FLUID) {
                 continue;
             }

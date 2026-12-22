@@ -53,20 +53,21 @@ void KineticEnergySpectrum::process(core::Index step, int /*parity*/) const
     const std::string path = path_;
     const std::size_t payload =
         stage->velocity.size() * sizeof(core::real_t);
-    auto task = [stage, path, step]() -> bool {
+    auto writer = [path, step](const MomentSpectrumStage& staged) -> bool {
         std::ofstream out(path, std::ios::app);
         if (!out.is_open())
             return false;
         opencal::observers::moment::write_spectrum(
-            stage->velocity, stage->nx, stage->ny, stage->nz, stage->dim,
+            staged.velocity, staged.nx, staged.ny, staged.nz, staged.dim,
             step, out);
         return static_cast<bool>(out);
     };
 
     // 追加型输出必须保序：多个采样步写同一个文件，乱序会破坏可复现性。
     // 通道由产物类别决定，观察器不再自己判断有没有队列。
-    sink_.publish(io::staged_artifact(io::ArtifactClass::SpectrumAppend, step,
-                                      {path}, payload, std::move(task)));
+    sink_.publish(io::staged_artifact_with(
+        io::ArtifactClass::SpectrumAppend, step, {path}, payload,
+        std::move(stage), std::move(writer)));
 }
 
 } // namespace opencal::observers

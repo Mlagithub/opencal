@@ -15,32 +15,25 @@ namespace opencal::observers {
 namespace {
 
 /// 一块 VTI piece 的快照骨架：文件名、extent 与 Spacing 都由主线程定稿，
-/// 字段数组随后拷进来。单块与多块路径共用这一个构造点。
+/// 字段数组随后拷进来。几何构造与写入器共用 VtkImageSnapshot::piece，
+/// 单块与多块路径也只走这一个入口。
 std::shared_ptr<io::VtkImageSnapshot> make_snapshot(
     const std::string& filepath, const domain::MacroFieldView& macro,
     double dx, double dy, double dz)
 {
-    auto snapshot = std::make_shared<io::VtkImageSnapshot>();
-    snapshot->filepath = filepath;
-    snapshot->nx = macro.nx();
-    snapshot->ny = macro.ny();
-    snapshot->nz = macro.nz();
-    snapshot->dx = dx;
-    snapshot->dy = dy;
-    snapshot->dz = dz;
-    snapshot->gnx_max = static_cast<int>(macro.nx()) - 1;
-    snapshot->gny_max = static_cast<int>(macro.ny()) - 1;
-    snapshot->gnz_max = static_cast<int>(macro.nz()) - 1;
-    return snapshot;
+    return std::make_shared<io::VtkImageSnapshot>(
+        io::VtkImageSnapshot::piece(filepath, macro.nx(), macro.ny(),
+                                    macro.nz(), dx, dy, dz));
 }
 
 /// 一份快拍的交付请求：路径已在主线程定稿，任务只负责写字节。
 io::StagedArtifact snapshot_artifact(core::Index step,
                                      std::shared_ptr<io::VtkImageSnapshot> snapshot)
 {
-    return io::staged_artifact(io::ArtifactClass::SnapshotPiece, step,
-                               {snapshot->filepath}, snapshot->staged_bytes(),
-                               [snapshot]() { return snapshot->write(); });
+    return io::staged_artifact_with(
+        io::ArtifactClass::SnapshotPiece, step, {snapshot->filepath},
+        snapshot->staged_bytes(), snapshot,
+        [](const io::VtkImageSnapshot& staged) { return staged.write(); });
 }
 
 } // namespace

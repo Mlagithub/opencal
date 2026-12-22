@@ -106,3 +106,79 @@ cases:
       - { field: single_split4_ke_rel, op: "abs<=", limit: 1.0e-10, what: "单块与 4 块的动能相对差" }
       - { field: split_split4_mass_flow_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的流量相对差" }
       - { field: split_split4_ke_rel, op: "abs<=", limit: 1.0e-10, what: "2 块与 4 块的动能相对差" }
+
+  # 收敛判据里的残差与统计量同样是全局归约后的标量，分解只改变节点归属，
+  # 同一步的数值不应随块数变化。配置一次只能启用一种收敛模式，因此按模式
+  # 各跑单块/2 块/4 块三条路径：Absolute 落盘 residual.csv，Statistics 需要
+  # 显式 OutputPath 才落盘 convergence.csv。Warmup 远大于总步数，避免稳态
+  # 后提前触发收敛停机而截断对比序列。
+  - name: channel_couette_decomposition_convergence
+    tier: B
+    config: examples/flow/channel_2d_re5.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 2000
+      Execution.Convergence.Enabled: true
+      Execution.Convergence.Interval: 100
+      Execution.Convergence.Warmup: 1000000
+    runs:
+      - name: single_residual
+        ranks: 1
+        overrides:
+          Execution.Convergence.Mode: "Absolute"
+          Execution.Convergence.Tolerance: 0.0
+          Execution.Convergence.OutputPath: "residual.csv"
+      - name: split_residual
+        ranks: 2
+        overrides:
+          Execution.Convergence.Mode: "Absolute"
+          Execution.Convergence.Tolerance: 0.0
+          Execution.Convergence.OutputPath: "residual.csv"
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split4_residual
+        ranks: 2
+        overrides:
+          Execution.Convergence.Mode: "Absolute"
+          Execution.Convergence.Tolerance: 0.0
+          Execution.Convergence.OutputPath: "residual.csv"
+          "Domain.Decomposition.Blocks[0]": 4
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: single_convergence
+        ranks: 1
+        overrides:
+          Execution.Convergence.Mode: "Statistics"
+          Execution.Convergence.WindowSize: 20
+          Execution.Convergence.Tolerance: 1.0e-6
+          Execution.Convergence.OutputPath: "convergence.csv"
+      - name: split_convergence
+        ranks: 2
+        overrides:
+          Execution.Convergence.Mode: "Statistics"
+          Execution.Convergence.WindowSize: 20
+          Execution.Convergence.Tolerance: 1.0e-6
+          Execution.Convergence.OutputPath: "convergence.csv"
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+      - name: split4_convergence
+        ranks: 2
+        overrides:
+          Execution.Convergence.Mode: "Statistics"
+          Execution.Convergence.WindowSize: 20
+          Execution.Convergence.Tolerance: 1.0e-6
+          Execution.Convergence.OutputPath: "convergence.csv"
+          "Domain.Decomposition.Blocks[0]": 4
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: couette_decomposition_convergence
+    checks:
+      - { field: single_split_residual_rel, op: "abs<=", limit: 1.0e-12, what: "单块与 2 块的残差相对差" }
+      - { field: single_split4_residual_rel, op: "abs<=", limit: 1.0e-12, what: "单块与 4 块的残差相对差" }
+      - { field: split_split4_residual_rel, op: "abs<=", limit: 1.0e-12, what: "2 块与 4 块的残差相对差" }
+      - { field: single_split_convergence_rel, op: "abs<=", limit: 1.0e-12, what: "单块与 2 块的统计收敛相对差" }
+      - { field: single_split4_convergence_rel, op: "abs<=", limit: 1.0e-12, what: "单块与 4 块的统计收敛相对差" }
+      - { field: split_split4_convergence_rel, op: "abs<=", limit: 1.0e-12, what: "2 块与 4 块的统计收敛相对差" }

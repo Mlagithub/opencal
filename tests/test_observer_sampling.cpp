@@ -14,14 +14,17 @@
 #include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
 #include <OpenCAL/observers/cutting_plane.hpp>
+#include <OpenCAL/observers/flow_rate.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -250,6 +253,14 @@ public:
     static std::vector<real_t> sample(const TimeAveragedField& observer, Index step) {
         return observer.compute(step, 0);
     }
+    /// 替换唯一采样目标的宏观场入口，用来模拟「本步拿不到视图」。
+    static void set_macro(TimeAveragedField& observer,
+                          std::function<std::optional<MacroFieldView>()> entry) {
+        observer.accumulators_.front().target.macro = std::move(entry);
+    }
+    static void clear_accumulators(TimeAveragedField& observer) {
+        observer.accumulators_.clear();
+    }
     static void set_prefix(TimeAveragedField& observer, const std::string& prefix) {
         observer.prefix_ = prefix;
     }
@@ -302,6 +313,24 @@ public:
         observer.build_indices(extent);
     }
     static std::vector<real_t> sample(const CuttingPlane& observer) {
+        return observer.compute(0, 0);
+    }
+};
+
+class FlowRateTestAccess {
+public:
+    /// 固定 x=0 平面（normal 默认沿 x）与 2x2x1 视图，宏观场入口由测试给出。
+    static void prime(FlowRateObserver& observer,
+                      std::function<std::optional<MacroFieldView>()> entry) {
+        SampleTarget target;
+        target.shape = {2, 2, 1};
+        target.macro = std::move(entry);
+        target.nodes = collect_nodes(
+            target, [](int gx, int, int) { return gx == 0; });
+        observer.targets_.clear();
+        observer.targets_.push_back(std::move(target));
+    }
+    static std::vector<real_t> sample(const FlowRateObserver& observer) {
         return observer.compute(0, 0);
     }
 };
@@ -452,6 +481,64 @@ TEST(ObserverTimeAverage, SingleBlockOutputNameIsUnchanged) {
               "out/t_mean_velocity.csv");
 }
 
+/// 缺视图时整次采样作废且不污染状态：sample_count 与累加器都不变，
+/// 视图恢复后照常累计。
+TEST(ObserverTimeAverage, MissingViewSkipsSampleWithoutPollutingState) {
+    using Access = opencal::observers::TimeAveragedFieldTestAccess;
+
+    constexpr Index NX = 2, NY = 2, NZ = 1;
+    TestField field(NX, NY, NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i)
+        field.ux[i] = 1.0;
+    auto macro = view_of(field, NX, NY, NZ);
+
+    opencal::observers::TimeAveragedField observer;
+    Access::prime(observer, macro);
+
+    const auto first = Access::sample(observer, 0);
+    ASSERT_TRUE(first.size() == 3u);
+    EXPECT_EQ(observer.sample_count(), 1u);
+
+    Access::set_macro(observer, []() -> std::optional<MacroFieldView> {
+        return std::nullopt;
+    });
+    const auto skipped = Access::sample(observer, 1);
+    EXPECT_TRUE(skipped.empty());
+    EXPECT_EQ(observer.sample_count(), 1u);
+
+    Access::set_macro(observer, [&field, NX, NY, NZ]() {
+        return std::optional<MacroFieldView>(view_of(field, NX, NY, NZ));
+    });
+    for (Index i = 0; i < field.num_nodes(); ++i)
+        field.ux[i] = 3.0;
+    const auto second = Access::sample(observer, 2);
+    ASSERT_TRUE(second.size() == 3u);
+    EXPECT_EQ(observer.sample_count(), 2u);
+    // 两个有效样本 ux = {1, 3}：均值 2，样本方差 (1+1)/(2-1) = 2，
+    // 每节点 k = 0.5*2 = 1，四节点共 4；被作废的样本不进入统计。
+    EXPECT_NEAR(second[0], 4.0, 1e-9);
+    EXPECT_NEAR(second[2], 2.0, 1e-12);
+}
+
+/// 本 rank 没有累加器（全是空块）不算缺视图：仍参与归约并返回零行，
+/// 不递增样本数。
+TEST(ObserverTimeAverage, EmptyAccumulatorsParticipateAndReturnZero) {
+    using Access = opencal::observers::TimeAveragedFieldTestAccess;
+
+    TestField field(2, 2, 1);
+    auto macro = view_of(field, 2, 2, 1);
+    opencal::observers::TimeAveragedField observer;
+    Access::prime(observer, macro);
+    Access::clear_accumulators(observer);
+
+    const auto row = Access::sample(observer, 0);
+    ASSERT_TRUE(row.size() == 3u);
+    EXPECT_NEAR(row[0], 0.0, 1e-12);
+    EXPECT_NEAR(row[1], 0.0, 1e-12);
+    EXPECT_NEAR(row[2], 0.0, 1e-12);
+    EXPECT_EQ(observer.sample_count(), 0u);
+}
+
 TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     constexpr Index NX = 3, NY = 4, NZ = 2;
     TestField field(NX, NY, NZ);
@@ -510,6 +597,82 @@ TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
     EXPECT_EQ(observer.num_plane_nodes(), 2u);
 }
 
+/// 缺视图时仍进入归约并按全局标志作废整次采样；视图恢复后照常采样。
+TEST(ObserverCuttingPlane, MissingViewSkipsSampleAndRecovers) {
+    constexpr Index NX = 3, NY = 2, NZ = 1;
+    TestField field(NX, NY, NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        field.rho[i] = 1.0;
+        field.ux[i] = 0.5;
+    }
+
+    bool available = true;
+    opencal::observers::SampleTarget target;
+    target.shape = {NX, NY, NZ};
+    target.macro = [&]() -> std::optional<MacroFieldView> {
+        if (!available)
+            return std::nullopt;
+        return view_of(field, NX, NY, NZ);
+    };
+
+    opencal::observers::CuttingPlane observer;
+    opencal::observers::CuttingPlaneTestAccess::set_axis(observer, 0, 0);
+    opencal::observers::CuttingPlaneTestAccess::set_targets(observer,
+                                                           {target});
+    opencal::observers::CuttingPlaneTestAccess::build(observer, NX);
+
+    const auto ok =
+        opencal::observers::CuttingPlaneTestAccess::sample(observer);
+    ASSERT_TRUE(ok.size() == 2u);
+    EXPECT_NEAR(ok[0], 1.0, 1e-12);
+    EXPECT_NEAR(ok[1], 0.5, 1e-12);
+
+    available = false;
+    EXPECT_TRUE(
+        opencal::observers::CuttingPlaneTestAccess::sample(observer).empty());
+
+    available = true;
+    const auto again =
+        opencal::observers::CuttingPlaneTestAccess::sample(observer);
+    ASSERT_TRUE(again.size() == 2u);
+    EXPECT_NEAR(again[1], 0.5, 1e-12);
+}
+
+/// 流量观察器缺视图时返回空且不改状态；视图恢复后结果不变。
+TEST(ObserverFlowRate, MissingViewSkipsSampleAndRecovers) {
+    constexpr Index NX = 2, NY = 2, NZ = 1;
+    TestField field(NX, NY, NZ);
+    for (Index i = 0; i < field.num_nodes(); ++i) {
+        field.rho[i] = 1.0;
+        field.ux[i] = 0.5;
+    }
+
+    bool available = true;
+    opencal::observers::FlowRateObserver observer;
+    opencal::observers::FlowRateTestAccess::prime(
+        observer, [&]() -> std::optional<MacroFieldView> {
+            if (!available)
+                return std::nullopt;
+            return view_of(field, NX, NY, NZ);
+        });
+
+    const auto ok = opencal::observers::FlowRateTestAccess::sample(observer);
+    ASSERT_TRUE(ok.size() == 2u);
+    // x=0 平面上有 NY 个节点，rho=1、ux=0.5、face_area=1。
+    EXPECT_NEAR(ok[0], 0.5 * static_cast<real_t>(NY), 1e-12);
+    EXPECT_NEAR(ok[1], 0.5 * static_cast<real_t>(NY), 1e-12);
+
+    available = false;
+    EXPECT_TRUE(
+        opencal::observers::FlowRateTestAccess::sample(observer).empty());
+
+    available = true;
+    const auto again =
+        opencal::observers::FlowRateTestAccess::sample(observer);
+    ASSERT_TRUE(again.size() == 2u);
+    EXPECT_NEAR(again[0], 0.5 * static_cast<real_t>(NY), 1e-12);
+}
+
 // ── 力矩宏观快照 ─────────────────────────────────────────────────────
 
 /// 力矩表示没有常驻宏观场，快照必须按 (step, parity) 缓存：同一 interval 上
@@ -548,6 +711,12 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     std::size_t downloads = 0;
     engine.set_host_sync([&]() { ++downloads; });
 
+    // 外力非零时物理速度 u + F/(2 rho) 与引擎存储的动量速度不同，用来区分
+    // 动能/能谱是否真的从含半力修正的宏观快照取数。
+    constexpr real_t FORCE_X = real_t(0.4);
+    engine.set_body_force(std::array<real_t, 2>{FORCE_X, real_t(0)});
+    const real_t U_PHYS = UX + FORCE_X / (real_t(2) * real_t(1));
+
     opencal::observers::moment::MomentObservationServices<Lattice> services(
         engine, NX * NY, 2, NX, NY, 1);
 
@@ -555,7 +724,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
     EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
-    EXPECT_NEAR(first->ux(0), UX, 1e-12);
+    EXPECT_NEAR(first->ux(0), U_PHYS, 1e-12);
+    EXPECT_NEAR(engine.current_view().u(0, 0), UX, 1e-12);
 
     // 缓冲区跨步复用，但读取必须点名步号：别的步或别的层取不到这份数据，
     // 不会把当前步的缓冲区当成历史快照返回。
@@ -568,18 +738,26 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
 
-    // 同一步内的引擎原生量复用宏观快照的同步与快照状态：动能与能谱
-    // staging 不再各自触发 D2H，也不会额外重建宏观场。
+    // 同一步内的引擎原生量复用宏观快照：动能与能谱 staging 不再各自触发
+    // D2H，也不会额外重建宏观场，且速度与快照逐值一致（含半力修正）。
     const double ek = services.kinetic_energy();
     opencal::observers::MomentSpectrumStage stage;
     services.stage_spectrum(stage);
     EXPECT_EQ(downloads, 1u);
     EXPECT_EQ(services.host_syncs(), 1u);
     EXPECT_EQ(services.macro_rebuilds(), 1u);
-    EXPECT_NEAR(ek, 0.5 * static_cast<double>(NX * NY) * UX * UX, 1e-10);
+    EXPECT_NEAR(ek,
+                0.5 * static_cast<double>(NX * NY) * static_cast<double>(U_PHYS) *
+                    static_cast<double>(U_PHYS),
+                1e-10);
     ASSERT_TRUE(stage.velocity.size() ==
                 static_cast<std::size_t>(NX * NY * 2));
-    EXPECT_NEAR(stage.velocity[0], UX, 1e-12);
+    for (Index i = 0; i < NX * NY; ++i)
+        for (int d = 0; d < 2; ++d)
+            EXPECT_NEAR(stage.velocity[static_cast<std::size_t>(i) * 2 +
+                                       static_cast<std::size_t>(d)],
+                        first->u(i, d), 1e-12);
+    EXPECT_NEAR(stage.velocity[0], U_PHYS, 1e-12);
 
     // 引擎推进后步号变化，同步与快照才失效：新步重新物化，旧步的读取随标记
     // 一起被拒绝。
@@ -589,9 +767,88 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_EQ(services.macro_rebuilds(), 2u);
     EXPECT_EQ(services.host_syncs(), 2u);
     EXPECT_EQ(downloads, 2u);
-    EXPECT_NEAR(next->ux(0), UX, 1e-12);
+    EXPECT_NEAR(next->ux(0), U_PHYS, 1e-12);
     EXPECT_TRUE(services.macro_at(1, 0).has_value());
     EXPECT_FALSE(services.macro_at(0, 0).has_value());
+
+    // 同一步内层号（parity）变化同样使旧标记失效：物化新层后旧 (step, parity)
+    // 读不到，重建计数再加一。
+    engine.storage().set_current_index(1);
+    const auto other_layer = services.macro(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(other_layer.has_value());
+    EXPECT_EQ(services.macro_rebuilds(), 3u);
+    EXPECT_EQ(services.host_syncs(), 3u);
+    EXPECT_TRUE(services.macro_at(1, 1).has_value());
+    EXPECT_FALSE(services.macro_at(1, 0).has_value());
+    EXPECT_FALSE(services.macro_at(0, 0).has_value());
+}
+
+/// 动能先于宏观场被查询时也必须自行物化快照（含半力修正），随后能谱与
+/// 宏观场查询只命中缓存。
+TEST(ObserverMacroSnapshot, KineticEnergyMaterialisesPhysicalSnapshotFirst) {
+    using Lattice = opencal::core::lattice::D2Q9;
+    using Engine = opencal::scheme::HOMEEngine<Lattice>;
+
+    constexpr Index NX = 3, NY = 2;
+    constexpr real_t UX = 0.1;
+    constexpr real_t FORCE_X = 0.4;
+
+    Engine::grid_t grid;
+    grid.nx = static_cast<int>(NX);
+    grid.ny = static_cast<int>(NY);
+    grid.nz = 1;
+    grid.periodic = {true, true, true};
+
+    const std::vector<std::uint8_t> solid(NX * NY, 0);
+    const std::vector<opencal::core::SurfaceData> links;
+
+    Engine engine(
+        grid,
+        opencal::core::span<const std::uint8_t>(solid.data(), solid.size()),
+        opencal::core::span<const opencal::core::SurfaceData>(links.data(),
+                                                             links.size()),
+        real_t(1.9));
+    engine.initialize([&](int, int, int, auto view, Index idx) {
+        view.set_rho(idx, real_t(1));
+        view.set_u(idx, 0, UX);
+        view.set_u(idx, 1, real_t(0));
+        for (int c = 0; c < opencal::representation::moment::MomentLayout<2>::n_pi;
+             ++c)
+            view.set_pi(idx, c, real_t(0));
+    });
+    engine.set_body_force(std::array<real_t, 2>{FORCE_X, real_t(0)});
+    const real_t U_PHYS = UX + FORCE_X / (real_t(2) * real_t(1));
+
+    std::size_t downloads = 0;
+    engine.set_host_sync([&]() { ++downloads; });
+
+    opencal::observers::moment::MomentObservationServices<Lattice> services(
+        engine, NX * NY, 2, NX, NY, 1);
+
+    const double ek = services.kinetic_energy();
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_EQ(services.host_syncs(), 1u);
+    EXPECT_EQ(downloads, 1u);
+    EXPECT_NEAR(ek,
+                0.5 * static_cast<double>(NX * NY) * static_cast<double>(U_PHYS) *
+                    static_cast<double>(U_PHYS),
+                1e-10);
+    EXPECT_TRUE(services.macro_at(0, 0).has_value());
+
+    opencal::observers::MomentSpectrumStage stage;
+    services.stage_spectrum(stage);
+    ASSERT_TRUE(stage.velocity.size() ==
+                static_cast<std::size_t>(NX * NY * 2));
+    EXPECT_NEAR(stage.velocity[0], U_PHYS, 1e-12);
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_EQ(services.host_syncs(), 1u);
+
+    const auto snapshot = services.macro(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(snapshot.has_value());
+    EXPECT_NEAR(snapshot->ux(0), U_PHYS, 1e-12);
+    EXPECT_EQ(services.macro_rebuilds(), 1u);
+    EXPECT_TRUE(services.macro_at(0, 0).has_value());
+    EXPECT_FALSE(services.macro_at(1, 0).has_value());
 }
 
 // ── 装配期一致性 ─────────────────────────────────────────────────────
@@ -663,7 +920,15 @@ TEST(ObserverMacroSnapshot, FailedRebuildLeavesNoUsableSnapshot) {
     EXPECT_THROW(rebuild(), std::runtime_error);
 
     EXPECT_FALSE(tag.matches(7, 1));
+    EXPECT_FALSE(tag.matches(8, 0));
     EXPECT_EQ(tag.rebuilds(), before);
+
+    // 后续重建成功也只登记新步：旧步依旧不可读，计数才加一。
+    tag.begin_rebuild();
+    tag.complete(8, 0);
+    EXPECT_TRUE(tag.matches(8, 0));
+    EXPECT_FALSE(tag.matches(7, 1));
+    EXPECT_EQ(tag.rebuilds(), before + 1);
 }
 
 TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {

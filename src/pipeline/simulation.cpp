@@ -5,6 +5,7 @@
 //  Compilation lives in compile_case.cpp.  This file deliberately contains no
 //  preprocessing, MPI, storage or scheme-building code.
 
+#include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -342,13 +343,20 @@ namespace opencal
         finalized_ = true;
         finalize_ok_ = true;
         if (!assembly_)
+        {
+            communication::global_barrier();
             return true;
+        }
 
         auto &sim = *assembly_;
 
         // 退出顺序是固定的：观察器收尾 → 排空 IO 队列 → 依赖目录列举的断点
-        // 清理。提前任何一步都会让后续动作看到半成品（例如清理删掉仍在写的
-        // 快照），或让收尾输出丢失。
+        // 清理 → 显式 MPI barrier。提前任何一步都会让后续动作看到半成品（例如
+        // 清理删掉仍在写的快照），或让收尾输出丢失。
+        // barrier 必须放在收尾末尾：各 rank 的收尾与集合通信时长不同，先完成的
+        // rank 若直接析构 MpiEnvironment 触发 MPI_Finalize，其他 rank 仍在写盘
+        // 或做集合通信时会失败；它也必须晚于 drain，确保队列线程不再触碰任何
+        // 与 MPI 相关的状态。
         //
         // 结果位只在所有步骤都走完之后才置真：中途抛异常必须留下 false，
         // 否则后续调用（含析构兜底）会静默返回「收尾成功」，而排空从未发生。
@@ -381,6 +389,10 @@ namespace opencal
 
         if (finalize_ok_ && config_.checkpoint.enabled)
             pipeline::cleanup_checkpoints(config_.checkpoint, output_dir_);
+
+        // 无论 finalize_ok_ 真假都要到达这里：失败的 rank 也必须参与 barrier，
+        // 否则其他 rank 会永远等待，MPI_Finalize 也可能在未同步的状态下发生。
+        communication::global_barrier();
         return finalize_ok_;
     }
 

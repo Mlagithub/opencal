@@ -45,4 +45,11 @@ bool global_land(bool local_val);
 /// Used for divergence: any rank detecting instability stops all.
 bool global_lor(bool local_val);
 
+/// 显式全局屏障：所有 rank 完成收尾与集合通信后才允许继续。
+///
+/// 未启用 MPI 时为空操作；启用 MPI 时经 compi 的 Context 调用 MPI_Barrier，
+/// 不直接触碰 MPI 头文件。用于收尾末尾，保证各 rank 不会在别的 rank 还在
+/// 写盘或归约时提前析构 MpiEnvironment 触发 MPI_Finalize。
+void global_barrier();
+
 } // namespace opencal::communication

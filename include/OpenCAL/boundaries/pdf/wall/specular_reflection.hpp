@@ -64,8 +64,11 @@ public:
         const int parity = context.parity;
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
+                // 周期轴端点上的壁面节点需要看到回绕后的流体邻居，否则该方向
+                // 会被跳过；非周期轴越界仍按无邻居处理。
                 auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
+                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
+                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
 
                 if (!opt_neighbor) continue;
 

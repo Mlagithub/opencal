@@ -3,7 +3,8 @@
 // ============================================================================
 //
 //  固定四件事：
-//    1. 未绑定执行器时立即模式在调用线程写、致命失败当场抛；
+//    1. 立即模式是显式嵌入用法：未绑定执行器时在调用线程写，致命失败当场抛；
+//       生产运行总是绑定执行器，不依赖这个分支；
 //    2. 绑定执行器后（IOThreads 0 / 1 / N 一样）失败一律留到 drain 上报；
 //    3. 失败记录必须带类别、步号与首个路径；
 //    4. 类别表是穷尽的：每一类都有策略与通道。
@@ -61,7 +62,7 @@ StagedArtifact make_artifact(ArtifactClass cls, Index step,
     return artifact;
 }
 
-// ── 立即模式 ─────────────────────────────────────────────────────────
+// ── 立即模式（显式嵌入用法）─────────────────────────────────────────
 
 TEST(ExportSink, ImmediateModeWritesFile) {
     const std::string dir = make_temp_dir("immediate");
@@ -108,6 +109,36 @@ TEST(ExportSink, ImmediateModeNonFatalKeepsGoing) {
         ArtifactClass::Checkpoint, 7, "/nowhere/000000000007_r0.ckpt",
         []() { return false; })));
     EXPECT_TRUE(sink.drain());
+    // 立即模式没有执行器可查，非致命失败只由那条 ERROR 承担可见性。
+    EXPECT_FALSE(sink.failed());
+}
+
+TEST(ExportSink, ImmediateModeGroupWritesMembersAndRecord) {
+    const std::string dir = make_temp_dir("immediate_group");
+    const std::string piece = dir + "/field_step_0002.vti";
+    const std::string record = dir + "/field_step_0002.pvti";
+
+    ExportSink sink;
+    const auto group = sink.open_group(2, "field");
+    sink.publish_member(group, make_artifact(
+        ArtifactClass::SnapshotPiece, 2, piece, [piece]() {
+            std::ofstream out(piece, std::ios::binary | std::ios::trunc);
+            out << "<VTKFile/>";
+            return static_cast<bool>(out);
+        }));
+    sink.publish_record(group, make_artifact(
+        ArtifactClass::SnapshotManifest, 2, record, [record]() {
+            std::ofstream out(record, std::ios::binary | std::ios::trunc);
+            out << "<PImageData/>";
+            return static_cast<bool>(out);
+        }));
+    sink.close_group(group);
+
+    // 立即模式没有组状态可等：成员与记录都已在调用线程落盘。
+    EXPECT_EQ(read_text(piece), "<VTKFile/>");
+    EXPECT_EQ(read_text(record), "<PImageData/>");
+    EXPECT_TRUE(sink.drain());
+    std::filesystem::remove_all(dir);
 }
 
 TEST(ExportSink, EmptyArtifactIsIgnored) {

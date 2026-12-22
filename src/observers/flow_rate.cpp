@@ -4,6 +4,7 @@
 
 #include <array>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace opencal::observers {
@@ -46,42 +47,50 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index step,
     // 块会让流量悄悄少算一段横截面，数值看上去仍然合理。
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
-    for (const auto& target : targets_)
-        views.push_back(live_macro(target));
+    bool local_missing = false;
+    for (const auto& target : targets_) {
+        auto view = live_macro(target);
+        if (!view && !target.nodes.empty())
+            local_missing = true;
+        views.push_back(std::move(view));
+    }
 
     core::real_t mass_flow = 0.0, vol_flow = 0.0;
-    for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
-        const auto& target = targets_[bi];
-        if (target.nodes.empty())
-            continue;
-        const auto& view = views[bi];
-        if (!view) {
-            // 同一步内多个块缺视图只提示一次，否则每步刷屏。
-            if (warned_step_ != step) {
-                warned_step_ = step;
-                OPENCAL_WARN("FlowRate: no macro field for block ",
-                             target.block != nullptr
-                                 ? static_cast<long long>(target.block->block_id())
-                                 : -1LL,
-                             " at step ", static_cast<long long>(step),
-                             "; the whole sample is skipped");
+    if (!local_missing) {
+        for (std::size_t bi = 0; bi < targets_.size(); ++bi) {
+            const auto& target = targets_[bi];
+            if (target.nodes.empty())
+                continue;
+            const auto& view = *views[bi];
+            for (auto idx : target.nodes) {
+                const core::real_t rho = view.rho(idx);
+                const core::Vector<core::real_t, 3> u =
+                    view.velocity<3>(idx);
+                const core::real_t un =
+                    u[0] * normal_[0] + u[1] * normal_[1] + u[2] * normal_[2];
+                mass_flow += rho * un * face_area_;
+                vol_flow += un * face_area_;
             }
-            return {};
-        }
-        for (auto idx : target.nodes) {
-            const core::real_t rho = view->rho(idx);
-            const core::Vector<core::real_t, 3> u = view->template velocity<3>(idx);
-            const core::real_t un =
-                u[0] * normal_[0] + u[1] * normal_[1] + u[2] * normal_[2];
-            mass_flow += rho * un * face_area_;
-            vol_flow += un * face_area_;
         }
     }
     // 归约只能在所有块累加完之后做一次：每块各归约会把同一平面的其他块
-    // 重复合计。两个流量同一算子，打包成一次集合通信。
-    std::array<core::real_t, 2> flows{mass_flow, vol_flow};
+    // 重复合计。两个流量同一算子，打包成一次集合通信；缺视图标志并入同一
+    // 数组，保证所有 rank 同时进入归约并按同一个全局标志作废整次采样。
+    std::array<core::real_t, 3> flows{
+        mass_flow, vol_flow, local_missing ? core::real_t{1} : core::real_t{0}};
     communication::global_sum_array(
         core::span<core::real_t>(flows.data(), flows.size()));
+    if (flows[2] != core::real_t{0}) {
+        // 同一步内多个块缺视图只提示一次，否则每步刷屏。
+        if (warned_step_ != step) {
+            warned_step_ = step;
+            OPENCAL_WARN("FlowRate: macro field unavailable for at least one "
+                         "block at step ",
+                         static_cast<long long>(step),
+                         "; the whole sample is skipped");
+        }
+        return {};
+    }
     return {flows[0], flows[1]};
 }
 

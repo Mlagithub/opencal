@@ -160,27 +160,34 @@ public:
 
     double kinetic_energy() const override
     {
-        ensure_host_synced();
-        return opencal::observers::moment::kinetic_energy(engine_, nodes_, dim_);
+        // 与观察器共用同一份宏观快照：速度必须含半力修正，且同一步内
+        // 不再重复同步或重建。快照入口自带缓存，命中时计数不变。
+        const auto snapshot = macro(MacroRef{});
+        if (!snapshot)
+            return 0.0;
+        return opencal::observers::moment::kinetic_energy(*snapshot, dim_);
     }
 
     void stage_spectrum(MomentSpectrumStage& stage) const override
     {
-        // 设备层先同步到主机，否则拷到的是上一步的数据；同一步内复用
-        // 宏观快照已经触发的同步。
-        ensure_host_synced();
+        // 速度取自宏观快照而不是引擎当前视图：快照已含半力修正，并与
+        // 动能共用同一次设备同步与重建；节点交错布局保持不变。
         stage.nx = nx_;
         stage.ny = ny_;
         stage.nz = nz_;
         stage.dim = dim_;
-        stage.velocity.resize(
-            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_));
-        auto view = engine_.current_view();
+        stage.velocity.assign(
+            static_cast<std::size_t>(nodes_) * static_cast<std::size_t>(dim_),
+            core::real_t(0));
+        const auto snapshot = macro(MacroRef{});
+        if (!snapshot)
+            return;
         for (core::Index i = 0; i < nodes_; ++i)
             for (int d = 0; d < dim_; ++d)
                 stage.velocity[static_cast<std::size_t>(i) *
                                    static_cast<std::size_t>(dim_) +
-                               static_cast<std::size_t>(d)] = view.u(i, d);
+                               static_cast<std::size_t>(d)] =
+                    snapshot->u(i, d);
     }
 
     std::array<core::real_t, 3> wall_force() const override
@@ -217,10 +224,14 @@ private:
 
     /// 跨步复用的宏观快照缓冲区，带步标记。
     ///
-    /// 每步重建到同一份存储里，避免逐步分配；代价是「这份数据属于哪一步」
-    /// 必须由类型记住，而不是靠调用方遵守注释。所有读取都要给出期望的
-    /// (step, parity)，与标记不符就返回空——上一步的视图不会被当成当前值
-    /// 交出去。
+    /// 每步重建到同一份存储里，避免逐步分配；单缓冲足够的前提是「哪一步
+    /// 的数据」由标记决定而不是由缓冲区内容决定：所有读取都必须给出期望的
+    /// (step, parity)，与标记不符就返回空。重建开始先撤销标记、写完整份
+    /// 数据才登记新步，因此中途失败或步推进后旧视图都不会被当成当前值
+    /// 交出去；缓冲区本身何时被覆盖与读者看到的步号无关。
+    ///
+    /// 返回的视图借用这份缓冲，只对登记的那一步有效：调用方不得跨步持有，
+    /// 需要跨步留存必须当场拷出数值。
     class MacroSnapshot
     {
     public:

@@ -20,6 +20,8 @@ add_executable(opencal_tests
     test_force_snapshot.cpp
     test_output_naming.cpp
     test_observer_sampling.cpp
+    test_output_baseline.cpp
+    test_observer_audit.cpp
     test_link_patch_consistency.cpp
     test_moment_collision.cpp
     test_core_moment_state.cpp
