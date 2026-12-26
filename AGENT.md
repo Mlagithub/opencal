@@ -153,7 +153,7 @@ token 顺序固定，全小写，下划线分隔：
 - **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。CMakeLists 在 `OPENCAL_ENABLE_CUDA=ON` 且 `MSVC_VERSION >= 1950` 时会先探测 nvcc 版本并直接 `FATAL_ERROR`，提示改用本节的 VS2022 工具集或 CUDA 13，避免只剩一句 ACCESS_VIOLATION。
 - **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
 - **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
-- **`VSLANG=1033` 必须设置**，否则中文 locale 下 Ninja 读不到 `注意: 包含文件:`，改头文件不会触发重编。
+- **增量构建依赖 `/showIncludes` 前缀匹配**。Ninja 用 `msvc_deps_prefix` 匹配 cl 输出的包含提示记录头文件依赖；中文环境下 CMake 3.26 可能把前缀探测成 `??: ????:  ` 这类丢失形式，导致所有目标依赖数为 0、改头文件不触发重编。`CMakeLists.txt` 配置阶段会拒绝空或含 `?` 的前缀；遇到时删除 `build/<预设>/CMakeFiles/<CMake 版本>/` 下的 `CMakeCCompiler.cmake` 与 `CMakeCXXCompiler.cmake`，在 `chcp 65001` 的终端里重新执行 `cmake --preset <预设>`。配置后用 `ninja -C build/cpu-release -t deps` 抽查：项目/contrib 头文件的依赖数应大于 0（MSVC 安装目录下的 STL 头因路径含空格不被记录，属预期）。
 
 CPU 构建：
 
@@ -163,7 +163,7 @@ cmake --build --preset cpu-release --target opencal_tests opencal_examples
 ctest --test-dir build/cpu-release --output-on-failure
 ```
 
-预设（推荐，`CMakePresets.json` 已内置下列环境变量，不必手工设置 `INCLUDE`/`LIB`/`PATH`/`VSLANG`）：
+预设（推荐，`CMakePresets.json` 已内置下列环境变量，不必手工设置 `INCLUDE`/`LIB`/`PATH`）：
 
 ```powershell
 cmake --preset cpu-release          # CPU + MPI（cl 19.51）→ build/cpu-release
@@ -184,7 +184,6 @@ CUDA 构建：现有 `build/cuda-release` 由 `cuda-release` 预设生成（CUDA
 $msvc = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
 $sdk  = "C:\Program Files (x86)\Windows Kits\10"; $v = "10.0.26100.0"
 $mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
-$env:VSLANG = "1033"
 $env:INCLUDE = "$msvc\include;$sdk\Include\$v\ucrt;$sdk\Include\$v\um;$sdk\Include\$v\shared;$sdk\Include\$v\winrt;$mpiSdk\Include"
 $env:LIB = "$msvc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64;$mpiSdk\Lib\x64"
 $env:PATH = "$msvc\bin\Hostx64\x64;$sdk\bin\$v\x64;C:\Program Files\Microsoft MPI\Bin;$env:PATH"

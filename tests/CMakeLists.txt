@@ -67,6 +67,41 @@ add_executable(opencal_tests
     dynamics/thermal_kernel_test.cpp
 )
 
+# 测试翻译单元的大部分编译时间花在重复解析同一批公共头上；预编译项目对外总头、
+# 总头未覆盖到的公共几何/动力学头以及 gtest，让每个测试源文件只承担自身测试
+# 代码的编译。该目标只含 CXX 源文件，CUDA 构建下的 .cu 不在其中。
+# gtest 必须排在最后：assertor.h 也定义了同名的三参数 ASSERT_EQ/ASSERT_NE 等宏，
+# 让 gtest 的定义最终生效，测试源文件里的断言才按 gtest 语义展开。
+target_precompile_headers(opencal_tests PRIVATE
+    <OpenCAL/OpenCAL.hpp>
+    <OpenCAL/domain/block_id.hpp>
+    <OpenCAL/domain/block_transform.hpp>
+    <OpenCAL/domain/block_geometry.hpp>
+    <OpenCAL/domain/grid_geometry.hpp>
+    <OpenCAL/domain/decomposition_topology.hpp>
+    <OpenCAL/domain/any_field_view.hpp>
+    <OpenCAL/domain/macro_field_view.hpp>
+    <OpenCAL/domain/grid_classifier.hpp>
+    <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+    <OpenCAL/dynamics/rules/bgk_rule.hpp>
+    <OpenCAL/dynamics/moment_collision_operator.hpp>
+    <OpenCAL/pipeline/moment/moment_block_projector.hpp>
+    <gtest/gtest.h>
+)
+
+# 这些测试先包含项目头（assertor 定义了同名 ASSERT_* 宏），再 #undef 并重新
+# 包含 gtest.h 取得 gtest 版断言；预编译头已包含过 gtest.h，重复包含会因
+# 头文件守卫变成空操作，断言宏会丢失，因此这些源文件跳过预编译头。
+set_source_files_properties(
+    test_domain_geometry.cpp
+    test_domain_scalability.cpp
+    test_grid_validation.cpp
+    communication/test_domain_decomposer.cpp
+    communication/test_halo_tag_codec.cpp
+    communication/test_moment_mpi_halo.cpp
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+)
+
 if(OPENCAL_ENABLE_CUDA)
     target_link_libraries(opencal_tests
         PRIVATE

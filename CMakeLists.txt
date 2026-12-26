@@ -22,6 +22,27 @@ set(CMAKE_CUDA_FLAGS "${_opencal_cuda_flags}"
 
 project(OpenCAL++ VERSION 1.0.0 LANGUAGES C CXX)
 
+# Ninja 的 deps = msvc 依赖 cl /showIncludes 的固定文本前缀来记录头文件依赖。
+# 中文环境下 CMake 3.26 探测到的前缀可能被解码成 "??: ????:  " 之类的丢失形式，
+# 与 cl 实际输出对不上：构建仍然成功，但所有目标的依赖数都是 0，修改头文件不会
+# 触发任何重编。这里在配置阶段直接拒绝这种前缀，避免静默退化成无依赖构建。
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    foreach(_opencal_lang IN ITEMS C CXX)
+        set(_opencal_show_prefix "${CMAKE_${_opencal_lang}_CL_SHOWINCLUDES_PREFIX}")
+        if(NOT _opencal_show_prefix OR _opencal_show_prefix MATCHES "\\?")
+            message(FATAL_ERROR
+                "CMake 探测到的 ${_opencal_lang} 编译器 /showIncludes 前缀无效："
+                "[${_opencal_show_prefix}]。\n"
+                "该前缀与编译器实际输出的包含提示不匹配时，Ninja 会把所有目标的"
+                "头文件依赖记成 0，增量构建失效。\n"
+                "处理：删除 ${CMAKE_BINARY_DIR}/CMakeFiles/<CMake版本> 下的 "
+                "CMakeCCompiler.cmake 与 CMakeCXXCompiler.cmake 后重新运行 cmake 配置"
+                "（终端执行 chcp 65001 可确保使用 UTF-8 代码页），再确认 "
+                "CMakeFiles/rules.ninja 中的 msvc_deps_prefix 与编译器输出一致。")
+        endif()
+    endforeach()
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
