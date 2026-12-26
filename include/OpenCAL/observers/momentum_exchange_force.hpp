@@ -70,7 +70,7 @@ public:
                     for (auto idx : blk.index_lists->get_nodes(zd.flag_type)) {
                         // 同 ForceCoefficients：材质下载荷只有按材质名才能和
                         // zone 对上，zone 序号在材质装配后已不是材质编号。
-                        if (node_in_zone(blk, idx, zd))
+                        if (blk.node_in_material_zone(idx, zd))
                             target.boundary_indices.push_back(idx);
                     }
                 }

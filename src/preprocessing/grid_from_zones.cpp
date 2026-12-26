@@ -1,6 +1,7 @@
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <cmath>
 #include <algorithm>
@@ -35,11 +36,14 @@ std::optional<double> detect_L0_from_zones(cfg::View zones_view) {
 
 GridSpec compute_grid(cfg::View zones_view, int64_t resolution, double L0_phys) {
     GridSpec g;
-    core::real_t dx_val = static_cast<core::real_t>(L0_phys / static_cast<double>(resolution));
-    g.dx = {dx_val, dx_val, dx_val};
+    const double spacing_double = L0_phys / static_cast<double>(resolution);
+    ASSERT_ENSURE(std::isfinite(spacing_double) && spacing_double > 0.0, ConfigValidationFailed,
+                  "Physics.L0",
+                  "Physics.L0 and Domain.Resolution must yield a positive finite cell width");
+    core::real_t spacing_value = static_cast<core::real_t>(spacing_double);
+    g.dx = {spacing_value, spacing_value, spacing_value};
 
-    OPENCAL_INFO("compute_grid: Resolution=", resolution, " L0=", L0_phys,
-                 " → Dx=", dx_val);
+    OPENCAL_INFO("compute_grid: Resolution=", resolution, " L0=", L0_phys, " → Dx=", spacing_value);
 
     auto arr = zones_view.array_view();
     if (!arr) return g;
@@ -110,10 +114,19 @@ GridSpec compute_grid(cfg::View zones_view, int64_t resolution, double L0_phys) 
     }
     g.domain_min = vmin;
 
-    auto round_up = [dx_val](core::real_t lo, core::real_t hi) {
-        return std::max<core::Index>(
-            1, static_cast<core::Index>(
-                std::llround(static_cast<double>(hi - lo) / dx_val) + 1));
+    auto round_up = [spacing_value](core::real_t lower, core::real_t upper) -> core::Index
+    {
+        // 先在 real_t 中求跨度，再在 double 中除以单元宽度并四舍五入后加 1，
+        // 保持跨精度构建下的分辨率计算与整数边界语义一致。
+        const core::real_t span = upper - lower;
+        const double cell_count = static_cast<double>(span) / static_cast<double>(spacing_value);
+        ASSERT_ENSURE(std::isfinite(cell_count) && cell_count >= 0.0, ConfigValidationFailed,
+                      "Zones", "zone extent produces a non-finite or negative grid dimension");
+        const double rounded_count = std::llround(cell_count) + 1.0;
+        ASSERT_ENSURE(rounded_count >= 1.0 && rounded_count <= static_cast<double>(kMaxGridExtent),
+                      ConfigValidationFailed, "Zones",
+                      "zone extent produces a grid dimension outside the supported range");
+        return std::max<core::Index>(1, static_cast<core::Index>(rounded_count));
     };
     g.Nx = round_up(vmin[0], vmax[0]);
     g.Ny = round_up(vmin[1], vmax[1]);

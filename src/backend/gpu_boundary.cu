@@ -8,6 +8,7 @@
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/boundaries/pdf/wall/bounce_back_op.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall_op.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -15,60 +16,33 @@
 
 namespace opencal::backend {
 
-// ============================================================================
-//  wall_neighbour — 壁面扫部按块拓扑取邻居
-// ============================================================================
-//
-//  与宿主 BlockDomain::neighbor_static 同义：周期轴越界时回绕，非周期轴
-//  越界时视为没有邻居。不能用 idx + gather_offset 直接加，否则 x 边缘的
-//  斜向会落到相邻行的错误节点（不越界，因而不会被边界检查拦住）。
+    // ============================================================================
+    //  wall_neighbour — 壁面扫部按块拓扑取邻居
+    // ============================================================================
+    //
+    //  与宿主 GridGeometry::neighbor_index 共用 core::lattice_neighbor_index：
+    //  周期轴越界时回绕，非周期轴越界时视为没有邻居。不能用 idx + gather_offset
+    //  直接加，否则 x 边缘的斜向会落到相邻行的错误节点。
 
-__device__ __forceinline__ bool wrap_axis(long long v, core::Index n,
-                                          bool periodic, core::Index& out)
-{
-    if (v < 0)
+    template <typename Lattice>
+    __device__ __forceinline__ bool wall_neighbour(core::Index idx, int i,
+                                                   const GpuWallTopology &topology,
+                                                   core::Index &neighbour)
     {
-        if (!periodic) return false;
-        v += static_cast<long long>(n);
+        const int nx = static_cast<int>(topology.nx);
+        const int ny = static_cast<int>(topology.ny);
+        const int nz = static_cast<int>(topology.nz);
+        const core::LatticeIndex cell = core::lattice_coords_from_flat(idx, nx, ny);
+        const core::LatticeIndex step{Lattice::c_at(i, 0), Lattice::c_at(i, 1),
+                                      Lattice::D == 3 ? Lattice::c_at(i, 2) : 0};
+
+        core::Index flat = 0;
+        if (!core::lattice_neighbor_index(cell, step, nx, ny, nz, topology.per_x, topology.per_y,
+                                          Lattice::D == 3 && topology.per_z, flat))
+            return false;
+        neighbour = flat;
+        return neighbour < topology.nx * topology.ny * topology.nz;
     }
-    else if (v >= static_cast<long long>(n))
-    {
-        if (!periodic) return false;
-        v -= static_cast<long long>(n);
-    }
-    out = static_cast<core::Index>(v);
-    return true;
-}
-
-template <typename Lattice>
-__device__ __forceinline__ bool wall_neighbour(core::Index idx, int i,
-                                               const GpuWallTopology& topology,
-                                               core::Index& neighbour)
-{
-    const core::Index nx = topology.nx;
-    const core::Index ny = topology.ny;
-    const core::Index nz = topology.nz;
-
-    const core::Index x = idx % nx;
-    const core::Index y = (idx / nx) % ny;
-    const core::Index z = idx / (nx * ny);
-    const int dx = Lattice::c_at(i, 0);
-    const int dy = Lattice::c_at(i, 1);
-    int dz = 0;
-    if constexpr (Lattice::D == 3)
-        dz = Lattice::c_at(i, 2);
-
-    core::Index tx = 0, ty = 0, tz = 0;
-    if (!wrap_axis(static_cast<long long>(x) + dx, nx, topology.per_x, tx))
-        return false;
-    if (!wrap_axis(static_cast<long long>(y) + dy, ny, topology.per_y, ty))
-        return false;
-    if (!wrap_axis(static_cast<long long>(z) + dz, nz, topology.per_z, tz))
-        return false;
-
-    neighbour = tx + ty * nx + tz * nx * ny;
-    return neighbour < topology.nx * topology.ny * topology.nz;
-}
 
 // ============================================================================
 //  launch_bounce_back_kernel  — half-way bounce-back
@@ -105,7 +79,7 @@ __global__ void launch_bounce_back_kernel(
         core::real_t f_opp = d_pdfs[base
                                   + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
                                   + static_cast<std::size_t>(nei)];
-        // Use shared BounceBackOp for per-direction math (Phase 1)
+        // 与 CPU 端共用 BounceBackOp 计算方向反弹。
         d_pdfs[base
                + static_cast<std::size_t>(i) * N_total
                + static_cast<std::size_t>(idx)] =
@@ -194,7 +168,7 @@ __global__ void launch_moving_wall_kernel(
                                   + static_cast<std::size_t>(opp) * N_total + nei_sz];
         core::real_t rho = d_macro[nei_sz];
 
-        // Use shared MovingWallOp for per-direction math (Phase 1)
+        // 与 CPU 端共用 MovingWallOp 计算移动壁面反射。
         opencal::boundaries::pdf::wall::MovingWallOp<Lattice> op;
         op.wall_u[0] = wall_u[0];
         op.wall_u[1] = wall_u[1];
@@ -241,9 +215,9 @@ __global__ void launch_zero_gradient_kernel(
         return static_cast<core::Index>(shifted);
     };
 
-    const core::Index donor = clamp_axis(x, nx, params->dir_x) +
-                              clamp_axis(y, ny, params->dir_y) * nx +
-                              clamp_axis(z, N_total / (nx * ny), params->dir_z) * nx * ny;
+    const core::Index donor = clamp_axis(x, nx, params->direction.x) +
+                              clamp_axis(y, ny, params->direction.y) * nx +
+                              clamp_axis(z, N_total / (nx * ny), params->direction.z) * nx * ny;
 
     const std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
     for (int i = 0; i < Lattice::Q; ++i) {

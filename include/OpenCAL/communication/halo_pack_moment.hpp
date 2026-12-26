@@ -2,6 +2,7 @@
 
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 
@@ -32,11 +33,12 @@ public:
     static constexpr std::size_t payload_size =
         1u + static_cast<std::size_t>(dim) + layout::n_pi + 1u;
 
-    static void pack(const view_t &current, const kernel_t &kernel,
-                     core::span<const index_t> nodes,
-                     std::vector<core::real_t> &buffer)
+    /// 把节点负载写入一段已分配好的连续缓冲（不改变其长度）。
+    static void pack(const view_t &current, const kernel_t &kernel, core::span<const index_t> nodes,
+                     core::span<core::real_t> buffer)
     {
-        buffer.resize(nodes.size() * payload_size);
+        ASSERT_ENSURE(buffer.size() >= nodes.size() * payload_size, InvalidArgument,
+                      "MomentHaloPack", "halo pack buffer is smaller than the requested payload");
         std::size_t p = 0;
         for (const index_t n : nodes) {
             buffer[p++] = current.rho(n);
@@ -50,10 +52,18 @@ public:
         }
     }
 
-    static void unpack(view_t &current, kernel_t &kernel,
-                       core::span<const index_t> nodes,
-                       const std::vector<core::real_t> &buffer)
+    static void pack(const view_t &current, const kernel_t &kernel, core::span<const index_t> nodes,
+                     std::vector<core::real_t> &buffer)
     {
+        buffer.resize(nodes.size() * payload_size);
+        pack(current, kernel, nodes, core::span<core::real_t>(buffer.data(), buffer.size()));
+    }
+
+    static void unpack(view_t &current, kernel_t &kernel, core::span<const index_t> nodes,
+                       core::span<const core::real_t> buffer)
+    {
+        ASSERT_ENSURE(buffer.size() >= nodes.size() * payload_size, InvalidArgument,
+                      "MomentHaloPack", "halo unpack buffer is smaller than the requested payload");
         std::size_t p = 0;
         for (const index_t n : nodes) {
             current.set_rho(n, buffer[p++]);
@@ -65,6 +75,13 @@ public:
             }
             kernel.set_effective_omega(n, buffer[p++]);
         }
+    }
+
+    static void unpack(view_t &current, kernel_t &kernel, core::span<const index_t> nodes,
+                       const std::vector<core::real_t> &buffer)
+    {
+        unpack(current, kernel, nodes,
+               core::span<const core::real_t>(buffer.data(), buffer.size()));
     }
 };
 

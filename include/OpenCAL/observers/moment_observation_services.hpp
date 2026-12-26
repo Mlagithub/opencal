@@ -9,6 +9,9 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
@@ -67,17 +70,27 @@ public:
     using Engine =
         scheme::HOMEEngine<Lattice, core::real_t, core::real_t, SgsModel>;
 
-    MomentObservationServices(Engine& engine, core::Index nodes, int dim,
-                              core::Index nx, core::Index ny, core::Index nz)
-        : engine_(engine), nodes_(nodes), dim_(dim), nx_(nx), ny_(ny), nz_(nz)
+    MomentObservationServices(Engine &engine, core::Index nodes, int dim, core::Index nx,
+                              core::Index ny, core::Index nz)
+        : engine_(engine), global_grid_(engine.grid_spec()), nodes_(nodes), dim_(dim),
+          nx_(global_grid_.dims().x), ny_(global_grid_.dims().y), nz_(global_grid_.dims().z)
     {
+        ASSERT_ENSURE(nx_ == nx && ny_ == ny && nz_ == nz, ConfigValidationFailed,
+                      "MomentObservationServices",
+                      "engine global grid dimensions disagree with the reported extents");
         const int n_blocks = static_cast<int>(engine_.num_local_blocks());
         snapshots_.reserve(static_cast<std::size_t>(n_blocks));
-        for (int bi = 0; bi < n_blocks; ++bi)
+        block_geometries_.reserve(static_cast<std::size_t>(n_blocks));
+        for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
         {
-            const auto &bd = engine_.block(bi).bd;
-            snapshots_.push_back(std::make_unique<MacroSnapshot>(
-                bd.total_nodes(), bd.nx(), bd.ny(), bd.nz()));
+            const auto &block_domain = engine_.block(local_block_index).block_domain;
+            snapshots_.push_back(
+                std::make_unique<MacroSnapshot>(block_domain.total_nodes(), block_domain.nx(),
+                                                block_domain.ny(), block_domain.nz()));
+            // 块几何只依赖引擎内稳定存放的块域与全局网格，构造期一次建好，
+            // 观测与能谱 staging 复用同一份换算，不再逐次重建。
+            block_geometries_.push_back(
+                std::make_unique<domain::BlockGeometry>(block_domain, global_grid_));
         }
     }
 
@@ -198,23 +211,27 @@ public:
 
         double ek = 0.0;
         const int n_blocks = static_cast<int>(snapshots_.size());
-        for (int bi = 0; bi < n_blocks; ++bi)
+        for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
         {
-            const auto snapshot = snapshots_[static_cast<std::size_t>(bi)]->at(
-                step, parity);
+            const auto snapshot =
+                snapshots_[static_cast<std::size_t>(local_block_index)]->at(step, parity);
             if (!snapshot)
             {
                 complete = false;
                 continue;
             }
-            const auto &bd = engine_.block(bi).bd;
-            for (core::Index lz = bd.inner_z_begin(); lz < bd.inner_z_end(); ++lz)
-                for (core::Index ly = bd.inner_y_begin(); ly < bd.inner_y_end(); ++ly)
-                    for (core::Index lx = bd.inner_x_begin(); lx < bd.inner_x_end(); ++lx)
+            const auto &block_domain = engine_.block(local_block_index).block_domain;
+            const domain::BlockGeometry &geometry =
+                *block_geometries_[static_cast<std::size_t>(local_block_index)];
+            for (core::Index lz = block_domain.inner_z_begin(); lz < block_domain.inner_z_end();
+                 ++lz)
+                for (core::Index ly = block_domain.inner_y_begin(); ly < block_domain.inner_y_end();
+                     ++ly)
+                    for (core::Index lx = block_domain.inner_x_begin();
+                         lx < block_domain.inner_x_end(); ++lx)
                     {
-                        const core::Index i = bd.coord_to_index(
-                            static_cast<int>(lx), static_cast<int>(ly),
-                            static_cast<int>(lz));
+                        const core::Index i = geometry.to_memory_index(core::LatticeIndex{
+                            static_cast<int>(lx), static_cast<int>(ly), static_cast<int>(lz)});
                         double u2 = 0.0;
                         for (int d = 0; d < dim_; ++d)
                         {
@@ -282,12 +299,10 @@ public:
         const bool single_global_block = [&]() {
             if (snapshots_.size() != 1)
                 return false;
-            const auto &first_bd = engine_.block(0).bd;
-            return first_bd.halo_x() == 0 && first_bd.halo_y() == 0 &&
-                   first_bd.halo_z() == 0 &&
-                   first_bd.total_nodes() == nodes_ &&
-                   first_bd.nx() == nx_ && first_bd.ny() == ny_ &&
-                   first_bd.nz() == nz_;
+            const auto &first_block = engine_.block(0).block_domain;
+            return first_block.halo_x() == 0 && first_block.halo_y() == 0 &&
+                   first_block.halo_z() == 0 && first_block.total_nodes() == nodes_ &&
+                   first_block.nx() == nx_ && first_block.ny() == ny_ && first_block.nz() == nz_;
         }();
         if (single_global_block)
         {
@@ -325,38 +340,33 @@ public:
         // 的贡献。全局格点恰好被各块内区覆盖一次，求和只是把 halo 与邻居
         // 块的值搬到正确位置，不会重复累加同一个物理格点。
         const int n_blocks = static_cast<int>(snapshots_.size());
-        for (int bi = 0; bi < n_blocks; ++bi)
+        const domain::GridGeometry &global_grid = global_grid_;
+        for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
         {
             const auto block_snapshot =
-                snapshots_[static_cast<std::size_t>(bi)]->at(step, parity);
+                snapshots_[static_cast<std::size_t>(local_block_index)]->at(step, parity);
             if (!block_snapshot)
             {
                 complete = false;
                 continue;
             }
-            const auto &bd = engine_.block(bi).bd;
-            for (core::Index lz = bd.inner_z_begin(); lz < bd.inner_z_end(); ++lz)
-                for (core::Index ly = bd.inner_y_begin(); ly < bd.inner_y_end(); ++ly)
-                    for (core::Index lx = bd.inner_x_begin();
-                         lx < bd.inner_x_end(); ++lx)
+            const auto &block_domain = engine_.block(local_block_index).block_domain;
+            const domain::BlockGeometry &geometry =
+                *block_geometries_[static_cast<std::size_t>(local_block_index)];
+            for (core::Index lz = block_domain.inner_z_begin(); lz < block_domain.inner_z_end();
+                 ++lz)
+                for (core::Index ly = block_domain.inner_y_begin(); ly < block_domain.inner_y_end();
+                     ++ly)
+                    for (core::Index lx = block_domain.inner_x_begin();
+                         lx < block_domain.inner_x_end(); ++lx)
                     {
-                        int gx = 0, gy = 0, gz = 0;
-                        bd.local_to_global(
-                            static_cast<int>(lx) - bd.halo_x(),
-                            static_cast<int>(ly) - bd.halo_y(),
-                            static_cast<int>(lz) - bd.halo_z(), gx, gy, gz);
-                        if (gx < 0 || gy < 0 || gz < 0 ||
-                            gx >= static_cast<int>(nx_) ||
-                            gy >= static_cast<int>(ny_) ||
-                            gz >= static_cast<int>(nz_))
+                        const core::LatticeIndex memory_cell{
+                            static_cast<int>(lx), static_cast<int>(ly), static_cast<int>(lz)};
+                        const core::LatticeIndex global_cell = geometry.to_global(memory_cell);
+                        if (!global_grid.box().contains(global_cell))
                             continue;
-                        const core::Index local_i = bd.coord_to_index(
-                            static_cast<int>(lx), static_cast<int>(ly),
-                            static_cast<int>(lz));
-                        const core::Index global_i =
-                            static_cast<core::Index>(gx) +
-                            nx_ * (static_cast<core::Index>(gy) +
-                                   ny_ * static_cast<core::Index>(gz));
+                        const core::Index local_i = geometry.to_memory_index(memory_cell);
+                        const core::Index global_i = global_grid.flat_index(global_cell);
                         for (int d = 0; d < dim_; ++d)
                             stage.velocity[static_cast<std::size_t>(global_i) *
                                                static_cast<std::size_t>(dim_) +
@@ -514,27 +524,26 @@ private:
         // private layer and leaves the simulation state untouched.
         const auto &force = engine_.body_force();
         const int n_blocks = static_cast<int>(snapshots_.size());
-        for (int bi = 0; bi < n_blocks; ++bi)
+        for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
         {
-            auto &snapshot = *snapshots_[static_cast<std::size_t>(bi)];
+            auto &snapshot = *snapshots_[static_cast<std::size_t>(local_block_index)];
             auto &view = snapshot.prepare();
-            auto cur = engine_.block(bi).current_view();
-            const auto &bd = engine_.block(bi).bd;
+            auto cur = engine_.block(local_block_index).current_view();
+            const auto &block_domain = engine_.block(local_block_index).block_domain;
+            const domain::BlockGeometry &geometry =
+                *block_geometries_[static_cast<std::size_t>(local_block_index)];
             // halo 节点不会被本步的 gather 写回，仍保留交换前的状态，不是
             // 有效的当前步物理场；快照显式写零，使输出缓冲区对任意读者都有
             // 确定值。内区格点按当前状态填充，采样与场输出只消费内区（或
             // 按 target 节点列表）。
-            for (core::Index lz = 0; lz < bd.nz(); ++lz)
-                for (core::Index ly = 0; ly < bd.ny(); ++ly)
-                    for (core::Index lx = 0; lx < bd.nx(); ++lx)
+            for (core::Index lz = 0; lz < block_domain.nz(); ++lz)
+                for (core::Index ly = 0; ly < block_domain.ny(); ++ly)
+                    for (core::Index lx = 0; lx < block_domain.nx(); ++lx)
                     {
-                        const core::Index n = bd.coord_to_index(
-                            static_cast<int>(lx), static_cast<int>(ly),
-                            static_cast<int>(lz));
-                        const bool inner =
-                            lx >= bd.inner_x_begin() && lx < bd.inner_x_end() &&
-                            ly >= bd.inner_y_begin() && ly < bd.inner_y_end() &&
-                            lz >= bd.inner_z_begin() && lz < bd.inner_z_end();
+                        const core::LatticeIndex memory_cell{
+                            static_cast<int>(lx), static_cast<int>(ly), static_cast<int>(lz)};
+                        const core::Index n = geometry.to_memory_index(memory_cell);
+                        const bool inner = geometry.contains_inner_memory(memory_cell);
                         if (!inner)
                         {
                             view.set_rho(n, core::real_t(0));
@@ -562,18 +571,21 @@ private:
                             view.set_pi(n, c, cur.pi(n, c));
                     }
         }
-        for (int bi = 0; bi < n_blocks; ++bi)
-            snapshots_[static_cast<std::size_t>(bi)]->mark(step, parity);
+        for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
+            snapshots_[static_cast<std::size_t>(local_block_index)]->mark(step, parity);
         ++round_rebuilds_;
     }
 
     Engine& engine_;
+    domain::GridGeometry global_grid_;
     core::Index nodes_;
     int dim_;
     core::Index nx_;
     core::Index ny_;
     core::Index nz_;
     mutable std::vector<std::unique_ptr<MacroSnapshot>> snapshots_;
+    /// 每块一份持久块几何，生命周期与引擎块域一致；与 snapshots_ 同序。
+    std::vector<std::unique_ptr<domain::BlockGeometry>> block_geometries_;
     mutable bool host_synced_ = false;
     mutable core::Index host_sync_step_ = 0;
     mutable int host_sync_parity_ = 0;

@@ -7,7 +7,10 @@ namespace opencal::observers {
 
 void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 {
-    const auto global = global_dims(args.sim);
+    const core::LatticeBox global_box = domain::GridGeometry(args.sim.global_domain).box();
+    const core::Index global[3]{static_cast<core::Index>(global_box.hi.x),
+                                static_cast<core::Index>(global_box.hi.y),
+                                static_cast<core::Index>(global_box.hi.z)};
     LineSpec spec;
     spec.axis = static_cast<int>(
         core::get_val_or<int64_t>(args.config, "axis", int64_t(1)));
@@ -49,23 +52,26 @@ void LineProbe::configure_impl(const pipeline::ObserverFactoryArgs& args)
 
     targets_ = make_sample_targets(args.sim, args.services);
     samples_.clear();
+    const SamplingView sampling;
     for (std::size_t ti = 0; ti < targets_.size(); ++ti) {
         auto& target = targets_[ti];
-        auto nodes = collect_nodes(target, [&](int gx, int gy, int gz) {
-            const std::array<int, 3> c{gx, gy, gz};
-            const auto axis = static_cast<std::size_t>(spec.axis);
-            if (static_cast<core::Index>(c[axis]) < first ||
-                static_cast<core::Index>(c[axis]) > last)
-                return false;
-            for (std::size_t d = 0; d < 3; ++d)
-                if (static_cast<int>(d) != spec.axis && c[d] != transverse[d])
+        auto nodes = sampling.collect_nodes(
+            target,
+            [&](int global_x, int global_y, int global_z)
+            {
+                const std::array<int, 3> c{global_x, global_y, global_z};
+                const auto axis = static_cast<std::size_t>(spec.axis);
+                if (static_cast<core::Index>(c[axis]) < first ||
+                    static_cast<core::Index>(c[axis]) > last)
                     return false;
-            return true;
-        });
+                for (std::size_t d = 0; d < 3; ++d)
+                    if (static_cast<int>(d) != spec.axis && c[d] != transverse[d])
+                        return false;
+                return true;
+            });
         for (auto node : nodes) {
-            int gx, gy, gz;
-            target_global_coords(target, node, gx, gy, gz);
-            const std::array<int, 3> c{gx, gy, gz};
+            const core::LatticeIndex cell = sampling.to_global(target, node);
+            const std::array<int, 3> c{cell.x, cell.y, cell.z};
             samples_.push_back({ti, node, c[static_cast<std::size_t>(spec.axis)]});
         }
     }
@@ -86,8 +92,9 @@ std::vector<core::real_t> LineProbe::compute(core::Index /*step*/,
     // 重建（力矩表示下每次都是一次全网格重算）。
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
+    const SamplingView sampling;
     for (const auto& target : targets_)
-        views.push_back(live_macro(target));
+        views.push_back(sampling.live_macro(target));
 
     std::vector<core::real_t> vals;
     vals.reserve(samples_.size() * 3);
@@ -112,8 +119,9 @@ void LineProbe::write_rows(core::Index step, int parity) const
     // 落到全网格重算上。先建好 views 再遍历，块交替时也不会反复重建。
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
+    const SamplingView sampling;
     for (const auto& target : targets_)
-        views.push_back(live_macro(target));
+        views.push_back(sampling.live_macro(target));
 
     // 整条线的所有行攒进同一块缓冲区再一次写出：逐行流插入会让每个值都走
     // 一遍格式化状态机，这条线越长开销越明显。
@@ -122,15 +130,14 @@ void LineProbe::write_rows(core::Index step, int parity) const
         const auto& view = views[sample.target];
         if (!view)
             continue;
-        int gx, gy, gz;
-        target_global_coords(targets_[sample.target], sample.node, gx, gy, gz);
+        const core::LatticeIndex cell = sampling.to_global(targets_[sample.target], sample.node);
         csv::append_int(row_, step);
         csv::append_separator(row_);
-        csv::append_int(row_, gx);
+        csv::append_int(row_, cell.x);
         csv::append_separator(row_);
-        csv::append_int(row_, gy);
+        csv::append_int(row_, cell.y);
         csv::append_separator(row_);
-        csv::append_int(row_, gz);
+        csv::append_int(row_, cell.z);
         csv::append_separator(row_);
         csv::append_value(row_, view->rho(sample.node));
         csv::append_separator(row_);

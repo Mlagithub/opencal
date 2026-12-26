@@ -5,6 +5,8 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
+#include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <vector>
@@ -33,79 +35,64 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet {
 template <typename Lattice>
 class NeeVelocityInlet : public DistributionBoundaryCondition {
 public:
-    /**
-     * @param pdfs       Distribution field.
-     * @param macro      Macroscopic field.
-     * @param flag_field Flag field (to find adjacent fluid nodes).
-     * @param indices    Inlet node indices.
-     * @param u_target   Target velocity (lattice units).
-     * @param Nx,Ny,Nz   Grid dimensions.
-     * @param wall_dir   Direction from inlet to interior (+1 or -1 along an axis).
-     * @param wall_axis  Axis of the inlet face: 0=x, 1=y, 2=z.
-     */
-    NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                     opencal::representation::pdf::MacroView& macro,
-                     const domain::FlagField& flag_field,
-                     core::span<const core::Index> indices,
-                     const core::Vector<core::real_t, Lattice::D>& u_target,
-                     int wall_dir, int wall_axis)
-        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          u_target_(u_target),
-          wall_dir_(wall_dir), wall_axis_(wall_axis)
-    {}
+  /**
+   * @param pdfs       Distribution field.
+   * @param macro      Macroscopic field.
+   * @param flag_field Flag field (to find adjacent fluid nodes).
+   * @param indices    Inlet node indices.
+   * @param u_target   Target velocity (lattice units).
+   * @param direction  Face normal pointing from inlet to interior.
+   */
+  NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                   opencal::representation::pdf::MacroView &macro,
+                   const domain::FlagField &flag_field, core::span<const core::Index> indices,
+                   const core::Vector<core::real_t, Lattice::D> &u_target,
+                   core::FaceDirection direction)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+        indices_(indices.begin(), indices.end()), u_target_(u_target), direction_(direction)
+  {
+  }
 
     /// Factory constructor (matches IBoundaryCondition registry builder signature)
-    NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                     opencal::representation::pdf::MacroView& macro,
-                     const domain::FlagField& flag_field,
-                     core::span<const core::Index> indices,
-                     const preprocessing::ZoneDescriptor& zd,
-                     core::Index Nx, core::Index Ny, core::Index Nz)
-        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          u_target_{},
-          wall_dir_(zd.wall_dir), wall_axis_(zd.wall_axis),
-          ramp_steps_(zd.profile.ramp_steps)
-    {
-        for (int d = 0; d < Lattice::D && d < 3; ++d)
-            u_target_[d] = static_cast<core::real_t>(zd.velocity[d]);
+  NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                   opencal::representation::pdf::MacroView &macro,
+                   const domain::FlagField &flag_field, core::span<const core::Index> indices,
+                   const preprocessing::ZoneDescriptor &zd, core::Index Nx, core::Index Ny,
+                   core::Index Nz)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+        indices_(indices.begin(), indices.end()), u_target_{},
+        direction_(core::face_direction(zd.wall_axis, zd.wall_dir)),
+        ramp_steps_(zd.profile.ramp_steps)
+  {
+      for (int d = 0; d < Lattice::D && d < 3; ++d)
+          u_target_[d] = static_cast<core::real_t>(zd.velocity[d]);
 
-        // 剖面在构造期展开成逐节点速度：入口节点集合在编译后不再变化，
-        // 每步重算剖面只会给内层循环多加一次查表。
-        const auto factors = opencal::boundaries::inlet_profile_factors(
-            zd.profile, indices, Nx, Ny, Nz, Lattice::D);
-        if (!factors.empty()) {
-            node_u_.resize(indices_.size(), u_target_);
-            for (std::size_t i = 0; i < indices_.size(); ++i)
-                for (int d = 0; d < Lattice::D; ++d)
-                    node_u_[i][d] = u_target_[d] * factors[i];
-        }
-    }
+      // 剖面在构造期展开成逐节点速度：入口节点集合在编译后不再变化，
+      // 每步重算剖面只会给内层循环多加一次查表。
+      const auto factors =
+          opencal::boundaries::inlet_profile_factors(zd.profile, indices, Nx, Ny, Nz, Lattice::D);
+      if (!factors.empty())
+      {
+          node_u_.resize(indices_.size(), u_target_);
+          for (std::size_t i = 0; i < indices_.size(); ++i)
+              for (int d = 0; d < Lattice::D; ++d)
+                  node_u_[i][d] = u_target_[d] * factors[i];
+      }
+  }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
         const core::real_t ramp = ramped_fraction(static_cast<core::Index>(context.step));
         // Precompute the "gather" direction to reach the adjacent interior node.
-        // From the inlet node, the interior is one step in wall_dir along wall_axis.
+        const core::LatticeIndex interior_step = core::offset(direction_);
         int interior_dir = -1;
         for (int d = 0; d < Lattice::Q; ++d) {
-            if constexpr (Lattice::D == 2) {
-                if (wall_axis_ == 0 && Lattice::c[d][0] == wall_dir_ && Lattice::c[d][1] == 0)
-                    { interior_dir = d; break; }
-                if (wall_axis_ == 1 && Lattice::c[d][1] == wall_dir_ && Lattice::c[d][0] == 0)
-                    { interior_dir = d; break; }
-            } else {
-                if (wall_axis_ == 0 && Lattice::c[d][0] == wall_dir_
-                    && Lattice::c[d][1] == 0 && Lattice::c[d][2] == 0)
-                    { interior_dir = d; break; }
-                if (wall_axis_ == 1 && Lattice::c[d][1] == wall_dir_
-                    && Lattice::c[d][0] == 0 && Lattice::c[d][2] == 0)
-                    { interior_dir = d; break; }
-                if (wall_axis_ == 2 && Lattice::c[d][2] == wall_dir_
-                    && Lattice::c[d][0] == 0 && Lattice::c[d][1] == 0)
-                    { interior_dir = d; break; }
+            if (Lattice::c[d][0] == interior_step.x && Lattice::c[d][1] == interior_step.y &&
+                (Lattice::D == 2 ? true : Lattice::c[d][2] == interior_step.z))
+            {
+                interior_dir = d;
+                break;
             }
         }
 
@@ -113,6 +100,8 @@ public:
         if (interior_dir < 0)
             return;
 
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (std::size_t k = 0; k < indices_.size(); ++k) {
             const core::Index idx = indices_[k];
             const auto& u_node =
@@ -120,9 +109,7 @@ public:
                                 : scaled(node_u_[k], ramp);
             // Find adjacent interior fluid node
             // 入口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
-            auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+            auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
             if (!opt_adj) continue;
 
             core::Index adj = *opt_adj;
@@ -179,8 +166,7 @@ private:
     core::Vector<core::real_t, Lattice::D> u_target_;
     /// 剖面入口的逐节点速度，与 indices_ 同序；空表示均匀入口。
     std::vector<core::Vector<core::real_t, Lattice::D>> node_u_;
-    int wall_dir_;
-    int wall_axis_;
+    core::FaceDirection direction_;
     /// 0 表示入口速度不爬升，第一步就是目标速度。
     int ramp_steps_ = 0;
 };

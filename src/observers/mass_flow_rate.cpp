@@ -10,22 +10,27 @@ void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs& args)
     ASSERT_ENSURE(normal_dir_ >= 0 && normal_dir_ < 3, InvalidArgument,
                   "MassFlowRate", "normal_dir must be 0, 1 or 2");
 
-    const auto global = global_dims(args.sim);
+    const core::LatticeBox global = domain::GridGeometry(args.sim.global_domain).box();
+    const core::Index extents[3]{static_cast<core::Index>(global.hi.x),
+                                 static_cast<core::Index>(global.hi.y),
+                                 static_cast<core::Index>(global.hi.z)};
     const core::Index pos = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "plane_pos", int64_t(0)));
-    ASSERT_ENSURE(
-        static_cast<core::Index>(pos) < global[static_cast<std::size_t>(normal_dir_)],
-        InvalidArgument, "MassFlowRate",
-        "plane position exceeds axis extent " +
-            std::to_string(global[static_cast<std::size_t>(normal_dir_)]));
+    ASSERT_ENSURE(pos < extents[static_cast<std::size_t>(normal_dir_)], InvalidArgument,
+                  "MassFlowRate",
+                  "plane position exceeds axis extent " +
+                      std::to_string(extents[static_cast<std::size_t>(normal_dir_)]));
 
     targets_ = make_sample_targets(args.sim, args.services);
+    const SamplingView sampling;
     for (auto& target : targets_)
-        target.nodes = collect_nodes(target, [this, pos](int gx, int gy, int gz) {
-            const std::array<int, 3> c{gx, gy, gz};
-            return static_cast<core::Index>(
-                       c[static_cast<std::size_t>(normal_dir_)]) == pos;
-        });
+        target.nodes = sampling.collect_nodes(
+            target,
+            [this, pos](int global_x, int global_y, int global_z)
+            {
+                const std::array<int, 3> c{global_x, global_y, global_z};
+                return static_cast<core::Index>(c[static_cast<std::size_t>(normal_dir_)]) == pos;
+            });
 
     configure_csv(std::string(args.output_path), args.interval, {"MassFlowRate"});
 }
@@ -34,11 +39,12 @@ std::vector<core::real_t> MassFlowRate::compute(core::Index /*step*/,
                                                 int /*parity*/) const
 {
     core::real_t mfr = 0.0;
+    const SamplingView sampling;
 
     for (const auto& target : targets_) {
         if (target.nodes.empty())
             continue;
-        const auto view = live_macro(target);
+        const auto view = sampling.live_macro(target);
         // 缺视图只跳过本块，不作废整次采样：横截面跨块时，缺一块只应少算
         // 那一段，而不是让整列输出缺失。代价是结果看上去仍然合理，所以
         // 「每块都能取到视图」只能由装配期不变量保证，运行期不再升级为错误。

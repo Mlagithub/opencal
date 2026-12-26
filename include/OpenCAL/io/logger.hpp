@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/safety_guards.hpp>
 #include <logstream/log_stream.h>
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -195,9 +196,9 @@ inline void init_runtime(const std::string& log_filepath = "opencal_lbm.log",
     }
 
     // 3. Bridge: assertor failures → OPENCAL_ERROR channel
-    core::attach_assert_log_sink([](const std::string& msg) {
-        kp::io::error(msg);
-    });
+    core::attach_assert_log_sink([](const std::string &message) { kp::io::error(message); });
+    core::set_hot_stability_log_sink([](const std::string &message)
+                                     { log(Level::Debug, message); });
 
     // We can't use OPENCAL_INFO here since it's defined below the macros.
     log(Level::Info, "OpenCAL runtime initialized.",

@@ -4,6 +4,7 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 #include <optional>
@@ -51,14 +52,14 @@ public:
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 // 周期端的壁面节点要看到回绕后的流体邻居，否则该方向不会
                 // 被写入；非周期轴越界仍按无邻居处理，与分解块的 halo 语义
                 // 一致。
-                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, i);
 
                 if (!opt_neighbor) continue;
 
@@ -66,7 +67,7 @@ public:
                 if (flag_field_.get_flag(*opt_neighbor) != NodeFlag::FLUID)
                     continue;
 
-                // f_i(wall) = f_opp[i](fluid)  (via shared BounceBackOp, Phase 1)
+                // f_i(wall) = f_opp[i](fluid)，方向计算复用 BounceBackOp。
                 core::real_t f_opp = pdfs_.f(*opt_neighbor, Lattice::opp[i], parity);
                 pdfs_.f(idx, i, parity) = BounceBackOp<Lattice>{}.apply(i, f_opp);
             }

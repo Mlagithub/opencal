@@ -72,19 +72,13 @@ void compute_rho(const double* f, double& rho) {
 
 在初始化（冷路径）编译阶段，网格点分类器 `GridClassifier` 执行单次空间扫描，为每个内存索引划分点归属类别 `PointClass`。这一机制将边界处理逻辑集中化：
 
-```cpp
-enum class PointClass : uint8_t {
-    InteriorPhysical = 0,  // 本 rank 拥有的物理内部节点
-    PeriodicGhost    = 1,  // 物理周期幽灵层（数据来自本地对应边界拷贝）
-    MpiHaloCell      = 2,  // MPI 通信幽灵层（数据来自邻居 rank）
-    OutOfDomain      = 3,  // 全局域外（MPI 角部填充或非周期边界外）
-};
-```
+当前实现实际产出三类节点归属（`PointClass` 中保留的历史枚举值不再由分类器写入）：
 
-1. **`InteriorPhysical`**：真实参与物理计算并加入本地 `IndexLists`（inner/outer 列表）。
-2. **`PeriodicGhost`**：物理边界开启周期性（如 Periodic）时的幽灵层。分类器生成 `ghost_sync_map`（src->dst 内存索引对），在每一步前将对侧物理节点的数据直接拷贝拷贝过来。
-3. **`MpiHaloCell`**：跨 rank MPI 分解时分配的 Halo 数据层。
-4. **`OutOfDomain`**：不属于任何物理域的网格层（如拐角等），退化为 Bounce-Back 节点。
+1. **`InteriorPhysical`**：本 rank 拥有的物理内部节点，参与物理计算并加入本地 `IndexLists`（inner/outer 列表）。
+2. **`MpiHaloCell`**：跨 rank MPI 分解时由邻居块提供数据的 Halo 数据层，经 halo 交换填充。
+3. **`PhysicalEnvelope`**：物理边界外侧的包络层，永不读写，节点不进入任何索引列表；壁面闭合统一采用半程反弹规则。
+
+周期边界不再构造独立的 `PeriodicGhost` 节点和 `ghost_sync_map`：单块且无 halo 的周期轴由内核按局部尺寸直接回绕（`BlockTransform::wraps_within_block`），分解后的周期轴则由跨块 halo 交换提供 ghost 数据。物理域外或分解角部的包络节点按 `PhysicalEnvelope` 处理，因此单 rank 与多 rank 的物理面离散规则保持一致。
 
 ---
 
@@ -92,10 +86,10 @@ enum class PointClass : uint8_t {
 
 为使 GPU 碰撞内核能够无需任何分支判断、安全地使用邻居偏移读取周围节点分布函数，OpenCAL++ 采用了**幽灵层域扩展 (Ghost Layers)** 机制：
 
-* **按需扩展维度**：如果方向 $d$ 具有周期性，内存坐标在 $d$ 方向两端各自扩展 $g_d=1$ 的幽灵层：
-  $$\text{alloc\_}N_d = N_d + 2 \cdot g_d$$
+* **按需扩展维度**：块内存在分解 halo 或物理包络时，内区在每个方向两侧扩展 `halo` 层；单块无 halo 的周期轴不分配额外幽灵层，而是由 `BlockTransform::wraps_within_block` 标记为块内可回绕（要求该轴开启周期、halo 为 0 且局部尺寸等于全局尺寸）。分解后的周期轴由跨块 halo 交换提供邻居数据，内核不得按局部尺寸回绕。
+* **统一邻居寻址**：宿主与设备共用 `core::lattice_neighbor_index`：周期轴越界时回绕，非周期轴越界时返回失败；`GridGeometry::neighbor_index` 与设备壁面/碰撞内核都委托这一份规则，避免散装坐标换算。
 * **快速邻居寻址 (NeighborOffsets)**：对于内部流体节点（其 Q 个邻居都在合法内存空间中），通过 `NeighborOffsets::compute` 预计算线性索引偏移：
   $$\text{neighbor\_idx} = \text{idx} + \text{gather\_offset}[i]$$
   这免除了三维坐标转换与越界分支，可被编译器自动向量化（SIMD）。
-* **安全路径回退**：对于外部节点（PointClass 包含 OutOfDomain 或 MpiHaloCell），在 Phase B3 阶段由安全路径 `neighbor_index` 执行边界安全寻址或 Anti-bounce-back 退化。
+* **安全路径回退**：对于外部节点（PointClass 为 `MpiHaloCell` 或 `PhysicalEnvelope`），由安全路径执行边界安全寻址；非周期越界或命中物理包络节点时退化为 half-way bounce-back。
 

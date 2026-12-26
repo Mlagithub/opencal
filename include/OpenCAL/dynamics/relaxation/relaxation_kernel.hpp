@@ -5,6 +5,7 @@
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -138,13 +139,11 @@ inline void collapse_after_gather(
  * @brief Gather-then-collapse kernel with pluggable macro/guard/collapse
  *        strategies, safe (bounds-checked) gather path.
  *
- * Phase 1 — GATHER: for each direction read the population from the neighbour
- * at x - c_i (pull).  Out-of-bounds neighbours fall back to half-way
- * bounce-back using the local opp[i] population.
+ * GATHER：对每个方向从邻居 x - c_i 拉取分布函数；越界邻居回退到使用本地
+ * opp[i] 分子群的半程反弹。
  *
- * Phase 2 — COLLAPSE: the macro writer turns f_in into a MacroState, the guard
- * policy OR-s stability bits into err_mask, the collapse strategy produces
- * f_out, and f_out is written to the next parity.
+ * COLLAPSE：宏量写出策略把 f_in 转为 MacroState，守卫策略将稳定性位或入
+ * err_mask，坍缩策略产生 f_out 并写入下一奇偶层。
  *
  * A caller supplies the three strategies as self-contained value types; the
  * kernel owns no distribution-specific knowledge.  This is what lets the
@@ -177,18 +176,13 @@ inline void gather_then_collapse_custom(
 {
     constexpr int Q = Lattice::Q;
 
-    const core::Index Nx = pdfs.nx();
-    const core::Index Ny = pdfs.ny();
-    const core::Index Nz = pdfs.nz();
-    const bool per_x = pdfs.per_x();
-    const bool per_y = pdfs.per_y();
-    const bool per_z = pdfs.per_z();
+    const domain::GridGeometry geometry(pdfs.nx(), pdfs.ny(), pdfs.nz(), pdfs.per_x(), pdfs.per_y(),
+                                        pdfs.per_z());
 
     std::array<core::real_t, Q> f_in;
     for (int i = 0; i < Q; ++i) {
         const int gather_dir = Lattice::opp[i];
-        auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-            idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
+        auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, gather_dir);
 
         // 可用邻居 = 在数组内、且不是物理面包络。包络格点落在物理域之外，
         // 没有任何 rank 会发送它；把它当邻居读等于读一块无人更新的内存。

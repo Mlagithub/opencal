@@ -8,6 +8,7 @@
 //  report (kinetic energy, shell-averaged spectrum) without depending on a
 //  concrete lattice or storage.
 
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 
@@ -67,16 +68,22 @@ inline void fft3(std::vector<std::complex<double>> &field,
 {
     std::vector<std::complex<double>> line;
 
+    const auto flat = [nx, ny](core::Index x, core::Index y, core::Index z)
+    {
+        return core::lattice_flat_index(
+            core::LatticeIndex{static_cast<int>(x), static_cast<int>(y), static_cast<int>(z)},
+            static_cast<int>(nx), static_cast<int>(ny));
+    };
+
     line.resize(nx);
     for (core::Index z = 0; z < nz; ++z)
         for (core::Index y = 0; y < ny; ++y)
         {
-            const core::Index base = z * nx * ny + y * nx;
             for (core::Index x = 0; x < nx; ++x)
-                line[x] = field[base + x];
+                line[x] = field[flat(x, y, z)];
             fft_inplace(line, false);
             for (core::Index x = 0; x < nx; ++x)
-                field[base + x] = line[x];
+                field[flat(x, y, z)] = line[x];
         }
 
     line.resize(ny);
@@ -84,10 +91,10 @@ inline void fft3(std::vector<std::complex<double>> &field,
         for (core::Index x = 0; x < nx; ++x)
         {
             for (core::Index y = 0; y < ny; ++y)
-                line[y] = field[z * nx * ny + y * nx + x];
+                line[y] = field[flat(x, y, z)];
             fft_inplace(line, false);
             for (core::Index y = 0; y < ny; ++y)
-                field[z * nx * ny + y * nx + x] = line[y];
+                field[flat(x, y, z)] = line[y];
         }
 
     if (nz > 1)
@@ -97,10 +104,10 @@ inline void fft3(std::vector<std::complex<double>> &field,
             for (core::Index x = 0; x < nx; ++x)
             {
                 for (core::Index z = 0; z < nz; ++z)
-                    line[z] = field[z * nx * ny + y * nx + x];
+                    line[z] = field[flat(x, y, z)];
                 fft_inplace(line, false);
                 for (core::Index z = 0; z < nz; ++z)
-                    field[z * nx * ny + y * nx + x] = line[z];
+                    field[flat(x, y, z)] = line[z];
             }
     }
 }
@@ -148,7 +155,10 @@ inline void write_spectrum(const std::vector<core::real_t> &velocity,
                     const double r = std::sqrt(
                         static_cast<double>(kx * kx + ky * ky + kz * kz));
                     const int k = static_cast<int>(r + 0.5);
-                    const auto &value = field[z * nx * ny + y * nx + x];
+                    const auto &value = field[core::lattice_flat_index(
+                        core::LatticeIndex{static_cast<int>(x), static_cast<int>(y),
+                                           static_cast<int>(z)},
+                        static_cast<int>(nx), static_cast<int>(ny))];
                     shell[static_cast<std::size_t>(k)] +=
                         0.5 * std::norm(value) / (volume * volume);
                 }

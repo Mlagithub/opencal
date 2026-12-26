@@ -177,7 +177,7 @@ opencal::io::VtkImageSnapshot make_vti_snapshot(
     snapshot.nx = NX;
     snapshot.ny = NY;
     snapshot.nz = NZ;
-    snapshot.dx = snapshot.dy = snapshot.dz = 1.0;
+    snapshot.spacing_x = snapshot.spacing_y = snapshot.spacing_z = 1.0;
     snapshot.gnx_max = static_cast<int>(NX) - 1;
     snapshot.gny_max = static_cast<int>(NY) - 1;
     snapshot.gnz_max = static_cast<int>(NZ) - 1;
@@ -303,11 +303,12 @@ class TimeAveragedFieldTestAccess {
 public:
     static void prime(TimeAveragedField& observer, MacroFieldView macro) {
         SampleTarget target;
-        target.shape = {macro.nx(), macro.ny(), macro.nz()};
+        target.grid_geometry =
+            std::make_shared<opencal::domain::GridGeometry>(macro.nx(), macro.ny(), macro.nz());
         target.macro = [macro]() -> std::optional<MacroFieldView> {
             return macro;
         };
-        target.nodes = collect_inner_nodes(target);
+        target.nodes = SamplingView().collect_inner_nodes(target);
         observer.accumulators_.clear();
         observer.accumulators_.push_back(TimeAveragedField::BlockAccumulator{});
         observer.accumulators_.back().target = std::move(target);

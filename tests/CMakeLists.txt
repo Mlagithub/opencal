@@ -31,9 +31,13 @@ add_executable(opencal_tests
     test_moment_boundaries.cpp
     test_moment_pressure_outlet.cpp
     test_moment_block_assembly.cpp
+    test_domain_geometry.cpp
+    test_domain_scalability.cpp
+    test_face_direction.cpp
     test_moment_config_validation.cpp
     test_moment_sgs_assembly.cpp
     test_moment_les.cpp
+    test_grid_validation.cpp
     test_moment_gpu_parity.cpp
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
@@ -43,6 +47,7 @@ add_executable(opencal_tests
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
     communication/test_global_reduce.cpp
+    communication/test_halo_tag_codec.cpp
     communication/test_moment_mpi_halo.cpp
     dynamics/capability_table_test.cpp
     dynamics/capability_matrix_test.cpp
@@ -85,3 +90,47 @@ target_compile_definitions(opencal_tests
 include(GoogleTest)
 # 单个 gtest 用例的上界：异步/组屏障用例里死锁时按失败退出，而不是把 CI 挂死。
 gtest_discover_tests(opencal_tests PROPERTIES TIMEOUT 120)
+
+# 真实多进程 MPI 用例：单进程 ctest 下这些用例自身 GTEST_SKIP，只有通过
+# mpiexec 启动时才执行跨 rank 对称失败与集合归约断言。超时属性防止某 rank
+# 提前退出时其余 rank 卡在集合通信上把 CI 挂死。
+if(OPENCAL_ENABLE_MPI)
+    if(NOT MPIEXEC_EXECUTABLE)
+        find_program(MPIEXEC_EXECUTABLE NAMES mpiexec mpirun)
+    endif()
+    if(MPIEXEC_EXECUTABLE)
+        foreach(mpi_case
+                "GlobalReduce.*"
+                "MpiSymmetry.*"
+                "MpiRealTwo.*")
+            string(REPLACE "*" "" mpi_case_name "${mpi_case}")
+            string(REPLACE "." "_" mpi_case_name "${mpi_case_name}")
+            add_test(
+                NAME MpiLaunch.${mpi_case_name}
+                COMMAND ${MPIEXEC_EXECUTABLE} -n 2
+                        $<TARGET_FILE:opencal_tests>
+                        --gtest_filter=${mpi_case}
+                        --gtest_color=no)
+            set_tests_properties(MpiLaunch.${mpi_case_name}
+                PROPERTIES TIMEOUT 120 PROCESSORS 2)
+        endforeach()
+        add_test(
+            NAME MpiLaunch.MpiRealFour
+            COMMAND ${MPIEXEC_EXECUTABLE} -n 4
+                    $<TARGET_FILE:opencal_tests>
+                    --gtest_filter=MpiRealFour.*
+                    --gtest_color=no)
+        set_tests_properties(MpiLaunch.MpiRealFour
+            PROPERTIES TIMEOUT 120 PROCESSORS 4)
+    endif()
+endif()
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(
+        NAME GeometryLayerDependencies
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/check_layer_dependencies.py)
+else()
+    message(STATUS "Python 3 not found; skipping the optional geometry layer dependency gate")
+endif()

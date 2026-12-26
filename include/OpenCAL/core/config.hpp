@@ -11,6 +11,7 @@
 //  from YAML.  There is intentionally no per-component `xxxSpec` mirror of the
 //  configuration tree.
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/unit_system.hpp>
@@ -19,11 +20,17 @@
 #include <configweave/config.h>
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <variant>
 
 namespace opencal
 {
+    /// Upper bound for one resolved grid axis; lattice coordinates are carried
+    /// as signed 32-bit integers throughout the solver and IO layers.
+    inline constexpr core::Index kMaxGridExtent =
+        static_cast<core::Index>(std::numeric_limits<int>::max());
+
     struct GridSpec
     {
         core::Index Nx = 0, Ny = 0, Nz = 1;
@@ -31,25 +38,20 @@ namespace opencal
         core::Vector<core::real_t, 3> dx{1, 1, 1};
         bool per_x = false, per_y = false, per_z = false;
 
-        /// Number of physical nodes.
-        core::Index num_nodes() const { return Nx * Ny * Nz; }
-
-        // ── Extended (allocated) dimensions — include physical ghost layers ──
-        // Currently return physical dimensions; will add +2 per periodic
-        // direction when ghost layers are enabled.
-
-        core::Index alloc_Nx() const { return Nx; }
-        core::Index alloc_Ny() const { return Ny; }
-        core::Index alloc_Nz() const { return Nz; }
-        core::Index alloc_num_nodes() const { return num_nodes(); }
-
-        /// Ghost-layer offset: physical coord → memory coord translation.
-        int ghost_offset_x() const { return 0; }
-        int ghost_offset_y() const { return 0; }
-        int ghost_offset_z() const { return 0; }
-
-        /// True when mem_idx belongs to a physical ghost layer.
-        bool is_ghost(core::Index /*mem_idx*/) const { return false; }
+        /// Number of physical nodes; returns 0 for an unset grid and rejects
+        /// a product that cannot fit in the storage index.
+        core::Index num_nodes() const
+        {
+            if (Nx <= 0 || Ny <= 0 || Nz <= 0)
+                return 0;
+            constexpr core::Index kMaxIndex = std::numeric_limits<core::Index>::max();
+            ASSERT_ENSURE(Nx <= kMaxIndex / Ny, ConfigValidationFailed, "GridSpec",
+                          "resolved grid node count overflows the storage index (Nx * Ny)");
+            const core::Index xy = Nx * Ny;
+            ASSERT_ENSURE(Nz <= kMaxIndex / xy, ConfigValidationFailed, "GridSpec",
+                          "resolved grid node count overflows the storage index (Nx * Ny * Nz)");
+            return xy * Nz;
+        }
     };
 
     // ============================================================================
@@ -76,11 +78,7 @@ namespace opencal
     struct ConvergenceSpec
     {
         core::Index interval = 100;
-        std::variant<
-            std::monostate,
-            AbsoluteConvergence,
-            TrendConvergence,
-            StatisticsConvergence>
+        std::variant<std::monostate, AbsoluteConvergence, TrendConvergence, StatisticsConvergence>
             config;
     };
 
@@ -132,5 +130,10 @@ namespace opencal
 
         static Config setup(cfg::View root, const std::string &name);
     };
+
+    /// Validate that a resolved grid has positive extents, each extent fits in
+    /// the signed coordinate range, and the node product cannot overflow a
+    /// storage index.  Throws ConfigValidationFailed on any violation.
+    void validate_grid_spec(const GridSpec &grid);
 
 } // namespace opencal

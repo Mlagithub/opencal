@@ -4,6 +4,8 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
+#include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
 #include <optional>
@@ -38,37 +40,34 @@ namespace opencal::boundaries::pdf::wall {
 template <typename Lattice>
 class SpecularReflection : public DistributionBoundaryCondition {
 public:
-    /**
-     * @brief Constructor for axis-aligned specular walls.
-     *
-     * @param pdfs       Distribution function field.
-     * @param flag_field Flag field for neighbor classification.
-     * @param indices    Boundary node indices.
-     * @param Nx,Ny,Nz   Grid dimensions.
-     * @param wall_axis  Axis normal to the wall (0=x, 1=y, 2=z).
-     * @param wall_sign  Direction of wall normal (+1 or -1).
-     *
-     * Example: for a bottom wall (y=0), use wall_axis=1, wall_sign=-1.
-     */
-    SpecularReflection(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                       const domain::FlagField& flag_field,
-                       core::span<const core::Index> indices,
-                       int wall_axis, int wall_sign = 0)
-        : pdfs_(pdfs), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          wall_axis_(wall_axis), wall_sign_(wall_sign)
-    {}
+  /**
+   * @brief Constructor for axis-aligned specular walls.
+   *
+   * @param pdfs       Distribution function field.
+   * @param flag_field Flag field for neighbor classification.
+   * @param indices    Boundary node indices.
+   * @param normal     Outward wall normal.
+   *
+   * Example: for a bottom wall (y=0), use FaceDirection::YNeg.
+   */
+  SpecularReflection(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                     const domain::FlagField &flag_field, core::span<const core::Index> indices,
+                     core::FaceDirection normal)
+      : pdfs_(pdfs), flag_field_(flag_field), indices_(indices.begin(), indices.end()),
+        normal_(normal)
+  {
+  }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 // 周期轴端点上的壁面节点需要看到回绕后的流体邻居，否则该方向
                 // 会被跳过；非周期轴越界仍按无邻居处理。
-                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, i);
 
                 if (!opt_neighbor) continue;
 
@@ -99,8 +98,9 @@ private:
         core::Vector<int, Lattice::D> c_reflected = Lattice::c[i];
 
         // Flip the wall-normal component
-        if (wall_axis_ >= 0 && wall_axis_ < Lattice::D)
-            c_reflected[wall_axis_] = -c_reflected[wall_axis_];
+        const int wall_axis = core::axis_of(normal_);
+        if (wall_axis >= 0 && wall_axis < Lattice::D)
+            c_reflected[wall_axis] = -c_reflected[wall_axis];
 
         // Find the direction index matching c_reflected
         for (int d = 0; d < Lattice::Q; ++d) {
@@ -121,8 +121,7 @@ private:
     opencal::representation::pdf::PdfView<Lattice>& pdfs_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
-    int wall_axis_;   // 0=x, 1=y, 2=z
-    int wall_sign_;   // +1 or -1 (reserved for future normal-based reflection)
+    core::FaceDirection normal_;
 };
 
 } // namespace opencal::boundaries::pdf::wall

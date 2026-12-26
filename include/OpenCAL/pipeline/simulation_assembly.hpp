@@ -54,6 +54,10 @@ namespace opencal::backend {
 
 namespace opencal
 {
+    namespace preprocessing
+    {
+        struct ZoneDescriptor;
+    }
 
     namespace observers {
         class IObservationServices;
@@ -201,7 +205,7 @@ namespace opencal
             std::vector<Distribution> distributions;
 
             /// 本块在全局分解中的位置与通信元数据。串行运行时保持默认值，
-            /// domain() 会按本地尺寸合成一个无 halo 的块。
+            /// domain() 会按本地尺寸与全局周期标志合成一个无 halo 的块。
             communication::MpiBlockInfo info;
             bool distributed = false;
 
@@ -222,8 +226,15 @@ namespace opencal
             {
                 if (distributed)
                     return info.block;
-                return domain::BlockDomain(0, nx, ny, nz, /*halo=*/0);
+                return domain::BlockDomain(0, nx, ny, nz, /*hx=*/0, /*hy=*/0, /*hz=*/0,
+                                           /*off_x=*/0, /*off_y=*/0, /*off_z=*/0,
+                                           /*level=*/0, per_x, per_y, per_z);
             }
+
+            /// 节点是否属于给定材质区。材质编号已指向共享材质表下标，按名称
+            /// 比对才能与 zone 对应。
+            bool node_in_material_zone(core::Index node_index,
+                                       const preprocessing::ZoneDescriptor &zone) const;
 
             // Mixture velocity — allocated lazily when >= 2 has_macro_fields
             // distributions

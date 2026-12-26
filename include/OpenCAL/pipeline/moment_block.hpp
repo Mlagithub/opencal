@@ -64,16 +64,12 @@ namespace opencal::pipeline
 
         /// Storage may be supplied by a state factory so the block advances
         /// buffers another component allocated instead of its own copy.
-        MomentBlock(domain::BlockDomain domain, grid_t grid_in,
-                    std::vector<std::uint8_t> solid_in,
-                    std::vector<core::SurfaceData> links_in,
-                    std::shared_ptr<storage_t> storage_in,
+        MomentBlock(domain::BlockDomain domain, grid_t grid_in, std::vector<std::uint8_t> solid_in,
+                    std::vector<core::SurfaceData> links_in, std::shared_ptr<storage_t> storage_in,
                     core::real_t omega_in, SgsModel sgs = {})
-            : bd(std::move(domain)), grid(grid_in),
-              solid(std::move(solid_in)), links(std::move(links_in)),
-              storage(std::move(storage_in)),
-              kernel(std::make_unique<kernel_t>(grid, solid, omega_in, sgs)),
-              omega(omega_in)
+            : block_domain(std::move(domain)), grid(grid_in), solid(std::move(solid_in)),
+              links(std::move(links_in)), storage(std::move(storage_in)),
+              kernel(std::make_unique<kernel_t>(grid, solid, omega_in, sgs)), omega(omega_in)
         {
             boundaries::moment::register_builtin_boundaries(registry);
             update_nodes = kernel->interior_nodes();
@@ -126,6 +122,11 @@ namespace opencal::pipeline
             return condition;
         }
 
+        const domain::BlockDomain &domain() const noexcept
+        {
+            return block_domain;
+        }
+
         view_t current_view()
         {
             return view_t(storage->current(), storage->macro_params(),
@@ -149,7 +150,7 @@ namespace opencal::pipeline
         }
 
         // Declaration order matters: the kernel keeps spans into solid/links.
-        domain::BlockDomain bd;
+        domain::BlockDomain block_domain;
         grid_t grid;
         std::vector<std::uint8_t> solid;
         std::vector<core::SurfaceData> links;

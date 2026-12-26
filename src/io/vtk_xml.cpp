@@ -10,17 +10,20 @@ namespace opencal::io {
 // VtkImageSnapshot
 // =============================================================================
 
-VtkImageSnapshot VtkImageSnapshot::piece(std::string filepath, core::Index nx,
-                                         core::Index ny, core::Index nz,
-                                         double dx, double dy, double dz) {
+VtkImageSnapshot VtkImageSnapshot::piece(std::string filepath, core::Index nx, core::Index ny,
+                                         core::Index nz, double spacing_x, double spacing_y,
+                                         double spacing_z)
+{
+    ASSERT_ENSURE(nx > 0 && ny > 0 && nz > 0, ConfigValidationFailed, "VtkImageSnapshot",
+                  "snapshot dimensions must be positive");
     VtkImageSnapshot snapshot;
     snapshot.filepath = std::move(filepath);
     snapshot.nx = nx;
     snapshot.ny = ny;
     snapshot.nz = nz;
-    snapshot.dx = dx;
-    snapshot.dy = dy;
-    snapshot.dz = dz;
+    snapshot.spacing_x = spacing_x;
+    snapshot.spacing_y = spacing_y;
+    snapshot.spacing_z = spacing_z;
     snapshot.gnx_max = static_cast<int>(nx) - 1;
     snapshot.gny_max = static_cast<int>(ny) - 1;
     snapshot.gnz_max = static_cast<int>(nz) - 1;
@@ -129,15 +132,13 @@ bool VtkImageSnapshot::write() const {
          << "<VTKFile type=\"ImageData\" version=\"1.0\""
          << " byte_order=\"BigEndian\""
          << " header_type=\"UInt32\">\n"
-         << "  <ImageData WholeExtent=\"" << gnx_min << " " << gnx_max
-         << " " << gny_min << " " << gny_max
-         << " " << gnz_min << " " << gnz_max << "\""
+         << "  <ImageData WholeExtent=\"" << gnx_min << " " << gnx_max << " " << gny_min << " "
+         << gny_max << " " << gnz_min << " " << gnz_max << "\""
          << " Origin=\"0 0 0\""
-         << " Spacing=\"" << dx << " " << dy << " " << dz << "\">\n"
-         << "    <Piece Extent=\""
-         << ox << " " << (ox + static_cast<int>(nx) - 1) << " "
-         << oy << " " << (oy + static_cast<int>(ny) - 1) << " "
-         << oz << " " << (oz + static_cast<int>(nz) - 1) << "\">\n"
+         << " Spacing=\"" << spacing_x << " " << spacing_y << " " << spacing_z << "\">\n"
+         << "    <Piece Extent=\"" << ox << " " << (ox + static_cast<int>(nx) - 1) << " " << oy
+         << " " << (oy + static_cast<int>(ny) - 1) << " " << oz << " "
+         << (oz + static_cast<int>(nz) - 1) << "\">\n"
          << "      <PointData";
 
     const VtkArrayData* first_scalar = nullptr;
@@ -262,12 +263,11 @@ std::string VtkPvtiWriter::render() const {
     out << "<?xml version=\"1.0\"?>\n"
         << "<VTKFile type=\"PImageData\" version=\"1.0\""
         << " byte_order=\"BigEndian\">\n"
-        << "  <PImageData WholeExtent=\"" << gnx_min_ << " " << gnx_max_
-        << " " << gny_min_ << " " << gny_max_
-        << " " << gnz_min_ << " " << gnz_max_ << "\""
+        << "  <PImageData WholeExtent=\"" << gnx_min_ << " " << gnx_max_ << " " << gny_min_ << " "
+        << gny_max_ << " " << gnz_min_ << " " << gnz_max_ << "\""
         << " GhostLevel=\"0\""
         << " Origin=\"0 0 0\""
-        << " Spacing=\"" << dx_ << " " << dy_ << " " << dz_ << "\">\n";
+        << " Spacing=\"" << spacing_x_ << " " << spacing_y_ << " " << spacing_z_ << "\">\n";
 
     // Write PPointData with PDataArrays
     out << "    <PPointData";

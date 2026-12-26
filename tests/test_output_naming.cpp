@@ -11,7 +11,9 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
+#include <OpenCAL/observers/field_snapshot_observer.hpp>
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
@@ -195,8 +197,9 @@ TEST(OutputNaming, EmptyBlockDoesNotChangeNames) {
     const std::string with_nodes = opencal::observers::naming::piece_stem(
         "field", 1, 3, PieceKey{0, 5, true, true});
 
-    // 把第二个块换成没有节点的空块：块列表与归属未变，名字不能变。
-    sim.mpi_blocks[1].block = BlockDomain(5, 0, 0, 1, 0, 0, 0);
+    // 把第二个块换成没有自有区节点的空块：块列表与归属未变，名字不能变。
+    sim.mpi_blocks[1].block = BlockDomain(sim.mpi_blocks[1].block_id(), 2, 2, 1, 1, 0, 0);
+    EXPECT_EQ(sim.mpi_blocks[1].block.num_inner_nodes(), 0u);
     EXPECT_TRUE(opencal::observers::naming::multi_block_output(sim));
     EXPECT_EQ(opencal::observers::naming::piece_stem(
                   "field", 1, 3, PieceKey{0, 5, true, true}),
@@ -282,11 +285,10 @@ TEST(OutputNaming, DecomposedSnapshotWritesPiecesAndManifestFromLayout) {
         {{AnyFieldView(s2), ""}}};
 
     opencal::observers::SnapshotLayout layout;
-    layout.global = {4, 2, 1};
+    layout.global = {{0, 0, 0}, {4, 2, 1}};
     layout.halo = {1, 1, 0};
-    layout.pieces = {
-        {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
-        {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+    layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}},
+                     {PieceKey{0, 4, true, true}, {{2, 0, 0}, {4, 2, 1}}}};
 
     ASSERT_TRUE(out.write_vti_snapshot("field", pieces, 7, 1.0, 1.0, 1.0,
                                        extras, layout, 4));
@@ -310,11 +312,28 @@ TEST(OutputNaming, DecomposedSnapshotWritesPiecesAndManifestFromLayout) {
     // 清单只声明一片的字段，但 Source 必须全部指向真实落盘文件；WholeExtent
     // 与每片的 Extent 来自 layout（含 halo），不是块内数组尺寸。
     const std::string pvti = read_text(manifest);
-    EXPECT_NE(pvti.find("WholeExtent=\"-1 4 -1 2 0 0\""), std::string::npos);
-    EXPECT_NE(pvti.find("Extent=\"0 2 0 1 0 0\" Source=\"field_step_0007_r0_b3.vti\""),
-              std::string::npos);
-    EXPECT_NE(pvti.find("Extent=\"2 4 0 1 0 0\" Source=\"field_step_0007_r0_b4.vti\""),
-              std::string::npos);
+    const char *real_type = sizeof(opencal::core::real_t) == sizeof(double) ? "Float64" : "Float32";
+    const std::string expected_pvti =
+        std::string("<?xml version=\"1.0\"?>\n"
+                    "<VTKFile type=\"PImageData\" version=\"1.0\" byte_order=\"BigEndian\">\n"
+                    "  <PImageData WholeExtent=\"-1 4 -1 2 0 0\" GhostLevel=\"0\" "
+                    "Origin=\"0 0 0\" Spacing=\"1 1 1\">\n"
+                    "    <PPointData Scalars=\"rho\" Vectors=\"Velocity\">\n"
+                    "      <PDataArray type=\"") +
+        real_type +
+        "\" Name=\"rho\" NumberOfComponents=\"1\"/>\n"
+        "      <PDataArray type=\"" +
+        real_type +
+        "\" Name=\"pressure\" NumberOfComponents=\"1\"/>\n"
+        "      <PDataArray type=\"" +
+        real_type +
+        "\" Name=\"Velocity\" NumberOfComponents=\"3\"/>\n"
+        "    </PPointData>\n"
+        "    <Piece Extent=\"0 1 0 1 0 0\" Source=\"field_step_0007_r0_b3.vti\"/>\n"
+        "    <Piece Extent=\"2 3 0 1 0 0\" Source=\"field_step_0007_r0_b4.vti\"/>\n"
+        "  </PImageData>\n"
+        "</VTKFile>\n";
+    EXPECT_EQ(pvti, expected_pvti);
     // 清单没有 FieldData 段（Step 只属于每片），其余数组集合与 piece 一致。
     auto manifest_names = array_names(pvti);
     manifest_names.erase(
@@ -330,6 +349,101 @@ TEST(OutputNaming, DecomposedSnapshotWritesPiecesAndManifestFromLayout) {
                                "field_step_0007_r0_b4.vti"})
         EXPECT_TRUE(std::filesystem::exists(dir / source));
 
+    std::filesystem::remove_all(dir);
+}
+
+/// rank 0 没有任何本地片时仍需发布清单，否则其它 rank 的片在 PVTI 中不可见。
+TEST(OutputNaming, RankZeroWithoutPiecesStillPublishesManifest)
+{
+    const auto dir = fresh_dir("opencal_output_naming_empty_rank");
+    ObserverOutput out(dir.string());
+    std::vector<opencal::observers::PieceSpec> pieces;
+    std::vector<std::vector<opencal::observers::SnapshotField>> extras;
+    opencal::observers::SnapshotLayout layout;
+    layout.global = {{0, 0, 0}, {4, 2, 1}};
+    layout.halo = {1, 1, 0};
+    layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}},
+                     {PieceKey{0, 4, true, true}, {{2, 0, 0}, {4, 2, 1}}}};
+
+    EXPECT_FALSE(out.write_vti_snapshot("field", pieces, 7, 1.0, 1.0, 1.0, extras, layout, 4));
+    const auto manifest = dir / "field_step_0007.pvti";
+    ASSERT_TRUE(std::filesystem::exists(manifest));
+    const std::string pvti = read_text(manifest);
+    EXPECT_NE(pvti.find("Source=\"field_step_0007_r0_b3.vti\""), std::string::npos);
+    EXPECT_NE(pvti.find("Source=\"field_step_0007_r0_b4.vti\""), std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
+/// 分布式清单引用的每个片都必须能在 layout 中找到，缺片时显式失败。
+TEST(OutputNaming, DistributedPieceMissingFromLayoutFails)
+{
+    const auto dir = fresh_dir("opencal_output_naming_missing_piece");
+    ObserverOutput out(dir.string());
+    constexpr Index kMissingBlock = 9;
+    TestField f1(2, 2, 1);
+    std::vector<opencal::observers::PieceSpec> pieces{
+        {view_of(f1, 2, 2, 1), PieceKey{0, kMissingBlock, true, true}}};
+    std::vector<std::vector<opencal::observers::SnapshotField>> extras(1);
+    opencal::observers::SnapshotLayout layout;
+    layout.global = {{0, 0, 0}, {4, 2, 1}};
+    layout.halo = {1, 1, 0};
+    layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}}};
+
+    EXPECT_THROW(out.write_vti_snapshot("field", pieces, 7, 1.0, 1.0, 1.0, extras, layout, 4),
+                 opencal::ConfigValidationFailed);
+    std::filesystem::remove_all(dir);
+}
+
+/// 空盒与尺寸失配的 VTK/PVTI 几何在写盘前显式拒绝。
+TEST(OutputNaming, VtkAdaptersRejectEmptyOrMismatchedPieceGeometry)
+{
+    opencal::io::VtkImageSnapshot snapshot =
+        opencal::io::VtkImageSnapshot::piece("dummy.vti", 2, 2, 1);
+    EXPECT_THROW(snapshot.set_region({{0, 0, 0}, {3, 2, 1}}, {{0, 0, 0}, {4, 2, 1}}, {0, 0, 0}),
+                 opencal::ConfigValidationFailed);
+    EXPECT_THROW(snapshot.set_region({{0, 0, 0}, {2, 2, 1}}, {{0, 0, 0}, {0, 0, 0}}, {0, 0, 0}),
+                 opencal::ConfigValidationFailed);
+    EXPECT_THROW(snapshot.set_region({{0, 0, 0}, {2, 2, 1}}, {{0, 0, 0}, {4, 2, 1}}, {-1, 0, 0}),
+                 opencal::ConfigValidationFailed);
+
+    EXPECT_THROW(opencal::io::VtkPvtiWriter("dummy.pvti", {{0, 0, 0}, {0, 0, 0}}, {0, 0, 0}),
+                 opencal::ConfigValidationFailed);
+    opencal::io::VtkPvtiWriter pvti("dummy.pvti", {{0, 0, 0}, {4, 2, 1}}, {1, 1, 0});
+    EXPECT_THROW(pvti.add_piece("a.vti", {{0, 0, 0}, {0, 2, 1}}), opencal::ConfigValidationFailed);
+    EXPECT_THROW(pvti.add_piece("a.vti", {{0, 0, 0}, {6, 2, 1}}), opencal::ConfigValidationFailed);
+    EXPECT_THROW(pvti.add_piece("", {{0, 0, 0}, {2, 2, 1}}), opencal::ConfigValidationFailed);
+}
+
+/// 同一 rank 上的块必须共享同一 halo 宽度，异构 halo 在配置期拒绝。
+TEST(OutputNaming, FieldSnapshotRejectsHeterogeneousHalo)
+{
+    constexpr Index kHeteroGlobalNx = 8;
+    constexpr int kHeteroSteps = 10;
+    const auto dir = fresh_dir("opencal_output_naming_hetero_halo");
+    opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = kHeteroGlobalNx;
+    sim.global_domain.Ny = 4;
+    sim.global_domain.Nz = 1;
+    sim.mpi_blocks.push_back(
+        MpiBlockInfo{BlockDomain(0, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, false, false, false), 0});
+    sim.mpi_blocks.push_back(
+        MpiBlockInfo{BlockDomain(1, 4, 4, 1, 2, 1, 0, 2, 0, 0, 0, false, false, false), 1});
+
+    opencal::Config run_config;
+    opencal::preprocessing::PreprocessingResult prep;
+    opencal::pipeline::Driver driver;
+    opencal::observers::EmptyObservationServices services;
+    opencal::pipeline::ObserverFactoryArgs args{cfg::View{nullptr},
+                                                kHeteroSteps,
+                                                std::string("field"),
+                                                dir.string(),
+                                                sim,
+                                                run_config,
+                                                prep,
+                                                driver,
+                                                services};
+    opencal::observers::FieldSnapshotObserver observer;
+    EXPECT_THROW(observer.configure_impl(args), opencal::ConfigValidationFailed);
     std::filesystem::remove_all(dir);
 }
 
@@ -349,11 +463,10 @@ TEST(OutputNaming, SnapshotManifestAppearsAfterPieces) {
     std::vector<std::vector<opencal::observers::SnapshotField>> extras(2);
 
     opencal::observers::SnapshotLayout layout;
-    layout.global = {4, 2, 1};
+    layout.global = {{0, 0, 0}, {4, 2, 1}};
     layout.halo = {1, 1, 0};
-    layout.pieces = {
-        {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
-        {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+    layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}},
+                     {PieceKey{0, 4, true, true}, {{2, 0, 0}, {4, 2, 1}}}};
 
     // 先占住唯一的写入线程：这一刻队列里什么都没有落盘。
     std::mutex gate_mutex;
@@ -415,11 +528,10 @@ TEST(OutputNaming, SnapshotManifestOmittedWhenPieceFails) {
     std::vector<std::vector<opencal::observers::SnapshotField>> extras(2);
 
     opencal::observers::SnapshotLayout layout;
-    layout.global = {4, 2, 1};
+    layout.global = {{0, 0, 0}, {4, 2, 1}};
     layout.halo = {1, 1, 0};
-    layout.pieces = {
-        {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
-        {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+    layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}},
+                     {PieceKey{0, 4, true, true}, {{2, 0, 0}, {4, 2, 1}}}};
 
     // 用同名目录占位制造可移植的写失败：临时名能写，替换到目录上必然失败。
     std::filesystem::create_directories(dir / "field_step_0007_r0_b3.vti");
@@ -481,11 +593,10 @@ TEST(OutputNaming, SnapshotManifestOrderHoldsWithTwoThreads) {
         std::vector<std::vector<opencal::observers::SnapshotField>> extras(2);
 
         opencal::observers::SnapshotLayout layout;
-        layout.global = {4, 2, 1};
+        layout.global = {{0, 0, 0}, {4, 2, 1}};
         layout.halo = {1, 1, 0};
-        layout.pieces = {
-            {PieceKey{0, 3, true, true}, 0, 2, 0, 1, 0, 0},
-            {PieceKey{0, 4, true, true}, 2, 4, 0, 1, 0, 0}};
+        layout.pieces = {{PieceKey{0, 3, true, true}, {{0, 0, 0}, {2, 2, 1}}},
+                         {PieceKey{0, 4, true, true}, {{2, 0, 0}, {4, 2, 1}}}};
 
         ASSERT_TRUE(out.write_vti_snapshot("field", pieces, step, 1.0, 1.0, 1.0,
                                            extras, layout, 4));
@@ -800,7 +911,7 @@ TEST(OutputNaming, ThroughputDenominatorCountsOwnedNodesOnly) {
         EXPECT_EQ(sim.blocks[i].num_nodes(), 24u);
         EXPECT_EQ(sim.blocks[i].domain().num_inner_nodes(), 16u);
     }
-    EXPECT_EQ(opencal::observers::owning_node_count(sim), 32u);
+    EXPECT_EQ(opencal::observers::SamplingView().owning_node_count(sim), 32u);
 }
 
 /// 元数据只有 rank 0 写；力矩表示没有常驻宏观视图，也必须产出 naming 段。

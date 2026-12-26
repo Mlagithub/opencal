@@ -231,17 +231,15 @@ core::real_t LinkDetector<Lattice>::inside(core::real_t x, core::real_t y, core:
 
 template <typename Lattice>
 void LinkDetector<Lattice>::index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const {
+    const core::LatticeIndex cell =
+        core::lattice_coords_from_flat(idx, static_cast<int>(Nx_), static_cast<int>(Ny_));
     if constexpr (Lattice::D == 2) {
-        core::Index x, y;
-        domain::BlockDomain::index_to_coord_static(idx, Nx_, x, y);
-        p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
-             dmin_[1] + static_cast<core::real_t>(y) * dx_[1], 0.f};
+        p = {dmin_[0] + static_cast<core::real_t>(cell.x) * spacing_[0],
+             dmin_[1] + static_cast<core::real_t>(cell.y) * spacing_[1], 0.f};
     } else {
-        core::Index x, y, z;
-        domain::BlockDomain::index_to_coord_static(idx, Nx_, Ny_, x, y, z);
-        p = {dmin_[0] + static_cast<core::real_t>(x) * dx_[0],
-             dmin_[1] + static_cast<core::real_t>(y) * dx_[1],
-             dmin_[2] + static_cast<core::real_t>(z) * dx_[2]};
+        p = {dmin_[0] + static_cast<core::real_t>(cell.x) * spacing_[0],
+             dmin_[1] + static_cast<core::real_t>(cell.y) * spacing_[1],
+             dmin_[2] + static_cast<core::real_t>(cell.z) * spacing_[2]};
     }
 }
 

@@ -2,6 +2,33 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <cmath>
+#include <sstream>
+#include <string>
+
+namespace opencal::core
+{
+    /// Sink installed by the logging layer so core diagnostics stay free of
+    /// I/O dependencies.  A null sink disables the diagnostic output.
+    using HotStabilityLogSink = void (*)(const std::string &);
+    inline HotStabilityLogSink &hot_stability_log_sink() noexcept
+    {
+        static HotStabilityLogSink sink = nullptr;
+        return sink;
+    }
+    inline void set_hot_stability_log_sink(HotStabilityLogSink sink) noexcept
+    {
+        hot_stability_log_sink() = sink;
+    }
+    template <typename... Args> inline void log_hot_stability(const Args &...args)
+    {
+        HotStabilityLogSink sink = hot_stability_log_sink();
+        if (sink == nullptr)
+            return;
+        std::ostringstream stream;
+        (stream << ... << args);
+        sink(stream.str());
+    }
+} // namespace opencal::core
 
 // =============================================================================
 // Cold-path assertions always enabled, no compile switch needed.
@@ -66,30 +93,29 @@
 // Call only when the bitmask is non-zero, to avoid polluting the hot loop.
 // =============================================================================
 #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
-    #include <OpenCAL/io/logger.hpp>
-    #define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx)               \
-        do {                                                                  \
-            if ((rho) <= core::real_t(0))                                     \
-                OPENCAL_DEBUG("STABILITY: rho=", (rho),                      \
-                              " <= 0 at idx=", (idx));                       \
-            if (std::isnan(static_cast<double>(rho)))                         \
-                OPENCAL_DEBUG("STABILITY: rho=NaN at idx=", (idx));          \
-            if ((u_sq) >= (cs_sq))                                            \
-                OPENCAL_DEBUG("STABILITY: |u|^2=", (u_sq),                   \
-                              " >= cs^2=", (cs_sq), " at idx=", (idx));      \
-    } while(0)
-    /// Mach-only check: for scalar distributions where rho (= φ) can be negative.
-    #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx)          \
-        do {                                                                  \
-            if (std::isnan(static_cast<double>(rho)))                         \
-                OPENCAL_DEBUG("STABILITY: phi=NaN at idx=", (idx));          \
-            if ((u_sq) >= (cs_sq))                                            \
-                OPENCAL_DEBUG("STABILITY: |u|^2=", (u_sq),                   \
-                              " >= cs^2=", (cs_sq), " at idx=", (idx));      \
-            if ((rho) > core::real_t(10) || (rho) < core::real_t(-10))       \
-                OPENCAL_DEBUG("STABILITY: phi=", (rho),                      \
-                              " out of range at idx=", (idx));               \
-    } while(0)
+#define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx)                                         \
+    do                                                                                             \
+    {                                                                                              \
+        if ((rho) <= core::real_t(0))                                                              \
+            core::log_hot_stability("STABILITY: rho=", (rho), " <= 0 at idx=", (idx));             \
+        if (std::isnan(static_cast<double>(rho)))                                                  \
+            core::log_hot_stability("STABILITY: rho=NaN at idx=", (idx));                          \
+        if ((u_sq) >= (cs_sq))                                                                     \
+            core::log_hot_stability("STABILITY: |u|^2=", (u_sq), " >= cs^2=", (cs_sq),             \
+                                    " at idx=", (idx));                                            \
+    } while (0)
+  /// Mach-only check: for scalar distributions where rho (= φ) can be negative.
+#define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx)                                    \
+    do                                                                                             \
+    {                                                                                              \
+        if (std::isnan(static_cast<double>(rho)))                                                  \
+            core::log_hot_stability("STABILITY: phi=NaN at idx=", (idx));                          \
+        if ((u_sq) >= (cs_sq))                                                                     \
+            core::log_hot_stability("STABILITY: |u|^2=", (u_sq), " >= cs^2=", (cs_sq),             \
+                                    " at idx=", (idx));                                            \
+        if ((rho) > core::real_t(10) || (rho) < core::real_t(-10))                                 \
+            core::log_hot_stability("STABILITY: phi=", (rho), " out of range at idx=", (idx));     \
+    } while (0)
 #else
     #define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx) ((void)0)
     #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx) ((void)0)

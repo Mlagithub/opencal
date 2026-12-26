@@ -1,8 +1,10 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <vector>
 #include <algorithm>
 #include <OpenCAL/core/registry.hpp>
@@ -13,39 +15,34 @@ namespace opencal::boundaries::pdf::inlet_outlet::outflow {
 template <typename Lattice>
 class ZeroGradientOutlet : public DistributionBoundaryCondition {
 public:
-    ZeroGradientOutlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                       core::span<const core::Index> indices,
-                       int dir_x, int dir_y, int dir_z)
-        : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
-          dir_x_(dir_x), dir_y_(dir_y), dir_z_(dir_z) {}
+  ZeroGradientOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                     core::span<const core::Index> indices, core::FaceDirection direction)
+      : pdfs_(pdfs), indices_(indices.begin(), indices.end()), direction_(direction)
+  {
+  }
 
     /// Factory constructor (matches IBoundaryCondition registry builder signature)
-    ZeroGradientOutlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                       opencal::representation::pdf::MacroView& /*macro*/,
-                       const domain::FlagField& /*flag_field*/,
-                       core::span<const core::Index> indices,
-                       const preprocessing::ZoneDescriptor& zd,
-                       core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
-        : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
-          dir_x_((zd.wall_axis == 0) ? zd.wall_dir : 0),
-          dir_y_((zd.wall_axis == 1) ? zd.wall_dir : 0),
-          dir_z_((zd.wall_axis == 2) ? zd.wall_dir : 0) {}
+  ZeroGradientOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                     opencal::representation::pdf::MacroView & /*macro*/,
+                     const domain::FlagField & /*flag_field*/,
+                     core::span<const core::Index> indices, const preprocessing::ZoneDescriptor &zd,
+                     core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+      : pdfs_(pdfs), indices_(indices.begin(), indices.end()),
+        direction_(core::face_direction(zd.wall_axis, zd.wall_dir))
+  {
+  }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const core::LatticeIndex step = core::offset(direction_);
+        const domain::GridGeometry grid(pdfs_.nx(), pdfs_.ny(), pdfs_.nz());
         for (core::Index idx : indices_) {
-            core::Index x, y, z = 0;
-            domain::BlockDomain::index_to_coord_static(
-                idx, pdfs_.nx(), pdfs_.ny(), x, y, z);
-
-            int nx = std::clamp(static_cast<int>(x) + dir_x_, 0, static_cast<int>(pdfs_.nx()) - 1);
-            int ny = std::clamp(static_cast<int>(y) + dir_y_, 0, static_cast<int>(pdfs_.ny()) - 1);
-            int nz = std::clamp(static_cast<int>(z) + dir_z_, 0, static_cast<int>(pdfs_.nz()) - 1);
-            core::Index inner_idx = domain::BlockDomain::coord_to_index_static(
-                static_cast<core::Index>(nx),
-                static_cast<core::Index>(ny),
-                static_cast<core::Index>(nz), pdfs_.nx(), pdfs_.ny());
+            const core::LatticeIndex cell = grid.coords(idx);
+            const int nx = std::clamp(cell.x + step.x, 0, static_cast<int>(pdfs_.nx()) - 1);
+            const int ny = std::clamp(cell.y + step.y, 0, static_cast<int>(pdfs_.ny()) - 1);
+            const int nz = std::clamp(cell.z + step.z, 0, static_cast<int>(pdfs_.nz()) - 1);
+            const core::Index inner_idx = grid.flat_index(core::LatticeIndex{nx, ny, nz});
 
             for (int i = 0; i < Lattice::Q; ++i) {
                 pdfs_.f(idx, i, parity) = pdfs_.f(inner_idx, i, parity);
@@ -56,7 +53,7 @@ public:
 private:
     opencal::representation::pdf::PdfView<Lattice>& pdfs_;
     std::vector<core::Index> indices_;
-    int dir_x_, dir_y_, dir_z_;
+    core::FaceDirection direction_;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

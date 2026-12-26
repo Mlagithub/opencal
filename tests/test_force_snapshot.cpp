@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "test_tolerances.hpp"
+
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
@@ -59,9 +61,9 @@ TEST(ForceSnapshot, RestingFluidPushesTheWallWithHydrostaticPressure) {
 
     ASSERT_TRUE(snapshot.node_force.size() == grid.wall.size());
     const auto total = snapshot.total();
-    EXPECT_NEAR(total[0], 0.0, 1e-12);
-    EXPECT_NEAR(total[1], -8.0 / 9.0, 1e-12);
-    EXPECT_NEAR(total[2], 0.0, 1e-12);
+    EXPECT_NEAR(total[0], 0.0, kTestTolerance);
+    EXPECT_NEAR(total[1], -8.0 / 9.0, kTestTolerance);
+    EXPECT_NEAR(total[2], 0.0, kTestTolerance);
 }
 
 TEST(ForceSnapshot, OnlyDirectionsFacingFluidContribute) {

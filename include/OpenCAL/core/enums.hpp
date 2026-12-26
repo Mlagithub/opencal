@@ -154,23 +154,13 @@ namespace opencal
         /// Owned by this rank — participates in collision.
         InteriorPhysical = 0,
 
-        /// Physical periodic ghost layer — data copied from the opposite
-        /// physical boundary by ghost sync (Phase G).  Not in IndexLists;
-        /// flagged FLUID so boundary kernels accept it as a fluid neighbour.
-        PeriodicGhost = 1,
-
         /// MPI communication ghost layer — data received from a neighbour rank
         /// via halo_end.  Not in IndexLists.
-        MpiHaloCell = 2,
+        MpiHaloCell = 1,
 
-        /// Outside the global domain (corner padding in MPI decompositions,
-        /// or outside a non-periodic boundary).  Flagged SOLID_BOUNCE_BACK.
-        OutOfDomain = 3,
-
-        /// 物理面包络：落在物理域之外、没有任何 rank 会发送它。与
-        /// OutOfDomain 的区别是它有明确的物理含义（这一面是本块的物理边界），
-        /// 因此可以据此选择壁面闭合，而不是把它当成一块待填充的垃圾内存。
-        PhysicalEnvelope = 4,
+        /// 物理面包络：落在物理域之外、没有任何 rank 会发送它。这一面是本块
+        /// 的物理边界，据此选择壁面闭合，而不是把它当成待填充的垃圾内存。
+        PhysicalEnvelope = 2,
     };
 
     // ============================================================================

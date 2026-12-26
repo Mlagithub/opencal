@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "test_tolerances.hpp"
+
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
 #include <OpenCAL/boundaries/zone_boundary.hpp>
@@ -102,8 +104,8 @@ TEST(BoundaryCondition, ZeroGradientOutletStepsInward) {
         pdfs.f(donor, i, 0) = 100.0 + i;
 
     std::vector<core::Index> indices{wall};
-    boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(
-        pdfs, indices, /*dir_x=*/1, 0, 0);
+    boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(pdfs, indices,
+                                                                     core::FaceDirection::XPos);
     bc.apply(StepStage::ApplyBoundary, {},
              core::BoundaryContext{0});
 
@@ -207,9 +209,9 @@ TEST(BoundaryCondition, InletProfileSpansPatchAndKeepsMean) {
         return;
 
     const core::real_t expected_end = 6.0 * (0.5 / 9.0) * (1.0 - 0.5 / 9.0);
-    EXPECT_NEAR(factors.front(), expected_end, 1e-12);
-    EXPECT_NEAR(factors.back(), expected_end, 1e-12);
-    EXPECT_NEAR(factors[4], 1.5, 1e-12);
+    EXPECT_NEAR(factors.front(), expected_end, kTestTolerance);
+    EXPECT_NEAR(factors.back(), expected_end, kTestTolerance);
+    EXPECT_NEAR(factors[4], 1.5, kTestTolerance);
 
     core::real_t sum = 0;
     for (const auto factor : factors)
@@ -229,8 +231,8 @@ TEST(BoundaryCondition, InletProfileSpansPatchAndKeepsMean) {
     EXPECT_EQ(spec.node_velocity.size(), spec.patch.size());
     if (spec.node_velocity.size() != spec.patch.size())
         return;
-    EXPECT_NEAR(spec.node_velocity[4][0], 0.075, 1e-12);
-    EXPECT_NEAR(spec.node_velocity[0][0], 0.05 * expected_end, 1e-12);
+    EXPECT_NEAR(spec.node_velocity[4][0], 0.075, kTestTolerance);
+    EXPECT_NEAR(spec.node_velocity[0][0], 0.05 * expected_end, kTestTolerance);
 }
 
 } // namespace

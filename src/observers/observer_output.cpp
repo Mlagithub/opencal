@@ -17,13 +17,13 @@ namespace {
 /// 一块 VTI piece 的快照骨架：文件名、extent 与 Spacing 都由主线程定稿，
 /// 字段数组随后拷进来。几何构造与写入器共用 VtkImageSnapshot::piece，
 /// 单块与多块路径也只走这一个入口。
-std::shared_ptr<io::VtkImageSnapshot> make_snapshot(
-    const std::string& filepath, const domain::MacroFieldView& macro,
-    double dx, double dy, double dz)
+std::shared_ptr<io::VtkImageSnapshot> make_snapshot(const std::string &filepath,
+                                                    const domain::MacroFieldView &macro,
+                                                    double spacing_x, double spacing_y,
+                                                    double spacing_z)
 {
-    return std::make_shared<io::VtkImageSnapshot>(
-        io::VtkImageSnapshot::piece(filepath, macro.nx(), macro.ny(),
-                                    macro.nz(), dx, dy, dz));
+    return std::make_shared<io::VtkImageSnapshot>(io::VtkImageSnapshot::piece(
+        filepath, macro.nx(), macro.ny(), macro.nz(), spacing_x, spacing_y, spacing_z));
 }
 
 /// 一份快拍的交付请求：路径已在主线程定稿，任务只负责写字节。
@@ -63,20 +63,18 @@ void ObserverOutput::register_vti(const std::string& name) {
     channels_[name] = {name, "vti", {}};
 }
 
-bool ObserverOutput::write_vti_snapshot(const std::string& channel,
-                        const domain::MacroFieldView& macro,
-                        core::Index step,
-                        double dx, double dy, double dz,
-                        const std::vector<domain::AnyFieldView>& fields,
-                        int index_width,
-                        const naming::PieceKey& key)
+bool ObserverOutput::write_vti_snapshot(const std::string &channel,
+                                        const domain::MacroFieldView &macro, core::Index step,
+                                        double spacing_x, double spacing_y, double spacing_z,
+                                        const std::vector<domain::AnyFieldView> &fields,
+                                        int index_width, const naming::PieceKey &key)
 {
     // 名称由唯一的拼装点给出：清单与实际文件因此不会漂移。
     std::string fname = output_dir_ + "/" +
                         naming::piece_stem(channel, step, index_width, key) +
                         ".vti";
 
-    auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
+    auto snapshot = make_snapshot(fname, macro, spacing_x, spacing_y, spacing_z);
     for (const auto& field : fields)
         io::append_field_arrays(*snapshot, field);
     io::set_step_field_data(*snapshot, step);
@@ -146,16 +144,14 @@ bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index 
     return true;
 }
 
-bool ObserverOutput::write_vti_snapshot(
-                        const std::string& channel,
-                        const std::vector<PieceSpec>& pieces,
-                        core::Index step,
-                        double dx, double dy, double dz,
-                        const std::vector<std::vector<SnapshotField>>& extras,
-                        const SnapshotLayout& layout,
-                        int index_width)
+bool ObserverOutput::write_vti_snapshot(const std::string &channel,
+                                        const std::vector<PieceSpec> &pieces, core::Index step,
+                                        double spacing_x, double spacing_y, double spacing_z,
+                                        const std::vector<std::vector<SnapshotField>> &extras,
+                                        const SnapshotLayout &layout, int index_width)
 {
-    if (pieces.empty())
+    const bool distributed_layout = !layout.pieces.empty() && layout.pieces.front().key.distributed;
+    if (pieces.empty() && !distributed_layout)
         return false;
 
     // extras 与 pieces 一一对应；长度不同说明调用方漏填或错位，继续写会把
@@ -191,56 +187,53 @@ bool ObserverOutput::write_vti_snapshot(
             naming::piece_stem(channel, step, index_width, key) + ".vti";
 
         // 主线程只做 staging：字段拷进快照后，编码与落盘由队列线程完成。
-        auto snapshot = make_snapshot(fname, macro, dx, dy, dz);
+        auto snapshot = make_snapshot(fname, macro, spacing_x, spacing_y, spacing_z);
         for (const auto& f : fields)
             io::append_field_arrays(*snapshot, f.view, f.prefix);
         io::set_step_field_data(*snapshot, step);
 
         // 分解运行里每块的全局包络来自显式布局：块内数组仍是本块的局部数组，
-        // 偏移与整体包络只决定 VTK 如何摆放它。
+        // 偏移与整体包络只决定 VTK 如何摆放它。查不到布局项或尺寸不符时必须
+        // 立即报错，不能静默回退到局部 extent 写出错误几何。
         if (key.distributed)
         {
+            const SnapshotLayout::Piece *matched = nullptr;
             for (const auto& box : layout.pieces)
             {
-                if (box.key.rank != key.rank ||
-                    box.key.block_id != key.block_id)
-                    continue;
-                snapshot->ox = box.x0;
-                snapshot->oy = box.y0;
-                snapshot->oz = box.z0;
-                snapshot->gnx_min = -layout.halo[0];
-                snapshot->gny_min = -layout.halo[1];
-                snapshot->gnz_min = -layout.halo[2];
-                snapshot->gnx_max =
-                    static_cast<int>(layout.global[0]) + layout.halo[0] - 1;
-                snapshot->gny_max =
-                    static_cast<int>(layout.global[1]) + layout.halo[1] - 1;
-                snapshot->gnz_max =
-                    static_cast<int>(layout.global[2]) + layout.halo[2] - 1;
-                break;
+                if (box.key.rank == key.rank && box.key.block_id == key.block_id)
+                {
+                    matched = &box;
+                    break;
+                }
             }
+            ASSERT_ENSURE(matched != nullptr, ConfigValidationFailed, "ObserverOutput",
+                          "snapshot piece for rank " + std::to_string(key.rank) + " block " +
+                              std::to_string(key.block_id) +
+                              " is missing from the decomposition layout");
+            const auto &box = *matched;
+            ASSERT_ENSURE(box.bounds.hi.x - box.bounds.lo.x == static_cast<int>(macro.nx()) &&
+                              box.bounds.hi.y - box.bounds.lo.y == static_cast<int>(macro.ny()) &&
+                              box.bounds.hi.z - box.bounds.lo.z == static_cast<int>(macro.nz()),
+                          ConfigValidationFailed, "ObserverOutput",
+                          "snapshot piece bounds disagree with the local macro extents for rank " +
+                              std::to_string(key.rank) + " block " + std::to_string(key.block_id));
+            snapshot->set_region(box.bounds, layout.global, layout.halo);
         }
 
         sink_.publish_member(group, snapshot_artifact(step, snapshot));
         wrote_any = true;
     }
 
-    // On Rank 0, write the PVTI manifest. 只有分解运行才有全局 piece 清单。
-    if (wrote_any && !layout.pieces.empty() &&
-        layout.pieces.front().key.distributed && mpi.rank() == 0)
+    // On Rank 0, write the PVTI manifest. 只有分解运行才有全局 piece 清单；
+    // rank 0 即使没有本地分片也必须写出全局清单，不能以本 rank 是否写入为条件。
+    if (distributed_layout && mpi.rank() == 0)
     {
         std::ostringstream pvti_name;
         pvti_name << output_dir_ << "/" << channel << "_step_"
                   << std::setw(index_width) << std::setfill('0') << step << ".pvti";
 
-        io::VtkPvtiWriter pvti(pvti_name.str(),
-                               -layout.halo[0],
-                               static_cast<int>(layout.global[0]) + layout.halo[0] - 1,
-                               -layout.halo[1],
-                               static_cast<int>(layout.global[1]) + layout.halo[1] - 1,
-                               -layout.halo[2],
-                               static_cast<int>(layout.global[2]) + layout.halo[2] - 1,
-                               dx, dy, dz);
+        io::VtkPvtiWriter pvti(pvti_name.str(), layout.global, layout.halo, spacing_x, spacing_y,
+                               spacing_z);
 
         // Add fields to declare arrays in the PVTI
         for (const auto& f : first_fields) {
@@ -271,7 +264,7 @@ bool ObserverOutput::write_vti_snapshot(
         for (const auto& box : layout.pieces) {
             const auto name =
                 naming::piece_stem(channel, step, index_width, box.key) + ".vti";
-            pvti.add_piece(name, box.x0, box.x1, box.y0, box.y1, box.z0, box.z1);
+            pvti.add_piece(name, box.bounds);
         }
 
         // 清单是本组的提交记录：它等待本组全部片提交后才写，成员有失败则

@@ -94,7 +94,9 @@ MacroFieldView view_of(const TestField& field) {
 /// 一块的采样输入；空节点表表示整块视图。
 SampleTarget sample_of(const TestField& field, std::vector<Index> nodes = {}) {
     SampleTarget sample;
-    sample.shape = {field.num_nodes(), 1, 1};
+    if (field.num_nodes() > 0)
+        sample.grid_geometry =
+            std::make_shared<opencal::domain::GridGeometry>(field.num_nodes(), 1, 1);
     sample.macro = [&field]() -> std::optional<MacroFieldView> {
         return view_of(field);
     };
@@ -269,7 +271,7 @@ TEST(ConvergenceMonitor, MissingViewSkipsSampleWithoutPollutingReference) {
     TestField field;
     bool available = true;
     SampleTarget sample;
-    sample.shape = {field.num_nodes(), 1, 1};
+    sample.grid_geometry = std::make_shared<opencal::domain::GridGeometry>(field.num_nodes(), 1, 1);
     sample.macro = [&]() -> std::optional<MacroFieldView> {
         if (!available)
             return std::nullopt;
@@ -302,7 +304,7 @@ TEST(ConvergenceMonitor, MissingViewAtReferenceSampleRecovers) {
     TestField field;
     bool available = false;
     SampleTarget sample;
-    sample.shape = {field.num_nodes(), 1, 1};
+    sample.grid_geometry = std::make_shared<opencal::domain::GridGeometry>(field.num_nodes(), 1, 1);
     sample.macro = [&]() -> std::optional<MacroFieldView> {
         if (!available)
             return std::nullopt;
@@ -333,7 +335,6 @@ TEST(ConvergenceMonitor, EmptySampleContributesZeroWithoutInvalidating) {
     empty.uz.clear();
 
     SampleTarget sample;
-    sample.shape = {0, 1, 1};
     sample.macro = [&empty]() -> std::optional<MacroFieldView> {
         return view_of(empty);
     };

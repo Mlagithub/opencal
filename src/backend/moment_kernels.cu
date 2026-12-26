@@ -626,35 +626,35 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
         const int hy = (i / tile::HX) % tile::HY;
         const int hz = i / (tile::HX * tile::HY);
 
-        int gx = tx + hx - 1;
-        int gy = ty + hy - 1;
-        int gz = tz + hz - 1;
+        int global_x = tx + hx - 1;
+        int global_y = ty + hy - 1;
+        int global_z = tz + hz - 1;
         // 周期轴回绕，非周期轴越界即“不可用”——与 CPU build_topology 里把
         // 非周期 ghost 记成不可用是同一条判据。
         bool available = true;
-        if (gx < 0 || gx >= nx)
+        if (global_x < 0 || global_x >= nx)
         {
             if (pmask & 1)
-                gx = (gx < 0) ? gx + nx : gx - nx;
+                global_x = (global_x < 0) ? global_x + nx : global_x - nx;
             else
                 available = false;
         }
-        if (D >= 2 && (gy < 0 || gy >= ny))
+        if (D >= 2 && (global_y < 0 || global_y >= ny))
         {
             if (pmask & 2)
-                gy = (gy < 0) ? gy + ny : gy - ny;
+                global_y = (global_y < 0) ? global_y + ny : global_y - ny;
             else
                 available = false;
         }
-        if (D >= 3 && (gz < 0 || gz >= nz))
+        if (D >= 3 && (global_z < 0 || global_z >= nz))
         {
             if (pmask & 4)
-                gz = (gz < 0) ? gz + nz : gz - nz;
+                global_z = (global_z < 0) ? global_z + nz : global_z - nz;
             else
                 available = false;
         }
         else if constexpr (D < 3)
-            gz = 0;
+            global_z = 0;
 
         if (!available)
         {
@@ -664,10 +664,10 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
             continue;
         }
 
-        const Index n = static_cast<Index>(gx) +
-                        static_cast<Index>(nx) *
-                            (static_cast<Index>(gy) +
-                             static_cast<Index>(ny) * static_cast<Index>(gz));
+        const Index n =
+            static_cast<Index>(global_x) +
+            static_cast<Index>(nx) * (static_cast<Index>(global_y) +
+                                      static_cast<Index>(ny) * static_cast<Index>(global_z));
 
         sm[i] = macro_in[n];
         if constexpr (MASKED)
@@ -695,16 +695,16 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
         const int ly = (i / tile::TX) % tile::TY;
         const int lz = i / (tile::TX * tile::TY);
 
-        const int gx = tx + lx;
-        const int gy = ty + ly;
-        const int gz = tz + lz;
-        if (gx >= nx)
+        const int global_x = tx + lx;
+        const int global_y = ty + ly;
+        const int global_z = tz + lz;
+        if (global_x >= nx)
             continue;
         if constexpr (D >= 2)
-            if (gy >= ny)
+            if (global_y >= ny)
                 continue;
         if constexpr (D >= 3)
-            if (gz >= nz)
+            if (global_z >= nz)
                 continue;
 
         // z 轴在 2D 下没有 halo 层，因此内部偏移按轴取 0/1。
@@ -720,10 +720,10 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
                 continue;
         }
 
-        const Index n = static_cast<Index>(gx) +
-                        static_cast<Index>(nx) *
-                            (static_cast<Index>(gy) +
-                             static_cast<Index>(ny) * static_cast<Index>(gz));
+        const Index n =
+            static_cast<Index>(global_x) +
+            static_cast<Index>(nx) * (static_cast<Index>(global_y) +
+                                      static_cast<Index>(ny) * static_cast<Index>(global_z));
         // 归属掩码只决定这个点是否写出下一层；非归属的 halo 或物理面点仍要
         // 参与上面的 shared 装载，因为它们是内部点的合法邻居。
         if (owned != nullptr && owned[n] == 0)
@@ -776,9 +776,9 @@ __global__ void __launch_bounds__(256) moment_gather_tile_kernel(
             real_t t3_n[NT3] = {};
             if constexpr (ORDER3)
             {
-                int sxg = gx - c0;
-                int syg = gy - c1;
-                int szg = gz - c2;
+                int sxg = global_x - c0;
+                int syg = global_y - c1;
+                int szg = global_z - c2;
                 sxg = (sxg < 0) ? sxg + nx : ((sxg >= nx) ? sxg - nx : sxg);
                 syg = (syg < 0) ? syg + ny : ((syg >= ny) ? syg - ny : syg);
                 if constexpr (D >= 3)
@@ -960,13 +960,13 @@ struct DeviceWallLink
 /// 沿 +c_i 走一步：周期轴回绕，非周期轴越界返回 false。q < 1/2 时取壁外一层
 /// 的值要用，越界时调用方保留原来的 f_opp（与 CPU detail::step() 的 false
 /// 分支一致）。pmask 的第 d 位表示轴 d 是否周期。
-__device__ __forceinline__ bool step_forward(int gx, int gy, int gz, int c0,
-                                             int c1, int c2, int nx, int ny,
-                                             int nz, int pmask, Index &out)
+__device__ __forceinline__ bool step_forward(int global_x, int global_y, int global_z, int c0,
+                                             int c1, int c2, int nx, int ny, int nz, int pmask,
+                                             Index &out)
 {
-    int x = gx + c0;
-    int y = gy + c1;
-    int z = gz + c2;
+    int x = global_x + c0;
+    int y = global_y + c1;
+    int z = global_z + c2;
     if (x < 0)
     {
         if (!(pmask & 1))
@@ -1073,16 +1073,16 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
     const DeviceTerms<D> terms = make_node_terms<D, ORDER3>(rho_c, u_c, pi_c);
 
     // 目标点的格子坐标：壁面力的力矩与 q<1/2 的额外一层都要用。
-    int gx = 0;
-    int gy = 0;
-    int gz = 0;
+    int global_x = 0;
+    int global_y = 0;
+    int global_z = 0;
     {
         Index rem = target;
-        gx = static_cast<int>(rem % static_cast<Index>(nx));
+        global_x = static_cast<int>(rem % static_cast<Index>(nx));
         rem /= static_cast<Index>(nx);
-        gy = static_cast<int>(rem % static_cast<Index>(ny));
+        global_y = static_cast<int>(rem % static_cast<Index>(ny));
         rem /= static_cast<Index>(ny);
-        gz = (D >= 3) ? static_cast<int>(rem % static_cast<Index>(nz)) : 0;
+        global_z = (D >= 3) ? static_cast<int>(rem % static_cast<Index>(nz)) : 0;
     }
 
     for (int j = begin; j < end; ++j)
@@ -1109,11 +1109,9 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
             real_t f_opp_ff = f_opp;
             real_t feq_iso_ff = feq_iso;
             Index ff = 0;
-            const bool stepped =
-                step_forward(gx, gy, gz, Lattice::c_at(i, 0),
-                             D >= 2 ? Lattice::c_at(i, 1) : 0,
-                             D >= 3 ? Lattice::c_at(i, 2) : 0, nx, ny, nz,
-                             pmask, ff);
+            const bool stepped = step_forward(
+                global_x, global_y, global_z, Lattice::c_at(i, 0), D >= 2 ? Lattice::c_at(i, 1) : 0,
+                D >= 3 ? Lattice::c_at(i, 2) : 0, nx, ny, nz, pmask, ff);
             if (stepped && !solid[ff])
             {
                 const real_t rho_ff = macro_in[ff];
@@ -1226,8 +1224,8 @@ __global__ void __launch_bounds__(256) moment_cut_link_wall_kernel(
         }
 
         // 力矩关于格子原点；壁面在 link 上距流体 q 步。
-        real_t r[3] = {static_cast<real_t>(gx), static_cast<real_t>(gy),
-                       D >= 3 ? static_cast<real_t>(gz) : real_t(0)};
+        real_t r[3] = {static_cast<real_t>(global_x), static_cast<real_t>(global_y),
+                       D >= 3 ? static_cast<real_t>(global_z) : real_t(0)};
         for (int d = 0; d < D; ++d)
             r[d] -= q * static_cast<real_t>(Lattice::c_at(i, d));
 
@@ -1430,6 +1428,25 @@ public:
                 "moment gpu: unsupported SGS model for the collide kernel");
         if (cfg_.halo_payload <= 0)
             cfg_.halo_payload = 1 + cfg_.dimension + cfg_.n_pi + 1;
+        const domain::BlockTransform &transform = cfg_.transform;
+        if (transform.nx <= 0 || transform.ny <= 0 || transform.nz <= 0 ||
+            transform.global_nx <= 0 || transform.global_ny <= 0 || transform.global_nz <= 0)
+            throw std::invalid_argument(
+                "moment gpu: block transform local and global extents must be positive");
+        if (transform.halo_x < 0 || transform.halo_y < 0 || transform.halo_z < 0)
+            throw std::invalid_argument("moment gpu: block transform halo must be non-negative");
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const int extent = transform.extent(axis);
+            const int halo = transform.halo(axis);
+            if (extent <= 2 * halo)
+                throw std::invalid_argument(
+                    "moment gpu: block transform has no inner cells on axis " +
+                    std::to_string(axis));
+        }
+        if (cfg_.num_nodes != static_cast<core::Index>(transform.nx) * transform.ny * transform.nz)
+            throw std::invalid_argument(
+                "moment gpu: transform extents disagree with the node count");
         for (int layer = 0; layer < 2; ++layer)
         {
             macro_[layer].reset(cfg_.stride, cfg_.n_macro);
@@ -1451,12 +1468,13 @@ public:
         cuda_ok(cudaMemsetAsync(diverge_, 0, sizeof(int), stream_),
                 "diverge flag reset");
 
-        // 周期轴掩码：halo 回绕与“越界即不可用”都只看这三位。2D 的 z 轴不参与，
-        // 所以 dimension 决定完整掩码。
-        pmask_ = cfg_.periodic[0] ? 1 : 0;
-        if (cfg_.dimension >= 2 && cfg_.periodic[1])
+        // 局部回绕掩码与宿主 BlockTransform 契约一致：只有无 halo 且局部尺寸
+        // 等于全局尺寸的周期轴才在块内按局部尺寸回绕，含 halo 的分解轴由
+        // halo 交换提供跨块数据。
+        pmask_ = transform.wraps_within_block(0) ? 1 : 0;
+        if (cfg_.dimension >= 2 && transform.wraps_within_block(1))
             pmask_ |= 2;
-        if (cfg_.dimension >= 3 && cfg_.periodic[2])
+        if (cfg_.dimension >= 3 && transform.wraps_within_block(2))
             pmask_ |= 4;
         const int full_mask = cfg_.dimension >= 3 ? 7 : 3;
         has_open_face_ = (pmask_ & full_mask) != full_mask;
@@ -1540,11 +1558,11 @@ public:
         const int tx = cfg_.dimension == 3 ? 8 : 32;
         const int ty = 8;
         const int tz = cfg_.dimension == 3 ? 4 : 1;
-        const std::size_t gx = (static_cast<std::size_t>(cfg_.nx) + tx - 1) / tx;
-        const std::size_t gy = (static_cast<std::size_t>(cfg_.ny) + ty - 1) / ty;
-        const std::size_t gz = (static_cast<std::size_t>(cfg_.nz) + tz - 1) / tz;
-        dispatch_gather(static_cast<unsigned>(gx), static_cast<unsigned>(gy),
-                        static_cast<unsigned>(gz));
+        const std::size_t global_x = (static_cast<std::size_t>(cfg_.transform.nx) + tx - 1) / tx;
+        const std::size_t global_y = (static_cast<std::size_t>(cfg_.transform.ny) + ty - 1) / ty;
+        const std::size_t global_z = (static_cast<std::size_t>(cfg_.transform.nz) + tz - 1) / tz;
+        dispatch_gather(static_cast<unsigned>(global_x), static_cast<unsigned>(global_y),
+                        static_cast<unsigned>(global_z));
 
         // 壁面纠正必须排在 gather 之后：它读的是 gather 刚写完的下一层。同一
         // 条流上的顺序就是执行顺序。
@@ -1814,7 +1832,7 @@ private:
     }
 
     template <class Lattice, bool ORDER3, bool MASKED>
-    void launch_gather(unsigned gx, unsigned gy, unsigned gz)
+    void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
     {
         using tile = TileShape<Lattice::D>;
         constexpr int threads = tile::THREADS;
@@ -1823,15 +1841,12 @@ private:
             tile::SH * sizeof(real_t);
 
         moment_gather_tile_kernel<Lattice, ORDER3, MASKED>
-            <<<dim3(gx, gy, gz), threads, shared_bytes, stream_>>>(
-                macro_[parity_ ^ 1].data(), pi_[parity_ ^ 1].data(),
-                macro_[parity_].data(), pi_post_.data(), t3_.data(),
-                static_cast<const std::uint8_t *>(solid_.data()),
-                owned_.bytes() > 0
-                    ? static_cast<const std::uint8_t *>(owned_.data())
-                    : nullptr,
-                cfg_.nx, cfg_.ny, cfg_.nz, cfg_.stride, cfg_.body_force[0],
-                cfg_.body_force[1], cfg_.body_force[2], pmask_, diverge_);
+            <<<dim3(global_x, global_y, global_z), threads, shared_bytes, stream_>>>(
+                macro_[parity_ ^ 1].data(), pi_[parity_ ^ 1].data(), macro_[parity_].data(),
+                pi_post_.data(), t3_.data(), static_cast<const std::uint8_t *>(solid_.data()),
+                owned_.bytes() > 0 ? static_cast<const std::uint8_t *>(owned_.data()) : nullptr,
+                cfg_.transform.nx, cfg_.transform.ny, cfg_.transform.nz, cfg_.stride,
+                cfg_.body_force[0], cfg_.body_force[1], cfg_.body_force[2], pmask_, diverge_);
         cuda_ok(cudaGetLastError(), "gather launch");
     }
 
@@ -1909,12 +1924,12 @@ private:
     }
 
     template <class Lattice, bool ORDER3>
-    void launch_gather(unsigned gx, unsigned gy, unsigned gz)
+    void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
     {
         if (masked_)
-            launch_gather<Lattice, ORDER3, true>(gx, gy, gz);
+            launch_gather<Lattice, ORDER3, true>(global_x, global_y, global_z);
         else
-            launch_gather<Lattice, ORDER3, false>(gx, gy, gz);
+            launch_gather<Lattice, ORDER3, false>(global_x, global_y, global_z);
     }
 
     /// 壁面力一条记录的分量数，必须与 WallForceSink::record_size() 一致。
@@ -1927,19 +1942,16 @@ private:
     void launch_wall()
     {
         const int blocks = (wall_nodes_ + kThreads - 1) / kThreads;
-        moment_cut_link_wall_kernel<Lattice, ORDER3>
-            <<<blocks, kThreads, 0, stream_>>>(
-                macro_[parity_].data(), pi_post_.data(),
-                macro_[parity_ ^ 1].data(), pi_[parity_ ^ 1].data(),
-                static_cast<const std::uint8_t *>(solid_.data()),
-                static_cast<const DeviceWallLink *>(wall_links_.data()),
-                static_cast<const Index *>(wall_nodes_data_.data()),
-                static_cast<const int *>(wall_offsets_.data()), wall_nodes_,
-                static_cast<const real_t *>(zone_velocity_.data()), wall_zones_,
-                cfg_.nx, cfg_.ny, cfg_.nz, cfg_.stride, cfg_.body_force[0],
-                cfg_.body_force[1], cfg_.body_force[2], pmask_,
-                static_cast<real_t *>(wall_records_.data()), num_wall_links_,
-                diverge_);
+        moment_cut_link_wall_kernel<Lattice, ORDER3><<<blocks, kThreads, 0, stream_>>>(
+            macro_[parity_].data(), pi_post_.data(), macro_[parity_ ^ 1].data(),
+            pi_[parity_ ^ 1].data(), static_cast<const std::uint8_t *>(solid_.data()),
+            static_cast<const DeviceWallLink *>(wall_links_.data()),
+            static_cast<const Index *>(wall_nodes_data_.data()),
+            static_cast<const int *>(wall_offsets_.data()), wall_nodes_,
+            static_cast<const real_t *>(zone_velocity_.data()), wall_zones_, cfg_.transform.nx,
+            cfg_.transform.ny, cfg_.transform.nz, cfg_.stride, cfg_.body_force[0],
+            cfg_.body_force[1], cfg_.body_force[2], pmask_,
+            static_cast<real_t *>(wall_records_.data()), num_wall_links_, diverge_);
         cuda_ok(cudaGetLastError(), "cut link wall launch");
     }
 
@@ -1971,28 +1983,28 @@ private:
         }
     }
 
-    void dispatch_gather(unsigned gx, unsigned gy, unsigned gz)
+    void dispatch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
     {
         const bool order3 = cfg_.reconstruction_order >= 3;
         switch (cfg_.q)
         {
         case 9:
             if (order3)
-                launch_gather<core::lattice::D2Q9, true>(gx, gy, gz);
+                launch_gather<core::lattice::D2Q9, true>(global_x, global_y, global_z);
             else
-                launch_gather<core::lattice::D2Q9, false>(gx, gy, gz);
+                launch_gather<core::lattice::D2Q9, false>(global_x, global_y, global_z);
             return;
         case 19:
             if (order3)
-                launch_gather<core::lattice::D3Q19, true>(gx, gy, gz);
+                launch_gather<core::lattice::D3Q19, true>(global_x, global_y, global_z);
             else
-                launch_gather<core::lattice::D3Q19, false>(gx, gy, gz);
+                launch_gather<core::lattice::D3Q19, false>(global_x, global_y, global_z);
             return;
         case 27:
             if (order3)
-                launch_gather<core::lattice::D3Q27, true>(gx, gy, gz);
+                launch_gather<core::lattice::D3Q27, true>(global_x, global_y, global_z);
             else
-                launch_gather<core::lattice::D3Q27, false>(gx, gy, gz);
+                launch_gather<core::lattice::D3Q27, false>(global_x, global_y, global_z);
             return;
         default:
             throw std::invalid_argument("moment gpu: unsupported lattice");
@@ -2072,15 +2084,24 @@ private:
     {
         if (cfg_.owned != nullptr)
             return cfg_.owned[n] != 0;
+        const domain::BlockTransform &transform = cfg_.transform;
         Index rem = n;
         for (int d = 0; d < cfg_.dimension; ++d)
         {
-            const int extent =
-                d == 0 ? cfg_.nx : (d == 1 ? cfg_.ny : cfg_.nz);
+            const int extent = transform.extent(d);
+            const int halo = transform.halo(d);
             const int p = static_cast<int>(rem % static_cast<Index>(extent));
             rem /= static_cast<Index>(extent);
-            if (!cfg_.periodic[d] && (p == 0 || p == extent - 1))
+            if (p < halo || p >= extent - halo)
                 return false;
+            if (!transform.periodic(d))
+            {
+                const int axis_origin = d == 0 ? transform.origin_x
+                                               : (d == 1 ? transform.origin_y : transform.origin_z);
+                const int global_position = axis_origin + p - halo;
+                if (global_position == 0 || global_position == transform.global_extent(d) - 1)
+                    return false;
+            }
         }
         return true;
     }

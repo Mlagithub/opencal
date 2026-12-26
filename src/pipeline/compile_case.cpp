@@ -26,8 +26,10 @@
 #include <OpenCAL/communication/mpi_halo_exchange.hpp>
 #include <OpenCAL/communication/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/register_builtins.hpp>
@@ -302,11 +304,11 @@ namespace opencal
         static void validate_periodic_zones(const CompileContext &ctx)
         {
             const auto &grid = ctx.global_domain;
-            const int dims[3] = {
-                static_cast<int>(grid.Nx), static_cast<int>(grid.Ny),
-                static_cast<int>(grid.Nz == 0 ? 1 : grid.Nz)};
-            const bool periodic[3] = {grid.per_x, grid.per_y,
-                                      dims[2] > 1 && grid.per_z};
+            const domain::GridGeometry grid_geometry(grid);
+            const int dims[3] = {grid_geometry.dims().x, grid_geometry.dims().y,
+                                 grid_geometry.dims().z};
+            const bool periodic[3] = {grid_geometry.periodic(0), grid_geometry.periodic(1),
+                                      dims[2] > 1 && grid_geometry.periodic(2)};
             static const char *const axis_names[3] = {"x", "y", "z"};
 
             for (const auto &zd : ctx.prep->zones)
@@ -395,21 +397,18 @@ namespace opencal
         static void compile_preprocessing(CompileContext &ctx)
         {
             auto &s = ctx.spec;
-            ctx.global_Nx = s.grid.Nx;
-            ctx.global_Ny = s.grid.Ny;
-            ctx.global_Nz = s.grid.Nz;
+            const domain::GridGeometry configured_grid(s.grid);
+            ctx.global_Nx = configured_grid.dims().x;
+            ctx.global_Ny = configured_grid.dims().y;
+            ctx.global_Nz = configured_grid.dims().z;
 
             // 全局域描述在分解之前就定稿：坐标类观测器（PointProbe/LineProbe/
             // FlowRate/MassFlowRate）与输出元数据在两种表示下都按它换算全局
             // 格点；分解只决定本地块，不改变这里的全局尺寸与周期。
+            ctx.global_domain = s.grid;
             ctx.global_domain.Nx = ctx.global_Nx;
             ctx.global_domain.Ny = ctx.global_Ny;
-            ctx.global_domain.Nz = ctx.global_Nz == 0 ? 1 : ctx.global_Nz;
-            ctx.global_domain.domain_min = s.grid.domain_min;
-            ctx.global_domain.dx = s.grid.dx;
-            ctx.global_domain.per_x = s.grid.per_x;
-            ctx.global_domain.per_y = s.grid.per_y;
-            ctx.global_domain.per_z = s.grid.per_z;
+            ctx.global_domain.Nz = ctx.global_Nz;
 
             OPENCAL_INFO("Compiling '", s.name, "': ",
                          static_cast<long long>(ctx.global_Nx), "x",
@@ -686,30 +685,36 @@ namespace opencal
 
             sim.blocks.clear();
             sim.blocks.reserve(ctx.use_mpi ? ctx.local_domain.blocks.size() : 1u);
+            const domain::GridGeometry global_geometry(ctx.global_domain);
 
             auto add_block = [&](const communication::MpiBlockInfo *info)
                 -> SimulationAssembly::BlockState & {
                 auto &blk = sim.blocks.emplace_back();
                 if (info)
                 {
+                    ASSERT_ENSURE(info->block.per_x() == global_geometry.periodic(0) &&
+                                      info->block.per_y() == global_geometry.periodic(1) &&
+                                      info->block.per_z() == global_geometry.periodic(2),
+                                  ConfigValidationFailed, "Domain.Decomposition",
+                                  "decomposed block periodicity disagrees with the global domain");
                     blk.info = *info;
                     blk.distributed = true;
                     blk.nx = info->block.nx();
                     blk.ny = info->block.ny();
                     blk.nz = info->block.nz();
-                    // 分解过的轴按块边界处理，未分解的轴仍按全局周期设置。
-                    blk.per_x = info->block.halo_x() > 0 ? false : s.grid.per_x;
-                    blk.per_y = info->block.halo_y() > 0 ? false : s.grid.per_y;
-                    blk.per_z = info->block.halo_z() > 0 ? false : s.grid.per_z;
+                    // 分解过的轴按块边界处理，未分解的轴沿用块元数据中的周期口径。
+                    blk.per_x = info->block.halo_x() > 0 ? false : info->block.per_x();
+                    blk.per_y = info->block.halo_y() > 0 ? false : info->block.per_y();
+                    blk.per_z = info->block.halo_z() > 0 ? false : info->block.per_z();
                 }
                 else
                 {
-                    blk.nx = ctx.global_Nx;
-                    blk.ny = ctx.global_Ny;
-                    blk.nz = ctx.global_Nz == 0 ? 1 : ctx.global_Nz;
-                    blk.per_x = s.grid.per_x;
-                    blk.per_y = s.grid.per_y;
-                    blk.per_z = s.grid.per_z;
+                    blk.nx = global_geometry.dims().x;
+                    blk.ny = global_geometry.dims().y;
+                    blk.nz = global_geometry.dims().z;
+                    blk.per_x = global_geometry.periodic(0);
+                    blk.per_y = global_geometry.periodic(1);
+                    blk.per_z = global_geometry.periodic(2);
                 }
                 return blk;
             };
@@ -723,27 +728,27 @@ namespace opencal
                     blk.material_ids.assign(n, 0);
                     blk.flag_field = std::make_shared<domain::FlagField>(n);
 
-                    // 块的本地索引 0 对应 global_bounds 的下限（含 halo 偏移），
+                    // 块的本地索引 0 对应全局内存范围下限（含 halo 偏移），
                     // 越界的 halo 层在全局域外，按实壁处理。
-                    const domain::BlockDomain &block = info.block;
-                    for (core::Index local_idx = 0; local_idx < n; ++local_idx)
-                    {
-                        int gx, gy, gz;
-                        if (block.local_to_global_wrapped(local_idx, ctx.global_domain,
-                                                          gx, gy, gz))
+                    const domain::GridGeometry global_grid(ctx.global_domain);
+                    const domain::BlockGeometry geometry(info.block, global_grid);
+                    geometry.for_each_memory_cell(
+                        [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                            core::Index local_idx)
                         {
-                            const core::Index global_idx = domain::BlockDomain::global_index(
-                                gx, gy, gz, ctx.global_domain.Nx, ctx.global_domain.Ny);
-                            blk.flag_field->set_flag(
-                                local_idx, ctx.prep->flag_field.get_flag(global_idx));
-                            blk.material_ids[local_idx] = ctx.global_material_ids[global_idx];
-                        }
-                        else
-                        {
-                            blk.flag_field->set_flag(local_idx, NodeFlag::SOLID_BOUNCE_BACK);
-                            blk.material_ids[local_idx] = 0;
-                        }
-                    }
+                            if (global_grid.box().contains(global_cell))
+                            {
+                                const core::Index global_idx = global_grid.flat_index(global_cell);
+                                blk.flag_field->set_flag(local_idx,
+                                                         ctx.prep->flag_field.get_flag(global_idx));
+                                blk.material_ids[local_idx] = ctx.global_material_ids[global_idx];
+                            }
+                            else
+                            {
+                                blk.flag_field->set_flag(local_idx, NodeFlag::SOLID_BOUNCE_BACK);
+                                blk.material_ids[local_idx] = 0;
+                            }
+                        });
                 }
             }
             else

@@ -4,6 +4,7 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <vector>
@@ -58,12 +59,12 @@ public:
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (core::Index idx : indices_) {
             for (int i = 0; i < Lattice::Q; ++i) {
                 // 同 BounceBack：周期轴回绕，非周期轴越界即无邻居。
-                auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, i);
 
                 if (!opt_neighbor) continue;
 
@@ -73,7 +74,7 @@ public:
 
                 core::Index fluid_idx = *opt_neighbor;
 
-                // Use shared MovingWallOp for per-direction math (Phase 1)
+                // 方向计算复用 MovingWallOp。
                 MovingWallOp<Lattice> op;
                 op.wall_u[0] = wall_u_[0];
                 op.wall_u[1] = (Lattice::D > 1) ? wall_u_[1] : core::real_t(0);

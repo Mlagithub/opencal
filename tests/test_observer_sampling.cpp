@@ -1,6 +1,11 @@
 ﻿#include <gtest/gtest.h>
 
+#include "test_tolerances.hpp"
+
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
@@ -10,6 +15,7 @@
 #include <OpenCAL/observers/kinetic_energy.hpp>
 #include <OpenCAL/observers/moment_observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
+#include <OpenCAL/observers/point_probe.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
 #include <OpenCAL/observers/time_averaged_field.hpp>
@@ -39,10 +45,9 @@ using opencal::core::Index;
 using opencal::core::real_t;
 using opencal::domain::AnyFieldView;
 using opencal::domain::MacroFieldView;
-using opencal::observers::build_line_nodes;
-using opencal::observers::build_plane_nodes;
 using opencal::observers::LineSpec;
 using opencal::observers::PlaneSpec;
+using opencal::observers::ProbeGeometry;
 
 /// Analytic macroscopic field over a nx*ny*nz grid, filled by a callback.
 struct TestField {
@@ -90,7 +95,7 @@ TEST(ProbeGeometry, LineAlongYKeepsTransverseAxisIndex) {
     LineSpec spec;
     spec.axis = 1;
     spec.x = 2;
-    const auto nodes = build_line_nodes(macro, spec);
+    const auto nodes = ProbeGeometry::from_macro(macro).line_nodes(spec);
 
     EXPECT_EQ(nodes, (std::vector<Index>{2, 6, 10}));
 }
@@ -104,7 +109,7 @@ TEST(ProbeGeometry, LineRangeClipsToRequestedSegment) {
     spec.y = 1;
     spec.start = 1;
     spec.end = 2;
-    const auto nodes = build_line_nodes(macro, spec);
+    const auto nodes = ProbeGeometry::from_macro(macro).line_nodes(spec);
 
     EXPECT_EQ(nodes, (std::vector<Index>{5, 6}));
 }
@@ -116,7 +121,7 @@ TEST(ProbeGeometry, LineRejectsOutOfRangeTransverseIndex) {
     LineSpec spec;
     spec.axis = 1;
     spec.x = 4;
-    EXPECT_THROW(build_line_nodes(macro, spec), std::exception);
+    EXPECT_THROW(ProbeGeometry::from_macro(macro).line_nodes(spec), std::exception);
 }
 
 TEST(ProbeGeometry, LineRejectsRangeBeyondAxisExtent) {
@@ -127,7 +132,7 @@ TEST(ProbeGeometry, LineRejectsRangeBeyondAxisExtent) {
     spec.axis = 1;
     spec.start = 0;
     spec.end = 3;
-    EXPECT_THROW(build_line_nodes(macro, spec), std::exception);
+    EXPECT_THROW(ProbeGeometry::from_macro(macro).line_nodes(spec), std::exception);
 }
 
 // ── Plane geometry ───────────────────────────────────────────────────
@@ -139,7 +144,7 @@ TEST(ProbeGeometry, PlanePerpendicularToZIsContiguousSlab) {
     PlaneSpec spec;
     spec.axis = 2;
     spec.pos = 1;
-    const auto nodes = build_plane_nodes(macro, spec);
+    const auto nodes = ProbeGeometry::from_macro(macro).plane_nodes(spec);
 
     EXPECT_EQ(nodes.size(), 12u);
     EXPECT_EQ(nodes.front(), 12u);
@@ -153,7 +158,7 @@ TEST(ProbeGeometry, PlanePerpendicularToXSelectsOneColumnPerLayer) {
     PlaneSpec spec;
     spec.axis = 0;
     spec.pos = 2;
-    const auto nodes = build_plane_nodes(macro, spec);
+    const auto nodes = ProbeGeometry::from_macro(macro).plane_nodes(spec);
 
     EXPECT_EQ(nodes, (std::vector<Index>{2, 6, 10, 14, 18, 22}));
 }
@@ -165,7 +170,7 @@ TEST(ProbeGeometry, PlaneRejectsPositionBeyondAxisExtent) {
     PlaneSpec spec;
     spec.axis = 2;
     spec.pos = 2;
-    EXPECT_THROW(build_plane_nodes(macro, spec), std::exception);
+    EXPECT_THROW(ProbeGeometry::from_macro(macro).plane_nodes(spec), std::exception);
 }
 
 // ── Enstrophy ────────────────────────────────────────────────────────
@@ -185,8 +190,8 @@ TEST(Enstrophy, SolidBodyRotationMatchesVorticity) {
     auto macro = view_of(field, N, N, 1);
 
     const real_t interior = static_cast<real_t>((N - 2) * (N - 2));
-    EXPECT_NEAR(opencal::observers::enstrophy_of(macro),
-                0.5 * 4.0 * omega * omega * interior, 1e-9);
+    EXPECT_NEAR(opencal::observers::enstrophy_of(macro), 0.5 * 4.0 * omega * omega * interior,
+                kTestToleranceWide);
 }
 
 TEST(Enstrophy, EveryInteriorLayerContributesInThreeDimensions) {
@@ -208,7 +213,7 @@ TEST(Enstrophy, EveryInteriorLayerContributesInThreeDimensions) {
     const real_t interior_xy = static_cast<real_t>((N - 2) * (N - 2));
     const real_t interior_z = static_cast<real_t>(NZ - 2);
     EXPECT_NEAR(opencal::observers::enstrophy_of(macro),
-                0.5 * 4.0 * omega * omega * interior_xy * interior_z, 1e-9);
+                0.5 * 4.0 * omega * omega * interior_xy * interior_z, kTestToleranceWide);
 }
 
 // ── Strouhal 估计 ────────────────────────────────────────────────────
@@ -242,11 +247,12 @@ class TimeAveragedFieldTestAccess {
 public:
     static void prime(TimeAveragedField& observer, MacroFieldView macro) {
         SampleTarget target;
-        target.shape = {macro.nx(), macro.ny(), macro.nz()};
+        target.grid_geometry =
+            std::make_shared<opencal::domain::GridGeometry>(macro.nx(), macro.ny(), macro.nz());
         target.macro = [macro]() -> std::optional<MacroFieldView> {
             return macro;
         };
-        target.nodes = collect_inner_nodes(target);
+        target.nodes = SamplingView().collect_inner_nodes(target);
         observer.accumulators_.clear();
         observer.accumulators_.push_back(TimeAveragedField::BlockAccumulator{});
         observer.accumulators_.back().target = std::move(target);
@@ -292,7 +298,8 @@ class CuttingPlaneTestAccess {
 public:
     static void prime(CuttingPlane& observer, MacroFieldView macro) {
         SampleTarget target;
-        target.shape = {macro.nx(), macro.ny(), macro.nz()};
+        target.grid_geometry =
+            std::make_shared<opencal::domain::GridGeometry>(macro.nx(), macro.ny(), macro.nz());
         target.macro = [macro]() -> std::optional<MacroFieldView> {
             return macro;
         };
@@ -326,10 +333,10 @@ public:
     static void prime(FlowRateObserver& observer,
                       std::function<std::optional<MacroFieldView>()> entry) {
         SampleTarget target;
-        target.shape = {2, 2, 1};
+        target.grid_geometry = std::make_shared<opencal::domain::GridGeometry>(2, 2, 1);
         target.macro = std::move(entry);
-        target.nodes = collect_nodes(
-            target, [](int gx, int, int) { return gx == 0; });
+        target.nodes = SamplingView().collect_nodes(target, [](int global_x, int, int)
+                                                    { return global_x == 0; });
         observer.targets_.clear();
         observer.targets_.push_back(std::move(target));
     }
@@ -376,14 +383,14 @@ TEST(ObserverTimeAverage, MeanAndReynoldsStressFromThreeSamples) {
     EXPECT_EQ(observer.sample_count(), 3u);
 
     // 第二个样本之后：方差 2、k = 1/节点，最大应力 2/(n-1) = 2
-    EXPECT_NEAR(rows[1][0], 1.0 * nodes, 1e-9);
-    EXPECT_NEAR(rows[1][1], 2.0, 1e-9);
-    EXPECT_NEAR(rows[1][2], 2.0, 1e-12);
+    EXPECT_NEAR(rows[1][0], 1.0 * nodes, kTestToleranceWide);
+    EXPECT_NEAR(rows[1][1], 2.0, kTestToleranceWide);
+    EXPECT_NEAR(rows[1][2], 2.0, kTestTolerance);
 
     // 第三个样本之后：方差 4/3、k = 2/3/节点，最大应力 (8/3)/2 = 4/3
-    EXPECT_NEAR(rows[2][0], (2.0 / 3.0) * nodes, 1e-9);
-    EXPECT_NEAR(rows[2][1], 4.0 / 3.0, 1e-9);
-    EXPECT_NEAR(rows[2][2], 3.0, 1e-12);
+    EXPECT_NEAR(rows[2][0], (2.0 / 3.0) * nodes, kTestToleranceWide);
+    EXPECT_NEAR(rows[2][1], 4.0 / 3.0, kTestToleranceWide);
+    EXPECT_NEAR(rows[2][2], 3.0, kTestTolerance);
 }
 
 /// 累加器按块内内存下标分配（含 halo 与包络），而输出只覆盖 target.nodes。
@@ -438,6 +445,9 @@ TEST(ObserverTimeAverage, EmptyBlockKeepsBlockSuffixFromTopology) {
 
     opencal::SimulationAssembly sim;
     sim.blocks.resize(2);
+    sim.global_domain.Nx = 4;
+    sim.global_domain.Ny = 4;
+    sim.global_domain.Nz = 1;
     // 块 5：x 向 4 个自有区节点，y 向 4 个；块 7：nx=2 且 halo=1，自有区为空。
     sim.blocks[0].distributed = true;
     sim.blocks[0].info.block = opencal::domain::BlockDomain(5, 6, 4, 1, 1, 0, 0);
@@ -471,6 +481,9 @@ TEST(ObserverTimeAverage, SingleBlockOutputNameIsUnchanged) {
 
     opencal::SimulationAssembly sim;
     sim.blocks.resize(1);
+    sim.global_domain.Nx = 4;
+    sim.global_domain.Ny = 4;
+    sim.global_domain.Nz = 1;
     sim.blocks[0].nx = 4;
     sim.blocks[0].ny = 4;
     sim.blocks[0].nz = 1;
@@ -519,8 +532,8 @@ TEST(ObserverTimeAverage, MissingViewSkipsSampleWithoutPollutingState) {
     EXPECT_EQ(observer.sample_count(), 2u);
     // 两个有效样本 ux = {1, 3}：均值 2，样本方差 (1+1)/(2-1) = 2，
     // 每节点 k = 0.5*2 = 1，四节点共 4；被作废的样本不进入统计。
-    EXPECT_NEAR(second[0], 4.0, 1e-9);
-    EXPECT_NEAR(second[2], 2.0, 1e-12);
+    EXPECT_NEAR(second[0], 4.0, kTestToleranceWide);
+    EXPECT_NEAR(second[2], 2.0, kTestTolerance);
 }
 
 /// 本 rank 没有累加器（全是空块）不算缺视图：仍参与归约并返回零行，
@@ -536,9 +549,9 @@ TEST(ObserverTimeAverage, EmptyAccumulatorsParticipateAndReturnZero) {
 
     const auto row = Access::sample(observer, 0);
     ASSERT_TRUE(row.size() == 3u);
-    EXPECT_NEAR(row[0], 0.0, 1e-12);
-    EXPECT_NEAR(row[1], 0.0, 1e-12);
-    EXPECT_NEAR(row[2], 0.0, 1e-12);
+    EXPECT_NEAR(row[0], 0.0, kTestTolerance);
+    EXPECT_NEAR(row[1], 0.0, kTestTolerance);
+    EXPECT_NEAR(row[2], 0.0, kTestTolerance);
     EXPECT_EQ(observer.sample_count(), 0u);
 }
 
@@ -563,13 +576,14 @@ TEST(ObserverCuttingPlane, SelectsOneLayerAndClampsPosition) {
     EXPECT_EQ(observer.num_plane_nodes(), NY * NZ);
 
     const auto row = opencal::observers::CuttingPlaneTestAccess::sample(observer);
-    EXPECT_NEAR(row[0], 1.0, 1e-12);       // 平均密度
-    EXPECT_NEAR(row[1], 2.0, 1e-12);       // 最大速度模 = 最后一列 ix=2
+    EXPECT_NEAR(row[0], 1.0, kTestTolerance); // 平均密度
+    EXPECT_NEAR(row[1], 2.0, kTestTolerance); // 最大速度模 = 最后一列 ix=2
 }
 
 /// 分解后的两块只能按全局轴长截断切面位置。按各自块范围截断时，低 x 块
 /// 会把同一位置钳到自己的最后一层，平面被拼成两个不同的层。
-TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
+TEST(ObserverCuttingPlane, GridGeometryKeepsOnePlaneAcrossBlocks)
+{
     std::vector<opencal::SimulationAssembly::BlockState> blocks;
     for (Index id = 0; id < 2; ++id) {
         auto& blk = blocks.emplace_back();
@@ -581,11 +595,14 @@ TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
             id, blk.nx, blk.ny, blk.nz, 0, 0, 0, id * blk.nx, 0, 0);
     }
 
+    const auto grid = std::make_shared<opencal::domain::GridGeometry>(32, 2, 1);
     std::vector<opencal::observers::SampleTarget> targets;
     for (Index i = 0; i < blocks.size(); ++i) {
         opencal::observers::SampleTarget target;
         target.block = &blocks[i];
         target.block_index = i;
+        target.grid_geometry = grid;
+        target.block_geometry = opencal::observers::make_block_geometry_handle(blocks[i], *grid);
         targets.push_back(std::move(target));
     }
 
@@ -595,8 +612,8 @@ TEST(ObserverCuttingPlane, GlobalExtentKeepsOnePlaneAcrossBlocks) {
                                                            std::move(targets));
     opencal::observers::CuttingPlaneTestAccess::build(observer, 32);
 
-    // 全平面只有高 x 块在 gx=20 上的 2 个节点；低 x 块若按 16 截断会
-    // 额外贡献 gx=15 的 2 个节点。
+    // 全平面只有高 x 块在 global_x=20 上的 2 个节点；低 x 块若按 16 截断会
+    // 额外贡献 global_x=15 的 2 个节点。
     EXPECT_EQ(observer.num_plane_nodes(), 2u);
 }
 
@@ -611,7 +628,7 @@ TEST(ObserverCuttingPlane, MissingViewSkipsSampleAndRecovers) {
 
     bool available = true;
     opencal::observers::SampleTarget target;
-    target.shape = {NX, NY, NZ};
+    target.grid_geometry = std::make_shared<opencal::domain::GridGeometry>(NX, NY, NZ);
     target.macro = [&]() -> std::optional<MacroFieldView> {
         if (!available)
             return std::nullopt;
@@ -627,8 +644,8 @@ TEST(ObserverCuttingPlane, MissingViewSkipsSampleAndRecovers) {
     const auto ok =
         opencal::observers::CuttingPlaneTestAccess::sample(observer);
     ASSERT_TRUE(ok.size() == 2u);
-    EXPECT_NEAR(ok[0], 1.0, 1e-12);
-    EXPECT_NEAR(ok[1], 0.5, 1e-12);
+    EXPECT_NEAR(ok[0], 1.0, kTestTolerance);
+    EXPECT_NEAR(ok[1], 0.5, kTestTolerance);
 
     available = false;
     EXPECT_TRUE(
@@ -638,7 +655,7 @@ TEST(ObserverCuttingPlane, MissingViewSkipsSampleAndRecovers) {
     const auto again =
         opencal::observers::CuttingPlaneTestAccess::sample(observer);
     ASSERT_TRUE(again.size() == 2u);
-    EXPECT_NEAR(again[1], 0.5, 1e-12);
+    EXPECT_NEAR(again[1], 0.5, kTestTolerance);
 }
 
 /// 流量观察器缺视图时返回空且不改状态；视图恢复后结果不变。
@@ -662,8 +679,8 @@ TEST(ObserverFlowRate, MissingViewSkipsSampleAndRecovers) {
     const auto ok = opencal::observers::FlowRateTestAccess::sample(observer);
     ASSERT_TRUE(ok.size() == 2u);
     // x=0 平面上有 NY 个节点，rho=1、ux=0.5、face_area=1。
-    EXPECT_NEAR(ok[0], 0.5 * static_cast<real_t>(NY), 1e-12);
-    EXPECT_NEAR(ok[1], 0.5 * static_cast<real_t>(NY), 1e-12);
+    EXPECT_NEAR(ok[0], 0.5 * static_cast<real_t>(NY), kTestTolerance);
+    EXPECT_NEAR(ok[1], 0.5 * static_cast<real_t>(NY), kTestTolerance);
 
     available = false;
     EXPECT_TRUE(
@@ -673,7 +690,7 @@ TEST(ObserverFlowRate, MissingViewSkipsSampleAndRecovers) {
     const auto again =
         opencal::observers::FlowRateTestAccess::sample(observer);
     ASSERT_TRUE(again.size() == 2u);
-    EXPECT_NEAR(again[0], 0.5 * static_cast<real_t>(NY), 1e-12);
+    EXPECT_NEAR(again[0], 0.5 * static_cast<real_t>(NY), kTestTolerance);
 }
 
 // ── 力矩宏观快照 ─────────────────────────────────────────────────────
@@ -726,9 +743,9 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     const auto first = services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
-    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
-    EXPECT_NEAR(first->ux(0), U_PHYS, 1e-12);
-    EXPECT_NEAR(engine.current_view().u(0, 0), UX, 1e-12);
+    EXPECT_NEAR(first->rho(0), 1.0, kTestTolerance);
+    EXPECT_NEAR(first->ux(0), U_PHYS, kTestTolerance);
+    EXPECT_NEAR(engine.current_view().u(0, 0), UX, kTestTolerance);
 
     // 缓冲区跨步复用，但读取必须点名步号：别的步或别的层取不到这份数据，
     // 不会把当前步的缓冲区当成历史快照返回。
@@ -752,15 +769,15 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_NEAR(ek,
                 0.5 * static_cast<double>(NX * NY) * static_cast<double>(U_PHYS) *
                     static_cast<double>(U_PHYS),
-                1e-10);
+                kTestToleranceMedium);
     ASSERT_TRUE(stage.velocity.size() ==
                 static_cast<std::size_t>(NX * NY * 2));
     for (Index i = 0; i < NX * NY; ++i)
         for (int d = 0; d < 2; ++d)
-            EXPECT_NEAR(stage.velocity[static_cast<std::size_t>(i) * 2 +
-                                       static_cast<std::size_t>(d)],
-                        first->u(i, d), 1e-12);
-    EXPECT_NEAR(stage.velocity[0], U_PHYS, 1e-12);
+            EXPECT_NEAR(
+                stage.velocity[static_cast<std::size_t>(i) * 2 + static_cast<std::size_t>(d)],
+                first->u(i, d), kTestTolerance);
+    EXPECT_NEAR(stage.velocity[0], U_PHYS, kTestTolerance);
 
     // 引擎推进后步号变化，同步与快照才失效：新步重新物化，旧步的读取随标记
     // 一起被拒绝。
@@ -770,7 +787,7 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_EQ(services.macro_rebuilds(), 2u);
     EXPECT_EQ(services.host_syncs(), 2u);
     EXPECT_EQ(downloads, 2u);
-    EXPECT_NEAR(next->ux(0), U_PHYS, 1e-12);
+    EXPECT_NEAR(next->ux(0), U_PHYS, kTestTolerance);
     EXPECT_TRUE(services.macro_at(1, 0).has_value());
     EXPECT_FALSE(services.macro_at(0, 0).has_value());
 
@@ -835,7 +852,7 @@ TEST(ObserverMacroSnapshot, RestoreInvalidatesSameKeySnapshotCache) {
     const auto first = services_ptr->macro(
         opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(first.has_value());
-    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+    EXPECT_NEAR(first->rho(0), 1.0, kTestTolerance);
     EXPECT_EQ(services_ptr->macro_rebuilds(), 1u);
     ASSERT_TRUE(services_ptr->macro_at(0, 0).has_value());
 
@@ -850,7 +867,7 @@ TEST(ObserverMacroSnapshot, RestoreInvalidatesSameKeySnapshotCache) {
         opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(restored.has_value());
     EXPECT_EQ(services_ptr->macro_rebuilds(), 2u);
-    EXPECT_NEAR(restored->rho(0), 2.5, 1e-12);
+    EXPECT_NEAR(restored->rho(0), 2.5, kTestTolerance);
 }
 
 /// 动能先于宏观场被查询时也必须自行物化快照（含半力修正），随后能谱与
@@ -902,20 +919,20 @@ TEST(ObserverMacroSnapshot, KineticEnergyMaterialisesPhysicalSnapshotFirst) {
     EXPECT_NEAR(ek,
                 0.5 * static_cast<double>(NX * NY) * static_cast<double>(U_PHYS) *
                     static_cast<double>(U_PHYS),
-                1e-10);
+                kTestToleranceMedium);
     EXPECT_TRUE(services.macro_at(0, 0).has_value());
 
     opencal::observers::MomentSpectrumStage stage;
     services.stage_spectrum(stage);
     ASSERT_TRUE(stage.velocity.size() ==
                 static_cast<std::size_t>(NX * NY * 2));
-    EXPECT_NEAR(stage.velocity[0], U_PHYS, 1e-12);
+    EXPECT_NEAR(stage.velocity[0], U_PHYS, kTestTolerance);
     EXPECT_EQ(services.macro_rebuilds(), 1u);
     EXPECT_EQ(services.host_syncs(), 1u);
 
     const auto snapshot = services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(snapshot.has_value());
-    EXPECT_NEAR(snapshot->ux(0), U_PHYS, 1e-12);
+    EXPECT_NEAR(snapshot->ux(0), U_PHYS, kTestTolerance);
     EXPECT_EQ(services.macro_rebuilds(), 1u);
     EXPECT_TRUE(services.macro_at(0, 0).has_value());
     EXPECT_FALSE(services.macro_at(1, 0).has_value());
@@ -941,6 +958,16 @@ opencal::SimulationAssembly::BlockState make_macro_block(Index nx, Index ny) {
     d.has_force_field = false;
     d.macro_storage = storage;
     d.macro_view.emplace(*storage, nx, ny, 1);
+    return blk;
+}
+
+/// 一块没有分布、因而没有宏观视图的块：块域本身合法，只缺宏观场。
+opencal::SimulationAssembly::BlockState make_plain_block(Index nx, Index ny)
+{
+    opencal::SimulationAssembly::BlockState blk;
+    blk.nx = nx;
+    blk.ny = ny;
+    blk.nz = 1;
     return blk;
 }
 
@@ -1015,14 +1042,14 @@ TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {
 
     const auto aux = services.macro(opencal::observers::MacroRef{1, 1});
     ASSERT_TRUE(aux.has_value());
-    EXPECT_NEAR(aux->rho(0), 3.0, 1e-12);
-    EXPECT_NEAR(aux->ux(0), real_t(0.3), 1e-12);
+    EXPECT_NEAR(aux->rho(0), 3.0, kTestTolerance);
+    EXPECT_NEAR(aux->ux(0), real_t(0.3), kTestTolerance);
 
     // 全地址入口：第 0 块的第 0 个分布。
     const auto first =
         services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(first.has_value());
-    EXPECT_NEAR(first->rho(0), 1.0, 1e-12);
+    EXPECT_NEAR(first->rho(0), 1.0, kTestTolerance);
 
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{2, 0}).has_value());
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 5}).has_value());
@@ -1093,8 +1120,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRejectNonZeroAddress) {
     const auto snapshot = services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(snapshot.has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
-    EXPECT_NEAR(snapshot->rho(0), 1.0, 1e-12);
-    EXPECT_NEAR(snapshot->ux(0), UX, 1e-12);
+    EXPECT_NEAR(snapshot->rho(0), 1.0, kTestTolerance);
+    EXPECT_NEAR(snapshot->ux(0), UX, kTestTolerance);
 
     ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
     EXPECT_EQ(services.macro_rebuilds(), 1u);
@@ -1109,20 +1136,30 @@ constexpr Index kGlobalNx = 4;
 constexpr Index kGlobalNy = 2;
 constexpr Index kGlobalNodes = kGlobalNx * kGlobalNy;
 constexpr real_t kMultiForceX = real_t(0.4);
+constexpr real_t kDensitySlopeX = real_t(0.1);
+constexpr real_t kDensitySlopeY = real_t(0.01);
+constexpr real_t kUxSlopeX = real_t(0.01);
+constexpr real_t kUxSlopeY = real_t(0.02);
+constexpr real_t kUySlopeX = real_t(0.03);
+constexpr real_t kUySlopeY = real_t(0.01);
+constexpr real_t kMultiRelaxationOmega = real_t(1.9);
+constexpr Index kExpectedMemoryIndex = 6;
+constexpr int kWideBlockNx = 6;
 
-real_t multi_rho(int gx, int gy, real_t offset)
+real_t multi_rho(int global_x, int global_y, real_t offset)
 {
-    return real_t(1) + real_t(0.1 * gx + 0.01 * gy) + offset;
+    return real_t(1) + (kDensitySlopeX * real_t(global_x) + kDensitySlopeY * real_t(global_y)) +
+           offset;
 }
 
-real_t multi_ux(int gx, int gy, real_t offset)
+real_t multi_ux(int global_x, int global_y, real_t offset)
 {
-    return real_t(0.01 * (gx + 1) + 0.02 * gy) + offset;
+    return (kUxSlopeX * real_t(global_x + 1) + kUxSlopeY * real_t(global_y)) + offset;
 }
 
-real_t multi_uy(int gx, int gy, real_t offset)
+real_t multi_uy(int global_x, int global_y, real_t offset)
 {
-    return real_t(-0.03 * (gx + 1) + 0.01 * gy) + offset;
+    return (-kUySlopeX * real_t(global_x + 1) + kUySlopeY * real_t(global_y)) + offset;
 }
 
 /// 两块沿 x 方向划分的 2D 力矩引擎：块内 nx 包含两侧各一层 halo。
@@ -1130,14 +1167,14 @@ std::unique_ptr<MultiBlockEngine> make_two_block_engine()
 {
     using Block = MultiBlockEngine::block_t;
     std::vector<std::unique_ptr<Block>> blocks;
-    for (int bi = 0; bi < 2; ++bi)
+    for (int local_block_index = 0; local_block_index < 2; ++local_block_index)
     {
-        const Index id = (bi == 0) ? Index{0} : Index{3};
+        const Index id = (local_block_index == 0) ? Index{0} : Index{3};
         const int nx = static_cast<int>(kGlobalNx / 2) + 2;
         const int ny = static_cast<int>(kGlobalNy);
-        const Index ox = (bi == 0) ? Index{0} : kGlobalNx / 2;
-        opencal::domain::BlockDomain bd(id, nx, ny, 1, 1, 0, 0, ox, 0, 0, 0,
-                                        true, true, true);
+        const Index ox = (local_block_index == 0) ? Index{0} : kGlobalNx / 2;
+        opencal::domain::BlockDomain block_domain(id, nx, ny, 1, 1, 0, 0, ox, 0, 0, 0, true, true,
+                                                  true);
         MultiBlockEngine::grid_t grid;
         grid.nx = nx;
         grid.ny = ny;
@@ -1145,8 +1182,8 @@ std::unique_ptr<MultiBlockEngine> make_two_block_engine()
         grid.periodic = {true, true, true};
         std::vector<std::uint8_t> solid(static_cast<std::size_t>(nx * ny), 0);
         std::vector<opencal::core::SurfaceData> links;
-        blocks.push_back(std::make_unique<Block>(
-            bd, grid, std::move(solid), std::move(links), real_t(1.9)));
+        blocks.push_back(std::make_unique<Block>(block_domain, grid, std::move(solid),
+                                                 std::move(links), kMultiRelaxationOmega));
     }
     opencal::GridSpec spec;
     spec.Nx = kGlobalNx;
@@ -1161,25 +1198,30 @@ std::unique_ptr<MultiBlockEngine> make_two_block_engine()
 
 void fill_two_block_layer(MultiBlockEngine& engine, int layer, real_t offset)
 {
-    for (int bi = 0; bi < engine.num_local_blocks(); ++bi)
+    for (int local_block_index = 0; local_block_index < engine.num_local_blocks();
+         ++local_block_index)
     {
-        auto& blk = engine.block(bi);
-        const auto& bd = blk.bd;
+        auto &blk = engine.block(local_block_index);
+        const auto &block_domain = blk.block_domain;
+        const opencal::domain::GridGeometry local_geometry(block_domain.nx(), block_domain.ny(),
+                                                           block_domain.nz());
+        const opencal::domain::GridGeometry unit_geometry(1, 1, 1);
+        const opencal::domain::BlockGeometry block_geometry(block_domain, unit_geometry);
         MultiBlockEngine::view_t view(blk.storage->state(layer));
-        for (Index lz = 0; lz < bd.nz(); ++lz)
-            for (Index ly = 0; ly < bd.ny(); ++ly)
-                for (Index lx = 0; lx < bd.nx(); ++lx)
+        for (Index lz = 0; lz < block_domain.nz(); ++lz)
+            for (Index ly = 0; ly < block_domain.ny(); ++ly)
+                for (Index lx = 0; lx < block_domain.nx(); ++lx)
                 {
-                    const int gx = static_cast<int>(lx) - bd.halo_x() +
-                                   static_cast<int>(bd.off_x());
-                    const int gy = static_cast<int>(ly) - bd.halo_y() +
-                                   static_cast<int>(bd.off_y());
-                    const Index n = bd.coord_to_index(
-                        static_cast<int>(lx), static_cast<int>(ly),
-                        static_cast<int>(lz));
-                    view.set_rho(n, multi_rho(gx, gy, offset));
-                    view.set_u(n, 0, multi_ux(gx, gy, offset));
-                    view.set_u(n, 1, multi_uy(gx, gy, offset));
+                    const opencal::core::LatticeIndex memory_cell{
+                        static_cast<int>(lx), static_cast<int>(ly), static_cast<int>(lz)};
+                    const opencal::core::LatticeIndex global_cell =
+                        block_geometry.to_global(memory_cell);
+                    const int global_x = global_cell.x;
+                    const int global_y = global_cell.y;
+                    const Index n = local_geometry.flat_index(memory_cell);
+                    view.set_rho(n, multi_rho(global_x, global_y, offset));
+                    view.set_u(n, 0, multi_ux(global_x, global_y, offset));
+                    view.set_u(n, 1, multi_uy(global_x, global_y, offset));
                     for (int c = 0; c < 3; ++c)
                         view.set_pi(n, c, real_t(0.01 * (c + 1)) + offset);
                 }
@@ -1218,27 +1260,32 @@ TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
     EXPECT_FALSE(services.macro_at(0, 1, 0).has_value());
 
     double expected_ek = 0.0;
-    for (int bi = 0; bi < engine->num_local_blocks(); ++bi)
+    for (int local_block_index = 0; local_block_index < engine->num_local_blocks();
+         ++local_block_index)
     {
         const auto snapshot = services.macro(
-            opencal::observers::MacroRef{static_cast<std::size_t>(bi), 0});
+            opencal::observers::MacroRef{static_cast<std::size_t>(local_block_index), 0});
         ASSERT_TRUE(snapshot.has_value());
-        const auto& bd = engine->block(bi).bd;
-        for (Index lz = 0; lz < bd.nz(); ++lz)
-            for (Index ly = 0; ly < bd.ny(); ++ly)
-                for (Index lx = 0; lx < bd.nx(); ++lx)
+        const auto &block_domain = engine->block(local_block_index).block_domain;
+        const opencal::domain::GridGeometry local_geometry(block_domain.nx(), block_domain.ny(),
+                                                           block_domain.nz());
+        const opencal::domain::GridGeometry unit_geometry(1, 1, 1);
+        const opencal::domain::BlockGeometry block_geometry(block_domain, unit_geometry);
+        for (Index lz = 0; lz < block_domain.nz(); ++lz)
+            for (Index ly = 0; ly < block_domain.ny(); ++ly)
+                for (Index lx = 0; lx < block_domain.nx(); ++lx)
                 {
-                    const int gx = static_cast<int>(lx) - bd.halo_x() +
-                                   static_cast<int>(bd.off_x());
-                    const int gy = static_cast<int>(ly) - bd.halo_y() +
-                                   static_cast<int>(bd.off_y());
-                    const Index n = bd.coord_to_index(
-                        static_cast<int>(lx), static_cast<int>(ly),
-                        static_cast<int>(lz));
+                    const opencal::core::LatticeIndex memory_cell{
+                        static_cast<int>(lx), static_cast<int>(ly), static_cast<int>(lz)};
+                    const opencal::core::LatticeIndex global_cell =
+                        block_geometry.to_global(memory_cell);
+                    const int global_x = global_cell.x;
+                    const int global_y = global_cell.y;
+                    const Index n = local_geometry.flat_index(memory_cell);
                     const bool inner =
-                        lx >= bd.inner_x_begin() && lx < bd.inner_x_end() &&
-                        ly >= bd.inner_y_begin() && ly < bd.inner_y_end() &&
-                        lz >= bd.inner_z_begin() && lz < bd.inner_z_end();
+                        lx >= block_domain.inner_x_begin() && lx < block_domain.inner_x_end() &&
+                        ly >= block_domain.inner_y_begin() && ly < block_domain.inner_y_end() &&
+                        lz >= block_domain.inner_z_begin() && lz < block_domain.inner_z_end();
                     if (!inner)
                     {
                         // halo 不携带有效场值：快照写零，采样/输出只读内区。
@@ -1247,20 +1294,19 @@ TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
                         EXPECT_EQ(snapshot->uy(n), real_t(0));
                         continue;
                     }
-                    const real_t rho = multi_rho(gx, gy, real_t(0));
+                    const real_t rho = multi_rho(global_x, global_y, real_t(0));
                     const real_t ux =
-                        multi_ux(gx, gy, real_t(0)) +
-                        kMultiForceX / (real_t(2) * rho);
-                    const real_t uy = multi_uy(gx, gy, real_t(0));
-                    EXPECT_NEAR(snapshot->rho(n), rho, 1e-12);
-                    EXPECT_NEAR(snapshot->ux(n), ux, 1e-12);
-                    EXPECT_NEAR(snapshot->uy(n), uy, 1e-12);
+                        multi_ux(global_x, global_y, real_t(0)) + kMultiForceX / (real_t(2) * rho);
+                    const real_t uy = multi_uy(global_x, global_y, real_t(0));
+                    EXPECT_NEAR(snapshot->rho(n), rho, kTestTolerance);
+                    EXPECT_NEAR(snapshot->ux(n), ux, kTestTolerance);
+                    EXPECT_NEAR(snapshot->uy(n), uy, kTestTolerance);
                     expected_ek += 0.5 * static_cast<double>(rho) *
                                    (static_cast<double>(ux) * ux +
                                     static_cast<double>(uy) * uy);
                 }
     }
-    EXPECT_NEAR(services.kinetic_energy(), expected_ek, 1e-9);
+    EXPECT_NEAR(services.kinetic_energy(), expected_ek, kTestToleranceWide);
     EXPECT_EQ(services.macro_rebuilds(), 1u);
 
     opencal::observers::MomentSpectrumStage stage;
@@ -1271,22 +1317,20 @@ TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
     EXPECT_EQ(stage.dim, 2);
     ASSERT_TRUE(stage.velocity.size() ==
                 static_cast<std::size_t>(kGlobalNodes * 2));
-    for (Index gy = 0; gy < kGlobalNy; ++gy)
-        for (Index gx = 0; gx < kGlobalNx; ++gx)
+    for (Index global_y = 0; global_y < kGlobalNy; ++global_y)
+        for (Index global_x = 0; global_x < kGlobalNx; ++global_x)
         {
-            const real_t rho = multi_rho(
-                static_cast<int>(gx), static_cast<int>(gy), real_t(0));
-            const real_t ux = multi_ux(static_cast<int>(gx),
-                                       static_cast<int>(gy), real_t(0)) +
-                              kMultiForceX / (real_t(2) * rho);
-            const real_t uy = multi_uy(static_cast<int>(gx),
-                                       static_cast<int>(gy), real_t(0));
-            const Index global = gx + kGlobalNx * gy;
-            EXPECT_NEAR(stage.velocity[2 * static_cast<std::size_t>(global)],
-                        ux, 1e-12);
-            EXPECT_NEAR(
-                stage.velocity[2 * static_cast<std::size_t>(global) + 1], uy,
-                1e-12);
+            const real_t rho =
+                multi_rho(static_cast<int>(global_x), static_cast<int>(global_y), real_t(0));
+            const real_t ux =
+                multi_ux(static_cast<int>(global_x), static_cast<int>(global_y), real_t(0)) +
+                kMultiForceX / (real_t(2) * rho);
+            const real_t uy =
+                multi_uy(static_cast<int>(global_x), static_cast<int>(global_y), real_t(0));
+            const Index global = global_x + kGlobalNx * global_y;
+            EXPECT_NEAR(stage.velocity[2 * static_cast<std::size_t>(global)], ux, kTestTolerance);
+            EXPECT_NEAR(stage.velocity[2 * static_cast<std::size_t>(global) + 1], uy,
+                        kTestTolerance);
         }
     EXPECT_EQ(services.macro_rebuilds(), 1u);
 
@@ -1302,16 +1346,18 @@ TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
     EXPECT_FALSE(services.macro_at(0, 0, 0).has_value());
     EXPECT_TRUE(services.macro_at(0, 0, 1).has_value());
     EXPECT_TRUE(services.macro_at(1, 0, 1).has_value());
-    const auto& bd0 = engine->block(0).bd;
-    const Index inner0 = bd0.coord_to_index(
-        static_cast<int>(bd0.inner_x_begin()),
-        static_cast<int>(bd0.inner_y_begin()),
-        static_cast<int>(bd0.inner_z_begin()));
-    EXPECT_NEAR(advanced->rho(inner0), multi_rho(0, 0, real_t(0.25)), 1e-12);
+    const auto &block0_domain = engine->block(0).block_domain;
+    const opencal::domain::GridGeometry local_geometry0(block0_domain.nx(), block0_domain.ny(),
+                                                        block0_domain.nz());
+    const Index inner0 = local_geometry0.flat_index(
+        opencal::core::LatticeIndex{static_cast<int>(block0_domain.inner_x_begin()),
+                                    static_cast<int>(block0_domain.inner_y_begin()),
+                                    static_cast<int>(block0_domain.inner_z_begin())});
+    EXPECT_NEAR(advanced->rho(inner0), multi_rho(0, 0, real_t(0.25)), kTestTolerance);
     EXPECT_NEAR(advanced->ux(inner0),
                 multi_ux(0, 0, real_t(0.25)) +
                     kMultiForceX / (real_t(2) * multi_rho(0, 0, real_t(0.25))),
-                1e-12);
+                kTestTolerance);
 }
 
 /// 同一 rank 上局部块层号不一致时必须一致失败：宏观快照、动能与能谱都
@@ -1358,6 +1404,9 @@ struct RecordingServices final : opencal::observers::IObservationServices {
 /// {0,0} 与 {1,0}，取数前不触发服务调用，每个目标只调用一次。
 TEST(ObserverSampling, MakeSampleTargetsBindsOneAddressPerBlock) {
     opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = 2;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.push_back(make_macro_block(2, 2));
     sim.blocks.push_back(make_macro_block(2, 2));
 
@@ -1370,7 +1419,7 @@ TEST(ObserverSampling, MakeSampleTargetsBindsOneAddressPerBlock) {
     EXPECT_TRUE(services.requests.empty());
 
     for (const auto& target : targets)
-        EXPECT_TRUE(opencal::observers::live_macro(target).has_value());
+        EXPECT_TRUE(opencal::observers::SamplingView().live_macro(target).has_value());
 
     ASSERT_TRUE(services.requests.size() == 2u);
     EXPECT_EQ(services.requests[0].block, 0u);
@@ -1383,6 +1432,9 @@ TEST(ObserverSampling, MakeSampleTargetsBindsOneAddressPerBlock) {
 /// 里的 halo 与固壁不能进入残差统计。
 TEST(ObserverSampling, ConvergenceTargetsBackfillFluidNodes) {
     opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = 3;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.resize(2);
     const std::vector<std::vector<Index>> fluid{{0, 1, 3, 4}, {1, 2, 4, 5}};
     for (std::size_t b = 0; b < sim.blocks.size(); ++b) {
@@ -1401,7 +1453,7 @@ TEST(ObserverSampling, ConvergenceTargetsBackfillFluidNodes) {
     for (const auto& target : targets)
         EXPECT_TRUE(target.nodes.empty());
 
-    opencal::observers::fill_fluid_nodes(targets);
+    opencal::observers::SamplingView().fill_fluid_nodes(targets);
 
     // 每个目标的采样节点数等于本块流体节点数（6 个节点里只有 4 个是流体）。
     for (std::size_t b = 0; b < targets.size(); ++b) {
@@ -1423,7 +1475,7 @@ TEST(ObserverSampling, LiveMacroCallsBoundEntryPerBlock) {
         return services.macro(opencal::observers::MacroRef{7, 0});
     };
 
-    const auto view = opencal::observers::live_macro(target);
+    const auto view = opencal::observers::SamplingView().live_macro(target);
     EXPECT_FALSE(view.has_value());
     ASSERT_TRUE(services.requests.size() == 1u);
     EXPECT_EQ(services.requests.front().block, 7u);
@@ -1431,7 +1483,7 @@ TEST(ObserverSampling, LiveMacroCallsBoundEntryPerBlock) {
 
     // 没有绑定入口的目标不再有隐含回退：直接返回空。
     opencal::observers::SampleTarget unbound;
-    EXPECT_FALSE(opencal::observers::live_macro(unbound).has_value());
+    EXPECT_FALSE(opencal::observers::SamplingView().live_macro(unbound).has_value());
 }
 
 /// 动能只经服务入口取数：块自身没有常驻宏观视图时仍得到非零动能。
@@ -1459,9 +1511,12 @@ TEST(ObserverKineticEnergy, ReadsMacroThroughServicesOnly) {
     block.ny = 2;
     block.nz = 1;
 
+    const auto grid = std::make_shared<opencal::domain::GridGeometry>(2, 2, 1);
     opencal::observers::SampleTarget target;
     target.block = &block;
     target.block_index = 0;
+    target.grid_geometry = grid;
+    target.block_geometry = opencal::observers::make_block_geometry_handle(block, *grid);
     target.macro = [&services]() {
         return services.macro(opencal::observers::MacroRef{0, 0});
     };
@@ -1473,7 +1528,7 @@ TEST(ObserverKineticEnergy, ReadsMacroThroughServicesOnly) {
     ASSERT_TRUE(ek.size() == 1u);
     EXPECT_GT(ek.front(), real_t(0));
     // 4 个节点，rho=1，ux=0.25。
-    EXPECT_NEAR(ek.front(), 0.5 * 4.0 * 0.25 * 0.25, 1e-12);
+    EXPECT_NEAR(ek.front(), 0.5 * 4.0 * 0.25 * 0.25, kTestTolerance);
 }
 
 
@@ -1481,42 +1536,137 @@ TEST(ObserverKineticEnergy, ReadsMacroThroughServicesOnly) {
 /// 返回，其他 rank 继续归约就会挂死；装配期必须直接报错。
 TEST(ObserverAssembly, RejectsHeterogeneousBlocksWithoutMacroView) {
     opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = 2;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.push_back(make_macro_block(2, 2));
-    sim.blocks.emplace_back();
+    sim.blocks.push_back(make_plain_block(2, 2));
 
     opencal::observers::PdfObservationServices services(sim);
-    EXPECT_THROW(
-        opencal::observers::require_macro_views_everywhere(sim, services),
-        std::exception);
+    // 全局域已解析，拒绝只能来自缺宏观视图的块，而不是更早的几何检查。
+    try
+    {
+        opencal::observers::SamplingView().require_macro_views(sim, services);
+        ADD_FAILURE() << "a block without a macro view must be rejected";
+    }
+    catch (const opencal::ConfigValidationFailed &error)
+    {
+        EXPECT_NE(std::string(error.what()).find("macro view"), std::string::npos) << error.what();
+    }
 }
 
 /// 全部块都能取到视图时不得误报。
 TEST(ObserverAssembly, AcceptsBlocksThatAllExposeMacroView) {
     opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = 3;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.push_back(make_macro_block(2, 2));
     sim.blocks.push_back(make_macro_block(3, 1));
 
     opencal::observers::PdfObservationServices services(sim);
-    EXPECT_NO_THROW(
-        opencal::observers::require_macro_views_everywhere(sim, services));
+    EXPECT_NO_THROW(opencal::observers::SamplingView().require_macro_views(sim, services));
 }
 
 /// PDF 服务入口下两块都能取到视图时不得误报；缺一块必须拒绝，否则其余
 /// rank 会继续进入归约而挂死。
 TEST(ObserverAssembly, RejectsMissingBlockThroughPdfServices) {
     opencal::SimulationAssembly sim;
+    sim.global_domain.Nx = 3;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.push_back(make_macro_block(2, 2));
     sim.blocks.push_back(make_macro_block(3, 1));
 
     opencal::observers::PdfObservationServices services(sim);
-    EXPECT_NO_THROW(
-        opencal::observers::require_macro_views_everywhere(sim, services));
+    EXPECT_NO_THROW(opencal::observers::SamplingView().require_macro_views(sim, services));
 
     // 追加一块没有分布的块：它没有宏观场，装配期判定必须失败。
-    sim.blocks.emplace_back();
-    EXPECT_THROW(
-        opencal::observers::require_macro_views_everywhere(sim, services),
-        std::exception);
+    sim.blocks.push_back(make_plain_block(2, 2));
+    try
+    {
+        opencal::observers::SamplingView().require_macro_views(sim, services);
+        ADD_FAILURE() << "a block without a macro view must be rejected";
+    }
+    catch (const opencal::ConfigValidationFailed &error)
+    {
+        EXPECT_NE(std::string(error.what()).find("macro view"), std::string::npos) << error.what();
+    }
+}
+
+TEST(ObserverSampling, SamplingViewBindsRealGeometryAndReportsLookupStatuses)
+{
+    opencal::domain::BlockDomain domain(0, 4, 4, 1, 0, 0, 0, 0, 0, 0, 0, /*per_x=*/true, false,
+                                        false);
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].distributed = true;
+    sim.blocks[0].info.block = domain;
+    const auto grid = std::make_shared<opencal::domain::GridGeometry>(4, 4, 1, true, false, false);
+
+    opencal::observers::SampleTarget target;
+    target.block = &sim.blocks[0];
+    target.grid_geometry = grid;
+    target.block_geometry = opencal::observers::make_block_geometry_handle(sim.blocks[0], *grid);
+
+    const opencal::observers::SamplingView view;
+    EXPECT_EQ(view.box(target), (opencal::domain::BlockGeometry(domain, *grid).memory_box()));
+    EXPECT_EQ(view.to_global(target, 0), (opencal::core::LatticeIndex{0, 0, 0}));
+    EXPECT_EQ(view.to_global(target, 5), (opencal::core::LatticeIndex{1, 1, 0}));
+    EXPECT_THROW(view.to_global(target, 16), ::InvalidArgument);
+
+    const auto found = view.to_local(target, opencal::core::LatticeIndex{2, 1, 0});
+    EXPECT_EQ(found.status, opencal::domain::MemoryLookupStatus::Found);
+    EXPECT_EQ(found.index, kExpectedMemoryIndex);
+    EXPECT_EQ(view.to_local(target, opencal::core::LatticeIndex{0, 4, 0}).status,
+              opencal::domain::MemoryLookupStatus::NotFound);
+    EXPECT_EQ(view.collect_inner_nodes(target).size(), std::size_t(16));
+
+    // 超宽块（块宽 6、halo 1）在周期 4 的全局域里对同一全局单元有两个图像。
+    opencal::domain::BlockDomain wide_domain(1, kWideBlockNx, 4, 1, 1, 0, 0, 0, 0, 0, 0, true,
+                                             false, false);
+    opencal::SimulationAssembly wide_sim;
+    wide_sim.blocks.resize(1);
+    wide_sim.blocks[0].distributed = true;
+    wide_sim.blocks[0].info.block = wide_domain;
+    const auto small_grid =
+        std::make_shared<opencal::domain::GridGeometry>(4, 4, 1, true, false, false);
+    opencal::observers::SampleTarget wide_target;
+    wide_target.block = &wide_sim.blocks[0];
+    wide_target.grid_geometry = small_grid;
+    wide_target.block_geometry =
+        opencal::observers::make_block_geometry_handle(wide_sim.blocks[0], *small_grid);
+    EXPECT_EQ(view.to_local(wide_target, opencal::core::LatticeIndex{0, 0, 0}).status,
+              opencal::domain::MemoryLookupStatus::Ambiguous);
+}
+
+TEST(ObserverSampling, PointProbeRejectsAmbiguousPeriodicLookup)
+{
+    opencal::domain::BlockDomain wide_domain(1, kWideBlockNx, 4, 1, 1, 0, 0, 0, 0, 0, 0, true,
+                                             false, false);
+    opencal::SimulationAssembly sim;
+    sim.blocks.resize(1);
+    sim.blocks[0].distributed = true;
+    sim.blocks[0].info.block = wide_domain;
+    sim.blocks[0].info.owner_rank = 0;
+    sim.global_domain.Nx = 4;
+    sim.global_domain.Ny = 4;
+    sim.global_domain.Nz = 1;
+    sim.global_domain.per_x = true;
+
+    opencal::Config run_config;
+    opencal::preprocessing::PreprocessingResult prep;
+    opencal::pipeline::Driver driver;
+    opencal::observers::EmptyObservationServices services;
+    const auto path = std::filesystem::temp_directory_path() / "opencal_point_probe_ambiguous.csv";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    opencal::pipeline::ObserverFactoryArgs args{
+        cfg::View{nullptr}, 1,    path.string(), std::string(), sim,
+        run_config,         prep, driver,        services};
+    opencal::observers::PointProbe probe;
+    EXPECT_THROW(probe.configure_impl(args), opencal::ConfigValidationFailed);
+    std::filesystem::remove(path, ec);
 }
 
 } // namespace

@@ -107,7 +107,10 @@ void Voxelizer::voxelize(
                     domain_min[1] + static_cast<core::real_t>(y) * dx[1],
                     domain_min[2] + static_cast<core::real_t>(z) * dx[2]
                 };
-                core::Index idx = domain::BlockDomain::coord_to_index_static(x, y, z, Nx, Ny);
+                core::Index idx = core::lattice_flat_index(
+                    core::LatticeIndex{static_cast<int>(x), static_cast<int>(y),
+                                       static_cast<int>(z)},
+                    static_cast<int>(Nx), static_cast<int>(Ny));
 
                 if (is_inside(p)) {
                     flag_field.set_flag(idx, solid_flag);

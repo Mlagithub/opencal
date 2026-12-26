@@ -7,9 +7,13 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -161,6 +165,88 @@ void global_barrier() {
                            "MPI_Barrier failed");
     }
 #endif
+}
+
+void verify_halo_key_symmetry(const std::vector<HaloKeySetDigest> &local_digests)
+{
+#ifdef OPENCAL_ENABLE_MPI
+    auto &guard = MpiGuard::instance();
+    if (guard.enabled() && guard.size() > 1)
+    {
+        // 摘要和长度以 64 位整数传输，避免 f32 构建下 32 位整数超出尾数精度。
+        std::vector<std::uint64_t> payload;
+        payload.push_back(static_cast<std::uint64_t>(local_digests.size()));
+        for (const auto &digest : local_digests)
+        {
+            payload.push_back(static_cast<std::uint64_t>(digest.peer_rank));
+            payload.push_back(static_cast<std::uint64_t>(digest.key_count));
+            payload.push_back(digest.digest);
+        }
+        std::vector<std::uint64_t> prefixed;
+        prefixed.push_back(static_cast<std::uint64_t>(payload.size()));
+        prefixed.insert(prefixed.end(), payload.begin(), payload.end());
+
+        const auto gathered =
+            compi::collectives::allgather_packed_range<std::uint64_t>(mpi_ctx(), prefixed);
+
+        // allgather_packed_range 返回的是已解帧的拼接 payload；每段自带长度
+        // 前缀，按段长度逐段消费即可定位每个 rank 的记录。
+        const std::size_t rank_count = static_cast<std::size_t>(guard.size());
+        std::map<int, std::map<int, std::pair<std::size_t, std::uint64_t>>> records;
+        std::size_t cursor = 0;
+        for (std::size_t rank = 0; rank < rank_count; ++rank)
+        {
+            if (cursor >= gathered.size())
+                ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                              "gathered halo digest stream is shorter than expected");
+            const std::size_t length = static_cast<std::size_t>(gathered[cursor++]);
+            if (cursor + length > gathered.size())
+                ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                              "gathered halo digest stream carries a truncated record");
+            if (length < 1)
+                ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                              "gathered halo digest record is empty");
+            const std::size_t peer_count = static_cast<std::size_t>(gathered[cursor]);
+            if (length != 1 + peer_count * 3)
+                ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                              "gathered halo digest record has an inconsistent length");
+            std::size_t offset = cursor + 1;
+            for (std::size_t i = 0; i < peer_count; ++i)
+            {
+                const int peer = static_cast<int>(gathered[offset]);
+                const std::size_t keys = static_cast<std::size_t>(gathered[offset + 1]);
+                const std::uint64_t digest_value = gathered[offset + 2];
+                records[static_cast<int>(rank)][peer] = {keys, digest_value};
+                offset += 3;
+            }
+            cursor += 1 + length - 1;
+        }
+
+        for (const auto &[rank, peers] : records)
+        {
+            for (const auto &[peer, digest] : peers)
+            {
+                if (peer < 0 || peer >= static_cast<int>(rank_count) || peer == rank)
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                                  "rank " + std::to_string(rank) +
+                                      " reports a halo key set for invalid peer rank " +
+                                      std::to_string(peer));
+                const auto reverse_rank = records.find(peer);
+                if (reverse_rank == records.end())
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                                  "rank " + std::to_string(rank) + " communicates with rank " +
+                                      std::to_string(peer) + " but no record exists for that rank");
+                const auto reverse_peer = reverse_rank->second.find(rank);
+                if (reverse_peer == reverse_rank->second.end() || reverse_peer->second != digest)
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "HaloTagSymmetry",
+                                  "halo key set between ranks " + std::to_string(rank) + " and " +
+                                      std::to_string(peer) +
+                                      " is asymmetric (count/hash disagree)");
+            }
+        }
+    }
+#endif
+    (void)local_digests;
 }
 
 } // namespace opencal::communication

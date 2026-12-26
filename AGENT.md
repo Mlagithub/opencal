@@ -40,6 +40,43 @@ for (int i = 0; i < n; ++i) sum += a[i];
 for (int i = 0; i < n; ++i) sum += a[i];
 ```
 
+## C++ 几何、命名与自由函数约定
+
+以下约定适用于新增或修改的 C++ 代码，旧文件随触达逐步收敛，不做全仓一次性重排。
+
+### 1. 坐标与几何
+
+- 坐标使用单一的整数格点值类型（`LatticeIndex`），不按 Global、Local、Halo 等空间派生 `*Coord` 结构；空间由几何对象的接收者与方法名表达。
+- 内部盒统一使用半开区间 `[lo, hi)`，所有轴约定 x 变化最快、z 变化最慢；2D 的 `Nz` 归一化由全局几何统一处理，下游不得各自判断 `Nz == 0`。
+- 全局扁平等价换算、周期回绕、局部内存↔全局映射、内区判定必须由 `domain` 层几何/拓扑对象统一提供，禁止在求解、观察器、预处理或边界模块重新手写一套。
+- 设备端只传 POD 的块变换参数（origin/halo/extents/periodic mask）；不把容器、异常、`std::optional` 或虚接口带入内核参数。
+
+### 2. 方向、标识与单位
+
+- 面方向/偏移使用 `FaceDirection`（轴加正负号）；离散速度使用 lattice 方向索引加表查询。不要在新增或修改的接口里用三个裸 `int`（`dx/dy/dz`）传递方向或偏移。
+- 块身份、节点扁平存储下标、三维坐标是不同概念：新接口中块身份使用独立标识类型（如 `BlockId`），扁平下标保留 `core::Index`，坐标分量只放在 `LatticeIndex::x/y/z`。禁止把块号与节点下标都声明成同一 `index_t` 混传。
+- 所有尺寸/坐标的乘积、偏移与范围换算在边界输入处检查溢出与上下界；禁止依赖无检查的 `a * b * c` 推导存储尺寸。
+- 协议常量必须命名或由配置/能力查询给出；禁止裸常量编码（例如消息 tag 的进制与基数）。
+
+### 3. 自由函数与职责归属
+
+- 有领域不变量或依赖上下文的操作属于对象本身：校验放入构造/工厂，几何查询属于几何对象，投影/切分的共享上下文由算法对象持有。禁止把“调用方必须记得调用的校验”做成游离自由函数。
+- 自由函数仅保留：纯数学/设备 kernel、无状态的工厂（`make_*`）、常量、`to_string`、以及匿名命名空间中的测试辅助。
+- 若一个自由函数的第一个参数是某个领域对象并查询/改变其状态，应优先迁移为该对象的成员方法。
+- 多返回值使用单一中性值类型或结果对象，不使用多个非 const 引用出参。
+- 构造期校验失败抛 `ConfigValidationFailed` 或明确的参数异常；跨 rank 的校验必须在进入集合通信/异步导出队列之前完成，并保证所有 rank 对称失败。
+- 自由函数迁移期间可保留薄适配包装，调用点全部迁移后删除，避免两套实现长期共存。
+
+### 4. 命名与静态检查
+
+- 新/修改接口禁止 `bd/bi/gx/gy/gz/fx/fy/fz/wx/wy/wz/dx/dy/dz/lo/hi/msg/rev/src/dst` 这类缩写；使用完整词（如 `block_domain`、`local_block_index`、`global_x`）。`i/j/k` 仅允许用于不超过约 10 行的循环或数学片段。`core::LatticeBox` 的固定字段名 `lo`/`hi` 以及成员访问（如 `box.lo`、`box.hi`）属于半开盒词汇本身，不在禁用范围；新局部变量仍应使用 `lower`/`upper` 等完整词。
+- 仓库根目录维护 `.clang-format` 与 `.clang-tidy` 基线；检查只针对本次变更文件，不要求重排未触达代码：
+  - 新文件用 `clang-format --dry-run --Werror <file>`；
+  - 已跟踪修改文件用 `git clang-format --diff <base> -- <files>` 只检查改动行；
+  - 统一入口：`py -3 tools/check_changed_style.py`（可选 `--tidy`、`--base`；依赖 `build/cpu-release/compile_commands.json`，行过滤覆盖改动源文件与相关头文件，检查禁用缩写并把告警视为失败；缺失工具默认失败，仅本地可显式 `--allow-missing-tools`）；
+  - 层次与接口门禁：`py -3 tools/check_layer_dependencies.py`，同时作为 ctest 用例 `GeometryLayerDependencies` 运行。
+- 注释遵守本文件“注释规范”：解释约束原因、自包含，不写阶段编号或文档引用。
+
 ## 算例配置命名与目录规范
 
 本规范适用于 `examples/` 下所有新增或重命名的算例配置。
@@ -131,10 +168,13 @@ ctest --test-dir build/cpu-release --output-on-failure
 ```powershell
 cmake --preset cpu-release          # CPU + MPI（cl 19.51）→ build/cpu-release
 cmake --preset cpu-release-serial   # CPU 无 MPI → build/cpu-release-serial
+cmake --preset cpu-asan             # CPU + MPI + Sanitizers → build/cpu-asan（不计入默认发布预设）
 cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）→ build/cuda-release
 cmake --build --preset cuda-release
 ctest --preset cuda-release
 ```
+
+消毒器预设 `cpu-asan` 仅用于 CPU 构建：MSVC 使用 `/fsanitize=address`（当前工具链不提供 UBSan），GCC/Clang 使用 `-fsanitize=address,undefined`；不能与 `OPENCAL_ENABLE_CUDA=ON` 同时开启。ASan 运行时 DLL 位于 MSVC 的 `bin/Hostx64/x64` 目录，预设的 `PATH` 已包含该目录。
 
 预设的构建目录是 `build/<preset 名>`，与根下旧的 `build` 目录互不影响。
 

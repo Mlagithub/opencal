@@ -1,5 +1,7 @@
 #include <OpenCAL/observers/field_snapshot_observer.hpp>
 
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
@@ -33,26 +35,35 @@ void FieldSnapshotObserver::configure_impl(const pipeline::ObserverFactoryArgs& 
 
     // PVTI 的全局拓扑只取一次：分解在观测器配置后不再变化。
     layout_ = SnapshotLayout{};
-    layout_.global = global_dims(args.sim);
+    const domain::GridGeometry global_grid(args.sim.global_domain);
+    layout_.global = global_grid.box();
     if (!args.sim.mpi_blocks.empty()) {
-        const auto& bd = args.sim.mpi_blocks.front().block;
-        layout_.halo = {bd.halo_x(), bd.halo_y(), bd.halo_z()};
+        const auto &first_block = args.sim.mpi_blocks.front().block;
+        layout_.halo = {first_block.halo_x(), first_block.halo_y(), first_block.halo_z()};
+        for (const auto &block : args.sim.mpi_blocks)
+        {
+            const auto &block_domain = block.block;
+            ASSERT_ENSURE(block_domain.nx() > 0 && block_domain.ny() > 0 && block_domain.nz() > 0,
+                          ConfigValidationFailed, "FieldSnapshotObserver",
+                          "snapshot block " + std::to_string(block_domain.block_id()) +
+                              " has an empty local extent");
+            ASSERT_ENSURE(block_domain.halo_x() == layout_.halo.x &&
+                              block_domain.halo_y() == layout_.halo.y &&
+                              block_domain.halo_z() == layout_.halo.z,
+                          ConfigValidationFailed, "FieldSnapshotObserver",
+                          "snapshot blocks must share one halo width; block " +
+                              std::to_string(block_domain.block_id()) + " disagrees with block " +
+                              std::to_string(first_block.block_id()));
+            SnapshotLayout::Piece piece;
+            piece.key = naming::key_for_block(output_base_, block.block_id());
+            piece.key.rank = block.owner_rank;
+            const domain::BlockGeometry geometry(block.block, global_grid);
+            piece.bounds = geometry.global_memory_box();
+            layout_.pieces.push_back(piece);
+        }
     } else if (!args.sim.blocks.empty()) {
         const auto& bd = args.sim.blocks.front().info.block;
         layout_.halo = {bd.halo_x(), bd.halo_y(), bd.halo_z()};
-    }
-    for (const auto& block : args.sim.mpi_blocks) {
-        SnapshotLayout::Piece piece;
-        piece.key = naming::key_for_block(output_base_, block.block_id());
-        piece.key.rank = block.owner_rank;
-        const auto bounds = block.block.global_bounds();
-        piece.x0 = bounds.x0;
-        piece.x1 = bounds.x1;
-        piece.y0 = bounds.y0;
-        piece.y1 = bounds.y1;
-        piece.z0 = bounds.z0;
-        piece.z1 = bounds.z1;
-        layout_.pieces.push_back(piece);
     }
 }
 
@@ -71,13 +82,14 @@ bool FieldSnapshotObserver::supports(
 }
 
 void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
-    if (!out_ || targets_.empty())
+    if (!out_)
         return;
 
     std::vector<PieceSpec> pieces;
     std::vector<std::vector<SnapshotField>> extras;
+    const SamplingView sampling;
     for (const auto& target : targets_) {
-        const auto macro = live_macro(target);
+        const auto macro = sampling.live_macro(target);
         if (!macro)
             continue;
         const core::Index block_id =
@@ -91,7 +103,9 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         }
         extras.push_back(std::move(fields));
     }
-    if (pieces.empty())
+    const bool distributed_layout =
+        !layout_.pieces.empty() && layout_.pieces.front().key.distributed;
+    if (pieces.empty() && !distributed_layout)
         return;
 
     out_->write_vti_snapshot("field", pieces, step, dx_, dy_, dz_, extras,

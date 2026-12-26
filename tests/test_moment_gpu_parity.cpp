@@ -23,7 +23,9 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
@@ -31,7 +33,7 @@
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
-#include "../src/pipeline/moment/moment_block_geometry.hpp"
+#include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
 
 #include <paramweave/parameter.h>
 
@@ -52,6 +54,10 @@ namespace {
 constexpr core::real_t kOmega = 1.9;
 constexpr double kU0 = 0.05;
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kZAmplitudeScale = 0.5;
+constexpr double kSinusoidSlope = 0.005;
+constexpr double kModulationDepth = 0.1;
+constexpr double kCrossSlope = 0.05;
 
 template <class Lattice>
 using Engine = scheme::HOMEEngine<Lattice>;
@@ -77,24 +83,28 @@ std::unique_ptr<Engine<Lattice>> make_tgv(int n, int order, bool use_simd)
     sim->kernel().set_reconstruction_order(order);
     sim->kernel().set_use_simd(use_simd);
 
-    sim->initialize([n](int gx, int gy, int gz, auto view, core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / n;
-        const double y = 2.0 * kPi * (gy + 0.5) / n;
-        const double z = 2.0 * kPi * (gz + 0.5) / n;
+    sim->initialize(
+        [n](int global_x, int global_y, int global_z, auto view, core::Index idx)
+        {
+            const double x = 2.0 * kPi * (global_x + 0.5) / n;
+            const double y = 2.0 * kPi * (global_y + 0.5) / n;
+            const double z = 2.0 * kPi * (global_z + 0.5) / n;
 
-        view.set_rho(idx, 1.0);
-        if constexpr (dim == 2) {
-            view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
-            view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
-        } else {
-            view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
-            view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
-            view.set_u(idx, 2, 0.0);
-        }
-        for (int c = 0;
-             c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
-            view.set_pi(idx, c, 0.0);
-    });
+            view.set_rho(idx, 1.0);
+            if constexpr (dim == 2)
+            {
+                view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
+                view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
+            }
+            else
+            {
+                view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+                view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+                view.set_u(idx, 2, 0.0);
+            }
+            for (int c = 0; c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
+                view.set_pi(idx, c, 0.0);
+        });
     return sim;
 }
 
@@ -267,7 +277,7 @@ TEST(MomentGpuParity, TwoDimensionalLatticeMatchesCpu)
 /// 把源引擎同步后的宿主两层原样拷进目标引擎：模拟断点文件保存后再读入
 /// 新装配的宿主存储，目标设备尚未上传。
 template <class Lattice>
-void copy_host_layers(Engine<Lattice> &src, Engine<Lattice> &dst)
+void copy_host_layers(Engine<Lattice> &source, Engine<Lattice> &destination)
 {
     auto copy_storage = [](const auto &from, auto &to) {
         for (core::Index c = 0; c < from.num_components(); ++c)
@@ -277,9 +287,9 @@ void copy_host_layers(Engine<Lattice> &src, Engine<Lattice> &dst)
             std::copy(a, a + from.padded_nodes(), b);
         }
     };
-    src.sync_to_host();
-    auto &s = src.storage();
-    auto &d = dst.storage();
+    source.sync_to_host();
+    auto &s = source.storage();
+    auto &d = destination.storage();
     for (int layer = 0; layer < 2; ++layer)
     {
         copy_storage(s.state(layer).macro, d.state(layer).macro);
@@ -587,21 +597,21 @@ std::unique_ptr<Engine<Lattice>> make_walled_sphere(int n, double radius,
     sim->kernel().set_reconstruction_order(order);
     sim->kernel().set_use_simd(use_simd);
 
-    sim->initialize([n](int gx, int gy, int gz, auto view, core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / n;
-        const double y = 2.0 * kPi * (gy + 0.5) / n;
-        const double z = 2.0 * kPi * (gz + 0.5) / n;
-        view.set_rho(idx, 1.0);
-        view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
-        view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
-        if constexpr (Engine<Lattice>::dim == 3)
-            view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
-        for (int c = 0;
-             c < opencal::representation::moment::MomentLayout<
-                     Engine<Lattice>::dim>::n_pi;
-             ++c)
-            view.set_pi(idx, c, 0.0);
-    });
+    sim->initialize(
+        [n](int global_x, int global_y, int global_z, auto view, core::Index idx)
+        {
+            const double x = 2.0 * kPi * (global_x + 0.5) / n;
+            const double y = 2.0 * kPi * (global_y + 0.5) / n;
+            const double z = 2.0 * kPi * (global_z + 0.5) / n;
+            view.set_rho(idx, 1.0);
+            view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
+            view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
+            if constexpr (Engine<Lattice>::dim == 3)
+                view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * kZAmplitudeScale);
+            for (int c = 0;
+                 c < opencal::representation::moment::MomentLayout<Engine<Lattice>::dim>::n_pi; ++c)
+                view.set_pi(idx, c, 0.0);
+        });
     return sim;
 }
 
@@ -672,8 +682,8 @@ DecomposedFixture<Lattice> make_decomposed_fixture(
                                  static_cast<std::size_t>(block_counts[1]) *
                                  static_cast<std::size_t>(block_counts[2]);
     std::vector<std::vector<core::Index>> ranks(1);
-    for (std::size_t bi = 0; bi < n_blocks; ++bi)
-        ranks[0].push_back(static_cast<core::Index>(bi));
+    for (std::size_t local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
+        ranks[0].push_back(static_cast<core::Index>(local_block_index));
     LatticeTag tag = LatticeTag::D3Q19;
     if constexpr (dim == 2)
         tag = LatticeTag::D2Q9;
@@ -681,27 +691,31 @@ DecomposedFixture<Lattice> make_decomposed_fixture(
         tag = LatticeTag::D3Q27;
     auto infos = communication::HaloTopologyBuilder::build(forest, ranks, tag);
     EXPECT_EQ(infos.size(), n_blocks);
+    const domain::GridGeometry global_geometry(global);
 
     std::vector<std::unique_ptr<typename Engine<Lattice>::block_t>> blocks;
     blocks.reserve(n_blocks);
-    for (std::size_t bi = 0; bi < n_blocks; ++bi)
+    for (std::size_t local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
     {
-        const auto &bd = infos[bi].block;
-        const core::Index total = bd.total_nodes();
+        const auto &block_domain = infos[local_block_index].block;
+        const core::Index total = block_domain.total_nodes();
+        const domain::GridGeometry local_geometry(block_domain.nx(), block_domain.ny(),
+                                                  block_domain.nz());
+        const domain::BlockGeometry block_geometry(block_domain, global_geometry);
         std::vector<std::uint8_t> local_solid(
             static_cast<std::size_t>(total), 0);
         for (core::Index n = 0; n < total; ++n)
         {
-            int gx = 0, gy = 0, gz = 0;
-            if (!bd.local_to_global_wrapped(n, global, gx, gy, gz))
+            const core::LatticeIndex global_cell =
+                block_geometry.to_global(local_geometry.coords(n));
+            if (!global_geometry.box().contains(global_cell))
             {
                 local_solid[static_cast<std::size_t>(n)] = 1;
                 continue;
             }
             if (global_solid != nullptr && !global_solid->empty())
-                local_solid[static_cast<std::size_t>(n)] =
-                    (*global_solid)[static_cast<std::size_t>(
-                        domain::BlockDomain::global_index(gx, gy, gz, nx, ny))];
+                local_solid[static_cast<std::size_t>(n)] = (*global_solid)[static_cast<std::size_t>(
+                    global_geometry.flat_index(global_cell))];
         }
 
         std::vector<std::uint8_t> owned(static_cast<std::size_t>(total), 0);
@@ -709,48 +723,50 @@ DecomposedFixture<Lattice> make_decomposed_fixture(
         {
             if (local_solid[static_cast<std::size_t>(n)] != 0)
                 continue;
-            int lx = 0, ly = 0, lz = 0;
-            bd.index_to_coord(n, lx, ly, lz);
-            if (lx < static_cast<int>(bd.inner_x_begin()) ||
-                lx >= static_cast<int>(bd.inner_x_end()) ||
-                ly < static_cast<int>(bd.inner_y_begin()) ||
-                ly >= static_cast<int>(bd.inner_y_end()) ||
-                lz < static_cast<int>(bd.inner_z_begin()) ||
-                lz >= static_cast<int>(bd.inner_z_end()))
+            const core::LatticeIndex memory_cell = local_geometry.coords(n);
+            const int lx = memory_cell.x;
+            const int ly = memory_cell.y;
+            const int lz = memory_cell.z;
+            if (lx < static_cast<int>(block_domain.inner_x_begin()) ||
+                lx >= static_cast<int>(block_domain.inner_x_end()) ||
+                ly < static_cast<int>(block_domain.inner_y_begin()) ||
+                ly >= static_cast<int>(block_domain.inner_y_end()) ||
+                lz < static_cast<int>(block_domain.inner_z_begin()) ||
+                lz >= static_cast<int>(block_domain.inner_z_end()))
                 continue;
-            int gx = 0, gy = 0, gz = 0;
-            bd.local_to_global(lx - bd.halo_x(), ly - bd.halo_y(),
-                               lz - bd.halo_z(), gx, gy, gz);
-            if (gx < 0 || gx >= static_cast<int>(nx) || gy < 0 ||
-                gy >= static_cast<int>(ny) || gz < 0 ||
-                gz >= static_cast<int>(nz))
+            const core::LatticeIndex global_cell = block_geometry.to_global(memory_cell);
+            const int global_x = global_cell.x;
+            const int global_y = global_cell.y;
+            const int global_z = global_cell.z;
+            if (global_x < 0 || global_x >= static_cast<int>(nx) || global_y < 0 ||
+                global_y >= static_cast<int>(ny) || global_z < 0 ||
+                global_z >= static_cast<int>(nz))
                 continue;
-            if (!periodic[0] &&
-                (gx == 0 || gx == static_cast<int>(nx) - 1))
+            if (!periodic[0] && (global_x == 0 || global_x == static_cast<int>(nx) - 1))
                 continue;
-            if (!periodic[1] &&
-                (gy == 0 || gy == static_cast<int>(ny) - 1))
+            if (!periodic[1] && (global_y == 0 || global_y == static_cast<int>(ny) - 1))
                 continue;
             if constexpr (dim >= 3)
             {
-                if (!periodic[2] &&
-                    (gz == 0 || gz == static_cast<int>(nz) - 1))
+                if (!periodic[2] && (global_z == 0 || global_z == static_cast<int>(nz) - 1))
                     continue;
             }
             owned[static_cast<std::size_t>(n)] = 1;
         }
 
         typename Engine<Lattice>::grid_t grid;
-        grid.nx = static_cast<int>(bd.nx());
-        grid.ny = static_cast<int>(bd.ny());
-        grid.nz = static_cast<int>(bd.nz());
-        grid.periodic = {
-            bd.halo_x() > 0 ? false : periodic[0],
-            bd.halo_y() > 0 ? false : periodic[1],
-            dim == 3 ? (bd.halo_z() > 0 ? false : periodic[2]) : false};
+        grid.nx = static_cast<int>(block_domain.nx());
+        grid.ny = static_cast<int>(block_domain.ny());
+        grid.nz = static_cast<int>(block_domain.nz());
+        grid.periodic = {block_domain.halo_x() > 0 ? false : periodic[0],
+                         block_domain.halo_y() > 0 ? false : periodic[1],
+                         dim == 3 ? (block_domain.halo_z() > 0 ? false : periodic[2]) : false};
+        const domain::GridGeometry global_grid(static_cast<int>(nx), static_cast<int>(ny),
+                                               static_cast<int>(dim == 3 ? nz : 1), periodic[0],
+                                               periodic[1], dim == 3 ? periodic[2] : false);
+        grid.transform = domain::BlockGeometry(block_domain, global_grid).transform();
         auto block = std::make_unique<typename Engine<Lattice>::block_t>(
-            bd, grid, std::move(local_solid),
-            std::vector<core::SurfaceData>{}, kOmega);
+            block_domain, grid, std::move(local_solid), std::vector<core::SurfaceData>{}, kOmega);
         block->kernel->set_reconstruction_order(order);
         block->kernel->set_use_simd(use_simd);
         block->kernel->set_owned_mask(std::move(owned));
@@ -793,21 +809,23 @@ Diff compare_inner_states(Engine<Lattice> &lhs, Engine<Lattice> &rhs)
     };
     const std::size_t n_blocks =
         std::min(lhs.num_local_blocks(), rhs.num_local_blocks());
-    for (std::size_t bi = 0; bi < n_blocks; ++bi)
+    for (std::size_t local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
     {
-        const auto &bd = lhs.block(static_cast<int>(bi)).bd;
-        EXPECT_EQ(bd.nx(), rhs.block(static_cast<int>(bi)).bd.nx());
-        auto a = lhs.block(static_cast<int>(bi)).current_view();
-        auto b = rhs.block(static_cast<int>(bi)).current_view();
-        for (core::Index iz = bd.inner_z_begin(); iz < bd.inner_z_end(); ++iz)
-            for (core::Index iy = bd.inner_y_begin();
-                 iy < bd.inner_y_end(); ++iy)
-                for (core::Index ix = bd.inner_x_begin();
-                     ix < bd.inner_x_end(); ++ix)
+        const auto &block_domain = lhs.block(static_cast<int>(local_block_index)).block_domain;
+        EXPECT_EQ(block_domain.nx(),
+                  rhs.block(static_cast<int>(local_block_index)).block_domain.nx());
+        const domain::GridGeometry local_geometry(block_domain.nx(), block_domain.ny(),
+                                                  block_domain.nz());
+        auto a = lhs.block(static_cast<int>(local_block_index)).current_view();
+        auto b = rhs.block(static_cast<int>(local_block_index)).current_view();
+        for (core::Index iz = block_domain.inner_z_begin(); iz < block_domain.inner_z_end(); ++iz)
+            for (core::Index iy = block_domain.inner_y_begin(); iy < block_domain.inner_y_end();
+                 ++iy)
+                for (core::Index ix = block_domain.inner_x_begin(); ix < block_domain.inner_x_end();
+                     ++ix)
                 {
-                    const core::Index n = bd.coord_to_index(
-                        static_cast<int>(ix), static_cast<int>(iy),
-                        static_cast<int>(iz));
+                    const core::Index n = local_geometry.flat_index(core::LatticeIndex{
+                        static_cast<int>(ix), static_cast<int>(iy), static_cast<int>(iz)});
                     acc(a.rho(n), b.rho(n));
                     for (int d = 0; d < Lattice::D; ++d)
                         acc(a.u(n, d), b.u(n, d));
@@ -826,10 +844,10 @@ Diff compare_inner_states(Engine<Lattice> &lhs, Engine<Lattice> &rhs)
 }
 
 template <class Lattice>
-void copy_host_layers_multi(Engine<Lattice> &src, Engine<Lattice> &dst)
+void copy_host_layers_multi(Engine<Lattice> &source, Engine<Lattice> &destination)
 {
-    src.sync_to_host();
-    ASSERT_TRUE(src.num_local_blocks() == dst.num_local_blocks());
+    source.sync_to_host();
+    ASSERT_TRUE(source.num_local_blocks() == destination.num_local_blocks());
     auto copy_storage = [](const auto &from, auto &to) {
         for (core::Index c = 0; c < from.num_components(); ++c)
         {
@@ -838,10 +856,11 @@ void copy_host_layers_multi(Engine<Lattice> &src, Engine<Lattice> &dst)
             std::copy(a, a + from.padded_nodes(), b);
         }
     };
-    for (std::size_t bi = 0; bi < src.num_local_blocks(); ++bi)
+    for (std::size_t local_block_index = 0; local_block_index < source.num_local_blocks();
+         ++local_block_index)
     {
-        auto &s = *src.block(static_cast<int>(bi)).storage;
-        auto &d = *dst.block(static_cast<int>(bi)).storage;
+        auto &s = *source.block(static_cast<int>(local_block_index)).storage;
+        auto &d = *destination.block(static_cast<int>(local_block_index)).storage;
         for (int layer = 0; layer < 2; ++layer)
         {
             copy_storage(s.state(layer).macro, d.state(layer).macro);
@@ -856,11 +875,11 @@ TEST(MomentGpuParity, DecomposedSingleBlockWithHaloMatchesCpu)
 {
     using Lattice = core::lattice::D3Q19;
     const core::Index nx = 8, ny = 4, nz = 4;
-    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
-                             core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / nx;
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
-        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+    auto init = [nx, ny, nz](int global_x, int global_y, int global_z, auto view, core::Index idx)
+    {
+        const double x = 2.0 * kPi * (global_x + 0.5) / nx;
+        const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+        const double z = 2.0 * kPi * (global_z + 0.5) / nz;
         view.set_rho(idx, 1.0);
         view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
         view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
@@ -894,10 +913,11 @@ TEST(MomentGpuParity, DecomposedEightBlocksD3Q27MatchesCpu)
 {
     using Lattice = core::lattice::D3Q27;
     const core::Index n = 8;
-    auto init = [n](int gx, int gy, int gz, auto view, core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / n;
-        const double y = 2.0 * kPi * (gy + 0.5) / n;
-        const double z = 2.0 * kPi * (gz + 0.5) / n;
+    auto init = [n](int global_x, int global_y, int global_z, auto view, core::Index idx)
+    {
+        const double x = 2.0 * kPi * (global_x + 0.5) / n;
+        const double y = 2.0 * kPi * (global_y + 0.5) / n;
+        const double z = 2.0 * kPi * (global_z + 0.5) / n;
         view.set_rho(idx, 1.0 + 0.01 * std::sin(x) * std::cos(y));
         view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
         view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
@@ -930,9 +950,10 @@ TEST(MomentGpuParity, DecomposedTwoDimensionalMatchesCpu)
 {
     using Lattice = core::lattice::D2Q9;
     const core::Index nx = 16, ny = 8, nz = 1;
-    auto init = [nx, ny](int gx, int gy, int, auto view, core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / nx;
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
+    auto init = [nx, ny](int global_x, int global_y, int, auto view, core::Index idx)
+    {
+        const double x = 2.0 * kPi * (global_x + 0.5) / nx;
+        const double y = 2.0 * kPi * (global_y + 0.5) / ny;
         view.set_rho(idx, 1.0);
         view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y));
         view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y));
@@ -963,11 +984,11 @@ TEST(MomentGpuParity, DecomposedDeviceRunsAreBitwiseIdentical)
 {
     using Lattice = core::lattice::D3Q19;
     const core::Index nx = 8, ny = 4, nz = 4;
-    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
-                             core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / nx;
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
-        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+    auto init = [nx, ny, nz](int global_x, int global_y, int global_z, auto view, core::Index idx)
+    {
+        const double x = 2.0 * kPi * (global_x + 0.5) / nx;
+        const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+        const double z = 2.0 * kPi * (global_z + 0.5) / nz;
         view.set_rho(idx, 1.0);
         view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
         view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
@@ -997,11 +1018,11 @@ TEST(MomentGpuParity, DecomposedRestoreMatchesUninterruptedRun)
 {
     using Lattice = core::lattice::D3Q19;
     const core::Index nx = 8, ny = 4, nz = 4;
-    auto init = [nx, ny, nz](int gx, int gy, int gz, auto view,
-                             core::Index idx) {
-        const double x = 2.0 * kPi * (gx + 0.5) / nx;
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
-        const double z = 2.0 * kPi * (gz + 0.5) / nz;
+    auto init = [nx, ny, nz](int global_x, int global_y, int global_z, auto view, core::Index idx)
+    {
+        const double x = 2.0 * kPi * (global_x + 0.5) / nx;
+        const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+        const double z = 2.0 * kPi * (global_z + 0.5) / nz;
         view.set_rho(idx, 1.0);
         view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
         view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
@@ -1039,10 +1060,11 @@ TEST(MomentGpuParity, DecomposedOpenChannelMatchesCpuWithPatches)
 {
     using Lattice = core::lattice::D3Q19;
     const core::Index nx = 8, ny = 4, nz = 4;
-    auto init = [ny](int gx, int gy, int, auto view, core::Index idx) {
-        const double phase = 2.0 * kPi * (gy + 0.5) / ny;
+    auto init = [ny](int global_x, int global_y, int, auto view, core::Index idx)
+    {
+        const double phase = 2.0 * kPi * (global_y + 0.5) / ny;
         view.set_rho(idx, 1.0);
-        view.set_u(idx, 0, kU0 + 0.005 * std::sin(phase) * (gx + 1));
+        view.set_u(idx, 0, kU0 + kSinusoidSlope * std::sin(phase) * (global_x + 1));
         view.set_u(idx, 1, 0.002 * std::cos(phase));
         view.set_u(idx, 2, 0.0);
         for (int c = 0;
@@ -1060,19 +1082,12 @@ TEST(MomentGpuParity, DecomposedOpenChannelMatchesCpuWithPatches)
     if (!gpu.engine->enable_gpu(error))
         GTEST_SKIP() << error;
 
-    pipeline::moment_geometry::BlockLayout layout;
+    std::vector<domain::BlockDomain> domains;
     for (const auto &info : gpu.infos)
-    {
-        layout.global_domains.push_back(info.block);
-        layout.local_domains.push_back(info.block);
-    }
-    pipeline::moment_geometry::GlobalExtent extent;
-    extent.nx = nx;
-    extent.ny = ny;
-    extent.nz = nz;
-    extent.per_x = false;
-    extent.per_y = true;
-    extent.per_z = true;
+        domains.push_back(info.block);
+    const domain::GridGeometry grid(nx, ny, nz, false, true, true);
+    const auto topology = domain::DecompositionTopology::build(domains, domains, {}, grid);
+    const auto traits = boundaries::moment::make_builtin_moment_boundary_traits();
 
     boundaries::moment::BoundarySpec inlet;
     inlet.name = "VelocityInlet";
@@ -1102,10 +1117,11 @@ TEST(MomentGpuParity, DecomposedOpenChannelMatchesCpuWithPatches)
     auto project = [&](Engine<Lattice> &engine, BoundaryKind kind,
                        const boundaries::moment::BoundarySpec &spec) {
         std::vector<const std::vector<std::uint8_t> *> solids;
-        for (std::size_t bi = 0; bi < engine.num_local_blocks(); ++bi)
-            solids.push_back(&engine.block(static_cast<int>(bi)).solid);
-        auto projected = pipeline::moment_geometry::project_boundary_spec(
-            layout, extent, solids, spec.name, spec.name, kind, spec);
+        for (std::size_t local_block_index = 0; local_block_index < engine.num_local_blocks();
+             ++local_block_index)
+            solids.push_back(&engine.block(static_cast<int>(local_block_index)).solid);
+        const pipeline::moment::MomentBlockProjector projector(topology, solids, traits);
+        auto projected = projector.project_boundary_spec({spec.name, spec.name, kind, &spec});
         EXPECT_TRUE(projected.error.empty()) << projected.error;
         return projected.specs;
     };
@@ -1126,25 +1142,23 @@ TEST(MomentGpuParity, DecomposedOpenChannelMatchesCpuWithPatches)
         std::move(cpu.engine), perf_cpu);
     auto gpu_scheme = std::make_unique<scheme::MomentScheme<Lattice>>(
         std::move(gpu.engine), perf_gpu);
-    for (std::size_t bi = 0; bi < 2; ++bi)
+    for (std::size_t local_block_index = 0; local_block_index < 2; ++local_block_index)
     {
-        if (!inlet_specs[bi].patch.empty())
+        if (!inlet_specs[local_block_index].patch.empty())
         {
-            cpu_scheme->add_boundary(static_cast<int>(bi),
-                                     BoundaryKind::VelocityInlet,
-                                     inlet_specs[bi]);
-            gpu_scheme->add_boundary(static_cast<int>(bi),
-                                     BoundaryKind::VelocityInlet,
-                                     inlet_specs[bi]);
+            cpu_scheme->add_boundary(static_cast<int>(local_block_index),
+                                     BoundaryKind::VelocityInlet, inlet_specs[local_block_index]);
+            gpu_scheme->add_boundary(static_cast<int>(local_block_index),
+                                     BoundaryKind::VelocityInlet, inlet_specs[local_block_index]);
         }
-        if (!outlet_specs[bi].patch.empty())
+        if (!outlet_specs[local_block_index].patch.empty())
         {
-            cpu_scheme->add_boundary(static_cast<int>(bi),
+            cpu_scheme->add_boundary(static_cast<int>(local_block_index),
                                      BoundaryKind::ZeroGradientOutlet,
-                                     outlet_specs[bi]);
-            gpu_scheme->add_boundary(static_cast<int>(bi),
+                                     outlet_specs[local_block_index]);
+            gpu_scheme->add_boundary(static_cast<int>(local_block_index),
                                      BoundaryKind::ZeroGradientOutlet,
-                                     outlet_specs[bi]);
+                                     outlet_specs[local_block_index]);
         }
     }
 
@@ -1376,19 +1390,21 @@ std::unique_ptr<scheme::MomentScheme<Lattice>> make_open_channel(
 
     // 均匀流叠加一个小的横向扰动：纯均匀态下三种条件都会退化，扰动让 Pi 与
     // 对流混合真的参与对拍。
-    sim->initialize([ny, nz](int, int gy, int gz, auto view, core::Index idx) {
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
-        const double z = dim == 3 ? 2.0 * kPi * (gz + 0.5) / nz : 0.0;
-        view.set_rho(idx, 1.0);
-        view.set_u(idx, 0, kU0 * (1.0 + 0.1 * std::sin(y) *
-                                            (dim == 3 ? std::cos(z) : 1.0)));
-        view.set_u(idx, 1, kU0 * 0.05 * std::sin(y));
-        if constexpr (dim == 3)
-            view.set_u(idx, 2, kU0 * 0.05 * std::sin(z));
-        for (int c = 0;
-             c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
-            view.set_pi(idx, c, 0.0);
-    });
+    sim->initialize(
+        [ny, nz](int, int global_y, int global_z, auto view, core::Index idx)
+        {
+            const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+            const double z = dim == 3 ? 2.0 * kPi * (global_z + 0.5) / nz : 0.0;
+            view.set_rho(idx, 1.0);
+            view.set_u(idx, 0,
+                       kU0 *
+                           (1.0 + kModulationDepth * std::sin(y) * (dim == 3 ? std::cos(z) : 1.0)));
+            view.set_u(idx, 1, kU0 * kCrossSlope * std::sin(y));
+            if constexpr (dim == 3)
+                view.set_u(idx, 2, kU0 * kCrossSlope * std::sin(z));
+            for (int c = 0; c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
+                view.set_pi(idx, c, 0.0);
+        });
 
     if (enable_device && !sim->enable_gpu(error))
         return nullptr;
@@ -1684,17 +1700,18 @@ std::unique_ptr<scheme::MomentScheme<Lattice>> make_walled_channel(
     sim->kernel().set_reconstruction_order(order);
     sim->kernel().set_use_simd(use_simd);
 
-    sim->initialize([ny](int, int gy, int, auto view, core::Index idx) {
-        const double y = 2.0 * kPi * (gy + 0.5) / ny;
-        view.set_rho(idx, 1.0);
-        view.set_u(idx, 0, kU0 * (1.0 + 0.1 * std::sin(y)));
-        view.set_u(idx, 1, kU0 * 0.05 * std::sin(y));
-        if constexpr (dim == 3)
-            view.set_u(idx, 2, 0.0);
-        for (int c = 0;
-             c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
-            view.set_pi(idx, c, 0.0);
-    });
+    sim->initialize(
+        [ny](int, int global_y, int, auto view, core::Index idx)
+        {
+            const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+            view.set_rho(idx, 1.0);
+            view.set_u(idx, 0, kU0 * (1.0 + kModulationDepth * std::sin(y)));
+            view.set_u(idx, 1, kU0 * kCrossSlope * std::sin(y));
+            if constexpr (dim == 3)
+                view.set_u(idx, 2, 0.0);
+            for (int c = 0; c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
+                view.set_pi(idx, c, 0.0);
+        });
 
     if (enable_device && !sim->enable_gpu(error))
         return nullptr;

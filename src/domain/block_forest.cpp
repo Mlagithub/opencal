@@ -6,6 +6,8 @@
 //  preventing conflicts with gtest internals on MSVC.
 
 #include <OpenCAL/domain/block_forest.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/config.hpp>
 
 namespace opencal::domain {
@@ -16,6 +18,7 @@ namespace opencal::domain {
 
 struct BlockForest::GlobalGrid {
     ::opencal::GridSpec spec;
+    std::unique_ptr<GridGeometry> geometry;
 };
 
 // ============================================================================
@@ -33,6 +36,7 @@ BlockForest& BlockForest::operator=(BlockForest&&) noexcept = default;
 
 void BlockForest::set_global_grid(const GridSpec& gs) {
     global_->spec = gs;
+    global_->geometry = std::make_unique<GridGeometry>(gs);
 }
 
 const GridSpec& BlockForest::global_grid() const {
@@ -43,26 +47,20 @@ std::vector<core::Index> BlockForest::fluid_node_counts(
     const domain::FlagField& global_flags) const
 {
     const GridSpec& g = global_->spec;
+    const GridGeometry global_grid(g);
     std::vector<core::Index> counts;
     counts.reserve(blocks_.size());
 
     for (const auto& b : blocks_) {
         core::Index count = 0;
-        for (core::Index iz = b->inner_z_begin(); iz < b->inner_z_end(); ++iz)
-            for (core::Index iy = b->inner_y_begin(); iy < b->inner_y_end(); ++iy)
-                for (core::Index ix = b->inner_x_begin(); ix < b->inner_x_end(); ++ix) {
-                    int gx = 0, gy = 0, gz = 0;
-                    b->local_to_global(
-                        static_cast<int>(ix - b->inner_x_begin()),
-                        static_cast<int>(iy - b->inner_y_begin()),
-                        static_cast<int>(iz - b->inner_z_begin()), gx, gy, gz);
-                    const core::Index gi =
-                        static_cast<core::Index>(gx) +
-                        g.Nx * (static_cast<core::Index>(gy) +
-                                g.Ny * static_cast<core::Index>(gz));
-                    if (global_flags.get_flag(gi) == NodeFlag::FLUID)
-                        ++count;
-                }
+        const BlockGeometry geometry(*b, global_grid);
+        geometry.for_each_inner_cell(
+            [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell, core::Index)
+            {
+                const core::Index gi = global_grid.flat_index(global_cell);
+                if (global_flags.get_flag(gi) == NodeFlag::FLUID)
+                    ++count;
+            });
         counts.push_back(count);
     }
     return counts;
@@ -81,19 +79,21 @@ bool BlockForest::global_per_z() const { return global_->spec.per_z; }
 // ============================================================================
 
 BlockDomain* BlockForest::find_containing(int gi, int gj, int gk, int level) {
-    for (auto& b : blocks_) {
-        if (level != 0 && b->level() != level) continue;
-        if (b->global_to_local(gi, gj, gk).has_value())
-            return b.get();
-    }
-    return nullptr;
+    return const_cast<BlockDomain *>(
+        static_cast<const BlockForest *>(this)->find_containing(gi, gj, gk, level));
 }
 
 const BlockDomain* BlockForest::find_containing(int gi, int gj, int gk, int level) const {
-    for (auto& b : blocks_) {
-        if (level != 0 && b->level() != level) continue;
-        if (b->global_to_local(gi, gj, gk).has_value())
-            return b.get();
+    const core::LatticeIndex global_cell{gi, gj, gk};
+    const std::unique_ptr<GridGeometry> fallback =
+        global_->geometry ? nullptr : std::make_unique<GridGeometry>(global_->spec);
+    const GridGeometry &global_geometry = global_->geometry ? *global_->geometry : *fallback;
+    for (const auto &block : blocks_)
+    {
+        if (level != 0 && block->level() != level)
+            continue;
+        if (BlockGeometry(*block, global_geometry).owns_inner(global_cell))
+            return block.get();
     }
     return nullptr;
 }

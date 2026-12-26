@@ -81,9 +81,12 @@ public:
     // =========================================================================
 
     /**
-     * @brief Find the block containing the given global coordinate.
+     * @brief Find the block whose inner (owned) region contains the global cell.
      *
-     * Returns nullptr if no block in this forest contains (gi, gj, gk).
+     * Halo layers are excluded because they belong to the neighbouring block;
+     * returning nullptr for a halo cell prevents two blocks from claiming the
+     * same global coordinate.  The global GridSpec must have been set first so
+     * that the block geometry resolves periodic coordinates consistently.
      * For AMR, the optional `level` parameter restricts the search.
      */
     BlockDomain* find_containing(int gi, int gj, int gk, int level = 0);

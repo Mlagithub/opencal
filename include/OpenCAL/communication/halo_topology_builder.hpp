@@ -43,25 +43,9 @@ private:
     /// Identify send/recv node indices for a given block and lattice direction.
     /// The send layer is the outermost interior layer in that direction;
     /// the recv layer is the ghost layer the neighbour writes into.
-    static void identify_face_nodes(
-        const domain::BlockDomain& block,
-        LatticeTag lattice_tag,
-        int direction,
-        std::vector<core::Index>& out_send,
-        std::vector<core::Index>& out_recv);
-
-    /// Attempt to detect whether a face is a full rectangular slice.
-    /// If so, populate the RegularFace descriptor for stride-based packing.
-    //
-    /// TODO(Phase 3): Implement regular-face detection.  Currently a no-op
-    /// placeholder — all faces use explicit index lists.  When fluid fraction
-    /// exceeds 99 % on a face, populate start_idx / stride_i / stride_j /
-    /// count_i / count_j so that pack/unpack can use stride arithmetic
-    /// instead of per-node index lookups (significant speedup for large faces).
-    static void try_detect_regular_face(
-        MpiBlockInfo::DirectionalHalo& halo,
-        const domain::BlockDomain& block,
-        int direction);
+  static void identify_face_nodes(const domain::BlockDomain &block, LatticeTag lattice_tag,
+                                  int direction, std::vector<core::Index> &out_send,
+                                  std::vector<core::Index> &out_recv);
 };
 
 } // namespace opencal::communication

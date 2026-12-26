@@ -11,6 +11,7 @@
 //  number of inner nodes, with remainder nodes distributed across the first
 //  few blocks in each dimension.
 
+#include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 

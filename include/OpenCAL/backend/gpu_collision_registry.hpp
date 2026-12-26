@@ -3,10 +3,8 @@
 //  gpu_collision_registry.hpp — Device Collision Registry
 // ============================================================================
 //
-//  Phase 2: Extends the GpuBoundaryRegistry pattern to collision models.
-//  Each GPU collision model registers itself via the
-//  OPENCAL_REGISTER_GPU_COLLISION macro — no modification to existing
-//  dispatch code needed.
+//  与 GPU 边界注册表一致，每个 GPU 碰撞模型通过
+//  OPENCAL_REGISTER_GPU_COLLISION 宏自行注册，无需修改调度代码。
 //
 //  Usage (in a .cu or .hpp file compiled by nvcc):
 //    OPENCAL_REGISTER_GPU_COLLISION("BGK", D2Q9, bgk_d2q9,

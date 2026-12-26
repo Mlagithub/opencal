@@ -8,6 +8,7 @@
 //  that can be uploaded to device memory and read by GPU kernels.
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
 #include <cstdint>
@@ -123,12 +124,12 @@ struct DeviceConvectiveOutflowParams {
     core::Index interior_offset;  // signed offset from outlet to interior neighbour
 };
 
-/// Pressure (Anti-Bounce-Back) device parameters (Phase 3).
+/// Pressure (Anti-Bounce-Back) device parameters.
 struct DeviceAntiBounceBackParams {
     core::real_t rho;  // target density
 };
 
-/// VelocityInlet (NEE) device parameters (Phase 3).
+/// VelocityInlet (NEE) device parameters.
 struct DeviceNeeInletParams {
     core::real_t u[3];            // target velocity
     core::Index  interior_offset; // signed offset from inlet to interior fluid cell
@@ -140,9 +141,7 @@ struct DeviceNeeInletParams {
 struct DeviceZeroGradientParams {
     core::Index nx;
     core::Index ny;
-    int dir_x;
-    int dir_y;
-    int dir_z;
+    core::LatticeIndex direction;
 };
 
 // ============================================================================

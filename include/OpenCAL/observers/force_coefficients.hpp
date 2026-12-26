@@ -97,7 +97,7 @@ public:
                             // zone can only be recovered through the material the
                             // node carries.  Material ids are table indices after
                             // the material pass, not zone indices.
-                            if (node_in_zone(blk, idx, zd))
+                            if (blk.node_in_material_zone(idx, zd))
                                 target.boundary_indices.push_back(idx);
                         }
                     }

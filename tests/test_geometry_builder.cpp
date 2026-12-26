@@ -21,8 +21,10 @@ using Vec3 = Vector<opencal::core::real_t, 3>;
 
 // Axis-aligned box offset to half-integer coordinates so no lattice node lies
 // exactly on a face; ray casting and the analytic box then agree unambiguously.
-constexpr double BOX_MIN[3] = {2.5, 2.5, -1.0};
-constexpr double BOX_MAX[3] = {7.5, 5.5, 1.0};
+const Vec3 BOX_MIN{opencal::core::real_t(2.5), opencal::core::real_t(2.5),
+                   opencal::core::real_t(-1.0)};
+const Vec3 BOX_MAX{opencal::core::real_t(7.5), opencal::core::real_t(5.5),
+                   opencal::core::real_t(1.0)};
 
 void write_vec3(std::ofstream& out, const Vec3& v) {
     float raw[3] = {static_cast<float>(v[0]), static_cast<float>(v[1]),
@@ -109,9 +111,12 @@ TEST(GeometryBuilder, MeshIndicatorClassifiesBoxInterior) {
     const auto triangles = make_box_triangles();
     opencal::preprocessing::MeshIndicator indicator(triangles);
 
-    EXPECT_TRUE(indicator.is_inside(Vec3{5.0, 4.0, 0.0}));
-    EXPECT_FALSE(indicator.is_inside(Vec3{0.0, 0.0, 0.0}));
-    EXPECT_FALSE(indicator.is_inside(Vec3{9.0, 4.0, 0.0}));
+    EXPECT_TRUE(indicator.is_inside(
+        Vec3{opencal::core::real_t(5.0), opencal::core::real_t(4.0), opencal::core::real_t(0.0)}));
+    EXPECT_FALSE(indicator.is_inside(
+        Vec3{opencal::core::real_t(0.0), opencal::core::real_t(0.0), opencal::core::real_t(0.0)}));
+    EXPECT_FALSE(indicator.is_inside(
+        Vec3{opencal::core::real_t(9.0), opencal::core::real_t(4.0), opencal::core::real_t(0.0)}));
 }
 
 TEST(GeometryBuilder, TranslationMovesMeshAndBounds) {
@@ -120,7 +125,8 @@ TEST(GeometryBuilder, TranslationMovesMeshAndBounds) {
     mesh.min_bound = Vec3{BOX_MIN[0], BOX_MIN[1], BOX_MIN[2]};
     mesh.max_bound = Vec3{BOX_MAX[0], BOX_MAX[1], BOX_MAX[2]};
 
-    const Vec3 offset{3.3, -2.2, 4.7};
+    const Vec3 offset{opencal::core::real_t(3.3), opencal::core::real_t(-2.2),
+                      opencal::core::real_t(4.7)};
     opencal::preprocessing::translate(mesh, offset);
 
     // Bounds must move with the vertices; grid sizing reads them, so a stale

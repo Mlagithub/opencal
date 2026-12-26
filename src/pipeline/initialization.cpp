@@ -1,6 +1,8 @@
 ﻿#include <OpenCAL/initialization/projector.hpp>
 
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -269,14 +271,16 @@ void apply_conditions_to_block(SimulationAssembly &sim,
                            ? config.grid.domain_min[2] / config.grid.dx[2]
                            : 0.0;
         // 分解运行：初始场按全局坐标取样，否则每个块都从同一相位开始，块
-        // 之间的初值就对不上。块的 global_bounds() 下限已含 halo 偏移，正好
-        // 等于本地索引 0 的全局坐标。
+        // 之间的初值就对不上。全局内存范围下限已含 halo 偏移，正好等于
+        // 本地索引 0 的全局坐标。
         if (blk.distributed)
         {
-            const auto bounds = blk.info.block.global_bounds();
-            ctx.origin_x = static_cast<double>(bounds.x0);
-            ctx.origin_y = static_cast<double>(bounds.y0);
-            ctx.origin_z = static_cast<double>(bounds.z0);
+            const domain::GridGeometry global_grid(sim.global_domain);
+            const domain::BlockGeometry geometry(blk.info.block, global_grid);
+            const core::LatticeIndex origin = geometry.global_memory_box().lo;
+            ctx.origin_x = static_cast<double>(origin.x);
+            ctx.origin_y = static_cast<double>(origin.y);
+            ctx.origin_z = static_cast<double>(origin.z);
         }
         ctx.mask = mask_ptr;
         // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。

@@ -25,9 +25,12 @@ void CuttingPlane::configure_impl(const pipeline::ObserverFactoryArgs& args)
     // 切面位置是全局下标，截断也必须用全局轴长：按本 rank 的块范围截断
     // 会让分解后的各块落在不同平面上，拼出来的统计既不是同一个面，也不
     // 随分解方式收敛到串行结果。
-    const auto global = global_dims(args.sim);
+    const core::LatticeBox global = domain::GridGeometry(args.sim.global_domain).box();
+    const core::Index extents[3]{static_cast<core::Index>(global.hi.x),
+                                 static_cast<core::Index>(global.hi.y),
+                                 static_cast<core::Index>(global.hi.z)};
     targets_ = make_sample_targets(args.sim, args.services);
-    build_indices(global[static_cast<std::size_t>(plane_axis_)]);
+    build_indices(extents[static_cast<std::size_t>(plane_axis_)]);
 }
 
 core::Index CuttingPlane::num_plane_nodes() const
@@ -49,11 +52,15 @@ void CuttingPlane::build_indices(core::Index axis_extent)
     const core::Index pos = std::min(
         plane_pos_, axis_extent - 1);
 
+    const SamplingView sampling;
     for (auto& target : targets_) {
-        target.nodes = collect_nodes(target, [this, pos](int gx, int gy, int gz) {
-            const std::array<int, 3> c{gx, gy, gz};
-            return static_cast<core::Index>(c[static_cast<std::size_t>(plane_axis_)]) == pos;
-        });
+        target.nodes = sampling.collect_nodes(
+            target,
+            [this, pos](int global_x, int global_y, int global_z)
+            {
+                const std::array<int, 3> c{global_x, global_y, global_z};
+                return static_cast<core::Index>(c[static_cast<std::size_t>(plane_axis_)]) == pos;
+            });
     }
 }
 
@@ -64,8 +71,9 @@ std::vector<core::real_t> CuttingPlane::compute(core::Index step, int /*parity*/
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     bool local_missing = false;
+    const SamplingView sampling;
     for (const auto& target : targets_) {
-        auto view = live_macro(target);
+        auto view = sampling.live_macro(target);
         if (!view && !target.nodes.empty())
             local_missing = true;
         views.push_back(std::move(view));

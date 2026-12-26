@@ -17,6 +17,7 @@
 #include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include "compile_case.hpp"
 
@@ -29,6 +30,18 @@
 
 namespace opencal
 {
+
+    bool SimulationAssembly::BlockState::node_in_material_zone(
+        core::Index node_index, const preprocessing::ZoneDescriptor &zone) const
+    {
+        if (material_table == nullptr || node_index >= material_ids.size())
+            return false;
+        const int16_t material = material_ids[node_index];
+        if (material < 0 || static_cast<std::size_t>(material) >= material_table->size())
+            return false;
+        const std::string key = zone.material_name.empty() ? zone.name : zone.material_name;
+        return (*material_table)[static_cast<std::size_t>(material)].name == key;
+    }
 
     namespace
     {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -143,7 +145,7 @@ struct VtkArrayData {
 struct VtkImageSnapshot {
     std::string filepath;
     core::Index nx = 0, ny = 0, nz = 1;
-    double dx = 1.0, dy = 1.0, dz = 1.0;
+    double spacing_x = 1.0, spacing_y = 1.0, spacing_z = 1.0;
     int ox = 0, oy = 0, oz = 0;
     int gnx_min = 0, gnx_max = 0;
     int gny_min = 0, gny_max = 0;
@@ -151,12 +153,38 @@ struct VtkImageSnapshot {
     std::vector<VtkArrayData> arrays;
     std::map<std::string, std::string> field_data;
 
+    /// 由半开盒设置本 piece 的全局摆放位置与整域包络；VTK 的闭区间上限
+    /// 在这里统一转换为 hi - 1，调用方始终使用半开盒。
+    void set_region(const core::LatticeBox &piece_bounds, const core::LatticeBox &global_box,
+                    const core::LatticeIndex &halo)
+    {
+        ASSERT_ENSURE(!piece_bounds.empty(), ConfigValidationFailed, "VtkImageSnapshot",
+                      "piece bounds must be non-empty");
+        ASSERT_ENSURE(!global_box.empty(), ConfigValidationFailed, "VtkImageSnapshot",
+                      "global bounds must be non-empty");
+        ASSERT_ENSURE(halo.x >= 0 && halo.y >= 0 && halo.z >= 0, ConfigValidationFailed,
+                      "VtkImageSnapshot", "halo thickness must be non-negative");
+        ASSERT_ENSURE(piece_bounds.hi.x - piece_bounds.lo.x == static_cast<int>(nx) &&
+                          piece_bounds.hi.y - piece_bounds.lo.y == static_cast<int>(ny) &&
+                          piece_bounds.hi.z - piece_bounds.lo.z == static_cast<int>(nz),
+                      ConfigValidationFailed, "VtkImageSnapshot",
+                      "piece bounds extent disagrees with snapshot dimensions");
+        ox = piece_bounds.lo.x;
+        oy = piece_bounds.lo.y;
+        oz = piece_bounds.lo.z;
+        gnx_min = -halo.x;
+        gny_min = -halo.y;
+        gnz_min = -halo.z;
+        gnx_max = global_box.hi.x + halo.x - 1;
+        gny_max = global_box.hi.y + halo.y - 1;
+        gnz_max = global_box.hi.z + halo.z - 1;
+    }
+
     /// 构造一份 piece 的几何与命名骨架。写入器与观察器都从这里起步，extent、
     /// Spacing 与 WholeExtent 只在一处推导，两条路径不会悄悄分叉。
-    static VtkImageSnapshot piece(std::string filepath, core::Index nx,
-                                  core::Index ny, core::Index nz,
-                                  double dx = 1.0, double dy = 1.0,
-                                  double dz = 1.0);
+    static VtkImageSnapshot piece(std::string filepath, core::Index nx, core::Index ny,
+                                  core::Index nz, double spacing_x = 1.0, double spacing_y = 1.0,
+                                  double spacing_z = 1.0);
 
     /// 把借用数组物化成自有拷贝。需要跨线程或跨步保留快照时用它；同步写直接
     /// 调 write()，不经过这里，因而不产生全量拷贝。
@@ -191,9 +219,8 @@ inline void set_step_field_data(VtkImageSnapshot& snapshot, core::Index step)
 // =============================================================================
 //
 // Writes VTK ImageData format — a regular, axis-aligned, uniformly-spaced grid.
-// This is the correct format for Phase 1 MPI: every block after uniform
-// decomposition is a rectangular cuboid, so Piece Extent + WholeExtent
-// faithfully represent the domain.
+// 均匀块分解下每个块都是长方体，因此 Piece Extent + WholeExtent 能准确表示
+// 整个全局域。
 //
 // Limitation: ImageData does NOT support non-rectangular blocks or varying
 // resolution within a single piece.  When AMR or non-uniform (METIS graph)
@@ -207,36 +234,23 @@ inline void set_step_field_data(VtkImageSnapshot& snapshot, core::Index step)
 
 class VtkXmlWriter {
 public:
-    VtkXmlWriter(const std::string& filepath,
-                 domain::AnyFieldView field,
-                 core::Index nx, core::Index ny, core::Index nz,
-                 double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : snapshot_(VtkImageSnapshot::piece(filepath, nx, ny, nz, dx, dy, dz)),
-          num_points_(field.num_nodes())
-    {
-        // 写入器只记录来源，write() 直接编码：同步路径（crash dump）因此不会
-        // 为一份用完即弃的中间快照再分配一遍全量数组。
-    }
+  VtkXmlWriter(const std::string &filepath, domain::AnyFieldView field, core::Index nx,
+               core::Index ny, core::Index nz, double spacing_x = 1.0, double spacing_y = 1.0,
+               double spacing_z = 1.0)
+      : snapshot_(VtkImageSnapshot::piece(filepath, nx, ny, nz, spacing_x, spacing_y, spacing_z)),
+        num_points_(field.num_nodes())
+  {
+      // 写入器只记录来源，write() 直接编码：同步路径（crash dump）因此不会
+      // 为一份用完即弃的中间快照再分配一遍全量数组。
+  }
 
-    /// Set the global-coordinate extent for this parallel piece.
-    /// (ox, oy, oz) is the origin of this block within the global grid
-    /// (in node-index space, 0-based).  (gnx, gny, gnz) is the total
-    /// global grid size.
-    ///
-    /// For uniform decomposition every block is rectangular — the piece
-    /// extent is simply [ox, ox+nx-1] × [oy, oy+ny-1] × [oz, oz+nz-1].
-    void set_global_extent(int ox, int oy, int oz,
-                           int gnx_min, int gnx_max,
-                           int gny_min, int gny_max,
-                           int gnz_min, int gnz_max)
-    {
-        snapshot_.ox = ox;
-        snapshot_.oy = oy;
-        snapshot_.oz = oz;
-        snapshot_.gnx_min = gnx_min; snapshot_.gnx_max = gnx_max;
-        snapshot_.gny_min = gny_min; snapshot_.gny_max = gny_max;
-        snapshot_.gnz_min = gnz_min; snapshot_.gnz_max = gnz_max;
-    }
+  /// Set the global-coordinate extent for this parallel piece from
+  /// half-open boxes; VTK inclusive bounds are derived in the adapter.
+  void set_global_extent(const core::LatticeBox &piece_bounds, const core::LatticeBox &global_box,
+                         const core::LatticeIndex &halo = {0, 0, 0})
+  {
+      snapshot_.set_region(piece_bounds, global_box, halo);
+  }
 
     void add_scalar(const std::string& name,
                     const core::real_t* data,
@@ -296,23 +310,33 @@ private:
 
 class VtkPvtiWriter {
 public:
-    VtkPvtiWriter(const std::string& filepath,
-                  int gnx_min, int gnx_max, int gny_min, int gny_max, int gnz_min, int gnz_max,
-                  double dx = 1.0, double dy = 1.0, double dz = 1.0)
-        : filepath_(filepath),
-          gnx_min_(gnx_min), gnx_max_(gnx_max),
-          gny_min_(gny_min), gny_max_(gny_max),
-          gnz_min_(gnz_min), gnz_max_(gnz_max),
-          dx_(dx), dy_(dy), dz_(dz)
-    {}
+  VtkPvtiWriter(const std::string &filepath, const core::LatticeBox &global_box,
+                const core::LatticeIndex &halo, double spacing_x = 1.0, double spacing_y = 1.0,
+                double spacing_z = 1.0)
+      : filepath_(filepath), gnx_min_(-halo.x), gnx_max_(global_box.hi.x + halo.x - 1),
+        gny_min_(-halo.y), gny_max_(global_box.hi.y + halo.y - 1), gnz_min_(-halo.z),
+        gnz_max_(global_box.hi.z + halo.z - 1), spacing_x_(spacing_x), spacing_y_(spacing_y),
+        spacing_z_(spacing_z)
+  {
+      ASSERT_ENSURE(!global_box.empty(), ConfigValidationFailed, "VtkPvtiWriter",
+                    "global bounds must be non-empty");
+      ASSERT_ENSURE(halo.x >= 0 && halo.y >= 0 && halo.z >= 0, ConfigValidationFailed,
+                    "VtkPvtiWriter", "halo thickness must be non-negative");
+  }
 
-    void add_piece(const std::string& vti_filename,
-                   int x0, int x1,
-                   int y0, int y1,
-                   int z0, int z1)
-    {
-        pieces_.push_back({vti_filename, x0, x1, y0, y1, z0, z1});
-    }
+  void add_piece(const std::string &vti_filename, const core::LatticeBox &bounds)
+  {
+      ASSERT_ENSURE(!vti_filename.empty(), ConfigValidationFailed, "VtkPvtiWriter",
+                    "piece filename must be non-empty");
+      ASSERT_ENSURE(!bounds.empty(), ConfigValidationFailed, "VtkPvtiWriter",
+                    "piece bounds must be non-empty");
+      ASSERT_ENSURE(
+          bounds.lo.x >= gnx_min_ && bounds.hi.x - 1 <= gnx_max_ && bounds.lo.y >= gny_min_ &&
+              bounds.hi.y - 1 <= gny_max_ && bounds.lo.z >= gnz_min_ && bounds.hi.z - 1 <= gnz_max_,
+          ConfigValidationFailed, "VtkPvtiWriter", "piece bounds exceed the global piece extent");
+      pieces_.push_back({vti_filename, bounds.lo.x, bounds.hi.x - 1, bounds.lo.y, bounds.hi.y - 1,
+                         bounds.lo.z, bounds.hi.z - 1});
+  }
 
     void add_scalar(const std::string& name) {
         scalars_.push_back(name);
@@ -334,7 +358,7 @@ private:
     struct Piece { std::string filename; int x0, x1, y0, y1, z0, z1; };
     std::string filepath_;
     int gnx_min_, gnx_max_, gny_min_, gny_max_, gnz_min_, gnz_max_;
-    double dx_, dy_, dz_;
+    double spacing_x_, spacing_y_, spacing_z_;
     std::vector<Piece> pieces_;
     std::vector<std::string> scalars_;
     std::vector<std::string> vectors_;

@@ -181,7 +181,7 @@ void Observation::validate_collective(const SimulationAssembly &sim) const
                   "Execution.Observers",
                   "observation services must exist before the collective "
                   "check; without them no rank verifies the macro views");
-    observers::require_macro_views_everywhere(sim, *sim.observation_services);
+    observers::SamplingView().require_macro_views(sim, *sim.observation_services);
 
     // 每块一个采样目标的集合归约要求各 rank 合计的目标数与全局块数一致：
     // 少一块会让该块的贡献永远不被采样，多一块会重复计入同一个格点。用

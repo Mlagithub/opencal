@@ -15,6 +15,10 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 namespace opencal::communication {
 
 /// Global sum reduction (MPI_SUM) via compi::collectives::allreduce.
@@ -51,5 +55,21 @@ bool global_lor(bool local_val);
 /// 不直接触碰 MPI 头文件。用于收尾末尾，保证各 rank 不会在别的 rank 还在
 /// 写盘或归约时提前析构 MpiEnvironment 触发 MPI_Finalize。
 void global_barrier();
+
+/// 每个 rank 的 halo key 集合摘要，用于跨 rank 对称性校验。
+struct HaloKeySetDigest
+{
+    int peer_rank = 0;
+    std::size_t key_count = 0;
+    std::uint64_t digest = 0;
+};
+
+/// 校验所有 rank 报告的 peer key 集合摘要互相对称。
+///
+/// 每个通信对 (a, b) 要求 a 发往 b 与 b 发往 a 的 tag key 集合计数和摘要
+/// 完全一致；不一致说明两侧 halo 规划不对称，会在 tag 分配阶段错位。所有
+/// rank 都参与集合通信并得到相同结论，因此要么全体通过，要么全体抛出同一条
+/// 配置错误。未启用 MPI 或只有一个 rank 时不执行校验。
+void verify_halo_key_symmetry(const std::vector<HaloKeySetDigest> &local_digests);
 
 } // namespace opencal::communication

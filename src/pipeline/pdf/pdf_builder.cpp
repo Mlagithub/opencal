@@ -156,25 +156,22 @@ static void compile_classify_and_build(CompileContext& ctx)
     // ── Stage 1: classify every allocated node ──
     // BlockDomain is the single source of truth for local dimensions, halos,
     // offsets, and per_* — no separate GridSpec or MpiBlockInfo needed.
-    domain::BlockDomain classify_block = blk.domain();
-    // Non-MPI block needs periodicity set from global config
-    if (!blk.distributed) {
-        classify_block.set_periodicity(ctx.global_domain.per_x,
-                                       ctx.global_domain.per_y,
-                                       ctx.global_domain.per_z);
-    }
-    auto classify_result = domain::GridClassifier::classify_points(
-        classify_block, *blk.flag_field, ctx.global_domain);
+        domain::BlockDomain classify_block = blk.domain();
+        auto classify_result = domain::GridClassifier::classify_points(
+            classify_block, *blk.flag_field, ctx.global_domain);
 
-    // Stage 2: split FLUID nodes into inner / outer
-    if (!blk.distributions.empty()) {
-        dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            // 内存坐标是本地块（含 halo）的布局，不是全局网格。
-            domain::GridClassifier::build_inner_outer<L>(
-                classify_result, blk.nx, blk.ny, blk.nz);
-        });
-    }
+        // Stage 2: split FLUID nodes into inner / outer
+        if (!blk.distributions.empty())
+        {
+            dispatch_by_lattice(blk.distributions[0].lattice_tag,
+                                [&](auto lat)
+                                {
+                                    using L = typename decltype(lat)::type;
+                                    // 内存坐标是本地块（含 halo）的布局，不是全局网格。
+                                    domain::GridClassifier::build_inner_outer<L>(
+                                        classify_result, blk.nx, blk.ny, blk.nz);
+                                });
+        }
 
     // ── Transfer results to the block ──
     blk.flag_field = std::make_shared<domain::FlagField>(
@@ -1048,9 +1045,7 @@ static void compile_boundaries(CompileContext& ctx)
                     backend::DeviceZeroGradientParams hp;
                     hp.nx = blk.nx;
                     hp.ny = blk.ny;
-                    hp.dir_x = (zd.wall_axis == 0) ? zd.wall_dir : 0;
-                    hp.dir_y = (zd.wall_axis == 1) ? zd.wall_dir : 0;
-                    hp.dir_z = (zd.wall_axis == 2) ? zd.wall_dir : 0;
+                    hp.direction = core::offset(core::face_direction(zd.wall_axis, zd.wall_dir));
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc ZeroGradient params");
@@ -1230,7 +1225,7 @@ static void compile_convergence(
     // 监控与观测器共用同一个服务对象；PDF 的视图缓存前提因此只有一处。
     auto& services = pipeline::ensure_observation_services(ctx.sim);
     auto samples = observers::make_sample_targets(ctx.sim, services);
-    observers::fill_fluid_nodes(samples);
+    observers::SamplingView().fill_fluid_nodes(samples);
     pipeline::compile_convergence(ctx.spec, ctx.root, ctx.sim,
                                   std::move(samples), ctx.output_dir,
                                   observations);

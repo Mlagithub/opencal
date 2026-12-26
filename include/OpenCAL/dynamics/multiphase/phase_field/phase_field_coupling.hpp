@@ -21,6 +21,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <vector>
 
@@ -118,11 +119,10 @@ private:
     // Deprecated AoS m^(φC) — kept for consistent_flux_ computation
     std::vector<core::Vector<core::real_t, 3>> m_phi_c_;
 
-    // Grid dimensions (from ScalarView)
-    core::Index nx_, ny_, nz_;
-    bool per_x_, per_y_, per_z_;
+    // 序参数视图对应的网格几何（含周期口径）
+    domain::GridGeometry geometry_;
 
-    /// 计算邻居索引: idx + c_i 方向偏移
+    /// 邻居索引：沿 lattice 方向 i 的一步邻点，非周期轴越界夹到域端点。
     core::Index neighbor_index(core::Index idx, int i) const;
 };
 

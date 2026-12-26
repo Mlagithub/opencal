@@ -4,6 +4,7 @@
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <vector>
 #include <unordered_map>
 
@@ -46,6 +47,8 @@ public:
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
         const int parity = context.parity;
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (const auto& [wall_idx, links] : links_) {
             for (const auto& lk : links) {
                 int i = lk.direction;
@@ -62,9 +65,7 @@ public:
                     // (direction i goes from wall → fluid,
                     //  so fluid + c_i is deeper into the fluid domain)
                     // 同 BounceBack：周期轴回绕，非周期轴越界即无邻居。
-                    auto opt_ff = domain::BlockDomain::neighbor_static<Lattice>(
-                        fluid, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                        pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                    auto opt_ff = geometry.neighbor_index<Lattice>(fluid, i);
                     core::real_t f_opp_ff = opt_ff
                         ? pdfs_.f(*opt_ff, Lattice::opp[i], parity)
                         : f_opp_fluid;  // fallback to fluid value

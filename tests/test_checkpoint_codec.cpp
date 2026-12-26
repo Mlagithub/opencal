@@ -95,6 +95,17 @@ std::string make_temp_dir(const std::string& name) {
     return dir.string();
 }
 
+void append_bytes(std::vector<char> &out, const void *data, std::size_t size)
+{
+    const auto *first = static_cast<const char *>(data);
+    out.insert(out.end(), first, first + size);
+}
+
+template <class T> void append_value(std::vector<char> &out, T value)
+{
+    append_bytes(out, &value, sizeof(T));
+}
+
 TEST(CheckpointCodec, PdfRoundTrip) {
     const std::string dir = make_temp_dir("ckpt_pdf_roundtrip");
     Fixture source;
@@ -203,6 +214,9 @@ TEST(AssemblyCheckpoint, Crc64KnownAnswerLocksParameters) {
 SimulationAssembly make_assembly()
 {
     SimulationAssembly sim;
+    sim.global_domain.Nx = 3;
+    sim.global_domain.Ny = 2;
+    sim.global_domain.Nz = 1;
     sim.blocks.emplace_back();
     sim.block().nx = 3;
     sim.block().ny = 2;
@@ -358,13 +372,62 @@ TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsReadable) {
     const std::string dir = make_temp_dir("ckpt_assembly_v2_legacy");
     auto source = make_assembly();
 
-    pipeline::AssemblyCheckpointCodec writer(source, 7, 1);
+    constexpr std::uint64_t kLegacyMagic = 0x00504B434C41434FULL;
+    constexpr std::uint64_t kLegacyStep = 7;
     std::vector<char> body;
-    writer.encode(body);
-    // 版本 2 与版本 3 的块布局相同，只把头部版本字段改回 2 并换成
-    // FNV-1a 尾部，就得到一份版本 2 写入端产出的文件。
-    const std::uint32_t version = 2;
-    std::memcpy(body.data() + sizeof(std::uint64_t), &version, sizeof(version));
+    append_value<std::uint64_t>(body, kLegacyMagic);
+    append_value<std::uint32_t>(body, 2);
+    append_value<std::uint32_t>(body, sizeof(core::real_t));
+    append_value<std::uint64_t>(body, kLegacyStep);
+    append_value<std::int32_t>(body, 1);
+    append_value<std::uint32_t>(body, 1);
+    append_value<std::uint32_t>(body, 0);
+    append_value<std::uint32_t>(body, 0);
+    const auto &blk = source.block();
+    const auto &d = blk.distributions.front();
+    const auto &pdfs = *d.pdf_storage();
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(blk.block_id()));
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.nx));
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.ny));
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.nz));
+    append_value<std::uint32_t>(body, 1);
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(d.name.size()));
+    append_bytes(body, d.name.data(), d.name.size());
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(d.lattice_tag));
+    append_value<std::uint8_t>(body, static_cast<std::uint8_t>(d.representation));
+    const bool has_macro = d.macro_storage != nullptr;
+    const bool has_force = d.force_storage != nullptr;
+    append_value<std::uint8_t>(body, static_cast<std::uint8_t>(has_macro ? 1 : 0));
+    append_value<std::uint8_t>(body, static_cast<std::uint8_t>(has_force ? 1 : 0));
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint8_t>(body, 0);
+    append_value<std::uint32_t>(body, 0);
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(pdfs.num_nodes()));
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(pdfs.padded_nodes()));
+    append_value<std::uint32_t>(body, static_cast<std::uint32_t>(pdfs.num_components()));
+    for (Index c = 0; c < pdfs.num_components(); ++c)
+        append_bytes(body, pdfs.component(c),
+                     static_cast<std::size_t>(pdfs.padded_nodes()) * sizeof(core::real_t));
+    if (has_macro)
+    {
+        const auto &macro = *d.macro_storage;
+        for (Index c = 0; c < macro.num_components(); ++c)
+            append_bytes(body, macro.component(c),
+                         static_cast<std::size_t>(macro.padded_nodes()) * sizeof(core::real_t));
+    }
+    if (has_force)
+    {
+        const auto &force = *d.force_storage;
+        for (Index c = 0; c < force.num_components(); ++c)
+            append_bytes(body, force.component(c),
+                         static_cast<std::size_t>(force.padded_nodes()) * sizeof(core::real_t));
+    }
+    const Index flag_count = blk.flag_field ? blk.flag_field->num_nodes() : 0;
+    append_value<std::uint64_t>(body, static_cast<std::uint64_t>(flag_count));
+    for (Index i = 0; i < flag_count; ++i)
+        append_value<std::uint8_t>(body, static_cast<std::uint8_t>(blk.flag_field->get_flag(i)));
+    const std::uint64_t checksum = fnv1a_of(body);
+    append_value<std::uint64_t>(body, checksum);
 
     io::CheckpointManager manager(dir, 0);
     const std::string path = manager.path_for(7);
@@ -372,9 +435,6 @@ TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsReadable) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(body.data(), static_cast<std::streamsize>(body.size()));
-        // 版本 2 写入端逐字节累加出的尾部校验和。
-        const std::uint64_t checksum = fnv1a_of(body);
-        out.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
         ASSERT_TRUE(out.good());
     }
 
@@ -605,8 +665,13 @@ SimulationAssembly make_moment_assembly(
     const std::vector<BlockSpec>& specs, int current_layer)
 {
     SimulationAssembly sim;
+    sim.global_domain.Nx = 1;
+    sim.global_domain.Ny = 1;
+    sim.global_domain.Nz = 1;
     for (const auto& spec : specs)
     {
+        sim.global_domain.Nx = std::max(sim.global_domain.Nx, spec.nx);
+        sim.global_domain.Ny = std::max(sim.global_domain.Ny, spec.ny);
         sim.blocks.emplace_back();
         auto& blk = sim.blocks.back();
         blk.nx = spec.nx;
@@ -804,6 +869,9 @@ namespace {
 SimulationAssembly make_simple_pdf_assembly(core::real_t base)
 {
     SimulationAssembly sim;
+    sim.global_domain.Nx = 2;
+    sim.global_domain.Ny = 1;
+    sim.global_domain.Nz = 1;
     sim.blocks.emplace_back();
     auto& blk = sim.block();
     blk.nx = 2;
@@ -820,18 +888,6 @@ SimulationAssembly make_simple_pdf_assembly(core::real_t base)
     blk.flag_field->set_flag(0, NodeFlag::FLUID);
     blk.flag_field->set_flag(1, NodeFlag::SOLID_BOUNCE_BACK);
     return sim;
-}
-
-void append_bytes(std::vector<char>& out, const void* data, std::size_t size)
-{
-    const auto* first = static_cast<const char*>(data);
-    out.insert(out.end(), first, first + size);
-}
-
-template <class T>
-void append_value(std::vector<char>& out, T value)
-{
-    append_bytes(out, &value, sizeof(T));
 }
 
 void write_version_one_file(const std::string& path, const SimulationAssembly& sim,
@@ -918,6 +974,54 @@ TEST(AssemblyCheckpoint, VersionOneSingleBlockSnapshotIsReadable) {
     EXPECT_FALSE(manager.restore(multi_reader));
 
     std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, RejectsGeometryMetadataMismatch)
+{
+    const auto expect_rejected =
+        [](const std::string &name, SimulationAssembly &source, SimulationAssembly &target)
+    {
+        const std::string dir = make_temp_dir(name);
+        std::filesystem::create_directories(dir);
+        io::CheckpointManager manager(dir, 0);
+        pipeline::AssemblyCheckpointCodec writer(source, 3, 0);
+        EXPECT_TRUE(manager.save(3, writer));
+        pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+        EXPECT_FALSE(manager.restore(reader));
+        std::filesystem::remove_all(dir);
+    };
+
+    {
+        auto source = make_assembly();
+        source.global_domain.per_x = true;
+        source.block().distributed = true;
+        source.block().info.block =
+            domain::BlockDomain(0, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, true, false, false);
+        auto target = make_assembly();
+        expect_rejected("ckpt_geom_period", source, target);
+    }
+    {
+        auto source = make_assembly();
+        source.block().distributed = true;
+        source.block().info.block =
+            domain::BlockDomain(0, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
+        auto target = make_assembly();
+        expect_rejected("ckpt_geom_halo", source, target);
+    }
+    {
+        auto source = make_assembly();
+        source.block().distributed = true;
+        source.block().info.block =
+            domain::BlockDomain(0, 3, 2, 1, 0, 0, 0, 1, 0, 0, 0, false, false, false);
+        auto target = make_assembly();
+        expect_rejected("ckpt_geom_offset", source, target);
+    }
+    {
+        auto source = make_assembly();
+        auto target = make_assembly();
+        target.global_domain.Nx = 4;
+        expect_rejected("ckpt_geom_global", source, target);
+    }
 }
 
 } // namespace

@@ -7,8 +7,9 @@
 //  mechanism.  Implementations:
 //    MpiTransport           — MPI_Isend / MPI_Irecv (cross-node, via compi)
 //    IntraRankTransport     — direct memcpy (same rank, multiple blocks)
-//    IntraNodeTransport     — MPI-3 shared memory (same node, deferred Phase 3+)
+//    IntraNodeTransport     — MPI-3 shared memory (same node, 未实现桩)
 
+#include <OpenCAL/communication/halo_tag_codec.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <cstddef>
@@ -39,15 +40,20 @@ public:
 
     /// Maximum number of in-flight requests this transport can handle.
     virtual int max_inflight() const { return 64; }
+
+    /// Largest valid positive message tag reported by this transport.
+    virtual int tag_upper_bound() const
+    {
+        return HaloTagCodec::kDefaultTagUpperBound;
+    }
 };
 
 // ============================================================================
 //  IntraRankTransport — direct memcpy for blocks on the same MPI rank
 // ============================================================================
 //
-//  When multiple blocks are co-located on one rank (Phase 3+ AMR), halo data
-//  between them lives in the same virtual address space.  Instead of going
-//  through MPI, we record {src, dst, bytes} tuples and memcpy in wait_all().
+//  同 rank 多块共享同一进程地址空间，块间 halo 数据可直接拷贝：记录
+//  {src, dst, bytes} 元组，在 wait_all() 中执行 memcpy，不经过 MPI。
 //
 //  This transport works with or without MPI — it only depends on the blocks
 //  sharing a process address space.
@@ -73,7 +79,7 @@ private:
 };
 
 // ============================================================================
-//  IntraNodeTransport — MPI-3 shared memory (stub, Phase 3+)
+//  IntraNodeTransport — MPI-3 shared memory (未实现桩)
 // ============================================================================
 //
 //  For blocks on different ranks but the same physical node, MPI-3 RMA

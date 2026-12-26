@@ -1,5 +1,5 @@
 // ============================================================================
-//  test_domain_decomposer.cpp — Unit tests for Phase 1 MPI components
+//  test_domain_decomposer.cpp — Unit tests for decomposition and halo metadata
 // ============================================================================
 
 #include <OpenCAL/domain/block_forest.hpp>
@@ -248,7 +248,7 @@ TEST(HaloTopologyBuilder, Build1DTwoBlocks)
     // Find the +X direction halo
     auto it0 = info0.communication_halos.find(1);  // dir 1 = (+1,0,0)
     ASSERT_NE(it0, info0.communication_halos.end());
-    EXPECT_EQ(it0->second.neighbor_block, 1);
+    EXPECT_EQ(it0->second.neighbor_block, domain::BlockId(1));
     EXPECT_EQ(it0->second.neighbor_rank, 1);
     EXPECT_EQ(it0->second.send_nodes.size(), it0->second.recv_nodes.size());
 
@@ -256,7 +256,7 @@ TEST(HaloTopologyBuilder, Build1DTwoBlocks)
     auto& info1 = infos[1];
     auto it1 = info1.communication_halos.find(2);  // dir 2 = (-1,0,0)
     ASSERT_NE(it1, info1.communication_halos.end());
-    EXPECT_EQ(it1->second.neighbor_block, 0);
+    EXPECT_EQ(it1->second.neighbor_block, domain::BlockId(0));
     EXPECT_EQ(it1->second.neighbor_rank, 0);
 }
 
@@ -342,7 +342,9 @@ TEST(MpiBlockInfo, HasHaloDetectsDecomposedAxes)
     }
     // X-decomposed only
     {
-        communication::MpiBlockInfo info{domain::BlockDomain(0, 10, 10, 1, /*halo=*/1), 0, {}};
+        constexpr int kExtent = 10;
+        communication::MpiBlockInfo info{
+            domain::BlockDomain(0, kExtent, kExtent, 1, /*hx=*/1, /*hy=*/0, /*hz=*/0), 0, {}};
         EXPECT_TRUE(info.has_halo());
     }
     // Y-decomposed only
@@ -358,9 +360,8 @@ TEST(DirectionalHalo, DefaultResolutionRatio)
     communication::MpiBlockInfo::DirectionalHalo halo;
     EXPECT_EQ(halo.resolution_ratio, 1);
     EXPECT_EQ(halo.resolution_denom, 1);  // same-resolution sentinel
-    EXPECT_EQ(halo.neighbor_block, static_cast<core::Index>(-1));
+    EXPECT_EQ(halo.neighbor_block, domain::BlockId{});
     EXPECT_EQ(halo.neighbor_rank, -1);
-    EXPECT_FALSE(halo.is_regular_face);
     EXPECT_TRUE(halo.send_nodes.empty());
     EXPECT_TRUE(halo.recv_nodes.empty());
 }
@@ -439,14 +440,14 @@ TEST(DomainDecomposer, FaceRoleDistinguishesPhysicalFromCommunication)
     ASSERT_TRUE(b1 != nullptr);
 
     // 分解轴：内部那一面是通信面，全局两端是物理面。
-    EXPECT_FALSE(b0->is_communication_face(0, -1));
-    EXPECT_TRUE(b0->is_communication_face(0, +1));
-    EXPECT_TRUE(b1->is_communication_face(0, -1));
-    EXPECT_FALSE(b1->is_communication_face(0, +1));
+    EXPECT_FALSE(b0->is_communication_face(core::FaceDirection::XNeg));
+    EXPECT_TRUE(b0->is_communication_face(core::FaceDirection::XPos));
+    EXPECT_TRUE(b1->is_communication_face(core::FaceDirection::XNeg));
+    EXPECT_FALSE(b1->is_communication_face(core::FaceDirection::XPos));
 
     // 未分解轴：没有 halo，也没有发送方，两侧都是物理面。
-    EXPECT_FALSE(b0->is_communication_face(1, -1));
-    EXPECT_FALSE(b0->is_communication_face(1, +1));
+    EXPECT_FALSE(b0->is_communication_face(core::FaceDirection::YNeg));
+    EXPECT_FALSE(b0->is_communication_face(core::FaceDirection::YPos));
 }
 
 TEST(DomainDecomposer, SingleBlockPeriodicAxisIsSelfMapped)
@@ -466,9 +467,9 @@ TEST(DomainDecomposer, SingleBlockPeriodicAxisIsSelfMapped)
 
     const auto* b = forest.get_block(0);
     ASSERT_TRUE(b != nullptr);
-    EXPECT_TRUE(b->is_communication_face(0, -1));
-    EXPECT_TRUE(b->is_communication_face(0, +1));
-    EXPECT_FALSE(b->is_communication_face(1, +1));
+    EXPECT_TRUE(b->is_communication_face(core::FaceDirection::XNeg));
+    EXPECT_TRUE(b->is_communication_face(core::FaceDirection::XPos));
+    EXPECT_FALSE(b->is_communication_face(core::FaceDirection::YPos));
 }
 
 TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
@@ -499,7 +500,7 @@ TEST(HaloTopologyBuilder, DiagonalDirectionsIn2D)
     // Check that the diagonal direction (+1,+1,0 = dir 7) reaches block 3
     auto diag_it = info0.communication_halos.find(7);
     if (diag_it != info0.communication_halos.end()) {
-        EXPECT_EQ(diag_it->second.neighbor_block, 3);
+        EXPECT_EQ(diag_it->second.neighbor_block, domain::BlockId(3));
     }
 
     // Verify send/recv node counts match for all halos

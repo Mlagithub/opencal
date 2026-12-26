@@ -56,7 +56,7 @@ public:
                                         naming::local_key(0, false));
         // 吞吐的分母是本 rank 推进的格子数：墙钟只覆盖本进程，用全局格点数
         // 会把 MLUPS 放大到接近 rank 数倍。
-        num_nodes_ = owning_node_count(args.sim);
+        num_nodes_ = SamplingView().owning_node_count(args.sim);
         if (num_nodes_ == 0)
             // 没有装配块（库调用与单测）：退回配置里的全局格点数。
             num_nodes_ = args.run_config.grid.num_nodes();

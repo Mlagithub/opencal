@@ -166,8 +166,9 @@ TEST(WallPeriodicNeighbour, PartialBbWritesWrappedDiagonalAtLeftEdge) {
     pdfs.f(at(3, 1), Lattice::opp_at(kDiagMxPy), 0) = 2.0;
     pdfs.f(at(3, 1), refl, 0) = 4.0;
 
-    boundaries::pdf::wall::PartialBB<Lattice> bc(
-        pdfs, grid.flags, wall_span(grid), 0.5, 1);
+    constexpr core::real_t kPartialFraction = core::real_t(0.5);
+    boundaries::pdf::wall::PartialBB<Lattice> bc(pdfs, grid.flags, wall_span(grid),
+                                                 kPartialFraction, core::FaceDirection::YPos);
     apply(bc);
 
     // 0.5 反弹 + 0.5 镜面：回绕到 (3,1) 的流体邻居同时提供两项。
@@ -181,8 +182,8 @@ TEST(WallPeriodicNeighbour, SpecularReflectionWritesWrappedDiagonalAtLeftEdge) {
     ASSERT_TRUE(refl >= 0);
     pdfs.f(at(3, 1), refl, 0) = 7.0;
 
-    boundaries::pdf::wall::SpecularReflection<Lattice> bc(
-        pdfs, grid.flags, wall_span(grid), 1, -1);
+    boundaries::pdf::wall::SpecularReflection<Lattice> bc(pdfs, grid.flags, wall_span(grid),
+                                                          core::FaceDirection::YNeg);
     apply(bc);
 
     EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), 7.0, 1e-12);
@@ -195,8 +196,8 @@ TEST(WallPeriodicNeighbour, SpecularReflectionSkipsWrappedDiagonalWithoutPeriodi
     ASSERT_TRUE(refl >= 0);
     pdfs.f(at(3, 1), refl, 0) = 7.0;
 
-    boundaries::pdf::wall::SpecularReflection<Lattice> bc(
-        pdfs, grid.flags, wall_span(grid), 1, -1);
+    boundaries::pdf::wall::SpecularReflection<Lattice> bc(pdfs, grid.flags, wall_span(grid),
+                                                          core::FaceDirection::YNeg);
     apply(bc);
 
     EXPECT_DOUBLE_EQ(pdfs.f(at(0, 0), kDiagMxPy, 0), 0.0);

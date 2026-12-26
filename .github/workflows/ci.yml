@@ -83,3 +83,198 @@ jobs:
         with:
           name: verification-report
           path: verification_report.md
+
+  style-and-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy ninja-build
+
+      - name: Configure compile database
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DOPENCAL_ENABLE_CUDA=OFF
+          -DOPENCAL_ENABLE_MPI=OFF
+
+      - name: Configure CUDA compile database
+        run: |
+          set -euo pipefail
+          export PATH="/usr/local/cuda/bin:$PATH"
+          nvcc --version
+          cmake -S . -B build-cuda-db -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DOPENCAL_ENABLE_CUDA=ON
+          -DOPENCAL_ENABLE_MPI=OFF
+          -DCMAKE_CUDA_ARCHITECTURES=75
+
+      - name: Layer dependency gate
+        run: python3 tools/check_layer_dependencies.py
+
+      - name: Style, abbreviation and tidy gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$base" ]; then base="${{ github.event.before }}"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            base="HEAD~1"
+          fi
+          git fetch origin "$base" --depth=1 || true
+          python3 tools/check_changed_style.py --tidy --build-dir build --build-dir build-cuda-db --base "$base"
+
+  asan-tests:
+    runs-on: windows-2022
+    env:
+      VSLANG: 1033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=OFF
+          -DOPENCAL_ENABLE_MPI=OFF
+          -DOPENCAL_ENABLE_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build-asan --config Release --parallel
+
+      - name: Copy ASan runtime beside test binaries
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022' -Recurse `
+                   -Filter 'clang_rt.asan_dynamic-x86_64.dll' -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if ($dll) {
+            Get-ChildItem build-asan -Recurse -Filter opencal_tests.exe |
+              ForEach-Object { Copy-Item $dll.FullName -Destination $_.DirectoryName -Force }
+          }
+
+      - name: ASan tests
+        run: ctest --test-dir build-asan -C Release --output-on-failure
+
+  mpi-tests:
+    runs-on: windows-2022
+    env:
+      VSLANG: 1033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Install MS-MPI
+        run: choco install msmpi -y --no-progress
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-mpi -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=OFF
+          -DOPENCAL_ENABLE_MPI=ON
+
+      - name: Build
+        run: cmake --build build-mpi --config Release --parallel
+
+      - name: MPI symmetry tests
+        run: ctest --test-dir build-mpi -C Release -R "MpiLaunch|GlobalReduce|MpiSymmetry" --output-on-failure
+
+  f32-tests:
+    runs-on: windows-2022
+    env:
+      VSLANG: 1033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-f32 -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=OFF
+          -DOPENCAL_ENABLE_MPI=OFF
+          -DOPENCAL_COMPUTE_FLOAT=ON
+
+      - name: Build
+        run: cmake --build build-f32 --config Release --parallel
+
+      - name: f32 tests
+        run: ctest --test-dir build-f32 -C Release --output-on-failure
+
+  cuda-tests:
+    runs-on: [self-hosted, windows, cuda]
+    env:
+      VSLANG: 1033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url."https://gitee.com/keep-one/".insteadOf "git@gitee.com:keep-one/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Configure CUDA parity
+        run: >
+          cmake -S . -B build-cuda -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=ON
+          -DOPENCAL_ENABLE_MPI=OFF
+          -DCMAKE_CUDA_ARCHITECTURES=75
+
+      - name: Build CUDA parity
+        run: cmake --build build-cuda --config Release --parallel
+
+      - name: CUDA parity tests
+        run: ctest --test-dir build-cuda -C Release --output-on-failure
+
+      - name: Configure CUDA f32
+        run: >
+          cmake -S . -B build-cuda-f32 -G "Visual Studio 17 2022" -A x64
+          -DOPENCAL_ENABLE_CUDA=ON
+          -DOPENCAL_ENABLE_MPI=OFF
+          -DOPENCAL_COMPUTE_FLOAT=ON
+          -DCMAKE_CUDA_ARCHITECTURES=75
+
+      - name: Build CUDA f32
+        run: cmake --build build-cuda-f32 --config Release --parallel
+
+      - name: CUDA f32 tests
+        run: ctest --test-dir build-cuda-f32 -C Release --output-on-failure

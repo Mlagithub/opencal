@@ -4,6 +4,7 @@
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/composed_collision.hpp>
@@ -80,11 +81,11 @@ void reference_collapse(Grid& grid, core::Index idx, int parity,
                         std::uint64_t& err_mask)
 {
     std::array<core::real_t, kQ> f_in;
+    const domain::GridGeometry geometry(grid.pdfs.nx(), grid.pdfs.ny(), grid.pdfs.nz(),
+                                        grid.pdfs.per_x(), grid.pdfs.per_y(), grid.pdfs.per_z());
     for (int i = 0; i < kQ; ++i) {
         const int gather_dir = Lattice::opp[i];
-        const auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-            idx, gather_dir, grid.pdfs.nx(), grid.pdfs.ny(), grid.pdfs.nz(),
-            grid.pdfs.per_x(), grid.pdfs.per_y(), grid.pdfs.per_z());
+        const auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, gather_dir);
         if (opt_neighbor)
             f_in[i] = grid.pdfs.f(*opt_neighbor, i, parity);
         else

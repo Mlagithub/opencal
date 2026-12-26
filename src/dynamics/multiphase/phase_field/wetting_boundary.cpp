@@ -1,4 +1,5 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/wetting_boundary.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 
 namespace opencal::dynamics::phase_field {
 
@@ -9,22 +10,14 @@ using core::Index;
 
 template <typename SL>
 PhaseFieldWettingSweep<SL>::PhaseFieldWettingSweep(
-    opencal::representation::pdf::PdfView<SL>& g_pdfs,
-    const opencal::representation::pdf::ScalarView& order_parameter,
-    core::span<const core::Index> solid_nodes,
-    const domain::FlagField& flag_field,
-    core::real_t beta, core::real_t kappa,
-    core::real_t phi_A, core::real_t phi_B,
+    opencal::representation::pdf::PdfView<SL> &g_pdfs,
+    const opencal::representation::pdf::ScalarView &order_parameter,
+    core::span<const core::Index> solid_nodes, const domain::FlagField &flag_field,
+    core::real_t beta, core::real_t kappa, core::real_t phi_A, core::real_t phi_B,
     core::real_t theta_eq)
-    : g_pdfs_(g_pdfs)
-    , phi_(order_parameter)
-    , solid_nodes_(solid_nodes.begin(), solid_nodes.end())
-    , flag_field_(&flag_field)
-    , beta_(beta), kappa_(kappa)
-    , phi_A_(phi_A), phi_B_(phi_B)
-    , theta_eq_(theta_eq)
-    , nx_(g_pdfs.nx()), ny_(g_pdfs.ny()), nz_(g_pdfs.nz())
-    , per_x_(g_pdfs.per_x()), per_y_(g_pdfs.per_y()), per_z_(g_pdfs.per_z())
+    : g_pdfs_(g_pdfs), phi_(order_parameter), solid_nodes_(solid_nodes.begin(), solid_nodes.end()),
+      flag_field_(&flag_field), beta_(beta), kappa_(kappa), phi_A_(phi_A), phi_B_(phi_B),
+      theta_eq_(theta_eq)
 {}
 
 template <typename SL>
@@ -37,6 +30,8 @@ void PhaseFieldWettingSweep<SL>::execute(int current_parity, core::Index /*step*
 
     // 润湿强度: ξ·cos(θ_eq)
     core::real_t wetting_strength = xi_val * cos_theta;
+    const domain::GridGeometry geometry(g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(), g_pdfs_.per_x(),
+                                        g_pdfs_.per_y(), g_pdfs_.per_z());
 
     for (core::Index idx : solid_nodes_) {
         // 当前壁面节点的 φ 值
@@ -47,8 +42,7 @@ void PhaseFieldWettingSweep<SL>::execute(int current_parity, core::Index /*step*
 
         for (int q = 0; q < Q; ++q) {
             // 检查邻居是否为 FLUID
-            auto opt_neighbor = domain::BlockDomain::neighbor_static<SL>(
-                idx, q, nx_, ny_, nz_, per_x_, per_y_, per_z_);
+            auto opt_neighbor = geometry.neighbor_index<SL>(idx, q);
 
             if (opt_neighbor && flag_field_->get_flag(*opt_neighbor)
                     == ::opencal::NodeFlag::FLUID) {

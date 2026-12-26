@@ -42,12 +42,12 @@ struct PieceSpec {
 /// PVTI 的 WholeExtent、halo 与 piece 清单都来自这里；piece 的身份（rank /
 /// 块号 / 是否带后缀）随 key 一起存放，输出层不再重新推导。
 struct SnapshotLayout {
-    std::array<core::Index, 3> global{1, 1, 1};
-    std::array<int, 3> halo{0, 0, 0};
+    core::LatticeBox global{{0, 0, 0}, {1, 1, 1}};
+    core::LatticeIndex halo{0, 0, 0};
 
     struct Piece {
         naming::PieceKey key;
-        int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+        core::LatticeBox bounds;
     };
     /// 全局一致的 piece 清单（来自分解拓扑）。
     std::vector<Piece> pieces;
@@ -126,31 +126,21 @@ public:
     ///
     /// key 描述这份快照属于哪个 rank、哪个块：分解运行必须带上它，否则同一个
     /// rank 的多块会写到同一个文件。默认值取自当前 MPI 环境与「单块」假设。
-    bool write_vti_snapshot(const std::string& channel,
-                            const domain::MacroFieldView& macro,
-                            core::Index step,
-                            double dx, double dy, double dz,
-                            const std::vector<domain::AnyFieldView>& fields,
-                            int index_width = 8,
-                            const naming::PieceKey& key =
-                                naming::local_key(0, false));
+    bool write_vti_snapshot(const std::string &channel, const domain::MacroFieldView &macro,
+                            core::Index step, double spacing_x, double spacing_y, double spacing_z,
+                            const std::vector<domain::AnyFieldView> &fields, int index_width = 8,
+                            const naming::PieceKey &key = naming::local_key(0, false));
 
     /// Primary user-facing overload: macro field + optional extra field.
-    bool write_vti_snapshot(const std::string& channel,
-                            const domain::MacroFieldView& macro,
-                            core::Index step,
-                            const domain::AnyFieldView* extra = nullptr,
-                            const naming::PieceKey& key =
-                                naming::local_key(0, false));
+    bool write_vti_snapshot(const std::string &channel, const domain::MacroFieldView &macro,
+                            core::Index step, const domain::AnyFieldView *extra = nullptr,
+                            const naming::PieceKey &key = naming::local_key(0, false));
 
     /// 按块收集好的 piece 与显式布局：视图与命名身份同源，输出层不再读装配体。
-    bool write_vti_snapshot(const std::string& channel,
-                            const std::vector<PieceSpec>& pieces,
-                            core::Index step,
-                            double dx, double dy, double dz,
-                            const std::vector<std::vector<SnapshotField>>& extras,
-                            const SnapshotLayout& layout,
-                            int index_width = 8);
+    bool write_vti_snapshot(const std::string &channel, const std::vector<PieceSpec> &pieces,
+                            core::Index step, double spacing_x, double spacing_y, double spacing_z,
+                            const std::vector<std::vector<SnapshotField>> &extras,
+                            const SnapshotLayout &layout, int index_width = 8);
 
     // =========================================================================
     // Manifest

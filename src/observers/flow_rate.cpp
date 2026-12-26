@@ -15,13 +15,15 @@ void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
         core::get_val_or<int64_t>(args.config, "axis", int64_t(2)));
     ASSERT_ENSURE(axis >= 0 && axis < 3, InvalidArgument, "FlowRate",
                   "axis must be 0, 1 or 2");
-    const auto global = global_dims(args.sim);
+    const core::LatticeBox global = domain::GridGeometry(args.sim.global_domain).box();
+    const core::Index extents[3]{static_cast<core::Index>(global.hi.x),
+                                 static_cast<core::Index>(global.hi.y),
+                                 static_cast<core::Index>(global.hi.z)};
     const core::Index pos = static_cast<core::Index>(
         core::get_val_or<int64_t>(args.config, "pos", int64_t(0)));
-    ASSERT_ENSURE(static_cast<core::Index>(pos) < global[static_cast<std::size_t>(axis)],
-                  InvalidArgument, "FlowRate",
+    ASSERT_ENSURE(pos < extents[static_cast<std::size_t>(axis)], InvalidArgument, "FlowRate",
                   "plane position exceeds axis extent " +
-                      std::to_string(global[static_cast<std::size_t>(axis)]));
+                      std::to_string(extents[static_cast<std::size_t>(axis)]));
 
     normal_ = core::Vector<core::real_t, 3>{0, 0, 0};
     normal_[static_cast<std::size_t>(axis)] = 1;
@@ -30,11 +32,15 @@ void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs& args)
         core::get_val_or<double>(args.config, "face_area", 1.0));
 
     targets_ = make_sample_targets(args.sim, args.services);
+    const SamplingView sampling;
     for (auto& target : targets_)
-        target.nodes = collect_nodes(target, [axis, pos](int gx, int gy, int gz) {
-            const std::array<int, 3> c{gx, gy, gz};
-            return static_cast<core::Index>(c[static_cast<std::size_t>(axis)]) == pos;
-        });
+        target.nodes = sampling.collect_nodes(
+            target,
+            [axis, pos](int global_x, int global_y, int global_z)
+            {
+                const std::array<int, 3> c{global_x, global_y, global_z};
+                return static_cast<core::Index>(c[static_cast<std::size_t>(axis)]) == pos;
+            });
 
     configure_csv(std::string(args.output_path), args.interval,
                   {"mass_flow", "vol_flow"});
@@ -48,8 +54,9 @@ std::vector<core::real_t> FlowRateObserver::compute(core::Index step,
     std::vector<std::optional<domain::MacroFieldView>> views;
     views.reserve(targets_.size());
     bool local_missing = false;
+    const SamplingView sampling;
     for (const auto& target : targets_) {
-        auto view = live_macro(target);
+        auto view = sampling.live_macro(target);
         if (!view && !target.nodes.empty())
             local_missing = true;
         views.push_back(std::move(view));

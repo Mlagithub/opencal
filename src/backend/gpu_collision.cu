@@ -1,8 +1,8 @@
 ﻿// ============================================================================
 //  gpu_collision.cu — Generic collision kernel + GPU dispatch
 // ============================================================================
-//  Phase 1: Uses shared __host__ __device__ RelaxOp functors from
-//  dynamics/relaxation/ and Lattice::c_at/w_at/opp_at (device-compatible).
+//  使用 dynamics/relaxation/ 中共享的 __host__ __device__ RelaxOp 仿函数，
+//  以及设备可访问的 Lattice::c_at/w_at/opp_at。
 
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_collision_registry.hpp>
@@ -72,35 +72,24 @@ launch_composed_collision_kernel(
     core::real_t f_in[Q];
     if (gather.mode == GpuGatherConfig::BoundsChecked) {
         // 与宿主无偏移路径同义：邻居按坐标回绕（周期轴），越界方向用本点的
-        // 反向分布做半程反弹。这里手写换算而不用 BlockDomain::neighbor_static，
-        // 是因为后者返回 std::optional，它的成员函数不是 __device__ 函数。
-        const core::Index nx = gather.nx;
-        const core::Index ny = gather.ny;
-        const core::Index nz = gather.nz;
-        const long long xi = static_cast<long long>(idx % nx);
-        const long long yi = static_cast<long long>((idx / nx) % ny);
-        const long long zi = static_cast<long long>(idx / (nx * ny));
+        // 反向分布做半程反弹。宿主侧同一规则由 core::lattice_neighbor_index
+        // 承担，这里手写换算是因为设备内核不走宿主几何对象。
+        const int nx = static_cast<int>(gather.nx);
+        const int ny = static_cast<int>(gather.ny);
+        const int nz = static_cast<int>(gather.nz);
+        const core::LatticeIndex cell = core::lattice_coords_from_flat(idx, nx, ny);
 
-        #pragma unroll
+#pragma unroll
         for (int i = 0; i < Q; ++i) {
             const int gd = Lattice::opp_at(i);
-            long long tx = xi + Lattice::c_at(gd, 0);
-            long long ty = yi + Lattice::c_at(gd, 1);
-            long long tz = zi + Lattice::c_at(gd, 2);
-            bool in_range = true;
-
-            if (gather.per_x) { tx = ((tx % nx) + nx) % nx; }
-            else if (tx < 0 || tx >= static_cast<long long>(nx)) { in_range = false; }
-            if (gather.per_y) { ty = ((ty % ny) + ny) % ny; }
-            else if (ty < 0 || ty >= static_cast<long long>(ny)) { in_range = false; }
-            if (gather.per_z) { tz = ((tz % nz) + nz) % nz; }
-            else if (tz < 0 || tz >= static_cast<long long>(nz)) { in_range = false; }
-
-            if (in_range) {
-                const core::Index nei =
-                    static_cast<core::Index>(tx) +
-                    static_cast<core::Index>(ty) * nx +
-                    static_cast<core::Index>(tz) * nx * ny;
+            const core::LatticeIndex step{Lattice::c_at(gd, 0), Lattice::c_at(gd, 1),
+                                          Lattice::D == 3 ? Lattice::c_at(gd, 2) : 0};
+            core::Index nei = 0;
+            bool in_range =
+                core::lattice_neighbor_index(cell, step, nx, ny, nz, gather.per_x, gather.per_y,
+                                             Lattice::D == 3 && gather.per_z, nei);
+            if (in_range)
+            {
                 if (gather.flags != nullptr &&
                     static_cast<int>(gather.flags[nei]) ==
                         static_cast<int>(NodeFlag::PHYSICAL_ENVELOPE))
@@ -196,7 +185,7 @@ launch_composed_collision_kernel(
 }
 
 // ============================================================================
-//  launch_gpu_collision — host-callable kernel dispatch (Phase 2: Registry)
+//  launch_gpu_collision — host-callable kernel dispatch
 // ============================================================================
 
 void launch_gpu_collision(
@@ -214,7 +203,7 @@ void launch_gpu_collision(
     GpuGatherConfig        gather,
     cudaStream_t           stream)
 {
-    // Phase 2: lookup in the registry (self-registered by per-model headers)
+    // 在模型中自注册的 GPU 碰撞实现表里查找对应条目。
     auto entry = find_gpu_collision(collision_type.c_str(), lattice_tag);
 
     // Fallback: unsupported collision types use BGK

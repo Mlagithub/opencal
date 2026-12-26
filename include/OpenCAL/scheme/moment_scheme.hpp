@@ -25,7 +25,9 @@
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
@@ -239,10 +241,11 @@ namespace opencal::scheme {
                 host_sync_valid_ = false;
                 // 每个块有自己的移动壁速度与补丁表；两者都可能晚于
                 // enable_gpu 注册，所以每步同步一次，内容不变时引擎不会重传。
-                for (std::size_t bi = 0; bi < gpu_blocks_.size(); ++bi)
+                for (std::size_t local_block_index = 0; local_block_index < gpu_blocks_.size();
+                     ++local_block_index)
                 {
-                    auto &gb = *gpu_blocks_[bi];
-                    const auto &block = *blocks_[bi];
+                    auto &gb = *gpu_blocks_[local_block_index];
+                    const auto &block = *blocks_[local_block_index];
                     gpu_zone_velocity_.assign(
                         block.zone_wall_velocity.size(),
                         std::array<core::real_t, 3>{core::real_t(0),
@@ -257,10 +260,10 @@ namespace opencal::scheme {
                     }
                     gb.engine->set_zone_wall_velocity(gpu_zone_velocity_);
 
-                    if (gpu_patches_dirty_[bi])
+                    if (gpu_patches_dirty_[local_block_index])
                     {
-                        gb.engine->set_patches(gpu_patches_[bi]);
-                        gpu_patches_dirty_[bi] = false;
+                        gb.engine->set_patches(gpu_patches_[local_block_index]);
+                        gpu_patches_dirty_[local_block_index] = false;
                     }
 
                     // 两段之外，gather 末尾还会跑 cut-link 壁面内核；
@@ -443,25 +446,24 @@ namespace opencal::scheme {
             // 尺寸不一致时偏移无法统一，直接在挂载期拒绝。
             if (blocks_.size() > 1)
             {
-                const auto &base = blocks_.front()->bd;
-                for (std::size_t bi = 1; bi < blocks_.size(); ++bi)
+                const auto &base = blocks_.front()->block_domain;
+                for (std::size_t local_block_index = 1; local_block_index < blocks_.size();
+                     ++local_block_index)
                 {
-                    const auto &bd = blocks_[bi]->bd;
-                    if (bd.nx() != base.nx() || bd.ny() != base.ny() ||
-                        bd.nz() != base.nz())
+                    const auto &block_domain = blocks_[local_block_index]->block_domain;
+                    if (block_domain.nx() != base.nx() || block_domain.ny() != base.ny() ||
+                        block_domain.nz() != base.nz())
                     {
-                        error =
-                            "the device moment backend requires every block "
-                            "on a rank to have the same local dimensions; "
-                            "block " +
-                            std::to_string(bd.block_id()) + " is " +
-                            std::to_string(bd.nx()) + "x" +
-                            std::to_string(bd.ny()) + "x" +
-                            std::to_string(bd.nz()) + " while block " +
-                            std::to_string(base.block_id()) + " is " +
-                            std::to_string(base.nx()) + "x" +
-                            std::to_string(base.ny()) + "x" +
-                            std::to_string(base.nz());
+                        error = "the device moment backend requires every block "
+                                "on a rank to have the same local dimensions; "
+                                "block " +
+                                std::to_string(block_domain.block_id()) + " is " +
+                                std::to_string(block_domain.nx()) + "x" +
+                                std::to_string(block_domain.ny()) + "x" +
+                                std::to_string(block_domain.nz()) + " while block " +
+                                std::to_string(base.block_id()) + " is " +
+                                std::to_string(base.nx()) + "x" + std::to_string(base.ny()) + "x" +
+                                std::to_string(base.nz());
                         return false;
                     }
                 }
@@ -469,9 +471,10 @@ namespace opencal::scheme {
 
             std::vector<std::unique_ptr<GpuBlockState>> built;
             built.reserve(blocks_.size());
-            for (std::size_t bi = 0; bi < blocks_.size(); ++bi)
+            for (std::size_t local_block_index = 0; local_block_index < blocks_.size();
+                 ++local_block_index)
             {
-                auto &block = *blocks_[bi];
+                auto &block = *blocks_[local_block_index];
                 // 松弛规则：设备内核只实现 BGK 与 CentralMoment；Cumulant
                 // 需要完整的矩变换链，在这里明确拒绝。
                 const std::string collision_name =
@@ -483,10 +486,8 @@ namespace opencal::scheme {
                     kind = backend::MomentGpuCollision::CentralMoment;
                 else
                 {
-                    error = "block " +
-                            std::to_string(block.bd.block_id()) +
-                            ": the device moment kernel does not implement the '" +
-                            collision_name +
+                    error = "block " + std::to_string(block.block_domain.block_id()) +
+                            ": the device moment kernel does not implement the '" + collision_name +
                             "' collision yet; use BGK or CentralMoment";
                     return false;
                 }
@@ -497,8 +498,7 @@ namespace opencal::scheme {
                     storage.current().macro.num_nodes() !=
                         storage.current().pi.num_nodes())
                 {
-                    error = "block " +
-                            std::to_string(block.bd.block_id()) +
+                    error = "block " + std::to_string(block.block_domain.block_id()) +
                             ": the moment layers have inconsistent strides; "
                             "the device copy needs one stride for every "
                             "component";
@@ -520,18 +520,24 @@ namespace opencal::scheme {
                     gpu_sgs = backend::MomentGpuSgs::Wale;
                     break;
                 default:
-                    error = "block " +
-                            std::to_string(block.bd.block_id()) +
+                    error = "block " + std::to_string(block.block_domain.block_id()) +
                             ": the device moment kernel does not support the "
                             "configured SGS model";
                     return false;
                 }
 
                 backend::MomentGpuConfig config;
-                config.nx = block.grid.nx;
-                config.ny = block.grid.ny;
-                config.nz = block.grid.nz;
-                config.periodic = block.grid.periodic;
+                config.transform = block.grid.transform;
+                if (config.transform.nx <= 0 && config.transform.ny <= 0 &&
+                    config.transform.nz <= 0)
+                {
+                    config.transform.nx = block.grid.nx;
+                    config.transform.ny = block.grid.ny;
+                    config.transform.nz = block.grid.nz;
+                    config.transform.periodic_mask = static_cast<std::uint8_t>(
+                        (block.grid.periodic[0] ? 1u : 0u) | (block.grid.periodic[1] ? 2u : 0u) |
+                        (block.grid.periodic[2] ? 4u : 0u));
+                }
                 config.dimension = dim;
                 config.q = Lattice::Q;
                 config.n_macro = storage_t::layout::n_macro;
@@ -637,10 +643,10 @@ namespace opencal::scheme {
             if (block_index < 0 ||
                 static_cast<std::size_t>(block_index) >= gpu_patches_.size())
                 throw std::out_of_range("HOMEEngine: gpu patch block index");
-            const std::size_t bi = static_cast<std::size_t>(block_index);
-            gpu_patches_[bi].insert(gpu_patches_[bi].end(), patches.begin(),
-                                    patches.end());
-            gpu_patches_dirty_[bi] = true;
+            const std::size_t local_block_index = static_cast<std::size_t>(block_index);
+            gpu_patches_[local_block_index].insert(gpu_patches_[local_block_index].end(),
+                                                   patches.begin(), patches.end());
+            gpu_patches_dirty_[local_block_index] = true;
         }
 
         /// Device-to-host hook.  IO readers operate on host memory, so a GPU
@@ -728,24 +734,29 @@ namespace opencal::scheme {
         template <class Init>
         void initialize(Init init, core::real_t ghost_rho = core::real_t(1))
         {
+            const domain::GridGeometry global_grid(grid_spec_);
             for (auto &block : blocks_)
             {
-                auto apply = [&](view_t view) {
-                    for (core::Index n = 0; n < block->bd.total_nodes(); ++n)
-                    {
-                        int gx = 0, gy = 0, gz = 0;
-                        if (!block->bd.local_to_global_wrapped(
-                                n, grid_spec_, gx, gy, gz))
+                const domain::BlockGeometry geometry(block->block_domain, global_grid);
+                auto apply = [&](view_t view)
+                {
+                    geometry.for_each_memory_cell(
+                        [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                            core::Index n)
                         {
-                            view.set_rho(n, ghost_rho);
-                            for (int d = 0; d < dim; ++d)
-                                view.set_u(n, d, core::real_t(0));
-                            for (int c = 0; c < opencal::representation::moment::MomentLayout<dim>::n_pi; ++c)
-                                view.set_pi(n, c, core::real_t(0));
-                            continue;
-                        }
-                        init(gx, gy, gz, view, n);
-                    }
+                            if (!global_grid.box().contains(global_cell))
+                            {
+                                view.set_rho(n, ghost_rho);
+                                for (int d = 0; d < dim; ++d)
+                                    view.set_u(n, d, core::real_t(0));
+                                for (int c = 0;
+                                     c < opencal::representation::moment::MomentLayout<dim>::n_pi;
+                                     ++c)
+                                    view.set_pi(n, c, core::real_t(0));
+                                return;
+                            }
+                            init(global_cell.x, global_cell.y, global_cell.z, view, n);
+                        });
                 };
                 apply(block->current_view());
                 apply(block->next_view());
@@ -764,28 +775,15 @@ namespace opencal::scheme {
         template <class Fn>
         void for_each_inner(Fn fn)
         {
+            const domain::GridGeometry global_grid(grid_spec_);
             for (auto &block : blocks_)
             {
                 auto view = block->current_view();
-                const auto &bd = block->bd;
-                for (core::Index iz = bd.inner_z_begin();
-                     iz < bd.inner_z_end(); ++iz)
-                    for (core::Index iy = bd.inner_y_begin();
-                         iy < bd.inner_y_end(); ++iy)
-                        for (core::Index ix = bd.inner_x_begin();
-                             ix < bd.inner_x_end(); ++ix)
-                        {
-                            int gx = 0, gy = 0, gz = 0;
-                            bd.local_to_global(
-                                static_cast<int>(ix) - bd.halo_x(),
-                                static_cast<int>(iy) - bd.halo_y(),
-                                static_cast<int>(iz) - bd.halo_z(),
-                                gx, gy, gz);
-                            fn(gx, gy, gz, view,
-                               bd.coord_to_index(static_cast<int>(ix),
-                                                 static_cast<int>(iy),
-                                                 static_cast<int>(iz)));
-                        }
+                const domain::BlockGeometry geometry(block->block_domain, global_grid);
+                geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                        core::Index n)
+                    { fn(global_cell.x, global_cell.y, global_cell.z, view, n); });
             }
         }
 
@@ -844,13 +842,13 @@ namespace opencal::scheme {
             // 块的记录摊回它自己的累加器，再做跨块相加与原点平移。
             if (uses_gpu())
             {
-                for (std::size_t bi = 0; bi < gpu_blocks_.size(); ++bi)
+                for (std::size_t local_block_index = 0; local_block_index < gpu_blocks_.size();
+                     ++local_block_index)
                 {
-                    const auto &gb = *gpu_blocks_[bi];
+                    const auto &gb = *gpu_blocks_[local_block_index];
                     if (!gb.force_records.empty())
-                        blocks_[bi]->wall_force.assign_flat(
-                            gb.force_records.data(),
-                            static_cast<std::size_t>(1 + gb.force_zones));
+                        blocks_[local_block_index]->wall_force.assign_flat(
+                            gb.force_records.data(), static_cast<std::size_t>(1 + gb.force_zones));
                 }
             }
 
@@ -862,12 +860,12 @@ namespace opencal::scheme {
 
                 // The kernel accumulates about the block origin; shift to the
                 // global origin with r x F.
-                const int rx = static_cast<int>(block->bd.off_x()) -
-                               block->bd.halo_x();
-                const int ry = static_cast<int>(block->bd.off_y()) -
-                               block->bd.halo_y();
-                const int rz = static_cast<int>(block->bd.off_z()) -
-                               block->bd.halo_z();
+                const int rx =
+                    static_cast<int>(block->block_domain.off_x()) - block->block_domain.halo_x();
+                const int ry =
+                    static_cast<int>(block->block_domain.off_y()) - block->block_domain.halo_y();
+                const int rz =
+                    static_cast<int>(block->block_domain.off_z()) - block->block_domain.halo_z();
 
                 for (std::size_t z = 0; z < zones; ++z)
                 {
@@ -1297,22 +1295,27 @@ private:
         const std::size_t n_blocks = engine_->num_local_blocks();
         for (std::size_t b = 0; b < n_blocks; ++b) {
             auto &block = engine_->block(static_cast<int>(b));
-            const auto &bd = block.bd;
             const auto nxt = block.next_view();
+            bool finite = true;
             // Only cells inside the block interior belong to this block's
             // produced layer.  Ghost cells keep values from an earlier step,
             // and a rejected attempt could leave them non-finite; checking
             // them would reject a valid step for data that is never published.
-            for (core::Index lz = bd.inner_z_begin(); lz < bd.inner_z_end(); ++lz)
-                for (core::Index ly = bd.inner_y_begin(); ly < bd.inner_y_end(); ++ly)
-                    for (core::Index lx = bd.inner_x_begin(); lx < bd.inner_x_end(); ++lx) {
-                        const core::Index i = bd.coord_to_index(
-                            static_cast<int>(lx), static_cast<int>(ly),
-                            static_cast<int>(lz));
-                        if (!std::isfinite(nxt.rho(i))) {
-                            return false;
-                        }
+            const domain::GridGeometry memory_grid(block.block_domain.nx(), block.block_domain.ny(),
+                                                   block.block_domain.nz());
+            const domain::BlockGeometry geometry(block.block_domain, memory_grid);
+            geometry.for_each_inner_cell(
+                [&](const core::LatticeIndex &, const core::LatticeIndex &, core::Index i)
+                {
+                    if (finite && !std::isfinite(nxt.rho(i)))
+                    {
+                        finite = false;
                     }
+                });
+            if (!finite)
+            {
+                return false;
+            }
         }
         return true;
     }

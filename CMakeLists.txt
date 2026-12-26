@@ -73,6 +73,29 @@ option(OPENCAL_ENABLE_MPI  "Enable MPI support (CPU domain decomposition)" OFF)
 option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with debug logging" OFF)
 # Compute precision: OFF → core::real_t = double, ON → float
 option(OPENCAL_COMPUTE_FLOAT "Use float as core::real_t (compute precision)" OFF)
+# CPU sanitizer build (MSVC: AddressSanitizer; GCC/Clang: ASan + UBSan)
+option(OPENCAL_ENABLE_SANITIZERS "Enable CPU Address/UndefinedBehavior sanitizers" OFF)
+
+if(OPENCAL_ENABLE_SANITIZERS)
+    if(OPENCAL_ENABLE_CUDA)
+        message(FATAL_ERROR "OPENCAL_ENABLE_SANITIZERS is CPU-only and cannot be combined with OPENCAL_ENABLE_CUDA")
+    endif()
+    if(MSVC)
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:CXX>:/fsanitize=address>
+            $<$<COMPILE_LANGUAGE:CXX>:/Zi>
+            $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
+        )
+        add_link_options(/fsanitize=address /DEBUG)
+    else()
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined>
+            $<$<COMPILE_LANGUAGE:CXX>:-fno-omit-frame-pointer>
+        )
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+    message(STATUS "Sanitizers: ENABLED (CPU)")
+endif()
 
 
 # Core engine library target
@@ -99,6 +122,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/convergence_builder.cpp
     src/pipeline/driver.cpp
     src/pipeline/simulation.cpp
+    src/pipeline/moment/moment_block_projector.cpp
     src/pipeline/moment/moment_builder.cpp
     src/pipeline/pdf/pdf_builder.cpp
     src/pipeline/initialization.cpp
@@ -370,6 +394,12 @@ add_subdirectory(tests)
 # Add examples
 add_subdirectory(examples)
 
+# Geometry micro-benchmarks (manual target, not registered with ctest)
+if(NOT OPENCAL_ENABLE_CUDA)
+    add_executable(opencal_geometry_bench EXCLUDE_FROM_ALL tools/geometry_bench.cpp)
+    target_link_libraries(opencal_geometry_bench PRIVATE OpenCAL++)
+endif()
+
 # --- Installation ---
 include(GNUInstallDirs)
 
@@ -380,5 +410,10 @@ install(TARGETS OpenCAL++ OpenCAL_LBM_Config
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
 
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+include(cmake/opencal_install_headers.cmake)
+foreach(_header IN LISTS OPENCAL_INSTALL_HEADERS)
+    get_filename_component(_header_dir "${_header}" DIRECTORY)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_header}"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${_header_dir}")
+endforeach()
 install(DIRECTORY ${LBM_CODEGEN_INC_DIR}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

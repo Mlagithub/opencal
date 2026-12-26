@@ -1,0 +1,28 @@
+Checks: >
+  -*,
+  readability-magic-numbers,
+  readability-function-size,
+  readability-identifier-length,
+  readability-avoid-const-params-in-decls,
+  bugprone-unused-return-value
+WarningsAsErrors: '*'
+# 路径分隔符在 Windows 上是反斜杠，不能写死正斜杠；用目录名匹配同时覆盖两种平台。
+HeaderFilterRegex: '.*(include|src|tests).*'
+FormatStyle: file
+CheckOptions:
+  - key: readability-function-size.LineThreshold
+    value: '170'
+  - key: readability-function-size.StatementThreshold
+    value: '120'
+  - key: readability-identifier-length.MinimumVariableNameLength
+    value: 2
+  - key: readability-identifier-length.MinimumParameterNameLength
+    value: 2
+  - key: readability-identifier-length.MinimumLoopCounterNameLength
+    value: 2
+  - key: readability-identifier-length.IgnoredVariableNames
+    value: '^[a-z_]$'
+  - key: readability-identifier-length.IgnoredParameterNames
+    value: '^[a-z_]$'
+  - key: readability-identifier-length.IgnoredLoopCounterNames
+    value: '^[a-z_]$'

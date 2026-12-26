@@ -9,6 +9,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../test_tolerances.hpp"
+
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
@@ -113,10 +115,10 @@ TEST(PhysicsConfig, AliasFoldsIntoBaseRulePlusWrapper) {
     const auto smagorinsky = normalize_physics("Smagorinsky", "None");
     EXPECT_EQ(smagorinsky.dynamics, "BGK");
     EXPECT_EQ(smagorinsky.sgs, SgsVariant::Smagorinsky);
-    EXPECT_NEAR(smagorinsky.smagorinsky_cs,
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(smagorinsky.wale_cw,
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(smagorinsky.smagorinsky_cs, static_cast<double>(dynamics::kDefaultSmagorinskyCs),
+                kTestToleranceExact);
+    EXPECT_NEAR(smagorinsky.wale_cw, static_cast<double>(dynamics::kDefaultWaleCw),
+                kTestToleranceExact);
 
     const auto wale = normalize_physics("Wale", "");
     EXPECT_EQ(wale.dynamics, "BGK");
@@ -133,8 +135,8 @@ TEST(PhysicsConfig, AliasFoldsIntoBaseRulePlusWrapper) {
                                               core::real_t(0.37));
     EXPECT_EQ(orthogonal.dynamics, "CentralMoment");
     EXPECT_EQ(orthogonal.sgs, SgsVariant::Smagorinsky);
-    EXPECT_NEAR(orthogonal.smagorinsky_cs, 0.17, 1e-15);
-    EXPECT_NEAR(orthogonal.wale_cw, 0.37, 1e-15);
+    EXPECT_NEAR(orthogonal.smagorinsky_cs, 0.17, kTestToleranceExact);
+    EXPECT_NEAR(orthogonal.wale_cw, 0.37, kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, UnknownSgsNamesTheField) {
@@ -186,24 +188,23 @@ TEST(PhysicsConfig, DefaultsAgreeAcrossClassesParserAndSchema) {
     const dynamics::NormalizedPhysics defaults;
     EXPECT_EQ(defaults.dynamics, "BGK");
     EXPECT_EQ(defaults.sgs, SgsVariant::None);
-    EXPECT_NEAR(defaults.smagorinsky_cs,
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(defaults.wale_cw,
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(defaults.smagorinsky_cs, static_cast<double>(dynamics::kDefaultSmagorinskyCs),
+                kTestToleranceExact);
+    EXPECT_NEAR(defaults.wale_cw, static_cast<double>(dynamics::kDefaultWaleCw),
+                kTestToleranceExact);
 
     EXPECT_NEAR(dynamics::SmagorinskySgs().Cs(),
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(dynamics::WaleSgs().Cw(),
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+                static_cast<double>(dynamics::kDefaultSmagorinskyCs), kTestToleranceExact);
+    EXPECT_NEAR(dynamics::WaleSgs().Cw(), static_cast<double>(dynamics::kDefaultWaleCw),
+                kTestToleranceExact);
 
     const auto schema_cs = schema_default("SmagorinskyCs");
     const auto schema_cw = schema_default("WaleCw");
     ASSERT_TRUE(schema_cs.has_value());
     ASSERT_TRUE(schema_cw.has_value());
-    EXPECT_NEAR(*schema_cs,
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(*schema_cw,
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(*schema_cs, static_cast<double>(dynamics::kDefaultSmagorinskyCs),
+                kTestToleranceExact);
+    EXPECT_NEAR(*schema_cw, static_cast<double>(dynamics::kDefaultWaleCw), kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, ParserFallsBackToTheSharedDefaults) {
@@ -215,10 +216,9 @@ Physics:
     const dynamics::NormalizedPhysics parsed = dynamics::parse_physics_config(root);
     EXPECT_EQ(parsed.dynamics, "BGK");
     EXPECT_EQ(parsed.sgs, SgsVariant::None);
-    EXPECT_NEAR(parsed.smagorinsky_cs,
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(parsed.wale_cw,
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(parsed.smagorinsky_cs, static_cast<double>(dynamics::kDefaultSmagorinskyCs),
+                kTestToleranceExact);
+    EXPECT_NEAR(parsed.wale_cw, static_cast<double>(dynamics::kDefaultWaleCw), kTestToleranceExact);
 
     auto physics = root.subobj("Physics");
     ASSERT_TRUE(physics.has_value());
@@ -226,8 +226,8 @@ Physics:
         dynamics::parse_physics_config(*physics);
     EXPECT_EQ(from_subtree.dynamics, parsed.dynamics);
     EXPECT_EQ(from_subtree.sgs, parsed.sgs);
-    EXPECT_NEAR(from_subtree.smagorinsky_cs, parsed.smagorinsky_cs, 1e-15);
-    EXPECT_NEAR(from_subtree.wale_cw, parsed.wale_cw, 1e-15);
+    EXPECT_NEAR(from_subtree.smagorinsky_cs, parsed.smagorinsky_cs, kTestToleranceExact);
+    EXPECT_NEAR(from_subtree.wale_cw, parsed.wale_cw, kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, PdfAndMomentReadTheSameConstants) {
@@ -248,10 +248,9 @@ Physics:
         dynamics::parse_physics_config(smag_root);
     dynamics::ComposedCollision<Lattice, SmagorinskyOp> smag(1.0);
     smag.configure(*smag_root.subobj("Physics"));
-    EXPECT_NEAR(smag.collision().sgs_model.Cs(), smag_parsed.smagorinsky_cs,
-                1e-15);
+    EXPECT_NEAR(smag.collision().sgs_model.Cs(), smag_parsed.smagorinsky_cs, kTestToleranceExact);
     EXPECT_NEAR(smag.collision().sgs_model.Cs(),
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
+                static_cast<double>(dynamics::kDefaultSmagorinskyCs), kTestToleranceExact);
 
     ParamsFile wale_file("pdf_moment_wale", R"(
 Physics:
@@ -264,9 +263,9 @@ Physics:
         dynamics::parse_physics_config(wale_root);
     dynamics::ComposedCollision<Lattice, WaleOp> wale(1.0);
     wale.configure(*wale_root.subobj("Physics"));
-    EXPECT_NEAR(wale.collision().sgs_model.Cw(), wale_parsed.wale_cw, 1e-15);
-    EXPECT_NEAR(wale.collision().sgs_model.Cw(),
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(wale.collision().sgs_model.Cw(), wale_parsed.wale_cw, kTestToleranceExact);
+    EXPECT_NEAR(wale.collision().sgs_model.Cw(), static_cast<double>(dynamics::kDefaultWaleCw),
+                kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, ParserReadsExplicitConstantsAndAlias) {
@@ -279,7 +278,7 @@ Physics:
         dynamics::parse_physics_config(file.view());
     EXPECT_EQ(parsed.dynamics, "BGK");
     EXPECT_EQ(parsed.sgs, SgsVariant::Wale);
-    EXPECT_NEAR(parsed.wale_cw, 0.35, 1e-15);
+    EXPECT_NEAR(parsed.wale_cw, 0.35, kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, ConstantReaderFallsBackWhenKeyIsNotNumeric) {
@@ -291,19 +290,16 @@ Physics:
     const cfg::View root = file.view();
     auto physics = root.subobj("Physics");
     ASSERT_TRUE(physics.has_value());
-    EXPECT_NEAR(dynamics::physics_constant_or(
-                    *physics, "SmagorinskyCs", core::real_t(0.42)),
-                0.42, 1e-15);
-    EXPECT_NEAR(dynamics::physics_constant_or(
-                    *physics, "WaleCw", core::real_t(0.37)),
-                0.37, 1e-15);
+    EXPECT_NEAR(dynamics::physics_constant_or(*physics, "SmagorinskyCs", core::real_t(0.42)), 0.42,
+                kTestToleranceExact);
+    EXPECT_NEAR(dynamics::physics_constant_or(*physics, "WaleCw", core::real_t(0.37)), 0.37,
+                kTestToleranceExact);
 
     const dynamics::NormalizedPhysics parsed =
         dynamics::parse_physics_config(root);
-    EXPECT_NEAR(parsed.smagorinsky_cs,
-                static_cast<double>(dynamics::kDefaultSmagorinskyCs), 1e-15);
-    EXPECT_NEAR(parsed.wale_cw,
-                static_cast<double>(dynamics::kDefaultWaleCw), 1e-15);
+    EXPECT_NEAR(parsed.smagorinsky_cs, static_cast<double>(dynamics::kDefaultSmagorinskyCs),
+                kTestToleranceExact);
+    EXPECT_NEAR(parsed.wale_cw, static_cast<double>(dynamics::kDefaultWaleCw), kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, ValidateOverloadsAgree) {
@@ -378,8 +374,8 @@ Physics:
         dynamics::parse_physics_config(file.view());
     EXPECT_EQ(parsed.dynamics, "BGK");
     EXPECT_EQ(parsed.sgs, SgsVariant::Smagorinsky);
-    EXPECT_NEAR(parsed.smagorinsky_cs, 0.17, 1e-15);
-    EXPECT_NEAR(parsed.wale_cw, 0.42, 1e-15);
+    EXPECT_NEAR(parsed.smagorinsky_cs, 0.17, kTestToleranceExact);
+    EXPECT_NEAR(parsed.wale_cw, 0.42, kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, ConfigureOnlyOverridesPresentConstant) {
@@ -398,7 +394,7 @@ Physics:
     dynamics::ComposedCollision<Lattice, SmagorinskyOp> collision(1.0);
     collision.collision().sgs_model.set_Cs(core::real_t(0.23));
     collision.configure(*absent_physics);
-    EXPECT_NEAR(collision.collision().sgs_model.Cs(), 0.23, 1e-15);
+    EXPECT_NEAR(collision.collision().sgs_model.Cs(), 0.23, kTestToleranceExact);
 
     ParamsFile present("configure_present", R"(
 Physics:
@@ -408,7 +404,7 @@ Physics:
     auto present_physics = present_root.subobj("Physics");
     ASSERT_TRUE(present_physics.has_value());
     collision.configure(*present_physics);
-    EXPECT_NEAR(collision.collision().sgs_model.Cs(), 0.17, 1e-15);
+    EXPECT_NEAR(collision.collision().sgs_model.Cs(), 0.17, kTestToleranceExact);
 }
 
 TEST(PhysicsConfig, WaleSetCwKeepsFilterWidth) {
@@ -426,11 +422,11 @@ TEST(PhysicsConfig, WaleSetCwKeepsFilterWidth) {
 
     const core::real_t nu_t = reference.compute_nu_t(S);
     EXPECT_GT(nu_t, core::real_t(0));
-    EXPECT_NEAR(updated.compute_nu_t(S), nu_t, 1e-15);
+    EXPECT_NEAR(updated.compute_nu_t(S), nu_t, kTestToleranceExact);
     // The filter width scales (Cw * filter)^2, so dropping it on set_Cw
     // would divide the eddy viscosity by four here.
-    EXPECT_NEAR(updated.compute_nu_t(S),
-                core::real_t(4) * unit_filter.compute_nu_t(S), 1e-15);
+    EXPECT_NEAR(updated.compute_nu_t(S), core::real_t(4) * unit_filter.compute_nu_t(S),
+                kTestToleranceExact);
 }
 
 } // namespace

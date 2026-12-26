@@ -3,8 +3,8 @@
 //  gpu_collision.cuh — GPU collision kernel templates (host + device header)
 // ============================================================================
 //
-//  Phase 1: Device*Relax removed; shared __host__ __device__ relaxation ops
-//  from dynamics/relaxation/ are used instead.
+//  使用 dynamics/relaxation/ 中共享的 __host__ __device__ 松弛操作，不再维护
+//  独立的设备端 Relax 实现。
 //
 //  Declares the collision kernel template.  Concrete instantiations live in
 //  src/backend/gpu_collision.cu.

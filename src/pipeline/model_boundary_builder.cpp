@@ -12,6 +12,7 @@
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
@@ -47,6 +48,8 @@ public:
     {
         const int next_parity = 1 - current_parity;
         core::Vector<core::real_t, ThermalLattice::D> u_zero{};
+        const domain::GridGeometry geometry(g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
+                                            g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
         for (core::Index idx : wall_nodes_) {
             const int16_t mid = (*material_ids_)[idx];
             bool has_t = false;
@@ -69,10 +72,7 @@ public:
                 }
             } else {
                 for (int q = 0; q < ThermalLattice::Q; ++q) {
-                    auto opt_neighbor =
-                        domain::BlockDomain::neighbor_static<ThermalLattice>(
-                            idx, q, g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
-                            g_pdfs_.per_x(), g_pdfs_.per_y(), g_pdfs_.per_z());
+                    auto opt_neighbor = geometry.neighbor_index<ThermalLattice>(idx, q);
                     if (opt_neighbor &&
                         flag_field_->get_flag(*opt_neighbor) ==
                             NodeFlag::FLUID) {

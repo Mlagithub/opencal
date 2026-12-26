@@ -40,8 +40,9 @@ void StatisticsConvergenceMonitor::process(core::Index step, int /*parity*/) con
     core::real_t local_sum = core::real_t(0);
     core::real_t local_count = core::real_t(0);
     bool local_missing = false;
+    const SamplingView sampling;
     for (const auto& sample : samples_) {
-        const auto view = live_macro(sample);
+        const auto view = sampling.live_macro(sample);
         if (!view) {
             local_missing = true;
             continue;

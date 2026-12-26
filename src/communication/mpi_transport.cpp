@@ -53,22 +53,28 @@ void IntraRankTransport::wait_all()
 }
 
 // ============================================================================
-//  IntraNodeTransport  —  stub (Phase 3+, MPI-3 shared memory)
+//  IntraNodeTransport  —  未实现的 MPI-3 共享内存传输桩
 // ============================================================================
 
 void IntraNodeTransport::isend(int, const void*, std::size_t, int)
 {
-    ASSERT_ENSURE(false, FeatureUnavailable, "IntraNodeTransport::isend: MPI-3 shared-memory transport is not yet implemented (Phase 3+). Use MpiTransport instead.");
+    ASSERT_ENSURE(false, FeatureUnavailable,
+                  "IntraNodeTransport::isend: MPI-3 shared-memory transport is not implemented; "
+                  "use MpiTransport instead.");
 }
 
 void IntraNodeTransport::irecv(int, void*, std::size_t, int)
 {
-    ASSERT_ENSURE(false, FeatureUnavailable, "IntraNodeTransport::irecv: MPI-3 shared-memory transport is not yet implemented (Phase 3+). Use MpiTransport instead.");
+    ASSERT_ENSURE(false, FeatureUnavailable,
+                  "IntraNodeTransport::irecv: MPI-3 shared-memory transport is not implemented; "
+                  "use MpiTransport instead.");
 }
 
 void IntraNodeTransport::wait_all()
 {
-    ASSERT_ENSURE(false, FeatureUnavailable, "IntraNodeTransport::wait_all: MPI-3 shared-memory transport is not yet implemented (Phase 3+). Use MpiTransport instead.");
+    ASSERT_ENSURE(false, FeatureUnavailable,
+                  "IntraNodeTransport::wait_all: MPI-3 shared-memory transport is not implemented; "
+                  "use MpiTransport instead.");
 }
 
 // ============================================================================
@@ -101,6 +107,14 @@ public:
     {
         requests_.wait_all();
         requests_ = compi::RequestGroup{};
+    }
+
+    int tag_upper_bound() const override
+    {
+        if (ctx_ == nullptr)
+            return HaloTagCodec::kDefaultTagUpperBound;
+        const int bound = ctx_->tag_allocator().tag_ub();
+        return bound > 0 ? bound : HaloTagCodec::kDefaultTagUpperBound;
     }
 
 private:

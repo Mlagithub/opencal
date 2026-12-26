@@ -2,6 +2,7 @@
 
 #include <OpenCAL/interfaces/IStateStorage.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/representation/pdf/lattice_factory.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
 
@@ -60,8 +61,8 @@ public:
           storage_(std::make_shared<domain::FieldStorage>(
               num_nodes, static_cast<core::Index>(2 * lattice_q(lattice))))
     {
-        view_any_ = core::LatticeFactory::create_pdf_view(
-            lattice, *storage_, nx, ny, nz, per_x, per_y, per_z);
+        view_any_ =
+            LatticeFactory::create_pdf_view(lattice, *storage_, nx, ny, nz, per_x, per_y, per_z);
     }
 
     LatticeTag lattice_tag() const { return lattice_; }

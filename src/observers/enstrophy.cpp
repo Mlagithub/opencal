@@ -10,34 +10,34 @@ EnstrophyRange range_of(const SampleTarget& target)
 {
     EnstrophyRange range;
     if (target.block == nullptr) {
+        const SamplingView sampling;
+        const core::LatticeBox box = sampling.box(target);
         range.x0 = 1;
-        range.x1 = target.shape[0] > 1 ? target.shape[0] - 1 : 0;
+        range.x1 = box.hi.x > 1 ? static_cast<core::Index>(box.hi.x - 1) : 0;
         range.y0 = 1;
-        range.y1 = target.shape[1] > 1 ? target.shape[1] - 1 : 0;
+        range.y1 = box.hi.y > 1 ? static_cast<core::Index>(box.hi.y - 1) : 0;
         range.z0 = 1;
-        range.z1 = target.shape[2] > 1 ? target.shape[2] - 1 : 0;
+        range.z1 = box.hi.z > 1 ? static_cast<core::Index>(box.hi.z - 1) : 0;
         return range;
     }
 
     const auto dom = target.block->domain();
     // 只有在“通信面且本轴确有 halo”时，最外一格才取得到邻居。未分解的
     // 周期轴虽然是通信面却没有 halo 层，读邻格会越界，仍要退一格。
-    const auto usable = [&dom](int axis, int side, int halo) {
-        return halo > 0 &&
-               dom.face_role(axis, side) == domain::BlockDomain::FaceRole::Communication;
+    const auto usable = [&dom](core::FaceDirection direction, int halo)
+    {
+        return halo > 0 && dom.face_role(direction) == domain::BlockDomain::FaceRole::Communication;
     };
-    const auto lo = [&](int axis, core::Index inner_begin, int halo) {
-        return inner_begin + (usable(axis, -1, halo) ? 0 : 1);
-    };
-    const auto hi = [&](int axis, core::Index inner_end, int halo) {
-        return inner_end - (usable(axis, 1, halo) ? 0 : 1);
-    };
-    range.x0 = lo(0, dom.inner_x_begin(), dom.halo_x());
-    range.x1 = hi(0, dom.inner_x_end(), dom.halo_x());
-    range.y0 = lo(1, dom.inner_y_begin(), dom.halo_y());
-    range.y1 = hi(1, dom.inner_y_end(), dom.halo_y());
-    range.z0 = lo(2, dom.inner_z_begin(), dom.halo_z());
-    range.z1 = hi(2, dom.inner_z_end(), dom.halo_z());
+    const auto lower_bound = [&](core::FaceDirection direction, core::Index inner_begin, int halo)
+    { return inner_begin + (usable(direction, halo) ? 0 : 1); };
+    const auto upper_bound = [&](core::FaceDirection direction, core::Index inner_end, int halo)
+    { return inner_end - (usable(direction, halo) ? 0 : 1); };
+    range.x0 = lower_bound(core::FaceDirection::XNeg, dom.inner_x_begin(), dom.halo_x());
+    range.x1 = upper_bound(core::FaceDirection::XPos, dom.inner_x_end(), dom.halo_x());
+    range.y0 = lower_bound(core::FaceDirection::YNeg, dom.inner_y_begin(), dom.halo_y());
+    range.y1 = upper_bound(core::FaceDirection::YPos, dom.inner_y_end(), dom.halo_y());
+    range.z0 = lower_bound(core::FaceDirection::ZNeg, dom.inner_z_begin(), dom.halo_z());
+    range.z1 = upper_bound(core::FaceDirection::ZPos, dom.inner_z_end(), dom.halo_z());
     return range;
 }
 
@@ -45,8 +45,9 @@ EnstrophyRange range_of(const SampleTarget& target)
 
 std::vector<core::real_t> Enstrophy::compute(core::Index /*step*/, int /*parity*/) const {
     core::real_t ens = 0.0;
+    const SamplingView sampling;
     for (const auto& target : targets_) {
-        const auto view = live_macro(target);
+        const auto view = sampling.live_macro(target);
         if (!view)
             continue;
         ens += enstrophy_sum(*view, range_of(target));
@@ -72,10 +73,13 @@ core::real_t enstrophy_sum(const domain::MacroFieldView& macro) {
 
 core::real_t enstrophy_sum(const domain::MacroFieldView& macro,
                            const EnstrophyRange& range) {
-    const core::Index nx = macro.nx();
-    const core::Index ny = macro.ny();
-    const auto at = [nx, ny](core::Index x, core::Index y, core::Index z) {
-        return x + nx * (y + ny * z);
+    const int nx = static_cast<int>(macro.nx());
+    const int ny = static_cast<int>(macro.ny());
+    const auto at = [nx, ny](core::Index x, core::Index y, core::Index z)
+    {
+        return core::lattice_flat_index(
+            core::LatticeIndex{static_cast<int>(x), static_cast<int>(y), static_cast<int>(z)}, nx,
+            ny);
     };
 
     // A single layer means the flow has no z dependence: the z derivatives are

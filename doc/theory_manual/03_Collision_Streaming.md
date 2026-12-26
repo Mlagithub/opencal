@@ -77,14 +77,15 @@ inline void gather_then_collapse(
 ---
 
 ### 3.2 安全路径重载 (Safe-Path Overload)
-针对外部/边界节点，使用 `BlockDomain::neighbor_static` 进行具备越界边界和周期性检查的坐标化寻址。如果越界则 fallback 回退至 half-way bounce-back：
+针对外部/边界节点，使用 `GridGeometry::neighbor_index`（委托宿主/设备共用的 `core::lattice_neighbor_index`）进行具备越界边界和周期性检查的坐标化寻址。如果越界或命中 `PhysicalEnvelope` 则 fallback 回退至 half-way bounce-back：
 
 ```cpp
 // 在 gather_then_collapse 安全路径重载中：
+const domain::GridGeometry geometry(pdfs.nx(), pdfs.ny(), pdfs.nz(),
+                                    pdfs.per_x(), pdfs.per_y(), pdfs.per_z());
 for (int i = 0; i < Q; ++i) {
     int gather_dir = Lattice::opp[i];
-    auto opt_neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-        idx, gather_dir, Nx, Ny, Nz, per_x, per_y, per_z);
+    auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, gather_dir);
 
     if (opt_neighbor) {
         f_in[i] = pdfs.f(*opt_neighbor, i, parity);

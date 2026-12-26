@@ -19,17 +19,21 @@
 #include <gtest/gtest.h>
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
+#include <OpenCAL/boundaries/moment/boundary_kind_traits.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/decomposition_topology.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
-#include "../src/pipeline/moment/moment_block_geometry.hpp"
+#include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
 
 #include <algorithm>
 #include <array>
@@ -45,24 +49,37 @@ namespace core = opencal::core;
 namespace domain = opencal::domain;
 namespace boundaries = opencal::boundaries;
 namespace kernel_ns = opencal::dynamics::relaxation;
-namespace moment_geometry = opencal::pipeline::moment_geometry;
+namespace moment_proj = opencal::pipeline::moment;
 using core::Index;
 using core::real_t;
 
 namespace
 {
+    constexpr core::Index kOrphanFluidNode = 8;
+    constexpr core::Index kOrphanWallNode = 6;
+    constexpr core::Index kFarFluidNode = 9;
+    constexpr std::size_t kSmallSolidNodeCount = 8;
+    constexpr real_t kRelaxationOmega = real_t(1.9);
+    constexpr real_t kKernelRelaxationOmega = real_t(1.7);
+    constexpr std::uint8_t kMixedPeriodicMask = 0b101u;
+    constexpr int kSentinelExtent = 99;
 
-using D2 = core::lattice::D2Q9;
-using Kernel2D = kernel_ns::MomentRelaxationKernel<D2>;
-using Storage2D = opencal::representation::moment::MomentStorage<2, real_t, real_t>;
-using View2D = opencal::representation::moment::MomentView<2, real_t, real_t>;
-using Engine2D = opencal::scheme::HOMEEngine<D2, real_t, real_t>;
+    const std::vector<const std::vector<std::uint8_t> *> &no_solids()
+    {
+        static const std::vector<const std::vector<std::uint8_t> *> empty;
+        return empty;
+    }
 
-Index idx2(int x, int y, int nx)
-{
-    return static_cast<Index>(y) * static_cast<Index>(nx) +
-           static_cast<Index>(x);
-}
+    using D2 = core::lattice::D2Q9;
+    using Kernel2D = kernel_ns::MomentRelaxationKernel<D2>;
+    using Storage2D = opencal::representation::moment::MomentStorage<2, real_t, real_t>;
+    using View2D = opencal::representation::moment::MomentView<2, real_t, real_t>;
+    using Engine2D = opencal::scheme::HOMEEngine<D2, real_t, real_t>;
+
+    Index idx2(int x, int y, int nx)
+    {
+        return static_cast<Index>(y) * static_cast<Index>(nx) + static_cast<Index>(x);
+    }
 
 void fill_state(Storage2D &storage, Index nodes, const std::vector<std::uint8_t> &solid)
 {
@@ -95,29 +112,37 @@ std::vector<domain::BlockDomain> make_split_x_domains()
     return domains;
 }
 
-moment_geometry::GlobalExtent make_extent(Index nx, Index ny,
-                                          Index nz = 1, bool per_x = false,
-                                          bool per_y = false,
-                                          bool per_z = false)
+domain::GridGeometry make_grid(Index nx, Index ny, Index nz = 1, bool per_x = false,
+                               bool per_y = false, bool per_z = false)
 {
-    moment_geometry::GlobalExtent extent;
-    extent.nx = nx;
-    extent.ny = ny;
-    extent.nz = nz;
-    extent.per_x = per_x;
-    extent.per_y = per_y;
-    extent.per_z = per_z;
-    return extent;
+    return domain::GridGeometry(nx, ny, nz, per_x, per_y, per_z);
 }
 
-moment_geometry::BlockLayout make_layout(
-    const std::vector<domain::BlockDomain> &global_domains,
-    const std::vector<domain::BlockDomain> &local_domains)
+domain::DecompositionTopology make_topology(const std::vector<domain::BlockDomain> &global_domains,
+                                            const std::vector<domain::BlockDomain> &local_domains,
+                                            const domain::GridGeometry &grid,
+                                            std::vector<int> owner_ranks = {})
 {
-    moment_geometry::BlockLayout layout;
-    layout.global_domains = global_domains;
-    layout.local_domains = local_domains;
-    return layout;
+    return domain::DecompositionTopology::build(global_domains, local_domains,
+                                                std::move(owner_ranks), grid);
+}
+
+boundaries::moment::BoundaryKindTraitsTable make_boundary_traits()
+{
+    return boundaries::moment::make_builtin_moment_boundary_traits();
+}
+
+template <class Fn> std::string topology_error(Fn &&fn)
+{
+    try
+    {
+        (void)fn();
+    }
+    catch (const std::exception &error)
+    {
+        return error.what();
+    }
+    return {};
 }
 
 core::SurfaceData make_link(Index fluid, Index wall, int direction,
@@ -321,16 +346,17 @@ TEST(MomentBlockAssembly, GatherWritesOnlyOwnedNodes)
 TEST(MomentBlockAssembly, CutLinksSplitByOwnerWithHaloWallMapping)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2);
-    const auto layout = make_layout(domains, domains);
+    const auto grid = make_grid(4, 2);
+    const auto topology = make_topology(domains, domains, grid);
+    const auto traits = make_boundary_traits();
+    const moment_proj::MomentBlockProjector projector(topology, no_solids(), traits);
 
     std::vector<core::SurfaceData> links;
     links.push_back(make_link(idx2(1, 0, 4), idx2(2, 0, 4), 6, 2));
     links.push_back(make_link(idx2(0, 1, 4), idx2(0, 0, 4), 7, 1));
     links.push_back(make_link(idx2(2, 1, 4), idx2(1, 1, 4), 8, 3));
 
-    auto partition =
-        moment_geometry::partition_cut_links(layout, extent, links);
+    auto partition = projector.partition_cut_links(links);
     ASSERT_TRUE(partition.ok()) << partition.error;
     ASSERT_TRUE(partition.links.size() == std::size_t(2));
     ASSERT_TRUE(partition.links[0].size() == std::size_t(2));
@@ -351,17 +377,15 @@ TEST(MomentBlockAssembly, CutLinksSplitByOwnerWithHaloWallMapping)
     EXPECT_EQ(partition.links[1][0].wall_idx, Index(4));
     EXPECT_EQ(partition.links[1][0].zone_id, 3);
 
-    auto orphan = moment_geometry::partition_cut_links(
-        layout, make_extent(6, 2),
-        {make_link(idx2(5, 0, 6), idx2(4, 0, 6), 6, 0)});
+    auto orphan =
+        projector.partition_cut_links({make_link(kOrphanFluidNode, 0, kOrphanWallNode, 0)});
     EXPECT_FALSE(orphan.ok());
     EXPECT_NE(orphan.error.find("outside every block interior"),
               std::string::npos);
 
-    // Fluid in block 1, wall two cells past the block's right halo.
-    auto too_far = moment_geometry::partition_cut_links(
-        layout, make_extent(6, 2),
-        {make_link(idx2(3, 0, 6), idx2(5, 0, 6), 6, 0)});
+    // Fluid in block 1, wall outside the block's memory in z.
+    auto too_far = projector.partition_cut_links(
+        {make_link(idx2(3, 0, 4), kFarFluidNode, kOrphanWallNode, 0)});
     EXPECT_FALSE(too_far.ok());
     EXPECT_NE(too_far.error.find("block 1"), std::string::npos);
     EXPECT_NE(too_far.error.find("halo"), std::string::npos);
@@ -370,8 +394,10 @@ TEST(MomentBlockAssembly, CutLinksSplitByOwnerWithHaloWallMapping)
 TEST(MomentBlockAssembly, CutLinksPreserveSameTargetOrder)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2);
-    const auto layout = make_layout(domains, domains);
+    const auto grid = make_grid(4, 2);
+    const auto topology = make_topology(domains, domains, grid);
+    const auto traits = make_boundary_traits();
+    const moment_proj::MomentBlockProjector projector(topology, no_solids(), traits);
 
     // Two walls act on the same fluid node; their addition order in the
     // moment space is the order in which the plan lists them.
@@ -379,8 +405,7 @@ TEST(MomentBlockAssembly, CutLinksPreserveSameTargetOrder)
     links.push_back(make_link(idx2(0, 1, 4), idx2(1, 0, 4), 3, 7));
     links.push_back(make_link(idx2(0, 1, 4), idx2(0, 0, 4), 1, 5));
 
-    auto partition =
-        moment_geometry::partition_cut_links(layout, extent, links);
+    auto partition = projector.partition_cut_links(links);
     ASSERT_TRUE(partition.ok()) << partition.error;
     ASSERT_TRUE(partition.links[0].size() == std::size_t(2));
     EXPECT_EQ(partition.links[0][0].zone_id, 7);
@@ -395,8 +420,10 @@ TEST(MomentBlockAssembly, CutLinksPreserveSameTargetOrder)
 TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2, 1, /*per_x=*/true);
-    const auto layout = make_layout(domains, domains);
+    const auto grid = make_grid(4, 2, 1, /*per_x=*/true);
+    const auto topology = make_topology(domains, domains, grid);
+    const auto traits = make_boundary_traits();
+    const moment_proj::MomentBlockProjector projector(topology, no_solids(), traits);
 
     // Periodic x seam: a fluid cell at global x=0 touches a wall at global
     // x=N-1, which lives in the owner block's left halo as the wrapped image
@@ -405,8 +432,7 @@ TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
     links.push_back(make_link(idx2(0, 0, 4), idx2(3, 0, 4), 1, 4));
     links.push_back(make_link(idx2(3, 0, 4), idx2(0, 0, 4), 5, 6));
 
-    auto partition =
-        moment_geometry::partition_cut_links(layout, extent, links);
+    auto partition = projector.partition_cut_links(links);
     ASSERT_TRUE(partition.ok()) << partition.error;
     ASSERT_TRUE(partition.links[0].size() == std::size_t(1));
     ASSERT_TRUE(partition.links[1].size() == std::size_t(1));
@@ -425,18 +451,18 @@ TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
     // same global coordinate, which must be reported instead of guessed.
     const domain::BlockDomain wide(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false,
                                    false, false);
-    const auto ambiguous = moment_geometry::memory_index_of_global(
-        wide, 0, 0, 0, make_extent(2, 2, 1, true));
-    EXPECT_EQ(ambiguous.status, moment_geometry::MemoryMapStatus::Ambiguous);
-    const auto missing = moment_geometry::memory_index_of_global(
-        wide, 0, 7, 0, make_extent(2, 2, 1, true));
-    EXPECT_EQ(missing.status, moment_geometry::MemoryMapStatus::NotFound);
+    const auto wide_grid = make_grid(2, 2, 1, true);
+    const auto wide_topology = make_topology({wide}, {wide}, wide_grid);
+    const auto ambiguous = wide_topology.local_block(0).to_memory(core::LatticeIndex{0, 0, 0});
+    EXPECT_EQ(ambiguous.status, domain::MemoryLookupStatus::Ambiguous);
+    const auto missing = wide_topology.local_block(0).to_memory(core::LatticeIndex{0, 7, 0});
+    EXPECT_EQ(missing.status, domain::MemoryLookupStatus::NotFound);
 
     // The link layer keeps the ambiguity visible instead of mapping the wall
     // to whichever periodic image happened to be found last.
-    const auto ambiguous_links = moment_geometry::partition_cut_links(
-        make_layout({wide}, {wide}), make_extent(2, 2, 1, true),
-        {make_link(idx2(0, 0, 2), idx2(1, 0, 2), 1, 0)});
+    const moment_proj::MomentBlockProjector wide_projector(wide_topology, no_solids(), traits);
+    const auto ambiguous_links =
+        wide_projector.partition_cut_links({make_link(idx2(0, 0, 2), idx2(1, 0, 2), 1, 0)});
     EXPECT_FALSE(ambiguous_links.ok());
     EXPECT_NE(ambiguous_links.error.find("more than one periodic image"),
               std::string::npos);
@@ -446,7 +472,17 @@ TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
 TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2);
+    const auto grid = make_grid(4, 2);
+    const auto topology_b1 = make_topology(domains, {domains[1]}, grid);
+    const auto topology_b0 = make_topology(domains, {domains[0]}, grid);
+    const auto traits = make_boundary_traits();
+    std::vector<std::vector<std::uint8_t>> solids(
+        2, std::vector<std::uint8_t>(kSmallSolidNodeCount, 0));
+    std::vector<std::uint8_t> solid_b1(kSmallSolidNodeCount, 0);
+    std::vector<const std::vector<std::uint8_t> *> solid_ptrs_b1{&solid_b1};
+    std::vector<const std::vector<std::uint8_t> *> solid_ptrs_b0{&solids[0]};
+    const moment_proj::MomentBlockProjector projector_b1(topology_b1, solid_ptrs_b1, traits);
+    const moment_proj::MomentBlockProjector projector_b0(topology_b0, solid_ptrs_b0, traits);
 
     std::vector<core::SurfaceData> links;
     links.push_back(make_link(idx2(0, 1, 4), idx2(0, 0, 4), 1, 1));
@@ -455,10 +491,7 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
 
     // A rank owning only block 1 skips links owned by block 0 and keeps both
     // block 1 links in global order, remapped into block 1 memory.
-    const auto layout_b1 =
-        make_layout(domains, {domains[1]});
-    auto block1 =
-        moment_geometry::partition_cut_links(layout_b1, extent, links);
+    auto block1 = projector_b1.partition_cut_links(links);
     ASSERT_TRUE(block1.ok()) << block1.error;
     ASSERT_TRUE(block1.links.size() == std::size_t(1));
     ASSERT_TRUE(block1.links[0].size() == std::size_t(2));
@@ -470,10 +503,7 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
     EXPECT_EQ(block1.links[0][1].zone_id, 5);
 
     // A rank owning only block 0 keeps just the block 0 link.
-    const auto layout_b0 =
-        make_layout(domains, {domains[0]});
-    auto block0 =
-        moment_geometry::partition_cut_links(layout_b0, extent, links);
+    auto block0 = projector_b0.partition_cut_links(links);
     ASSERT_TRUE(block0.ok()) << block0.error;
     ASSERT_TRUE(block0.links.size() == std::size_t(1));
     ASSERT_TRUE(block0.links[0].size() == std::size_t(1));
@@ -483,9 +513,8 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
 
     // A link whose fluid cell is covered by no block at all is still an error
     // even when the local block set is partial.
-    auto orphan = moment_geometry::partition_cut_links(
-        layout_b1, make_extent(6, 2),
-        {make_link(idx2(5, 0, 6), idx2(4, 0, 6), 6, 0)});
+    auto orphan =
+        projector_b1.partition_cut_links({make_link(kOrphanFluidNode, 0, kOrphanWallNode, 0)});
     EXPECT_FALSE(orphan.ok());
     EXPECT_NE(orphan.error.find("outside every block interior"),
               std::string::npos);
@@ -494,16 +523,8 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
 
     // Projection with only block 1: block 0 nodes are skipped, block 1 nodes
     // and their velocities are remapped without an error.
-    std::vector<std::vector<std::uint8_t>> solids(
-        2, std::vector<std::uint8_t>(8, 0));
-    std::vector<const std::vector<std::uint8_t> *> solid_ptrs{
-        &solids[0], &solids[1]};
-    std::vector<std::uint8_t> solid_b1(8, 0);
-    std::vector<const std::vector<std::uint8_t> *> solid_ptrs_b1{&solid_b1};
-
-    auto projected_b1 = moment_geometry::project_boundary_spec(
-        layout_b1, extent, solid_ptrs_b1, "top", "Symmetry",
-        opencal::BoundaryKind::Symmetry, global_spec);
+    auto projected_b1 = projector_b1.project_boundary_spec(
+        {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &global_spec});
     ASSERT_TRUE(projected_b1.ok()) << projected_b1.error;
     ASSERT_TRUE(projected_b1.specs.size() == std::size_t(1));
     ASSERT_TRUE(projected_b1.specs[0].patch.size() == std::size_t(2));
@@ -516,9 +537,8 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
     EXPECT_EQ(projected_b1.specs[0].node_velocity[1][0], real_t(4));
 
     // Projection with only block 0 keeps only the first two global nodes.
-    auto projected_b0 = moment_geometry::project_boundary_spec(
-        layout_b0, extent, solid_ptrs, "top", "Symmetry",
-        opencal::BoundaryKind::Symmetry, global_spec);
+    auto projected_b0 = projector_b0.project_boundary_spec(
+        {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &global_spec});
     ASSERT_TRUE(projected_b0.ok()) << projected_b0.error;
     ASSERT_TRUE(projected_b0.specs.size() == std::size_t(1));
     ASSERT_TRUE(projected_b0.specs[0].patch.size() == std::size_t(2));
@@ -533,10 +553,9 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
     // same wording regardless of how many blocks the rank holds.
     boundaries::moment::BoundarySpec uncovered;
     uncovered.name = "Symmetry";
-    uncovered.patch.push_back({idx2(5, 0, 6), 0, false});
-    auto uncovered_result = moment_geometry::project_boundary_spec(
-        layout_b1, make_extent(6, 2), solid_ptrs_b1, "top", "Symmetry",
-        opencal::BoundaryKind::Symmetry, uncovered);
+    uncovered.patch.push_back({kOrphanFluidNode, 0, false});
+    auto uncovered_result = projector_b1.project_boundary_spec(
+        {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &uncovered});
     EXPECT_FALSE(uncovered_result.ok());
     EXPECT_NE(uncovered_result.error.find("outside every block interior"),
               std::string::npos);
@@ -545,18 +564,19 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
 TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2);
-    const auto layout = make_layout(domains, domains);
+    const auto grid = make_grid(4, 2);
+    const auto topology = make_topology(domains, domains, grid);
+    const auto traits = make_boundary_traits();
     std::vector<std::vector<std::uint8_t>> solids(
         2, std::vector<std::uint8_t>(8, 0));
     std::vector<const std::vector<std::uint8_t> *> solid_ptrs{
         &solids[0], &solids[1]};
+    const moment_proj::MomentBlockProjector projector(topology, solid_ptrs, traits);
 
     const auto global_spec = make_symmetry_row_spec(4);
 
-    auto projection = moment_geometry::project_boundary_spec(
-        layout, extent, solid_ptrs, "top", "Symmetry",
-        opencal::BoundaryKind::Symmetry, global_spec);
+    auto projection = projector.project_boundary_spec(
+        {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &global_spec});
     ASSERT_TRUE(projection.ok()) << projection.error;
     ASSERT_TRUE(projection.specs.size() == std::size_t(2));
     ASSERT_TRUE(projection.specs[0].patch.size() == std::size_t(2));
@@ -596,8 +616,7 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
           opencal::BoundaryKind::Symmetry})
     {
         SCOPED_TRACE(static_cast<int>(kind));
-        auto rejected = moment_geometry::project_boundary_spec(
-            layout, extent, solid_ptrs, "outlet", "Outlet", kind, cross);
+        auto rejected = projector.project_boundary_spec({"outlet", "Outlet", kind, &cross});
         EXPECT_FALSE(rejected.ok());
         EXPECT_NE(rejected.error.find("outlet"), std::string::npos);
         EXPECT_NE(rejected.error.find("block 0"), std::string::npos);
@@ -607,9 +626,8 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
 
     // A solid donor is rejected for a condition that reads it.
     solids[0][1] = 1;
-    auto solid_rejected = moment_geometry::project_boundary_spec(
-        layout, extent, solid_ptrs, "top", "Symmetry",
-        opencal::BoundaryKind::Symmetry, global_spec);
+    auto solid_rejected = projector.project_boundary_spec(
+        {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &global_spec});
     EXPECT_FALSE(solid_rejected.ok());
     EXPECT_NE(solid_rejected.error.find("block 0"), std::string::npos);
     EXPECT_NE(solid_rejected.error.find("solid"), std::string::npos);
@@ -621,13 +639,25 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     inlet.velocity = {real_t(1), real_t(0), real_t(0)};
     inlet.patch.push_back(p);
     inlet.node_velocity.push_back({real_t(0.5), real_t(0), real_t(0)});
-    EXPECT_FALSE(moment_geometry::boundary_reads_donor(
-        opencal::BoundaryKind::VelocityInlet));
-    EXPECT_TRUE(moment_geometry::boundary_reads_donor(
-        opencal::BoundaryKind::PressureOutlet));
-    auto inlet_projection = moment_geometry::project_boundary_spec(
-        layout, extent, solid_ptrs, "inlet", "VelocityInlet",
-        opencal::BoundaryKind::VelocityInlet, inlet);
+    EXPECT_FALSE(traits.reads_donor(opencal::BoundaryKind::VelocityInlet));
+    EXPECT_TRUE(traits.reads_donor(opencal::BoundaryKind::PressureOutlet));
+
+    // 新增边界种类只需注册特征，投影器无需改动。
+    const opencal::BoundaryKind custom_kind = static_cast<opencal::BoundaryKind>(999);
+    struct TraitsCleanup
+    {
+        ~TraitsCleanup()
+        {
+            boundaries::moment::moment_boundary_traits_registry().erase(kind);
+        }
+        opencal::BoundaryKind kind;
+    } cleanup{custom_kind};
+    EXPECT_THROW(traits.reads_donor(custom_kind), opencal::ConfigValidationFailed);
+    boundaries::moment::register_moment_boundary_traits(custom_kind, {true, nullptr});
+    const boundaries::moment::BoundaryKindTraitsTable extended = make_boundary_traits();
+    EXPECT_TRUE(extended.reads_donor(custom_kind));
+    auto inlet_projection = projector.project_boundary_spec(
+        {"inlet", "VelocityInlet", opencal::BoundaryKind::VelocityInlet, &inlet});
     ASSERT_TRUE(inlet_projection.ok()) << inlet_projection.error;
     ASSERT_TRUE(inlet_projection.specs[0].patch.size() == std::size_t(1));
     EXPECT_EQ(inlet_projection.specs[0].patch[0].node, Index(6));
@@ -640,9 +670,8 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     // The same inlet with a solid donor in its own block is also accepted.
     solids[0][5] = 1;
     inlet.patch[0].donor = idx2(0, 1, 4);
-    auto solid_inlet = moment_geometry::project_boundary_spec(
-        layout, extent, solid_ptrs, "inlet", "VelocityInlet",
-        opencal::BoundaryKind::VelocityInlet, inlet);
+    auto solid_inlet = projector.project_boundary_spec(
+        {"inlet", "VelocityInlet", opencal::BoundaryKind::VelocityInlet, &inlet});
     ASSERT_TRUE(solid_inlet.ok()) << solid_inlet.error;
     ASSERT_TRUE(solid_inlet.specs[0].patch.size() == std::size_t(1));
     EXPECT_FALSE(solid_inlet.specs[0].patch[0].has_donor);
@@ -653,9 +682,8 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     boundaries::moment::BoundarySpec no_donor;
     no_donor.name = "Symmetry";
     no_donor.patch.push_back({idx2(1, 1, 4), Index(3), false});
-    auto no_donor_projection = moment_geometry::project_boundary_spec(
-        layout, extent, solid_ptrs, "wall", "Symmetry",
-        opencal::BoundaryKind::Symmetry, no_donor);
+    auto no_donor_projection = projector.project_boundary_spec(
+        {"wall", "Symmetry", opencal::BoundaryKind::Symmetry, &no_donor});
     ASSERT_TRUE(no_donor_projection.ok()) << no_donor_projection.error;
     ASSERT_TRUE(no_donor_projection.specs[0].patch.size() == std::size_t(1));
     EXPECT_FALSE(no_donor_projection.specs[0].patch[0].has_donor);
@@ -666,76 +694,86 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     boundaries::moment::BoundarySpec seam;
     seam.name = "Symmetry";
     seam.patch.push_back({idx2(0, 1, 4), idx2(3, 1, 4), true});
-    auto seam_projection = moment_geometry::project_boundary_spec(
-        layout, make_extent(4, 2, 1, true), solid_ptrs, "seam", "Symmetry",
-        opencal::BoundaryKind::Symmetry, seam);
+    const auto periodic_topology = make_topology(domains, domains, make_grid(4, 2, 1, true));
+    const moment_proj::MomentBlockProjector periodic_projector(periodic_topology, solid_ptrs,
+                                                               traits);
+    auto seam_projection = periodic_projector.project_boundary_spec(
+        {"seam", "Symmetry", opencal::BoundaryKind::Symmetry, &seam});
     EXPECT_FALSE(seam_projection.ok());
     EXPECT_NE(seam_projection.error.find("outside the block interior"),
               std::string::npos);
 }
 
-TEST(MomentBlockAssembly, BlockLayoutRejectsDuplicateAndUnknownBlocks)
+TEST(MomentBlockAssembly, TopologyRejectsInvalidDecomposition)
 {
     const std::vector<domain::BlockDomain> domains = make_split_x_domains();
-    const auto extent = make_extent(4, 2);
+    const auto grid = make_grid(4, 2);
 
-    EXPECT_TRUE(moment_geometry::block_layout_error(
-                    make_layout(domains, domains), extent)
-                    .empty());
+    EXPECT_NO_THROW(make_topology(domains, domains, grid));
 
-    const auto duplicate_global = moment_geometry::block_layout_error(
-        make_layout({domains[0], domains[0]}, {domains[0]}), extent);
+    const auto duplicate_global =
+        topology_error([&]() { make_topology({domains[0], domains[0]}, {domains[0]}, grid); });
     EXPECT_NE(duplicate_global.find("appears more than once"),
               std::string::npos);
 
-    const auto unknown_local = moment_geometry::block_layout_error(
-        make_layout({domains[0]}, {domains[0], domains[1]}), extent);
+    const auto unknown_local = topology_error(
+        [&]() { make_topology({domains[0]}, {domains[0], domains[1]}, make_grid(2, 2)); });
     EXPECT_NE(unknown_local.find("missing from the global block set"),
               std::string::npos);
 
     const domain::BlockDomain reshaped(0, 4, 3, 1, 1, 0, 0, 0, 0, 0, 0, false,
                                        false, false);
-    const auto geometry_mismatch = moment_geometry::block_layout_error(
-        make_layout({domains[0]}, {reshaped}), extent);
+    const auto geometry_mismatch =
+        topology_error([&]() { make_topology({domains[0]}, {reshaped}, grid); });
     EXPECT_NE(geometry_mismatch.find("disagrees with the geometry"),
               std::string::npos);
 
-    EXPECT_NE(moment_geometry::block_layout_error(
-                  make_layout(domains, domains), make_extent(0, 2))
-                  .find("empty"),
-              std::string::npos);
+    EXPECT_THROW(domain::GridGeometry(0, 2, 1), std::exception);
 }
 
 TEST(MomentBlockAssembly, PressureOutletValidationUsesBlockInterior)
 {
-    const domain::BlockDomain bd(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false,
-                                 false);
-    const std::vector<std::uint8_t> solid(8, 0);
+    const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
+    const auto topology = make_topology({block_domain}, {block_domain}, make_grid(2, 2, 1));
+    const auto traits = make_boundary_traits();
+    std::vector<std::uint8_t> solid(kSmallSolidNodeCount, 0);
+    std::vector<const std::vector<std::uint8_t> *> solid_ptrs{&solid};
+    const moment_proj::MomentBlockProjector projector(topology, solid_ptrs, traits);
+    const auto validate_with = [](const moment_proj::MomentBlockProjector &candidate,
+                                  const boundaries::moment::BoundarySpec &spec,
+                                  const domain::FlagField *flags)
+    {
+        const moment_proj::BoundaryValidationRequest request{
+            0, "outlet", "PressureOutlet", opencal::BoundaryKind::PressureOutlet, &spec, flags};
+        return candidate.validation_error(request);
+    };
+    const auto validate =
+        [&](const boundaries::moment::BoundarySpec &spec, const domain::FlagField *flags)
+    { return validate_with(projector, spec, flags); };
 
     boundaries::moment::BoundarySpec outside;
     outside.rho = 1;
     outside.patch.push_back({1, 3, true});
-    const std::string outside_error = moment_geometry::pressure_outlet_error(
-        "outlet", "PressureOutlet", outside, solid, nullptr, bd);
+    const std::string outside_error = validate(outside, nullptr);
     EXPECT_NE(outside_error.find("block 0"), std::string::npos);
     EXPECT_NE(outside_error.find("outside the block interior"),
               std::string::npos);
 
     std::vector<std::uint8_t> solid_donor = solid;
     solid_donor[2] = 1;
+    std::vector<const std::vector<std::uint8_t> *> solid_donor_ptrs{&solid_donor};
+    const moment_proj::MomentBlockProjector donor_projector(topology, solid_donor_ptrs, traits);
     boundaries::moment::BoundarySpec donor_solid;
     donor_solid.rho = 1;
     donor_solid.patch.push_back({1, 2, true});
-    const std::string solid_error = moment_geometry::pressure_outlet_error(
-        "outlet", "PressureOutlet", donor_solid, solid_donor, nullptr, bd);
+    const std::string solid_error = validate_with(donor_projector, donor_solid, nullptr);
     EXPECT_NE(solid_error.find("solid"), std::string::npos);
 
     boundaries::moment::BoundarySpec multi_layer;
     multi_layer.rho = 1;
     multi_layer.patch.push_back({1, 2, true});
     multi_layer.patch.push_back({2, 1, true});
-    const std::string patch_error = moment_geometry::pressure_outlet_error(
-        "outlet", "PressureOutlet", multi_layer, solid, nullptr, bd);
+    const std::string patch_error = validate(multi_layer, nullptr);
     EXPECT_NE(patch_error.find("patch node"), std::string::npos);
     EXPECT_NE(patch_error.find("multi-layer"), std::string::npos);
 
@@ -744,32 +782,26 @@ TEST(MomentBlockAssembly, PressureOutletValidationUsesBlockInterior)
     boundaries::moment::BoundarySpec non_wall_donor;
     non_wall_donor.rho = 1;
     non_wall_donor.patch.push_back({1, 2, true});
-    const std::string flag_error = moment_geometry::pressure_outlet_error(
-        "outlet", "PressureOutlet", non_wall_donor, solid, &flags, bd);
+    const std::string flag_error = validate(non_wall_donor, &flags);
     EXPECT_NE(flag_error.find("non-wall boundary patch node"),
               std::string::npos);
 
     // A periodic node is streamed like an interior cell; its wrap lives in the
     // kernel grid flags, not in a boundary sweep, so it is a valid donor.
     flags.set_flag(2, opencal::NodeFlag::PERIODIC);
-    EXPECT_TRUE(moment_geometry::pressure_outlet_error(
-                    "outlet", "PressureOutlet", non_wall_donor, solid, &flags, bd)
-                    .empty());
+    EXPECT_TRUE(validate(non_wall_donor, &flags).empty());
 
     flags.set_flag(2, opencal::NodeFlag::FLUID);
     boundaries::moment::BoundarySpec valid;
     valid.rho = 1;
     valid.patch.push_back({1, 2, true});
-    EXPECT_TRUE(moment_geometry::pressure_outlet_error(
-                    "outlet", "PressureOutlet", valid, solid, &flags, bd)
-                    .empty());
+    EXPECT_TRUE(validate(valid, &flags).empty());
 
     for (const real_t rho : {real_t(0), real_t(-1)})
     {
         boundaries::moment::BoundarySpec bad_density = valid;
         bad_density.rho = rho;
-        const std::string rho_error = moment_geometry::pressure_outlet_error(
-            "outlet", "PressureOutlet", bad_density, solid, &flags, bd);
+        const std::string rho_error = validate(bad_density, &flags);
         EXPECT_NE(rho_error.find("positive density target"),
                   std::string::npos);
     }
@@ -826,10 +858,9 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     auto old_engine = std::make_unique<Engine2D>(grid, solid, links,
                                                  old_storage, omega);
 
-    domain::BlockDomain bd(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, false, false,
-                           false);
-    auto block = std::make_unique<Engine2D::block_t>(
-        bd, grid, solid, links, new_storage, omega);
+    domain::BlockDomain block_domain(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+    auto block =
+        std::make_unique<Engine2D::block_t>(block_domain, grid, solid, links, new_storage, omega);
 
     std::vector<std::uint8_t> mask(nodes, 0);
     for (Index n = 0; n < nodes; ++n)
@@ -887,81 +918,135 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     }
 }
 
-TEST(MomentBlockAssembly, DeviceBlockSizeRequiresUniformBlocksPerRank)
+TEST(MomentBlockAssembly, DeviceBlockSizeValidationRunsAtConstruction)
 {
+    const auto traits = make_boundary_traits();
     const domain::BlockDomain flat(
         0, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
-    EXPECT_TRUE(moment_geometry::device_block_size_error(
-                    make_layout({flat}, {flat}))
-                    .empty());
+    {
+        const auto topology = make_topology({flat}, {flat}, make_grid(4, 2));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
+                                                          opencal::BackendKind::Cuda));
+    }
 
     const domain::BlockDomain haloed(
         0, 5, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     // A single halo block is valid: halo exchange and the owned mask are
     // handled on the device path.
-    EXPECT_TRUE(moment_geometry::device_block_size_error(
-                    make_layout({haloed}, {haloed}))
-                    .empty());
+    {
+        const auto topology = make_topology({haloed}, {haloed}, make_grid(3, 2));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
+                                                          opencal::BackendKind::Cuda));
+    }
 
     const std::vector<domain::BlockDomain> split = make_split_x_domains();
-    EXPECT_TRUE(moment_geometry::device_block_size_error(
-                    make_layout(split, split))
-                    .empty());
+    {
+        const auto topology = make_topology(split, split, make_grid(4, 2));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
+                                                          opencal::BackendKind::Cuda));
+    }
 
-    const domain::BlockDomain uneven(
-        1, 5, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false, false);
-    const std::string uneven_error =
-        moment_geometry::device_block_size_error(
-            make_layout({flat, uneven}, {flat}));
-    EXPECT_FALSE(uneven_error.empty());
-    EXPECT_NE(uneven_error.find("identical local dimensions"),
-              std::string::npos)
-        << uneven_error;
-    EXPECT_NE(uneven_error.find("block 0"), std::string::npos) << uneven_error;
-    EXPECT_NE(uneven_error.find("block 1"), std::string::npos) << uneven_error;
-    EXPECT_NE(uneven_error.find("rank 0"), std::string::npos) << uneven_error;
+    const domain::BlockDomain uneven_a(0, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+    const domain::BlockDomain uneven_b(1, 4, 2, 1, 1, 0, 0, 3, 0, 0, 0, false, false, false);
+    const auto uneven_grid = make_grid(5, 2);
+    const auto uneven_topology =
+        make_topology({uneven_a, uneven_b}, {uneven_a}, uneven_grid, {0, 0});
+    const auto expect_layout_error = [&](const domain::DecompositionTopology &topology)
+    {
+        std::string message;
+        try
+        {
+            const moment_proj::MomentBlockProjector projector(topology, no_solids(), traits,
+                                                              opencal::BackendKind::Cuda);
+            ADD_FAILURE() << "expected the Cuda layout validation to reject uneven blocks";
+        }
+        catch (const opencal::ConfigValidationFailed &error)
+        {
+            message = error.what();
+        }
+        EXPECT_FALSE(message.empty());
+        EXPECT_NE(message.find("identical local dimensions"), std::string::npos) << message;
+        EXPECT_NE(message.find("block 0"), std::string::npos) << message;
+        EXPECT_NE(message.find("block 1"), std::string::npos) << message;
+        EXPECT_NE(message.find("rank 0"), std::string::npos) << message;
+        return message;
+    };
+    const std::string uneven_error = expect_layout_error(uneven_topology);
+
+    // Unequal layouts are rejected on the CPU path too only when the device
+    // backend is requested; the CPU backend permits uneven local blocks.
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(uneven_topology, no_solids(), traits));
 
     // A rank with a different local block count sees the same global layout
     // and therefore the same rejection as its peers.
-    auto layout_rank0 = make_layout(split, {split[0]});
-    layout_rank0.owner_ranks = {0, 0};
-    auto layout_rank1 = make_layout(split, {split[1]});
-    layout_rank1.owner_ranks = {0, 0};
-    layout_rank0.global_domains.push_back(uneven);
-    layout_rank1.global_domains.push_back(uneven);
-    layout_rank0.owner_ranks.push_back(0);
-    layout_rank1.owner_ranks.push_back(0);
-    EXPECT_EQ(moment_geometry::device_block_size_error(layout_rank0),
-              moment_geometry::device_block_size_error(layout_rank1));
-    EXPECT_FALSE(moment_geometry::device_block_size_error(layout_rank0).empty());
+    const auto topology_rank0 =
+        make_topology({uneven_a, uneven_b}, {uneven_a}, uneven_grid, {0, 0});
+    const auto topology_rank1 =
+        make_topology({uneven_a, uneven_b}, {uneven_b}, uneven_grid, {0, 0});
+    EXPECT_EQ(expect_layout_error(topology_rank0), uneven_error);
+    EXPECT_EQ(expect_layout_error(topology_rank1), uneven_error);
 
     // Unequal sizes on different ranks are allowed: each rank's own blocks
     // are uniform.
-    auto other_rank = make_layout({flat, uneven}, {uneven});
-    other_rank.owner_ranks = {0, 1};
-    EXPECT_TRUE(moment_geometry::device_block_size_error(other_rank).empty());
+    const auto other_topology =
+        make_topology({uneven_a, uneven_b}, {uneven_b}, uneven_grid, {0, 1});
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(other_topology, no_solids(), traits,
+                                                      opencal::BackendKind::Cuda));
+}
+
+TEST(MomentBlockAssembly, ProjectorValidatesSolidViewsAtConstruction)
+{
+    const std::vector<domain::BlockDomain> domains = make_split_x_domains();
+    const auto topology = make_topology(domains, domains, make_grid(4, 2));
+    const auto traits = make_boundary_traits();
+    std::vector<std::uint8_t> solid_a(kSmallSolidNodeCount, 0);
+    std::vector<std::uint8_t> solid_b(kSmallSolidNodeCount, 0);
+    std::vector<const std::vector<std::uint8_t> *> valid{&solid_a, &solid_b};
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector projector(topology, valid, traits));
+
+    std::vector<const std::vector<std::uint8_t> *> wrong_count{&solid_a};
+    EXPECT_THROW(moment_proj::MomentBlockProjector(topology, wrong_count, traits),
+                 opencal::ConfigValidationFailed);
+
+    std::vector<const std::vector<std::uint8_t> *> missing{&solid_a, nullptr};
+    EXPECT_THROW(moment_proj::MomentBlockProjector(topology, missing, traits),
+                 opencal::ConfigValidationFailed);
+
+    std::vector<std::uint8_t> short_solid(kSmallSolidNodeCount - 1, 0);
+    std::vector<const std::vector<std::uint8_t> *> too_short{&solid_a, &short_solid};
+    EXPECT_THROW(moment_proj::MomentBlockProjector(topology, too_short, traits),
+                 opencal::ConfigValidationFailed);
+
+    // 空 solids 列表是显式的无固体模式：可用于纯拓扑查询，但需要固体掩码
+    // 的边界投影/校验必须显式报错而不是静默跳过。
+    const moment_proj::MomentBlockProjector no_solid_projector(topology, no_solids(), traits);
+    boundaries::moment::BoundarySpec donor_spec;
+    donor_spec.name = "outlet";
+    donor_spec.patch.push_back({1, 0, true});
+    const auto projection = no_solid_projector.project_boundary_spec(
+        {"outlet", "PressureOutlet", opencal::BoundaryKind::PressureOutlet, &donor_spec});
+    EXPECT_FALSE(projection.ok());
+    EXPECT_NE(projection.error.find("solid mask is unavailable"), std::string::npos);
 }
 
 TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
 {
-    const domain::BlockDomain bd(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false,
-                                 false, false);
+    const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     Kernel2D::Grid grid;
-    grid.nx = static_cast<int>(bd.nx());
-    grid.ny = static_cast<int>(bd.ny());
-    grid.nz = static_cast<int>(bd.nz());
+    grid.nx = static_cast<int>(block_domain.nx());
+    grid.ny = static_cast<int>(block_domain.ny());
+    grid.nz = static_cast<int>(block_domain.nz());
     grid.periodic = {false, false, false};
-    std::vector<std::uint8_t> solid(static_cast<std::size_t>(bd.total_nodes()),
-                                    0);
+    std::vector<std::uint8_t> solid(static_cast<std::size_t>(block_domain.total_nodes()), 0);
     std::vector<core::SurfaceData> links;
     std::vector<std::unique_ptr<Engine2D::block_t>> blocks;
-    blocks.push_back(std::make_unique<Engine2D::block_t>(
-        bd, grid, std::move(solid), std::move(links), real_t(1.9)));
+    blocks.push_back(std::make_unique<Engine2D::block_t>(block_domain, grid, std::move(solid),
+                                                         std::move(links), kRelaxationOmega));
     opencal::GridSpec global;
     global.Nx = 2;
     global.Ny = 2;
     global.Nz = 1;
-    Engine2D engine(global, std::move(blocks), nullptr, real_t(1.9));
+    Engine2D engine(global, std::move(blocks), nullptr, kRelaxationOmega);
 
     std::string error;
     if (!engine.enable_gpu(error))
@@ -978,8 +1063,7 @@ TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
 
 TEST(MomentBlockAssembly, DeviceBackendRejectsUnequalLocalBlocks)
 {
-    const domain::BlockDomain bd(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false,
-                                 false, false);
+    const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     const domain::BlockDomain uneven(
         1, 5, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false, false);
     auto make_block = [](const domain::BlockDomain &domain) {
@@ -995,7 +1079,7 @@ TEST(MomentBlockAssembly, DeviceBackendRejectsUnequalLocalBlocks)
             domain, grid, std::move(solid), std::move(links), real_t(1.9));
     };
     std::vector<std::unique_ptr<Engine2D::block_t>> blocks;
-    blocks.push_back(make_block(bd));
+    blocks.push_back(make_block(block_domain));
     blocks.push_back(make_block(uneven));
     opencal::GridSpec global;
     global.Nx = 4;
@@ -1008,4 +1092,94 @@ TEST(MomentBlockAssembly, DeviceBackendRejectsUnequalLocalBlocks)
     EXPECT_FALSE(engine.uses_gpu());
     EXPECT_NE(error.find("same local dimensions"), std::string::npos) << error;
     EXPECT_NE(error.find("block 1"), std::string::npos) << error;
+}
+
+TEST(MomentBlockAssembly, KernelConsumesPackedBlockTransform)
+{
+    using Lattice = core::lattice::D3Q27;
+    using Kernel = kernel_ns::MomentRelaxationKernel<Lattice, real_t, real_t>;
+
+    domain::BlockTransform transform;
+    transform.origin_x = -2;
+    transform.origin_y = -3;
+    transform.origin_z = -4;
+    transform.halo_x = 1;
+    transform.halo_y = 1;
+    transform.halo_z = 1;
+    transform.nx = 4;
+    transform.ny = 3;
+    transform.nz = 4;
+    constexpr int kGlobalExtentX = 8;
+    constexpr int kGlobalExtentY = 6;
+    constexpr int kGlobalExtentZ = 6;
+    transform.global_nx = kGlobalExtentX;
+    transform.global_ny = kGlobalExtentY;
+    transform.global_nz = kGlobalExtentZ;
+    transform.periodic_mask = kMixedPeriodicMask;
+
+    Kernel::Grid grid;
+    grid.nx = transform.nx;
+    grid.ny = transform.ny;
+    grid.nz = transform.nz;
+    grid.periodic = {false, false, false};
+    grid.transform = transform;
+
+    std::vector<std::uint8_t> solid(
+        static_cast<std::size_t>(transform.nx * transform.ny * transform.nz), 0);
+    Kernel kernel(grid, core::span<const std::uint8_t>(solid.data(), solid.size()),
+                  kKernelRelaxationOmega);
+
+    const domain::BlockTransform &stored = kernel.grid().transform;
+    EXPECT_EQ(stored.origin_x, -2);
+    EXPECT_EQ(stored.origin_y, -3);
+    EXPECT_EQ(stored.origin_z, -4);
+    EXPECT_EQ(stored.halo_x, 1);
+    EXPECT_EQ(stored.halo_y, 1);
+    EXPECT_EQ(stored.halo_z, 1);
+    EXPECT_EQ(stored.nx, 4);
+    EXPECT_EQ(stored.ny, 3);
+    EXPECT_EQ(stored.nz, 4);
+    EXPECT_TRUE(stored.periodic(0));
+    EXPECT_FALSE(stored.periodic(1));
+    EXPECT_TRUE(stored.periodic(2));
+    EXPECT_EQ(stored.global_nx, 8);
+    EXPECT_EQ(stored.global_ny, 6);
+    EXPECT_EQ(stored.global_nz, 6);
+    EXPECT_FALSE(stored.wraps_within_block(0));
+    EXPECT_FALSE(stored.wraps_within_block(2));
+    EXPECT_EQ(kernel.grid().nx, 4);
+    EXPECT_EQ(kernel.grid().ny, 3);
+    EXPECT_EQ(kernel.grid().nz, 4);
+    EXPECT_FALSE(kernel.grid().periodic[0]);
+    EXPECT_FALSE(kernel.grid().periodic[1]);
+    EXPECT_FALSE(kernel.grid().periodic[2]);
+
+    Kernel::Grid incomplete;
+    incomplete.transform.nx = 4;
+    incomplete.transform.ny = 0;
+    incomplete.transform.nz = 2;
+    std::vector<std::uint8_t> incomplete_solid(4 * 2, 0);
+    EXPECT_THROW(
+        Kernel(incomplete,
+               core::span<const std::uint8_t>(incomplete_solid.data(), incomplete_solid.size()),
+               kKernelRelaxationOmega),
+        std::invalid_argument);
+
+    Kernel::Grid missing_global = grid;
+    missing_global.transform.global_nx = 0;
+    EXPECT_THROW(
+        Kernel(missing_global,
+               core::span<const std::uint8_t>(incomplete_solid.data(), incomplete_solid.size()),
+               kKernelRelaxationOmega),
+        std::invalid_argument);
+
+    Kernel::Grid mismatched_extents = grid;
+    mismatched_extents.nx = transform.nx + 1;
+    std::vector<std::uint8_t> mismatch_solid(
+        static_cast<std::size_t>((transform.nx + 1) * transform.ny * transform.nz), 0);
+    EXPECT_THROW(
+        Kernel(mismatched_extents,
+               core::span<const std::uint8_t>(mismatch_solid.data(), mismatch_solid.size()),
+               kKernelRelaxationOmega),
+        std::invalid_argument);
 }

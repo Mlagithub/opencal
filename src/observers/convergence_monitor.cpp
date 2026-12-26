@@ -53,8 +53,9 @@ ConvergenceMonitor::sample_views() const
 {
     std::vector<domain::MacroFieldView> views;
     views.reserve(samples_.size());
+    const SamplingView sampling;
     for (const auto& sample : samples_) {
-        const auto view = live_macro(sample);
+        const auto view = sampling.live_macro(sample);
         if (!view)
             return std::nullopt;
         views.push_back(*view);

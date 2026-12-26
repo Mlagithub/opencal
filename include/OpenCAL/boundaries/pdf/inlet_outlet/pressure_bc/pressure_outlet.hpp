@@ -3,6 +3,8 @@
 #include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
+#include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
@@ -33,27 +35,27 @@ namespace opencal::boundaries::pdf::inlet_outlet::pressure_bc {
 template <typename Lattice>
 class PressureOutlet final : public DistributionBoundaryCondition {
 public:
-    PressureOutlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                   opencal::representation::pdf::MacroView& macro,
-                   const domain::FlagField& flag_field,
-                   core::span<const core::Index> indices,
-                   core::real_t rho_target,
-                   int wall_dir, int wall_axis)
-        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          rho_target_(rho_target), wall_dir_(wall_dir), wall_axis_(wall_axis) {}
+  PressureOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                 opencal::representation::pdf::MacroView &macro,
+                 const domain::FlagField &flag_field, core::span<const core::Index> indices,
+                 core::real_t rho_target, core::FaceDirection direction)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+        indices_(indices.begin(), indices.end()), rho_target_(rho_target), direction_(direction)
+  {
+  }
 
     /// Factory constructor (matches IBoundaryCondition registry builder signature)
-    PressureOutlet(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-                   opencal::representation::pdf::MacroView& macro,
-                   const domain::FlagField& flag_field,
-                   core::span<const core::Index> indices,
-                   const preprocessing::ZoneDescriptor& zd,
-                   core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
-        : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-          indices_(indices.begin(), indices.end()),
-          rho_target_(zd.density > 0 ? zd.density : core::real_t(1)),
-          wall_dir_(zd.wall_dir), wall_axis_(zd.wall_axis) {}
+  PressureOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                 opencal::representation::pdf::MacroView &macro,
+                 const domain::FlagField &flag_field, core::span<const core::Index> indices,
+                 const preprocessing::ZoneDescriptor &zd, core::Index /*Nx*/, core::Index /*Ny*/,
+                 core::Index /*Nz*/)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
+        indices_(indices.begin(), indices.end()),
+        rho_target_(zd.density > 0 ? zd.density : core::real_t(1)),
+        direction_(core::face_direction(zd.wall_axis, zd.wall_dir))
+  {
+  }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
                const core::BoundaryContext& context) override {
@@ -64,11 +66,11 @@ public:
         if (interior_dir < 0)
             return;
 
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (const core::Index idx : indices_) {
             // 出口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
-            auto opt_adj = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, interior_dir, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+            auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
             if (!opt_adj || flag_field_.get_flag(*opt_adj) != NodeFlag::FLUID)
                 continue;
 
@@ -92,26 +94,25 @@ public:
     }
 
 private:
-    /// 边界 -> 内点的单位步方向（在边界轴上）。
-    int interior_direction() const {
-        for (int d = 0; d < Lattice::Q; ++d) {
-            bool along_axis = true;
-            for (int k = 0; k < Lattice::D; ++k)
-                if (k != wall_axis_ && Lattice::c[d][k] != 0)
-                    along_axis = false;
-            if (along_axis && Lattice::c[d][wall_axis_] == wall_dir_)
-                return d;
-        }
-        return -1;
-    }
+  /// 边界 -> 内点的单位步方向对应的 lattice 方向索引。
+  int interior_direction() const
+  {
+      const core::LatticeIndex step = core::offset(direction_);
+      for (int d = 0; d < Lattice::Q; ++d)
+      {
+          if (Lattice::c[d][0] == step.x && Lattice::c[d][1] == step.y &&
+              (Lattice::D == 2 ? true : Lattice::c[d][2] == step.z))
+              return d;
+      }
+      return -1;
+  }
 
     opencal::representation::pdf::PdfView<Lattice>& pdfs_;
     opencal::representation::pdf::MacroView& macro_;
     const domain::FlagField& flag_field_;
     std::vector<core::Index> indices_;
     core::real_t rho_target_;
-    int wall_dir_;
-    int wall_axis_;
+    core::FaceDirection direction_;
 };
 
 // ── Self-registration ────────────────────────────────────────────────

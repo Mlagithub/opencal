@@ -47,14 +47,14 @@ public:
      * @param domain_min   Physical origin.
      * @param dx           Grid spacing.
      */
-    LinkDetector(const domain::FlagField& flag_field,
-                 const IGeometryIndicator& indicator,
-                 core::Index Nx, core::Index Ny, core::Index Nz,
-                 const core::Vector<core::real_t, 3>& domain_min,
-                 const core::Vector<core::real_t, 3>& dx)
-        : ff_(flag_field), indicator_(indicator),
-          Nx_(Nx), Ny_(Ny), Nz_(Nz), dmin_(domain_min), dx_(dx)
-    {}
+  LinkDetector(const domain::FlagField &flag_field, const IGeometryIndicator &indicator,
+               core::Index Nx, core::Index Ny, core::Index Nz,
+               const core::Vector<core::real_t, 3> &domain_min,
+               const core::Vector<core::real_t, 3> &spacing)
+      : ff_(flag_field), indicator_(indicator), Nx_(Nx), Ny_(Ny), Nz_(Nz), dmin_(domain_min),
+        spacing_(spacing)
+  {
+  }
 
     /**
      * @brief Detect all cut-links.
@@ -112,7 +112,7 @@ private:
     const domain::FlagField& ff_;
     const IGeometryIndicator& indicator_;
     core::Index Nx_, Ny_, Nz_;
-    core::Vector<core::real_t, 3> dmin_, dx_;
+    core::Vector<core::real_t, 3> dmin_, spacing_;
 };
 
 extern template class LinkDetector<core::lattice::D2Q9>;

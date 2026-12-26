@@ -17,6 +17,8 @@
 !CMakePresets.json
 !mkdocs.yml
 !AGENT.md
+!.clang-format
+!.clang-tidy
 !.github/
 !.github/**
 

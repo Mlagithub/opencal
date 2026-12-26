@@ -164,7 +164,7 @@ void TimeAveragedField::configure_impl(const pipeline::ObserverFactoryArgs& args
 void TimeAveragedField::configure_output_layout(
     const SimulationAssembly& sim, const IObservationServices& services)
 {
-    auto layout = derive_output_layout(sim, services);
+    auto layout = SamplingView().derive_output_layout(sim, services);
     output_base_ = layout.base;
     block_ids_ = std::move(layout.block_ids);
     accumulators_.clear();
@@ -209,13 +209,13 @@ void TimeAveragedField::finalize() {
         job->Ruv.reserve(nodes);
         job->Ruw.reserve(nodes);
         job->Rvw.reserve(nodes);
+        const SamplingView sampling;
         for (std::size_t k = 0; k < nodes; ++k) {
             const core::Index idx = acc.target.nodes[k];
-            int gx = 0, gy = 0, gz = 0;
-            target_global_coords(acc.target, idx, gx, gy, gz);
-            job->gx[k] = gx;
-            job->gy[k] = gy;
-            job->gz[k] = gz;
+            const core::LatticeIndex cell = sampling.to_global(acc.target, idx);
+            job->gx[k] = cell.x;
+            job->gy[k] = cell.y;
+            job->gz[k] = cell.z;
 
             job->mean_ux.push_back(acc.mean_ux[idx]);
             job->mean_uy.push_back(acc.mean_uy[idx]);
@@ -248,8 +248,9 @@ std::vector<core::real_t> TimeAveragedField::compute(core::Index step, int /*par
     // 空块分解下本 rank 可能没有任何累加器，这不算缺视图：它照常参与
     // 可用性判定与末尾归约，只是贡献为零。
     bool local_available = true;
+    const SamplingView sampling;
     for (const auto& acc : accumulators_) {
-        auto view = live_macro(acc.target);
+        auto view = sampling.live_macro(acc.target);
         if (!view)
             local_available = false;
         views.push_back(std::move(view));
@@ -343,11 +344,8 @@ void TimeAveragedField::allocate_accumulators() {
     for (auto& acc : accumulators_) {
         // 力矩表示没有常驻视图，累加器仍按本块的节点数分配：services 现算的
         // 宏观场与块内存是同一套下标。无块目标（单测）按视图尺寸展开。
-        core::Index n = 0;
-        if (acc.target.block != nullptr)
-            n = acc.target.block->num_nodes();
-        else
-            n = acc.target.shape[0] * acc.target.shape[1] * acc.target.shape[2];
+        const SamplingView sampling;
+        const core::Index n = sampling.box(acc.target).volume();
         acc.mean_ux.resize(n, 0.0);
         acc.mean_uy.resize(n, 0.0);
         acc.mean_uz.resize(n, 0.0);

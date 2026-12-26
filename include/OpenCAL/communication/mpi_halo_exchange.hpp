@@ -5,6 +5,7 @@
 
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_pack_cpu.hpp>
+#include <OpenCAL/communication/halo_tag_codec.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
 
@@ -57,6 +58,8 @@ private:
         int tag;
         int direction;                         // lattice direction index
         std::size_t block = 0;                 // local block ordinal
+        HaloTagKey tag_key;
+        HaloMessageHeader header;
 
         // Direct pointers into domain_.blocks[].communication_halos —
         // valid for the lifetime of MpiHaloExchange (domain_ is stable).
@@ -70,8 +73,8 @@ private:
 
     /// 同 rank 邻居的拷贝对：从源块的内侧面搬到目标块的 ghost 层。
     struct LocalHalo {
-        std::size_t src_block = 0;
-        std::size_t dst_block = 0;
+        std::size_t source_block = 0;
+        std::size_t destination_block = 0;
         const std::vector<core::Index>* send_nodes = nullptr;
         const std::vector<core::Index>* recv_nodes = nullptr;
     };

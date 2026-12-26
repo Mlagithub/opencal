@@ -67,10 +67,6 @@ private:
     core::real_t phi_A_, phi_B_;
     core::real_t theta_eq_;  // 弧度
 
-    // Grid dimensions
-    core::Index nx_, ny_, nz_;
-    bool per_x_, per_y_, per_z_;
-
     /// 计算润湿参数 ξ = √(2β/κ)
     core::real_t xi() const {
         return std::sqrt(core::real_t(2) * beta_ / kappa_);

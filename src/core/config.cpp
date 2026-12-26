@@ -9,12 +9,29 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <variant>
 
 namespace opencal
 {
+    void validate_grid_spec(const GridSpec &grid)
+    {
+        ASSERT_ENSURE(grid.Nx > 0 && grid.Ny > 0 && grid.Nz > 0, ConfigValidationFailed, "Domain",
+                      "resolved grid dimensions must be positive (got " + std::to_string(grid.Nx) +
+                          " x " + std::to_string(grid.Ny) + " x " + std::to_string(grid.Nz) + ")");
+        ASSERT_ENSURE(grid.Nx <= kMaxGridExtent && grid.Ny <= kMaxGridExtent &&
+                          grid.Nz <= kMaxGridExtent,
+                      ConfigValidationFailed, "Domain",
+                      "resolved grid extent exceeds the supported per-axis maximum " +
+                          std::to_string(kMaxGridExtent));
+
+        constexpr core::Index kMaxIndex = std::numeric_limits<core::Index>::max();
+        ASSERT_ENSURE(grid.Nx <= kMaxIndex / grid.Ny, ConfigValidationFailed, "Domain",
+                      "resolved grid node count overflows the storage index (Nx * Ny)");
+        (void)grid.num_nodes();
+    }
 
     void apply_setup(Config &config, cfg::View root_view)
     {
@@ -87,11 +104,14 @@ namespace opencal
                         else if (*gt == "Cylinder")
                         {
                             auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                            core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
+                            core::real_t r =
+                                core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                            core::real_t h =
+                                core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
                             core::real_t hh = h * 0.5f;
                             core::Vector<core::real_t, 3> ext{r, r, r};
-                            ext[core::axis_index(core::get_val_or<std::string>(geom.value(), "axis", "z"))] = hh;
+                            ext[core::axis_index(
+                                core::get_val_or<std::string>(geom.value(), "axis", "z"))] = hh;
                             for (int j = 0; j < 3; ++j)
                             {
                                 vmin[j] = std::min(vmin[j], c[j] - ext[j]);
@@ -101,7 +121,8 @@ namespace opencal
                         else if (*gt == "Sphere")
                         {
                             auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                            core::real_t r =
+                                core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
                             for (int j = 0; j < 3; ++j)
                             {
                                 vmin[j] = std::min(vmin[j], c[j] - r);
@@ -131,34 +152,45 @@ namespace opencal
         }
 
         // Explicit domain extent for zone-less (e.g. fully periodic) cases
-        if (config.grid.num_nodes() == 0)
+        if (config.grid.Nx == 0)
         {
-            auto size = core::get_vec_or<core::real_t, 3>(
-                root_view, "Domain.Size", core::Vector<core::real_t, 3>{});
+            auto size = core::get_vec_or<core::real_t, 3>(root_view, "Domain.Size",
+                                                          core::Vector<core::real_t, 3>{});
             if (size[0] > 0 || size[1] > 0 || size[2] > 0)
             {
                 ASSERT_ENSURE(has_L0, ConfigValidationFailed, "Domain.Size",
                               "Domain.Size requires Physics.L0");
-                core::real_t dx_val =
-                    static_cast<core::real_t>(L0_phys / static_cast<double>(resolution));
-                config.grid.dx = {dx_val, dx_val, dx_val};
+                const double spacing_double = L0_phys / static_cast<double>(resolution);
+                ASSERT_ENSURE(std::isfinite(spacing_double) && spacing_double > 0.0,
+                              ConfigValidationFailed, "Domain.Size",
+                              "Domain.Size cannot resolve a positive cell width");
+                const core::real_t spacing_value = static_cast<core::real_t>(spacing_double);
+                config.grid.dx = {spacing_value, spacing_value, spacing_value};
                 config.grid.domain_min = {0, 0, 0};
-                auto cells = [dx_val](core::real_t len)
+                auto cells = [spacing_double](core::real_t len) -> core::Index
                 {
                     if (len <= 0)
                         return core::Index(1);
-                    return std::max<core::Index>(
-                        1, static_cast<core::Index>(
-                               std::llround(static_cast<double>(len / dx_val))));
+                    const double ratio = static_cast<double>(len) / spacing_double;
+                    ASSERT_ENSURE(std::isfinite(ratio) &&
+                                      ratio <= static_cast<double>(kMaxGridExtent),
+                                  ConfigValidationFailed, "Domain.Size",
+                                  "Domain.Size produces a grid extent outside the supported range");
+                    const double rounded = static_cast<double>(std::llround(ratio));
+                    ASSERT_ENSURE(rounded >= 1.0 && rounded <= static_cast<double>(kMaxGridExtent),
+                                  ConfigValidationFailed, "Domain.Size",
+                                  "Domain.Size produces a grid extent outside the supported range");
+                    return static_cast<core::Index>(rounded);
                 };
                 config.grid.Nx = cells(size[0]);
                 config.grid.Ny = cells(size[1]);
                 config.grid.Nz = cells(size[2]);
-                OPENCAL_INFO("compute_grid: Domain.Size=[", size[0], ", ", size[1], ", ",
-                             size[2], "] → ", config.grid.Nx, "x", config.grid.Ny,
-                             "x", config.grid.Nz);
+                OPENCAL_INFO("compute_grid: Domain.Size=[", size[0], ", ", size[1], ", ", size[2],
+                             "] → ", config.grid.Nx, "x", config.grid.Ny, "x", config.grid.Nz);
             }
         }
+
+        validate_grid_spec(config.grid);
 
         // Periodicity.  Read the frozen array directly: element-wise View::get on
         // later entries of a string sequence is not reliable.
@@ -205,16 +237,15 @@ namespace opencal
             units.L0 = L0_phys;
             units.resolution = static_cast<int>(resolution);
 
-            double dx_val = static_cast<double>(config.grid.dx[0]);
-            if (!(dx_val > 0.0) && L0_phys > 0.0)
-                dx_val = L0_phys / static_cast<double>(resolution);
-            units.dx = dx_val;
+            double spacing_value = static_cast<double>(config.grid.dx[0]);
+            if (!(spacing_value > 0.0) && L0_phys > 0.0)
+                spacing_value = L0_phys / static_cast<double>(resolution);
+            units.dx = spacing_value;
 
             if (phys_view)
             {
                 const cfg::View &pv = phys_view.value();
-                units.u_lb = core::get_val_or<double>(
-                    pv, "LatticeVelocity", core::DEFAULT_U_LBM);
+                units.u_lb = core::get_val_or<double>(pv, "LatticeVelocity", core::DEFAULT_U_LBM);
 
                 if (auto re = core::get_opt<double>(pv, "Re"); re && *re > 0.0)
                 {
@@ -225,22 +256,17 @@ namespace opencal
                 // Palabos measures Re against a physical length.  Default it
                 // to L0 so a single Physics.L0 is enough for a body in a flow.
                 auto re_length = core::get_opt<double>(pv, "ReLength");
-                units.ReLength = (re_length && *re_length > 0.0)
-                                     ? *re_length
-                                     : units.L0;
+                units.ReLength = (re_length && *re_length > 0.0) ? *re_length : units.L0;
 
-                if (auto u0 = core::get_opt<double>(pv, "ReferenceVelocity");
-                    u0 && *u0 > 0.0)
+                if (auto u0 = core::get_opt<double>(pv, "ReferenceVelocity"); u0 && *u0 > 0.0)
                     units.U0 = *u0;
 
                 if (units.has_re)
                 {
-                    ASSERT_ENSURE(units.dx > 0.0, ConfigValidationFailed,
-                                  "Physics.Re",
+                    ASSERT_ENSURE(units.dx > 0.0, ConfigValidationFailed, "Physics.Re",
                                   "Physics.Re needs a resolved grid: check "
                                   "Domain.Resolution and Physics.L0");
-                    ASSERT_ENSURE(units.ReLength > 0.0, ConfigValidationFailed,
-                                  "Physics.ReLength",
+                    ASSERT_ENSURE(units.ReLength > 0.0, ConfigValidationFailed, "Physics.ReLength",
                                   "Physics.ReLength must be > 0");
                     units.nu_lat = units.u_lb * units.L_re_lat() / units.Re;
                 }
@@ -249,27 +275,21 @@ namespace opencal
                     units.dt = units.dx * units.u_lb / units.U0;
             }
 
-            ASSERT_ENSURE(units.u_lb > 0.0 && units.u_lb < core::MAX_U_LBM,
-                          ConfigValidationFailed, "Physics.LatticeVelocity",
-                          "Physics.LatticeVelocity must be in (0, cs)");
+            ASSERT_ENSURE(units.u_lb > 0.0 && units.u_lb < core::MAX_U_LBM, ConfigValidationFailed,
+                          "Physics.LatticeVelocity", "Physics.LatticeVelocity must be in (0, cs)");
 
             if (units.resolved())
             {
                 if (units.dt > 0.0)
                     OPENCAL_INFO("units: dx=", units.dx, " m, dt=", units.dt,
-                                 " s, u_lb=", units.u_lb,
-                                 ", nu_lat=", units.nu_lat,
-                                 ", tau=", units.tau(),
-                                 ", Re=", units.has_re ? units.Re : 0.0,
-                                 ", ReLength=", units.ReLength, " m, Ma=",
-                                 units.Mach());
+                                 " s, u_lb=", units.u_lb, ", nu_lat=", units.nu_lat,
+                                 ", tau=", units.tau(), ", Re=", units.has_re ? units.Re : 0.0,
+                                 ", ReLength=", units.ReLength, " m, Ma=", units.Mach());
                 else
                     OPENCAL_INFO("units: dx=", units.dx, " m, u_lb=", units.u_lb,
-                                 ", nu_lat=", units.nu_lat,
-                                 ", tau=", units.tau(),
+                                 ", nu_lat=", units.nu_lat, ", tau=", units.tau(),
                                  ", Re=", units.has_re ? units.Re : 0.0,
-                                 ", ReLength=", units.ReLength, " m, Ma=",
-                                 units.Mach(),
+                                 ", ReLength=", units.ReLength, " m, Ma=", units.Mach(),
                                  " (dt undefined: set Physics.ReferenceVelocity)");
             }
         }
@@ -277,15 +297,15 @@ namespace opencal
         // 4. Execution controls — the typed part of the thin common config.
         //    Component-specific parameters (observers, boundaries, initial
         //    conditions, physics) stay in `config.root` for the owning component.
-        config.max_steps = core::get_val_or<int64_t>(
-            root_view, "Execution.MaxSteps", config.max_steps);
-        config.stability_check_interval = core::get_val_or<int64_t>(
-            root_view, "Execution.Communication.StabilityCheckInterval",
-            config.stability_check_interval);
+        config.max_steps =
+            core::get_val_or<int64_t>(root_view, "Execution.MaxSteps", config.max_steps);
+        config.stability_check_interval =
+            core::get_val_or<int64_t>(root_view, "Execution.Communication.StabilityCheckInterval",
+                                      config.stability_check_interval);
 
         {
-            const auto backend = core::get_val_or<std::string>(
-                root_view, "Execution.Backend", "CpuSerial");
+            const auto backend =
+                core::get_val_or<std::string>(root_view, "Execution.Backend", "CpuSerial");
             if (backend == "CpuSerial")
                 config.backend = BackendKind::CpuSerial;
             else if (backend == "CpuOmp")
@@ -293,22 +313,21 @@ namespace opencal
             else if (backend == "Cuda")
                 config.backend = BackendKind::Cuda;
             else
-                ASSERT_ENSURE(false, ConfigValidationFailed,
-                              "Execution.Backend",
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.Backend",
                               "Unknown backend '" + backend +
                                   "'; valid values: CpuSerial, CpuOmp, Cuda");
         }
 
         // Thread count is only meaningful for the OpenMP backend; a negative
         // value falls back to the runtime default.
-        config.threads = static_cast<int>(
-            core::get_val_or<int64_t>(root_view, "Execution.Threads", 0));
+        config.threads =
+            static_cast<int>(core::get_val_or<int64_t>(root_view, "Execution.Threads", 0));
         if (config.threads < 0)
             config.threads = 0;
 
         // 后台写盘线程数：负值按同步处理，避免无意义的线程创建失败。
-        config.io_threads = static_cast<int>(
-            core::get_val_or<int64_t>(root_view, "Execution.IOThreads", 1));
+        config.io_threads =
+            static_cast<int>(core::get_val_or<int64_t>(root_view, "Execution.IOThreads", 1));
         if (config.io_threads < 0)
             config.io_threads = 0;
 
@@ -321,32 +340,33 @@ namespace opencal
             }
             else
             {
+                const ConvergenceSpec convergence_defaults;
                 config.convergence.interval = static_cast<core::Index>(
-                    core::get_val_or<int64_t>(value, "Interval", 100));
+                    core::get_val_or<int64_t>(value, "Interval", convergence_defaults.interval));
 
-                const auto mode =
-                    core::get_val_or<std::string>(value, "Mode", "Absolute");
+                const StatisticsConvergence statistics_defaults;
+                const TrendConvergence trend_defaults;
+                const AbsoluteConvergence absolute_defaults;
+                const auto mode = core::get_val_or<std::string>(value, "Mode", "Absolute");
                 if (mode == "Statistics")
                 {
                     config.convergence.config = StatisticsConvergence{
-                        static_cast<core::Index>(
-                            core::get_val_or<int64_t>(value, "WindowSize", 20)),
+                        static_cast<core::Index>(core::get_val_or<int64_t>(
+                            value, "WindowSize", statistics_defaults.window_size)),
                         core::get_val_or<core::real_t>(value, "Tolerance",
-                                                       core::real_t(1e-5))};
+                                                       statistics_defaults.tolerance)};
                 }
                 else if (mode == "Trend")
                 {
                     config.convergence.config = TrendConvergence{
-                        core::get_val_or<core::real_t>(value, "Factor",
-                                                       core::real_t(0.1)),
+                        core::get_val_or<core::real_t>(value, "Factor", trend_defaults.factor),
                         static_cast<core::Index>(
-                            core::get_val_or<int64_t>(value, "Warmup", 200))};
+                            core::get_val_or<int64_t>(value, "Warmup", trend_defaults.warmup))};
                 }
                 else
                 {
-                    config.convergence.config = AbsoluteConvergence{
-                        core::get_val_or<core::real_t>(value, "Tolerance",
-                                                       core::real_t(1e-6))};
+                    config.convergence.config = AbsoluteConvergence{core::get_val_or<core::real_t>(
+                        value, "Tolerance", absolute_defaults.tolerance)};
                 }
             }
         }
@@ -354,14 +374,12 @@ namespace opencal
         if (auto ck = root_view.lookup("Execution.Checkpoint"))
         {
             const auto &value = ck.value();
-            config.checkpoint.enabled =
-                core::get_val_or<bool>(value, "Enabled", false);
-            config.checkpoint.restart =
-                core::get_val_or<bool>(value, "Restart", false);
+            const CheckpointSpec checkpoint_defaults;
+            config.checkpoint.enabled = core::get_val_or<bool>(value, "Enabled", false);
+            config.checkpoint.restart = core::get_val_or<bool>(value, "Restart", false);
             config.checkpoint.interval = static_cast<core::Index>(
-                core::get_val_or<int64_t>(value, "Interval", 1000));
-            config.checkpoint.keep = static_cast<int>(
-                core::get_val_or<int64_t>(value, "Keep", 3));
+                core::get_val_or<int64_t>(value, "Interval", checkpoint_defaults.interval));
+            config.checkpoint.keep = static_cast<int>(core::get_val_or<int64_t>(value, "Keep", 3));
             config.checkpoint.directory =
                 core::get_val_or<std::string>(value, "Directory", "checkpoints");
 
@@ -369,8 +387,7 @@ namespace opencal
                           "Execution.Checkpoint.Interval",
                           "checkpoint interval must be at least one step");
             ASSERT_ENSURE(config.checkpoint.keep >= 0, ConfigValidationFailed,
-                          "Execution.Checkpoint.Keep",
-                          "checkpoint Keep must not be negative");
+                          "Execution.Checkpoint.Keep", "checkpoint Keep must not be negative");
         }
     }
 
@@ -380,14 +397,13 @@ namespace opencal
         config.name = name;
         config.root = root_view;
 
-        const auto representation_name = core::get_val_or<std::string>(
-            root_view, "Physics.Representation", "Pdf");
+        const auto representation_name =
+            core::get_val_or<std::string>(root_view, "Physics.Representation", "Pdf");
         ASSERT_ENSURE(representation_name == "Pdf" || representation_name == "Moment",
                       ConfigValidationFailed, "Physics.Representation",
                       "Unknown representation: " + representation_name);
-        config.representation = representation_name == "Moment"
-                                    ? RepresentationKind::Moment
-                                    : RepresentationKind::Pdf;
+        config.representation =
+            representation_name == "Moment" ? RepresentationKind::Moment : RepresentationKind::Pdf;
 
         apply_setup(config, root_view);
         return config;

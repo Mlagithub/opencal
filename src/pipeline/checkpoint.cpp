@@ -8,6 +8,7 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -40,10 +41,12 @@ namespace opencal::pipeline
     {
 
         constexpr std::uint64_t kMagic = 0x00504B434C41434FULL; // "OCALCKP\0"
-        /// 版本 3 的尾部校验和是 CRC-64/XZ，块布局与版本 2 相同；读取端按
-        /// 文件头里的版本选择算法，版本 2 的文件无需转换即可恢复。版本 1
-        /// 是“每 rank 恰好一块”的格式，读取时仍然接受。
-        constexpr std::uint32_t kVersion = 3;
+        /// 版本 3 的尾部校验和是 CRC-64/XZ，块布局与版本 2 相同；版本 4 在文件头
+        /// 记录全局几何、在块记录中记录偏移/halo/层号/周期标记，读取端按版本
+        /// 区分新旧布局。版本 1 是“每 rank 恰好一块”的格式，读取时仍然接受。
+        constexpr std::uint32_t kVersion = 4;
+        constexpr std::uint32_t kGeometryVersion = 4;
+        constexpr std::uint32_t kCrcVersion = 3;
         constexpr std::uint32_t kBlockVersion = 2;
         constexpr std::uint32_t kSingleBlockVersion = 1;
         constexpr std::uint64_t kFnvOffset = 1469598103934665603ULL;
@@ -577,6 +580,17 @@ namespace opencal::pipeline
                          const SimulationAssembly::BlockState &blk)
         {
             writer.value(static_cast<std::uint32_t>(blk.block_id()));
+            const domain::BlockDomain block_domain = blk.domain();
+            writer.value(static_cast<std::uint64_t>(block_domain.off_x()));
+            writer.value(static_cast<std::uint64_t>(block_domain.off_y()));
+            writer.value(static_cast<std::uint64_t>(block_domain.off_z()));
+            writer.value(static_cast<std::uint32_t>(block_domain.halo_x()));
+            writer.value(static_cast<std::uint32_t>(block_domain.halo_y()));
+            writer.value(static_cast<std::uint32_t>(block_domain.halo_z()));
+            writer.value(static_cast<std::uint32_t>(block_domain.level()));
+            writer.value(static_cast<std::uint32_t>((block_domain.per_x() ? 1u : 0u) |
+                                                    (block_domain.per_y() ? 2u : 0u) |
+                                                    (block_domain.per_z() ? 4u : 0u)));
             writer.value(static_cast<std::uint64_t>(blk.nx));
             writer.value(static_cast<std::uint64_t>(blk.ny));
             writer.value(static_cast<std::uint64_t>(blk.nz));
@@ -680,16 +694,14 @@ namespace opencal::pipeline
                 throw std::runtime_error("checkpoint: bad magic");
 
             const std::uint32_t version = reader.raw_value<std::uint32_t>();
-            if (version != kVersion && version != kBlockVersion &&
-                version != kSingleBlockVersion)
+            if (version < kSingleBlockVersion || version > kVersion)
                 throw std::runtime_error("checkpoint: unsupported version " +
                                          std::to_string(version));
 
             // 文件头本身也在校验和覆盖范围内：先按版本选算法，再把刚读出的
             // 8 + 4 字节补进去，后面每个字段继续走同一状态。
-            reader.start_checksum(version >= kVersion
-                                      ? Checksum::Algorithm::Crc64
-                                      : Checksum::Algorithm::Fnv1a);
+            reader.start_checksum(version >= kCrcVersion ? Checksum::Algorithm::Crc64
+                                                         : Checksum::Algorithm::Fnv1a);
             reader.feed_checksum(&magic, sizeof(magic));
             reader.feed_checksum(&version, sizeof(version));
 
@@ -703,9 +715,10 @@ namespace opencal::pipeline
             CheckpointSummary summary;
             std::optional<int> moment_layer;
 
-            // 版本 2/3：每块一条记录，按块号匹配本地块恢复，本地块的排列
-            // 顺序不影响匹配结果。
-            if (version == kVersion || version == kBlockVersion)
+            // 版本 2/3/4：每块一条记录，按块号匹配本地块恢复，本地块的排列
+            // 顺序不影响匹配结果。版本 4 起文件头携带全局几何、块记录携带
+            // 偏移/halo/层号/周期标记，旧版本保持兼容读取。
+            if (version >= kBlockVersion && version <= kVersion)
             {
                 summary.step = static_cast<core::Index>(
                     reader.value<std::uint64_t>());
@@ -722,6 +735,43 @@ namespace opencal::pipeline
                                  ", run=", mpi.size(),
                                  ") — the restored blocks may not match this decomposition");
                 (void)rank;
+
+                bool global_geometry_valid = true;
+                if (version >= kGeometryVersion)
+                {
+                    const std::uint64_t global_nx = reader.value<std::uint64_t>();
+                    const std::uint64_t global_ny = reader.value<std::uint64_t>();
+                    const std::uint64_t global_nz = reader.value<std::uint64_t>();
+                    const std::uint32_t periodic_mask = reader.value<std::uint32_t>();
+                    core::real_t domain_min[3] = {};
+                    core::real_t spacing[3] = {};
+                    for (int axis = 0; axis < 3; ++axis)
+                        domain_min[axis] = reader.value<core::real_t>();
+                    for (int axis = 0; axis < 3; ++axis)
+                        spacing[axis] = reader.value<core::real_t>();
+
+                    const domain::GridGeometry global_geometry(sim.global_domain);
+                    const std::uint32_t expected_mask = (sim.global_domain.per_x ? 1u : 0u) |
+                                                        (sim.global_domain.per_y ? 2u : 0u) |
+                                                        (sim.global_domain.per_z ? 4u : 0u);
+                    if (global_nx != static_cast<std::uint64_t>(global_geometry.dims().x) ||
+                        global_ny != static_cast<std::uint64_t>(global_geometry.dims().y) ||
+                        global_nz != static_cast<std::uint64_t>(global_geometry.dims().z) ||
+                        periodic_mask != expected_mask)
+                    {
+                        global_geometry_valid = false;
+                    }
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        if (domain_min[axis] != sim.global_domain.domain_min[axis] ||
+                            spacing[axis] != sim.global_domain.dx[axis])
+                            global_geometry_valid = false;
+                    }
+                    if (!global_geometry_valid)
+                        throw std::runtime_error(
+                            "checkpoint: global geometry mismatch (extent, periodicity or "
+                            "domain spacing differs from the compiled case)");
+                }
 
                 if (n_blocks != sim.blocks.size())
                     throw std::runtime_error(
@@ -749,6 +799,36 @@ namespace opencal::pipeline
                         throw std::runtime_error(
                             "checkpoint: block " + std::to_string(file_id) +
                             " in the file is not owned by this rank");
+                    if (version >= kGeometryVersion)
+                    {
+                        const std::uint64_t off_x = reader.value<std::uint64_t>();
+                        const std::uint64_t off_y = reader.value<std::uint64_t>();
+                        const std::uint64_t off_z = reader.value<std::uint64_t>();
+                        const std::uint32_t halo_x = reader.value<std::uint32_t>();
+                        const std::uint32_t halo_y = reader.value<std::uint32_t>();
+                        const std::uint32_t halo_z = reader.value<std::uint32_t>();
+                        const std::uint32_t level = reader.value<std::uint32_t>();
+                        const std::uint32_t block_periodic_mask = reader.value<std::uint32_t>();
+                        const domain::BlockDomain expected_domain = it->second->domain();
+                        const std::uint32_t expected_block_mask =
+                            (expected_domain.per_x() ? 1u : 0u) |
+                            (expected_domain.per_y() ? 2u : 0u) |
+                            (expected_domain.per_z() ? 4u : 0u);
+                        if (off_x != static_cast<std::uint64_t>(expected_domain.off_x()) ||
+                            off_y != static_cast<std::uint64_t>(expected_domain.off_y()) ||
+                            off_z != static_cast<std::uint64_t>(expected_domain.off_z()) ||
+                            halo_x != static_cast<std::uint32_t>(expected_domain.halo_x()) ||
+                            halo_y != static_cast<std::uint32_t>(expected_domain.halo_y()) ||
+                            halo_z != static_cast<std::uint32_t>(expected_domain.halo_z()) ||
+                            level != static_cast<std::uint32_t>(expected_domain.level()) ||
+                            block_periodic_mask != expected_block_mask)
+                        {
+                            throw std::runtime_error(
+                                "checkpoint: block geometry mismatch for block " +
+                                std::to_string(file_id) +
+                                " (offset, halo, level or periodicity differs)");
+                        }
+                    }
                     read_block_body(reader, *it->second, apply, moment_layer);
                     by_id.erase(it);
                 }
@@ -844,8 +924,7 @@ namespace opencal::pipeline
             constexpr std::size_t offset = sizeof(std::uint64_t);
             if (body.size() >= offset + sizeof(version))
                 std::memcpy(&version, body.data() + offset, sizeof(version));
-            return version >= kVersion ? Checksum::Algorithm::Crc64
-                                       : Checksum::Algorithm::Fnv1a;
+            return version >= kCrcVersion ? Checksum::Algorithm::Crc64 : Checksum::Algorithm::Fnv1a;
         }
 
         std::uint64_t checksum_of(const std::vector<char> &body)
@@ -915,9 +994,20 @@ namespace opencal::pipeline
             writer.value(static_cast<std::uint32_t>(sizeof(core::real_t)));
             writer.value(static_cast<std::uint64_t>(summary.step));
             writer.value(static_cast<std::int32_t>(summary.parity));
+            const domain::GridGeometry global_geometry(sim.global_domain);
             writer.value(static_cast<std::uint32_t>(sim.blocks.size()));
             writer.value(static_cast<std::uint32_t>(mpi.rank()));
             writer.value(static_cast<std::uint32_t>(mpi.size()));
+            writer.value(static_cast<std::uint64_t>(global_geometry.dims().x));
+            writer.value(static_cast<std::uint64_t>(global_geometry.dims().y));
+            writer.value(static_cast<std::uint64_t>(global_geometry.dims().z));
+            writer.value(static_cast<std::uint32_t>((sim.global_domain.per_x ? 1u : 0u) |
+                                                    (sim.global_domain.per_y ? 2u : 0u) |
+                                                    (sim.global_domain.per_z ? 4u : 0u)));
+            for (int axis = 0; axis < 3; ++axis)
+                writer.value(sim.global_domain.domain_min[axis]);
+            for (int axis = 0; axis < 3; ++axis)
+                writer.value(sim.global_domain.dx[axis]);
 
             // 每块一条独立记录：尺寸、分布与标志场都只在本块内有意义，写成
             // 一条 rank 级记录会让第二块覆盖第一块。

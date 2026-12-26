@@ -6,6 +6,7 @@
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 
 #include <array>
 #include <vector>
@@ -62,12 +63,12 @@ ForceSnapshot sample_momentum_exchange(
 
     ForceSnapshot snapshot;
     snapshot.node_force.reserve(wall_nodes.size());
+    const domain::GridGeometry geometry(nx, ny, nz, per_x, per_y, per_z);
 
     for (const core::Index idx : wall_nodes) {
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {
-            const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, i, nx, ny, nz, per_x, per_y, per_z);
+            const auto neighbor = geometry.neighbor_index<Lattice>(idx, i);
             if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
                 continue;
             const core::real_t f = outgoing[i][idx];
@@ -109,6 +110,7 @@ ForceSnapshot sample_momentum_exchange_pressure(
 
     ForceSnapshot snapshot;
     snapshot.node_force.reserve(wall_nodes.size());
+    const domain::GridGeometry geometry(nx, ny, nz, per_x, per_y, per_z);
 
     for (const core::Index idx : wall_nodes) {
         core::real_t rho = 0;
@@ -117,8 +119,7 @@ ForceSnapshot sample_momentum_exchange_pressure(
 
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {
-            const auto neighbor = domain::BlockDomain::neighbor_static<Lattice>(
-                idx, i, nx, ny, nz, per_x, per_y, per_z);
+            const auto neighbor = geometry.neighbor_index<Lattice>(idx, i);
             if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
                 continue;
             const core::real_t feq = Lattice::w_at(i) * rho;

@@ -20,6 +20,7 @@
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
@@ -71,6 +72,8 @@ public:
         }
 
         // Step 1: Compute interaction force for the requested fluid nodes.
+        const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
+                                            pdfs_.per_y(), pdfs_.per_z());
         for (core::Index idx : indices_) {
             core::real_t psi_x = psi_[idx];
             if (psi_x <= 0.0) continue;
@@ -83,9 +86,7 @@ public:
                     if (Lattice::c[i][d] != 0) { is_rest = false; break; }
                 if (is_rest) continue;
 
-                auto opt_nb = domain::BlockDomain::neighbor_static<Lattice>(
-                    idx, i, pdfs_.nx(), pdfs_.ny(), pdfs_.nz(),
-                    pdfs_.per_x(), pdfs_.per_y(), pdfs_.per_z());
+                auto opt_nb = geometry.neighbor_index<Lattice>(idx, i);
 
                 core::real_t psi_nb = 0.0;
                 if (opt_nb) {
