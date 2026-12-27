@@ -1388,13 +1388,14 @@ def find_snapshot_step(out_dir: Path) -> int:
     return max(steps)
 
 
-def load_field_snapshot(out_dir: Path) -> FieldSnapshot:
+def load_field_snapshot(out_dir: Path, require_pi: bool = True) -> FieldSnapshot:
     """加载最终步的 FieldSnapshot，并把各 piece 的内区拼成全局数组。
 
     分解快照的每一块都带一层重叠 halo；按相邻块共享的全局坐标去重只能
     判断覆盖，无法区分哪一份是 halo。内区边界由 WholeExtent 的最小负坐标
     推出一侧 halo 厚度，piece 各轴两端各裁掉该厚度后即为该块唯一拥有的
-    内区，裁完必须恰好覆盖全局网格一次。
+    内区，裁完必须恰好覆盖全局网格一次。pi 分量只在力矩表示下写出，
+    PDF 与标量模型没有该字段，因此是否要求 pi 由调用方按模型表示决定。
     """
     step = find_snapshot_step(out_dir)
     manifest = out_dir / f"field_step_{step}.pvti"
@@ -1481,7 +1482,7 @@ def load_field_snapshot(out_dir: Path) -> FieldSnapshot:
                 missing_core.append("rho")
             if not any(key.startswith("Velocity") for key in fields):
                 missing_core.append("Velocity")
-            if not any(key.startswith("pi_") for key in fields):
+            if require_pi and not any(key.startswith("pi_") for key in fields):
                 missing_core.append("pi")
             if missing_core:
                 raise GateError(

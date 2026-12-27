@@ -7,6 +7,7 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/io/artifact.hpp>
 #include <OpenCAL/io/async_export.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/checkpoint_codec_pdf.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
@@ -42,6 +44,16 @@ namespace
     }
 } // namespace
 
+namespace opencal::communication
+{
+    struct MpiGuardTestAccess
+    {
+        static void set(int rank, int size, bool enabled)
+        {
+            MpiGuard::instance().set(rank, size, enabled);
+        }
+    };
+} // namespace opencal::communication
 
 namespace opencal {
 namespace {
@@ -52,7 +64,7 @@ struct Fixture {
     static constexpr core::Index nx = 3, ny = 2, nz = 1;
     static constexpr core::Index N = nx * ny * nz;
 
-    domain::FieldStorage pdf_storage{N, 2 * Lattice::Q};
+    domain::FieldStorage pdf_storage{N, Lattice::Q};
     opencal::representation::pdf::PdfView<Lattice> pdfs{pdf_storage, nx, ny, nz};
     domain::FieldStorage macro_storage{N, 4};
     opencal::representation::pdf::MacroView macro{macro_storage, nx, ny, nz};
@@ -61,10 +73,12 @@ struct Fixture {
 };
 
 void fill(Fixture& f) {
+    for (int s = 0; s < 5; ++s)
+        f.time_step.advance();
+    const int live_parity = f.time_step.parity();
     for (core::Index i = 0; i < Fixture::N; ++i) {
         for (int q = 0; q < Lattice::Q; ++q)
-            for (int p = 0; p < 2; ++p)
-                f.pdfs.f(i, q, p) = 1000.0 * p + 100.0 * q + i + 0.5;
+            f.pdfs.write(i, q, live_parity) = 1000.0 * live_parity + 100.0 * q + i + 0.5;
         f.macro.rho(i) = 1.0 + 0.1 * i;
         f.macro.ux(i) = 0.01 * i;
         f.macro.uy(i) = -0.02 * i;
@@ -72,7 +86,6 @@ void fill(Fixture& f) {
         f.flags.set_flag(i, (i % 2 == 0) ? NodeFlag::FLUID
                                          : NodeFlag::SOLID_BOUNCE_BACK);
     }
-    for (int s = 0; s < 5; ++s) f.time_step.advance();
 }
 
 void clear(Fixture& f) {
@@ -125,9 +138,7 @@ TEST(CheckpointCodec, PdfRoundTrip) {
 
     for (core::Index i = 0; i < Fixture::N; ++i) {
         for (int q = 0; q < Lattice::Q; ++q)
-            for (int p = 0; p < 2; ++p)
-                expect_close(target.pdfs.f(i, q, p),
-                                 1000.0 * p + 100.0 * q + i + 0.5);
+            expect_close(target.pdfs.read(i, q, 1), 1000.0 + 100.0 * q + i + 0.5);
         expect_close(target.macro.rho(i), 1.0 + 0.1 * i);
         expect_close(target.macro.ux(i), 0.01 * i);
         expect_close(target.macro.uy(i), -0.02 * i);
@@ -142,6 +153,50 @@ TEST(CheckpointCodec, PdfRoundTrip) {
     std::filesystem::remove_all(dir);
 }
 
+TEST(CheckpointCodec, PdfLegacyVersionIsRejectedWithMigrationHint)
+{
+    const std::string dir = make_temp_dir("ckpt_pdf_legacy");
+    Fixture source;
+    fill(source);
+
+    io::CheckpointManager manager(dir, 0);
+    io::PdfCheckpointCodec<Lattice> writer(source.pdfs, source.macro, source.flags,
+                                           source.time_step);
+    ASSERT_TRUE(manager.save(source.time_step.step(), writer));
+    const std::string path = manager.path_for(source.time_step.step());
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(file.is_open());
+        file.seekp(8, std::ios::beg);
+        const std::uint32_t legacy_version = 2;
+        file.write(reinterpret_cast<const char *>(&legacy_version), sizeof(legacy_version));
+        ASSERT_TRUE(file.good());
+    }
+
+    Fixture target;
+    clear(target);
+    io::PdfCheckpointCodec<Lattice> reader(target.pdfs, target.macro, target.flags,
+                                           target.time_step);
+    EXPECT_FALSE(manager.restore(reader));
+
+    std::ifstream in(path, std::ios::binary);
+    ASSERT_TRUE(in.is_open());
+    try
+    {
+        reader.read(in);
+        FAIL() << "legacy PDF checkpoint version must be rejected";
+    }
+    catch (const std::runtime_error &error)
+    {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("version 2"), std::string::npos);
+        EXPECT_NE(message.find("single-buffer"), std::string::npos);
+        EXPECT_NE(message.find("regenerate"), std::string::npos);
+    }
+    in.close();
+    std::filesystem::remove_all(dir);
+}
+
 TEST(CheckpointCodec, RestoreRejectsMismatchedGrid) {
     const std::string dir = make_temp_dir("ckpt_pdf_mismatch");
     Fixture source;
@@ -153,7 +208,7 @@ TEST(CheckpointCodec, RestoreRejectsMismatchedGrid) {
     ASSERT_TRUE(manager.save(source.time_step.step(), writer));
 
     // A field with a different node count must be refused, not partially filled.
-    domain::FieldStorage other_pdf(7, 2 * Lattice::Q);
+    domain::FieldStorage other_pdf(7, Lattice::Q);
     opencal::representation::pdf::PdfView<Lattice> other_view(other_pdf, 7, 1, 1);
     domain::FieldStorage other_macro(7, 4);
     opencal::representation::pdf::MacroView other_macro_view(other_macro, 7, 1, 1);
@@ -237,7 +292,32 @@ SimulationAssembly make_assembly()
         for (Index i = 0; i < macro.padded_nodes(); ++i)
             values[i] = static_cast<core::real_t>(c + 0.25 * i);
     }
+    sim.block().flag_field = std::make_shared<domain::FlagField>(sim.block().num_nodes());
+    for (Index i = 0; i < sim.block().num_nodes(); ++i)
+        sim.block().flag_field->set_flag(i, (i % 2 == 0) ? NodeFlag::FLUID
+                                                         : NodeFlag::SOLID_BOUNCE_BACK);
     return sim;
+}
+
+void fill_pdf_sentinel(SimulationAssembly &sim, core::real_t value)
+{
+    for (auto &blk : sim.blocks)
+    {
+        for (auto &dist : blk.distributions)
+        {
+            auto &pdfs = *dist.pdf_storage();
+            for (Index c = 0; c < pdfs.num_components(); ++c)
+                for (Index i = 0; i < pdfs.padded_nodes(); ++i)
+                    pdfs.component(c)[i] = value;
+            if (dist.macro_storage)
+                for (Index c = 0; c < dist.macro_storage->num_components(); ++c)
+                    for (Index i = 0; i < dist.macro_storage->padded_nodes(); ++i)
+                        dist.macro_storage->component(c)[i] = value;
+        }
+        if (blk.flag_field)
+            for (Index i = 0; i < blk.flag_field->num_nodes(); ++i)
+                blk.flag_field->set_flag(i, NodeFlag::FLUID);
+    }
 }
 
 TEST(AssemblyCheckpoint, StagedBodyMatchesStreamedPrefix) {
@@ -345,8 +425,23 @@ TEST(AssemblyCheckpoint, TamperedAndTruncatedFilesAreRejected) {
     }
 
     auto target = make_assembly();
+    fill_pdf_sentinel(target, -7.5);
     pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    const auto expect_target_untouched = [&]()
+    {
+        const auto &pdfs = *target.blocks.front().distributions.front().pdf_storage();
+        for (Index c = 0; c < pdfs.num_components(); ++c)
+            for (Index i = 0; i < pdfs.padded_nodes(); ++i)
+                EXPECT_EQ(pdfs.component(c)[i], core::real_t(-7.5));
+        const auto &macro = *target.blocks.front().distributions.front().macro_storage;
+        for (Index c = 0; c < macro.num_components(); ++c)
+            for (Index i = 0; i < macro.padded_nodes(); ++i)
+                EXPECT_EQ(macro.component(c)[i], core::real_t(-7.5));
+        EXPECT_EQ(reader.summary().step, static_cast<Index>(0));
+        EXPECT_EQ(reader.summary().parity, 0);
+    };
     EXPECT_FALSE(manager.restore(reader));
+    expect_target_untouched();
 
     // 截断：读取端必须报错而不是恢复到半份状态。
     {
@@ -354,6 +449,7 @@ TEST(AssemblyCheckpoint, TamperedAndTruncatedFilesAreRejected) {
         out.write(body.data(), static_cast<std::streamsize>(body.size() / 2));
     }
     EXPECT_FALSE(manager.restore(reader));
+    expect_target_untouched();
 
     // 正文完整但尾部校验和被改写：同样必须拒绝。
     {
@@ -364,11 +460,13 @@ TEST(AssemblyCheckpoint, TamperedAndTruncatedFilesAreRejected) {
         ASSERT_TRUE(out.good());
     }
     EXPECT_FALSE(manager.restore(reader));
+    expect_target_untouched();
 
     std::filesystem::remove_all(dir);
 }
 
-TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsReadable) {
+TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsRejected)
+{
     const std::string dir = make_temp_dir("ckpt_assembly_v2_legacy");
     auto source = make_assembly();
 
@@ -440,9 +538,22 @@ TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsReadable) {
 
     auto target = make_assembly();
     pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
-    ASSERT_TRUE(manager.restore(reader));
-    EXPECT_EQ(reader.summary().step, static_cast<Index>(7));
-    EXPECT_EQ(reader.summary().parity, 1);
+    EXPECT_FALSE(manager.restore(reader));
+    std::ifstream in(path, std::ios::binary);
+    ASSERT_TRUE(in.is_open());
+    try
+    {
+        reader.read(in);
+        FAIL() << "legacy assembly checkpoint version must be rejected";
+    }
+    catch (const std::runtime_error &error)
+    {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("version 2"), std::string::npos);
+        EXPECT_NE(message.find("single-buffer"), std::string::npos);
+        EXPECT_NE(message.find("regenerate"), std::string::npos);
+    }
+    in.close();
 
     std::filesystem::remove_all(dir);
 }
@@ -946,32 +1057,59 @@ void write_version_one_file(const std::string& path, const SimulationAssembly& s
 
 } // namespace
 
-TEST(AssemblyCheckpoint, VersionOneSingleBlockSnapshotIsReadable) {
+TEST(AssemblyCheckpoint, VersionOneSnapshotIsRejectedWithMigrationHint)
+{
     const std::string dir = make_temp_dir("ckpt_assembly_v1");
     std::filesystem::create_directories(dir);
     auto source = make_simple_pdf_assembly(1.0);
     io::CheckpointManager manager(dir, 0);
-    write_version_one_file(manager.path_for(9), source, 9, 1);
+    const std::string path = manager.path_for(9);
+    write_version_one_file(path, source, 9, 1);
 
     auto target = make_simple_pdf_assembly(50.0);
     pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
-    ASSERT_TRUE(manager.restore(reader));
-    EXPECT_EQ(reader.summary().step, static_cast<Index>(9));
-    EXPECT_EQ(reader.summary().parity, 1);
+    EXPECT_FALSE(manager.restore(reader));
+    std::ifstream in(path, std::ios::binary);
+    ASSERT_TRUE(in.is_open());
+    try
+    {
+        reader.read(in);
+        FAIL() << "legacy assembly checkpoint version must be rejected";
+    }
+    catch (const std::runtime_error &error)
+    {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("version 1"), std::string::npos);
+        EXPECT_NE(message.find("single-buffer"), std::string::npos);
+    }
+    in.close();
 
-    auto& got = *target.block().distributions.front().pdf_storage();
-    auto& want = *source.block().distributions.front().pdf_storage();
-    for (Index c = 0; c < got.num_components(); ++c)
-        for (Index i = 0; i < got.padded_nodes(); ++i)
-            EXPECT_EQ(got.component(c)[i], want.component(c)[i]);
-    EXPECT_EQ(target.block().flag_field->get_flag(0), NodeFlag::FLUID);
-    EXPECT_EQ(target.block().flag_field->get_flag(1),
-              NodeFlag::SOLID_BOUNCE_BACK);
+    std::filesystem::remove_all(dir);
+}
 
-    // 版本 1 只有单块布局：多块算例必须明确拒绝而不是把数据套到第 0 块。
-    auto multi = make_moment_assembly({{0, 2, 2}, {1, 2, 2}}, 0);
-    pipeline::AssemblyCheckpointCodec multi_reader(multi, 0, 0);
-    EXPECT_FALSE(manager.restore(multi_reader));
+TEST(AssemblyCheckpoint, LegacyVersionRestoreFailsInsteadOfFallingBack)
+{
+    const std::string dir = make_temp_dir("ckpt_legacy_restore");
+    std::filesystem::create_directories(dir);
+    auto source = make_assembly();
+    io::CheckpointManager manager(dir, 0);
+    pipeline::AssemblyCheckpointCodec writer(source, 5, 0);
+    ASSERT_TRUE(manager.save(5, writer));
+    const std::string path = manager.path_for(5);
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(file.is_open());
+        file.seekp(8, std::ios::beg);
+        const std::uint32_t legacy_version = 4;
+        file.write(reinterpret_cast<const char *>(&legacy_version), sizeof(legacy_version));
+        ASSERT_TRUE(file.good());
+    }
+
+    auto target = make_assembly();
+    CheckpointSpec spec;
+    spec.directory = dir;
+    pipeline::CheckpointSummary summary;
+    EXPECT_THROW(pipeline::restore_checkpoint(target, spec, dir, summary), std::runtime_error);
 
     std::filesystem::remove_all(dir);
 }
@@ -1022,6 +1160,369 @@ TEST(AssemblyCheckpoint, RejectsGeometryMetadataMismatch)
         target.global_domain.Nx = 4;
         expect_rejected("ckpt_geom_global", source, target);
     }
+}
+
+namespace
+{
+
+    struct MpiGuardScope
+    {
+        MpiGuardScope(int rank, int size)
+        {
+            opencal::communication::MpiGuardTestAccess::set(rank, size, size > 1);
+        }
+        ~MpiGuardScope()
+        {
+            opencal::communication::MpiGuardTestAccess::set(0, 1, false);
+        }
+        MpiGuardScope(const MpiGuardScope &) = delete;
+        MpiGuardScope &operator=(const MpiGuardScope &) = delete;
+    };
+
+    void append_legacy_pdf_version_three(const std::string &path)
+    {
+        Fixture source;
+        fill(source);
+        const int live_parity = source.time_step.parity();
+        std::vector<char> body;
+        append_value<std::uint64_t>(body, 0x004C41434E45504FULL);
+        append_value<std::uint32_t>(body, 3);
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(Fixture::N));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(Lattice::Q));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(source.time_step.step()));
+        append_value<std::int32_t>(body, live_parity);
+        append_value<std::uint8_t>(body, 0);
+        append_value<std::uint8_t>(body, 0);
+        const char padding[6] = {};
+        append_bytes(body, padding, sizeof(padding));
+        for (int field = 0; field < 6; ++field)
+            append_value<std::uint64_t>(body, 0);
+        append_value<std::uint32_t>(body, 0);
+        append_value<std::uint32_t>(body, 1);
+        for (int q = 0; q < Lattice::Q; ++q)
+            for (core::Index i = 0; i < Fixture::N; ++i)
+                append_value<core::real_t>(body, source.pdfs.read(i, q, live_parity));
+        for (core::Index i = 0; i < Fixture::N; ++i)
+            append_value<core::real_t>(body, source.macro.rho(i));
+        for (core::Index i = 0; i < Fixture::N; ++i)
+            append_value<core::real_t>(body, source.macro.ux(i));
+        for (core::Index i = 0; i < Fixture::N; ++i)
+            append_value<core::real_t>(body, source.macro.uy(i));
+        for (core::Index i = 0; i < Fixture::N; ++i)
+            append_value<core::real_t>(body, source.macro.uz(i));
+        for (core::Index i = 0; i < Fixture::N; ++i)
+            append_value<std::uint8_t>(body, static_cast<std::uint8_t>(source.flags.get_flag(i)));
+        append_value<std::uint64_t>(body, 0xDEADBEEFCAFEBABEULL);
+
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        ASSERT_TRUE(out.good());
+    }
+
+    void write_legacy_pdf_version_five(const std::string &path, const SimulationAssembly &sim,
+                                       core::Index step, int parity)
+    {
+        const auto &blk = sim.blocks.front();
+        const auto &dist = blk.distributions.front();
+        const auto &pdfs = *dist.pdf_storage();
+        const auto &macro = *dist.macro_storage;
+        const auto &global = sim.global_domain;
+        const std::uint32_t periodic_mask =
+            (global.per_x ? 1u : 0u) | (global.per_y ? 2u : 0u) | (global.per_z ? 4u : 0u);
+
+        std::vector<char> body;
+        append_value<std::uint64_t>(body, 0x00504B434C41434FULL);
+        append_value<std::uint32_t>(body, 5);
+        append_value<std::uint32_t>(body, sizeof(core::real_t));
+        append_value<std::uint64_t>(body, step);
+        append_value<std::int32_t>(body, parity);
+        append_value<std::uint32_t>(body, 1);
+        append_value<std::uint32_t>(body, 0);
+        append_value<std::uint32_t>(body, 1);
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(global.Nx));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(global.Ny));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(global.Nz));
+        append_value<std::uint32_t>(body, periodic_mask);
+        for (int axis = 0; axis < 3; ++axis)
+            append_value<core::real_t>(body, global.domain_min[axis]);
+        for (int axis = 0; axis < 3; ++axis)
+            append_value<core::real_t>(body, global.dx[axis]);
+
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(blk.block_id()));
+        const domain::BlockDomain block_domain = blk.domain();
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(block_domain.off_x()));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(block_domain.off_y()));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(block_domain.off_z()));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(block_domain.halo_x()));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(block_domain.halo_y()));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(block_domain.halo_z()));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(block_domain.level()));
+        append_value<std::uint32_t>(body, (block_domain.per_x() ? 1u : 0u) |
+                                              (block_domain.per_y() ? 2u : 0u) |
+                                              (block_domain.per_z() ? 4u : 0u));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.nx));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.ny));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(blk.nz));
+        append_value<std::uint32_t>(body, 1);
+
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(dist.name.size()));
+        append_bytes(body, dist.name.data(), dist.name.size());
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(dist.lattice_tag));
+        append_value<std::uint8_t>(body, static_cast<std::uint8_t>(dist.representation));
+        append_value<std::uint8_t>(body, 1);
+        append_value<std::uint8_t>(body, 0);
+        append_value<std::uint8_t>(body, 0);
+        append_value<std::uint8_t>(body, 0);
+        append_value<std::uint32_t>(body, 0);
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(pdfs.num_nodes()));
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(pdfs.padded_nodes()));
+        append_value<std::uint32_t>(body, static_cast<std::uint32_t>(pdfs.num_components()));
+        for (Index c = 0; c < pdfs.num_components(); ++c)
+            append_bytes(body, pdfs.component(c),
+                         static_cast<std::size_t>(pdfs.padded_nodes()) * sizeof(core::real_t));
+        for (Index c = 0; c < macro.num_components(); ++c)
+            append_bytes(body, macro.component(c),
+                         static_cast<std::size_t>(macro.padded_nodes()) * sizeof(core::real_t));
+        const Index flag_count = blk.flag_field ? blk.flag_field->num_nodes() : 0;
+        append_value<std::uint64_t>(body, static_cast<std::uint64_t>(flag_count));
+        if (flag_count > 0)
+            append_bytes(body, blk.flag_field->data(), static_cast<std::size_t>(flag_count));
+        append_value<std::uint64_t>(body, crc64_of(body));
+
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        ASSERT_TRUE(out.good());
+    }
+
+    void fill_fixture_sentinel(Fixture &fixture, core::real_t value)
+    {
+        for (core::Index i = 0; i < Fixture::N; ++i)
+        {
+            for (int q = 0; q < Lattice::Q; ++q)
+                for (int parity = 0; parity < 2; ++parity)
+                    fixture.pdfs.f(i, q, parity) = value;
+            fixture.macro.rho(i) = value;
+            fixture.macro.ux(i) = value;
+            fixture.macro.uy(i) = value;
+            fixture.macro.uz(i) = value;
+            fixture.flags.set_flag(i, NodeFlag::FLUID);
+        }
+        fixture.time_step = pipeline::TimeStepManager{};
+        fixture.time_step.advance();
+        fixture.time_step.advance();
+        fixture.time_step.advance();
+    }
+
+    void expect_fixture_sentinel(const Fixture &fixture, core::real_t value, core::Index step,
+                                 int parity)
+    {
+        for (core::Index i = 0; i < Fixture::N; ++i)
+        {
+            for (int q = 0; q < Lattice::Q; ++q)
+                for (int layer = 0; layer < 2; ++layer)
+                    EXPECT_EQ(fixture.pdfs.f(i, q, layer), value);
+            EXPECT_EQ(fixture.macro.rho(i), value);
+            EXPECT_EQ(fixture.macro.ux(i), value);
+            EXPECT_EQ(fixture.macro.uy(i), value);
+            EXPECT_EQ(fixture.macro.uz(i), value);
+            EXPECT_EQ(fixture.flags.get_flag(i), NodeFlag::FLUID);
+        }
+        EXPECT_EQ(fixture.time_step.step(), step);
+        EXPECT_EQ(fixture.time_step.parity(), parity);
+    }
+
+    std::vector<char> read_file_bytes(const std::string &path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::vector<char>(std::istreambuf_iterator<char>(in),
+                                 std::istreambuf_iterator<char>());
+    }
+
+    void write_file_bytes(const std::string &path, const std::vector<char> &bytes)
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        ASSERT_TRUE(out.good());
+    }
+
+} // namespace
+
+TEST(CheckpointCodec, PdfVersionThreeFileIsReadable)
+{
+    const std::string dir = make_temp_dir("ckpt_pdf_v3");
+    std::filesystem::create_directories(dir);
+    io::CheckpointManager manager(dir, 0);
+    const std::string path = manager.path_for(5);
+    append_legacy_pdf_version_three(path);
+
+    Fixture target;
+    clear(target);
+    io::PdfCheckpointCodec<Lattice> reader(target.pdfs, target.macro, target.flags,
+                                           target.time_step);
+    ASSERT_TRUE(manager.restore(reader));
+    EXPECT_EQ(target.time_step.step(), 5u);
+    EXPECT_EQ(target.time_step.parity(), 1);
+    for (core::Index i = 0; i < Fixture::N; ++i)
+    {
+        for (int q = 0; q < Lattice::Q; ++q)
+            expect_close(target.pdfs.read(i, q, 1), 1000.0 + 100.0 * q + i + 0.5);
+        expect_close(target.macro.rho(i), 1.0 + 0.1 * i);
+        EXPECT_EQ(target.flags.get_flag(i),
+                  (i % 2 == 0) ? NodeFlag::FLUID : NodeFlag::SOLID_BOUNCE_BACK);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST(CheckpointCodec, CorruptCurrentAndLegacyFilesLeaveStateUntouched)
+{
+    const std::string dir = make_temp_dir("ckpt_pdf_atomic");
+    std::filesystem::create_directories(dir);
+    io::CheckpointManager manager(dir, 0);
+    const std::string path = manager.path_for(5);
+    constexpr core::real_t kSentinel = core::real_t(-9.5);
+    constexpr core::Index kStep = 3;
+    constexpr int kParity = 1;
+
+    // Current format: corrupt payload and trailer, then truncate.
+    {
+        Fixture source;
+        fill(source);
+        io::PdfCheckpointCodec<Lattice> writer(source.pdfs, source.macro, source.flags,
+                                               source.time_step);
+        ASSERT_TRUE(manager.save(source.time_step.step(), writer));
+        const std::vector<char> body = read_file_bytes(path);
+
+        auto tampered = body;
+        tampered[tampered.size() / 2] ^= 0x01;
+        write_file_bytes(path, tampered);
+
+        Fixture target;
+        fill_fixture_sentinel(target, kSentinel);
+        io::PdfCheckpointCodec<Lattice> reader(target.pdfs, target.macro, target.flags,
+                                               target.time_step);
+        EXPECT_FALSE(manager.restore(reader));
+        expect_fixture_sentinel(target, kSentinel, kStep, kParity);
+
+        write_file_bytes(path, std::vector<char>(body.begin(), body.begin() + body.size() / 2));
+        EXPECT_FALSE(manager.restore(reader));
+        expect_fixture_sentinel(target, kSentinel, kStep, kParity);
+    }
+
+    // Legacy version three: corrupt the trailing sentinel after the payload.
+    {
+        append_legacy_pdf_version_three(path);
+        std::vector<char> body = read_file_bytes(path);
+        body.back() ^= 0x01;
+        write_file_bytes(path, body);
+
+        Fixture target;
+        fill_fixture_sentinel(target, kSentinel);
+        io::PdfCheckpointCodec<Lattice> reader(target.pdfs, target.macro, target.flags,
+                                               target.time_step);
+        EXPECT_FALSE(manager.restore(reader));
+        expect_fixture_sentinel(target, kSentinel, kStep, kParity);
+
+        write_file_bytes(path, std::vector<char>(body.begin(), body.begin() + body.size() / 2));
+        EXPECT_FALSE(manager.restore(reader));
+        expect_fixture_sentinel(target, kSentinel, kStep, kParity);
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, PdfRoundTripBitwise)
+{
+    const std::string dir = make_temp_dir("ckpt_pdf_assembly_roundtrip");
+    auto source = make_assembly();
+    auto target = make_assembly();
+    fill_pdf_sentinel(target, -7.5);
+
+    io::CheckpointManager manager(dir, 0);
+    pipeline::AssemblyCheckpointCodec writer(source, 17, 1);
+    ASSERT_TRUE(manager.save(17, writer));
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    ASSERT_TRUE(manager.restore(reader));
+    EXPECT_EQ(reader.summary().step, static_cast<Index>(17));
+    EXPECT_EQ(reader.summary().parity, 1);
+
+    const auto &source_dist = source.blocks.front().distributions.front();
+    const auto &target_dist = target.blocks.front().distributions.front();
+    const auto &source_pdfs = *source_dist.pdf_storage();
+    const auto &target_pdfs = *target_dist.pdf_storage();
+    for (Index c = 0; c < source_pdfs.num_components(); ++c)
+        for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+            EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
+    const auto &source_macro = *source_dist.macro_storage;
+    const auto &target_macro = *target_dist.macro_storage;
+    for (Index c = 0; c < source_macro.num_components(); ++c)
+        for (Index i = 0; i < source_macro.padded_nodes(); ++i)
+            EXPECT_EQ(target_macro.component(c)[i], source_macro.component(c)[i]);
+    for (Index i = 0; i < source.blocks.front().flag_field->num_nodes(); ++i)
+        EXPECT_EQ(target.blocks.front().flag_field->get_flag(i),
+                  source.blocks.front().flag_field->get_flag(i));
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, LegacyVersionFivePdfFileIsReadable)
+{
+    const std::string dir = make_temp_dir("ckpt_assembly_v5_read");
+    std::filesystem::create_directories(dir);
+    auto source = make_assembly();
+    io::CheckpointManager manager(dir, 0);
+    const std::string path = manager.path_for(23);
+    write_legacy_pdf_version_five(path, source, 23, 1);
+
+    auto target = make_assembly();
+    fill_pdf_sentinel(target, -3.25);
+    pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+    ASSERT_TRUE(manager.restore(reader));
+    EXPECT_EQ(reader.summary().step, static_cast<Index>(23));
+    EXPECT_EQ(reader.summary().parity, 1);
+    const auto &source_pdfs = *source.blocks.front().distributions.front().pdf_storage();
+    const auto &target_pdfs = *target.blocks.front().distributions.front().pdf_storage();
+    for (Index c = 0; c < source_pdfs.num_components(); ++c)
+        for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+            EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
+    const auto &source_macro = *source.blocks.front().distributions.front().macro_storage;
+    const auto &target_macro = *target.blocks.front().distributions.front().macro_storage;
+    for (Index c = 0; c < source_macro.num_components(); ++c)
+        for (Index i = 0; i < source_macro.padded_nodes(); ++i)
+            EXPECT_EQ(target_macro.component(c)[i], source_macro.component(c)[i]);
+    for (Index i = 0; i < source.blocks.front().flag_field->num_nodes(); ++i)
+        EXPECT_EQ(target.blocks.front().flag_field->get_flag(i),
+                  source.blocks.front().flag_field->get_flag(i));
+    std::filesystem::remove_all(dir);
+}
+
+TEST(AssemblyCheckpoint, RankCountChangeRestoresBitwise)
+{
+    const std::string dir = make_temp_dir("ckpt_rank_count_change");
+    std::filesystem::create_directories(dir);
+    auto source = make_assembly();
+    {
+        MpiGuardScope scope(0, 2);
+        io::CheckpointManager manager(dir, 0);
+        pipeline::AssemblyCheckpointCodec writer(source, 31, 0);
+        ASSERT_TRUE(manager.save(31, writer));
+    }
+    auto target = make_assembly();
+    fill_pdf_sentinel(target, -11.0);
+    {
+        MpiGuardScope scope(0, 4);
+        io::CheckpointManager manager(dir, 0);
+        pipeline::AssemblyCheckpointCodec reader(target, 0, 0);
+        ASSERT_TRUE(manager.restore(reader));
+        EXPECT_EQ(reader.summary().step, static_cast<Index>(31));
+    }
+    const auto &source_pdfs = *source.blocks.front().distributions.front().pdf_storage();
+    const auto &target_pdfs = *target.blocks.front().distributions.front().pdf_storage();
+    for (Index c = 0; c < source_pdfs.num_components(); ++c)
+        for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+            EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
+    std::filesystem::remove_all(dir);
 }
 
 } // namespace

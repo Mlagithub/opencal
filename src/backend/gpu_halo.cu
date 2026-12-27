@@ -8,6 +8,7 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/communication/halo_pack.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -37,10 +38,11 @@ __global__ void launch_pack_halo_kernel(
 
     core::Index local_idx = d_send_map[idx];
     int n = static_cast<int>(N_face);
-    // SoA 布局与宿主 codec 相同：[q][face_node]；parity 选的是双缓冲里的一半。
-    int base = parity * Q * static_cast<int>(N_total);
     for (int q = 0; q < Q; ++q) {
-        d_send_buf[q * n + idx] = d_pdfs[base + q * static_cast<int>(N_total) + static_cast<int>(local_idx)];
+        const int slot = core::pdf_slot<Lattice>(q, parity);
+        d_send_buf[q * n + idx] =
+            d_pdfs[static_cast<std::size_t>(slot) * static_cast<std::size_t>(N_total) +
+                   static_cast<std::size_t>(local_idx)];
     }
 }
 
@@ -65,14 +67,15 @@ __global__ void launch_unpack_halo_kernel(
     core::Index local_idx = d_recv_map[idx];
     int n = static_cast<int>(N_face);
     int total = static_cast<int>(N_total);
-    int base = parity * Q * total;
 
     core::real_t rho = core::real_t(0);
     core::real_t u[3] = {core::real_t(0), core::real_t(0), core::real_t(0)};
 
     for (int q = 0; q < Q; ++q) {
         const core::real_t fq = d_recv_buf[q * n + idx];
-        d_pdfs[base + q * total + static_cast<int>(local_idx)] = fq;
+        const int slot = core::pdf_slot<Lattice>(q, parity);
+        d_pdfs[static_cast<std::size_t>(slot) * static_cast<std::size_t>(total) +
+               static_cast<std::size_t>(local_idx)] = fq;
         rho += fq;
         for (int d = 0; d < Lattice::D; ++d)
             u[d] += fq * static_cast<core::real_t>(Lattice::c_at(q, d));

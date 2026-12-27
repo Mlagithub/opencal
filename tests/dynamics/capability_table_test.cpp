@@ -160,6 +160,64 @@ TEST(CapabilityTable, RegistriesMatchTheTable) {
     check_moment_registry_matches_table<core::lattice::D3Q27>();
 }
 
+TEST(CapabilityTable, CouplingTableRejectsUnsupportedMomentCombinations)
+{
+    using dynamics::CouplingKind;
+    using dynamics::validate_coupling;
+
+    EXPECT_NO_THROW(validate_coupling(RepresentationKind::Pdf, CouplingKind::Boussinesq,
+                                      BackendKind::CpuSerial));
+    EXPECT_NO_THROW(validate_coupling(RepresentationKind::Moment, CouplingKind::Boussinesq,
+                                      BackendKind::CpuSerial));
+
+    const std::string pseudo = invalid_message(
+        [&]
+        {
+            validate_coupling(RepresentationKind::Moment, CouplingKind::Pseudopotential,
+                              BackendKind::CpuSerial);
+        });
+    EXPECT_NE(pseudo.find("Physics.Coupling"), std::string::npos) << pseudo;
+    EXPECT_NE(pseudo.find("Moment"), std::string::npos) << pseudo;
+
+    const std::string phase_field = invalid_message(
+        [&]
+        {
+            validate_coupling(RepresentationKind::Moment, CouplingKind::PhaseField,
+                              BackendKind::CpuSerial);
+        });
+    EXPECT_NE(phase_field.find("Physics.Coupling"), std::string::npos) << phase_field;
+    EXPECT_NE(phase_field.find("Moment"), std::string::npos) << phase_field;
+
+    const std::string device = invalid_message(
+        [&]
+        {
+            validate_coupling(RepresentationKind::Moment, CouplingKind::Boussinesq,
+                              BackendKind::Cuda);
+        });
+    EXPECT_NE(device.find("Physics.Coupling"), std::string::npos) << device;
+    EXPECT_NE(device.find("Cuda"), std::string::npos) << device;
+}
+
+TEST(CapabilityTable, ModelTableRejectsThermalConvectionMoment)
+{
+    EXPECT_NO_THROW(
+        dynamics::validate_model_representation("ThermalConvection", RepresentationKind::Pdf));
+
+    const std::string message = invalid_message(
+        []
+        {
+            dynamics::validate_model_representation("ThermalConvection",
+                                                    RepresentationKind::Moment);
+        });
+    EXPECT_FALSE(message.empty());
+    EXPECT_NE(message.find("Physics.Representation"), std::string::npos) << message;
+    EXPECT_NE(message.find("ThermalConvection"), std::string::npos) << message;
+    EXPECT_NE(message.find("Moment"), std::string::npos) << message;
+    EXPECT_NE(message.find("temperature scalar transport"), std::string::npos) << message;
+    EXPECT_NE(message.find("thermal wall evolution"), std::string::npos) << message;
+    EXPECT_NE(message.find("Pdf"), std::string::npos) << message;
+}
+
 TEST(CapabilityTable, SgsKeysAreOrthogonalToDynamics) {
     const auto& d2q9 = dynamics::pdf_collision_registry<core::lattice::D2Q9>();
     EXPECT_TRUE(d2q9.contains(std::string("BGK+Smagorinsky")));

@@ -1,10 +1,11 @@
 #pragma once
 
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/preprocessing/indicators.hpp>
 #include <vector>
 #include <string>
@@ -65,29 +66,51 @@ struct ZoneDescriptor {
 /**
  * @brief Result of running the preprocessing pipeline.
  *
- * Contains all data contracts needed by SimulationBuilder:
- *   - FlagField: per-node classification
- *   - IndexLists: nodes grouped by NodeFlag
- *   - zones: ZoneDescriptors for boundary condition creation
+ * Only global, geometry-derived metadata lives here: zone descriptors are the
+ * same on every rank, while the per-node flag, material and solid fields are
+ * built separately for each local block so their size follows the local
+ * block rather than the global grid.
  */
-struct PreprocessingResult {
-    domain::FlagField flag_field;
-    domain::IndexLists index_lists;
+struct PreprocessingResult
+{
     std::vector<ZoneDescriptor> zones;
-    /// Per-node material index (-1 = default fluid)
+};
+
+/**
+ * @brief Per-block classification fields built from the zone descriptors.
+ *
+ * Every vector is sized to the block's memory layout including halo layers.
+ * `material_ids` holds material-table ids (0 when no zone covers the cell);
+ * `solid` is 1 for wall-like nodes and for cells outside the global domain.
+ */
+struct BlockPreprocessingResult
+{
+    domain::FlagField flag_field;
     std::vector<int16_t> material_ids;
-    /// 1 = wall-like node, shared by every representation that needs the
-    /// solid side for cut links or mask-based initial conditions.
     std::vector<std::uint8_t> solid;
 };
 
+/**
+ * @brief Build the flag, material and solid fields of one block.
+ *
+ * Cells outside the global domain become wall-like so a halo layer with no
+ * physical owner closes as a wall. Inside the domain the zones are applied in
+ * registration order at the cell's global coordinate, matching a global scan
+ * while only touching the block's own memory.
+ */
+BlockPreprocessingResult preprocess_block(const std::vector<ZoneDescriptor> &zones,
+                                          const std::vector<int16_t> &zone_material_ids,
+                                          const domain::BlockDomain &block,
+                                          const GridSpec &global_grid,
+                                          bool build_material_ids = true);
+
 // =============================================================================
-// PreprocessingPipeline — STL / indicator → FlagField + IndexLists + Zones
+// PreprocessingPipeline — STL / indicator → zone metadata + per-block fields
 // =============================================================================
 
 /**
  * @brief Unified preprocessing pipeline that converts geometric zones
- *        into the data contracts consumed by the LBM runtime.
+ *        into zone descriptors consumed by the per-block field builder.
  *
  * Zones are processed in registration order: later zones override earlier
  * ones at overlapping nodes.  The typical registration pattern is:
@@ -97,16 +120,16 @@ struct PreprocessingResult {
  *
  * Usage:
  * @code
- *   auto result = PreprocessingPipeline()
- *       .set_domain(Nx, Ny, Nz, domain_min, dx)
+ *   PreprocessingPipeline pipeline;
+ *   pipeline.set_domain(Nx, Ny, Nz, domain_min, dx)
  *       .add_zone("walls", box_indicator,
  *                 NodeFlag::SOLID_BOUNCE_BACK, "BounceBack")
  *       .add_zone("cylinder", cyl_indicator,
  *                 NodeFlag::SOLID_BOUNCE_BACK, "BounceBack")
  *       .add_zone("inlet", inlet_plane,
- *                 NodeFlag::INLET_VELOCITY, "VelocityInlet", {u_lbm, 0, 0})
- *       .execute();
- *   // result.flag_field, result.index_lists, result.zones → SimulationBuilder
+ *                 NodeFlag::INLET_VELOCITY, "VelocityInlet", {u_lbm, 0, 0});
+ *   auto zones = pipeline.describe_zones();
+ *   auto block_fields = preprocess_block(zones, zone_material_ids, block, global_grid);
  * @endcode
  */
 class PreprocessingPipeline {
@@ -118,15 +141,15 @@ public:
      *
      * @param Nx, Ny, Nz  Grid resolution.
      * @param domain_min  Physical coordinates of the domain origin (node 0).
-     * @param dx          Grid spacing in each direction.
+     * @param spacing     Grid spacing in each direction.
      */
-    PreprocessingPipeline& set_domain(core::Index Nx, core::Index Ny,
-                                      core::Index Nz,
-                                      const core::Vector<core::real_t, 3>& domain_min,
-                                      const core::Vector<core::real_t, 3>& dx) {
+    PreprocessingPipeline &set_domain(core::Index Nx, core::Index Ny, core::Index Nz,
+                                      const core::Vector<core::real_t, 3> &domain_min,
+                                      const core::Vector<core::real_t, 3> &spacing)
+    {
         Nx_ = Nx; Ny_ = Ny; Nz_ = Nz;
         domain_min_ = domain_min;
-        dx_ = dx;
+        spacing_ = spacing;
         return *this;
     }
 
@@ -159,22 +182,18 @@ public:
     }
 
     /**
-     * @brief Execute the preprocessing pipeline.
+     * @brief Materialize the registered zones as descriptors without touching
+     *        any grid-sized field.
      *
-     * Initializes everything to FLUID, then applies each zone in registration
-     * order.  Nodes inside a zone get that zone's NodeFlag.  Later zones
-     * override earlier ones at overlapping nodes.
-     *
-     * After voxelization, builds IndexLists from the FlagField.
-     *
-     * @return PreprocessingResult ready to feed into SimulationBuilder.
+     * The descriptors carry the geometry indicators and boundary metadata;
+     * per-block fields are built later by preprocess_block().
      */
-    PreprocessingResult execute();
+    std::vector<ZoneDescriptor> describe_zones() const;
 
-private:
+  private:
     core::Index Nx_ = 0, Ny_ = 0, Nz_ = 1;
     core::Vector<core::real_t, 3> domain_min_{0, 0, 0};
-    core::Vector<core::real_t, 3> dx_{1, 1, 1};
+    core::Vector<core::real_t, 3> spacing_{1, 1, 1};
 
     struct ZoneSpec {
         std::string name;

@@ -75,6 +75,33 @@ namespace opencal::representation::moment
             return pi(i, layout::pi_index(a, b));
         }
 
+        /// Raw component-major storage handles for consumers that bind the
+        /// moment state to a representation-neutral transfer or halo buffer.
+        MacroT *macro_data()
+        {
+            return macro_;
+        }
+        const MacroT *macro_data() const
+        {
+            return macro_;
+        }
+        PiT *pi_data()
+        {
+            return pi_;
+        }
+        const PiT *pi_data() const
+        {
+            return pi_;
+        }
+        Index macro_stride() const
+        {
+            return macro_stride_;
+        }
+        Index pi_stride() const
+        {
+            return pi_stride_;
+        }
+
         void set_rho(Index i, real_t v)
         {
             macro_[i] = macro_codec_t::store(v, macro_params_);

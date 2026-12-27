@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <optional>
-#include <unordered_map>
 #include <utility>
 
 namespace opencal::pipeline::moment
@@ -24,7 +23,7 @@ namespace opencal::pipeline::moment
     MomentBlockProjector::MomentBlockProjector(
         const domain::DecompositionTopology &topology,
         std::vector<const std::vector<std::uint8_t> *> solids,
-        const boundaries::moment::BoundaryKindTraitsTable &traits, BackendKind backend)
+        const boundaries::moment::BoundaryKindTraitsTable &traits)
         : topology_(&topology), solids_(std::move(solids)), traits_(traits)
     {
         if (!solids_.empty())
@@ -48,32 +47,6 @@ namespace opencal::pipeline::moment
                               "solid view for block " + std::to_string(block.block_id()) + " has " +
                                   std::to_string(solids_[local_block_index]->size()) +
                                   " nodes, expected " + std::to_string(block.total_nodes()));
-            }
-        }
-
-        if (backend == BackendKind::Cuda && topology_->global_block_count() > 1)
-        {
-            std::unordered_map<int, std::size_t> first_by_rank;
-            for (std::size_t index = 0; index < topology_->global_block_count(); ++index)
-            {
-                const int rank = topology_->global_owner_rank(index);
-                const auto inserted = first_by_rank.emplace(rank, index);
-                if (inserted.second)
-                    continue;
-                const domain::BlockDomain &first = topology_->global_block(inserted.first->second);
-                const domain::BlockDomain &current = topology_->global_block(index);
-                if (first.nx() == current.nx() && first.ny() == current.ny() &&
-                    first.nz() == current.nz())
-                    continue;
-                ASSERT_ENSURE(
-                    false, ConfigValidationFailed, "Execution.Blocks",
-                    "the Cuda moment backend requires every block on a rank to have identical "
-                    "local dimensions; block " +
-                        std::to_string(first.block_id()) + " (" + std::to_string(first.nx()) + "x" +
-                        std::to_string(first.ny()) + "x" + std::to_string(first.nz()) +
-                        ") and block " + std::to_string(current.block_id()) + " (" +
-                        std::to_string(current.nx()) + "x" + std::to_string(current.ny()) + "x" +
-                        std::to_string(current.nz()) + ") share rank " + std::to_string(rank));
             }
         }
     }

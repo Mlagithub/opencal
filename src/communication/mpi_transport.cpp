@@ -83,6 +83,25 @@ void IntraNodeTransport::wait_all()
 
 #ifdef OPENCAL_ENABLE_MPI
 
+namespace
+{
+    /// 宿主与设备缓冲共用同一对投递入口：是否接受设备指针由传输能力决定，
+    /// 不在这里复制 MPI 调用。
+    void post_halo_send(compi::Context &ctx, compi::RequestGroup &requests, int target_rank,
+                        const void *buf, std::size_t bytes, int tag)
+    {
+        auto req = compi::isend_bytes(ctx, target_rank, buf, bytes, tag);
+        requests.add(std::move(req));
+    }
+
+    void post_halo_recv(compi::Context &ctx, compi::RequestGroup &requests, int source_rank,
+                        void *buf, std::size_t bytes, int tag)
+    {
+        auto req = compi::irecv_bytes(ctx, source_rank, buf, bytes, tag);
+        requests.add(std::move(req));
+    }
+} // namespace
+
 class MpiTransport final : public IHaloTransport {
 public:
     MpiTransport() {
@@ -92,15 +111,35 @@ public:
     void isend(int target_rank, const void* buf, std::size_t bytes,
                int tag) override
     {
-        auto req = compi::isend_bytes(*ctx_, target_rank, buf, bytes, tag);
-        requests_.add(std::move(req));
+        post_halo_send(*ctx_, requests_, target_rank, buf, bytes, tag);
     }
 
     void irecv(int source_rank, void* buf, std::size_t bytes,
                int tag) override
     {
-        auto req = compi::irecv_bytes(*ctx_, source_rank, buf, bytes, tag);
-        requests_.add(std::move(req));
+        post_halo_recv(*ctx_, requests_, source_rank, buf, bytes, tag);
+    }
+
+    bool supports_device_buffers() const override
+    {
+#if defined(OPENCAL_GPU_AWARE_MPI) && OPENCAL_GPU_AWARE_MPI
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    void isend_device(int target_rank, const void *device_buffer, std::size_t bytes,
+                      int tag) override
+    {
+        // 设备指针与宿主指针走同一条 MPI 调用路径：是否支持设备内存由
+        // 传输能力决定，调用方已经检查 supports_device_buffers()。
+        post_halo_send(*ctx_, requests_, target_rank, device_buffer, bytes, tag);
+    }
+
+    void irecv_device(int source_rank, void *device_buffer, std::size_t bytes, int tag) override
+    {
+        post_halo_recv(*ctx_, requests_, source_rank, device_buffer, bytes, tag);
     }
 
     void wait_all() override
@@ -117,7 +156,7 @@ public:
         return bound > 0 ? bound : HaloTagCodec::kDefaultTagUpperBound;
     }
 
-private:
+  private:
     compi::Context* ctx_ = nullptr;
     compi::RequestGroup requests_;
 };

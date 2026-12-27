@@ -30,17 +30,15 @@ struct RestingWallGrid {
     static constexpr core::Index NX = 3;
     static constexpr core::Index NY = 3;
 
-    domain::FieldStorage storage{NX * NY, 2 * Lattice::Q};
+    domain::FieldStorage storage{NX * NY, Lattice::Q};
     representation::pdf::PdfView<Lattice> pdfs{storage, NX, NY, 1};
     domain::FlagField flags{NX * NY};
     std::vector<core::Index> wall{0, 1, 2};
 
     RestingWallGrid() {
         for (core::Index n = 0; n < NX * NY; ++n)
-            for (int i = 0; i < Lattice::Q; ++i) {
-                pdfs.f(n, i, 0) = rest_weight(i);
-                pdfs.f(n, i, 1) = rest_weight(i);
-            }
+            for (int i = 0; i < Lattice::Q; ++i)
+                pdfs.write(n, i, 0) = rest_weight(i);
         for (core::Index idx : wall)
             flags.set_flag(idx, NodeFlag::SOLID_BOUNCE_BACK);
     }

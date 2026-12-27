@@ -9,6 +9,8 @@
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
+#include <OpenCAL/dynamics/noneq_stress.hpp>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -89,9 +91,13 @@ struct FluidGuardPolicy {
 };
 
 /// Relax the fluid populations with the collision operator's own formula.
+/// When a material property table is attached, the node's material id selects
+/// the viscosity and the relaxation rate is evaluated for that node.
 template <typename Lattice, typename RelaxOp>
 struct FluidCollapse {
     const RelaxOp& relax_op;
+    const MaterialPropertyTable *material_properties = nullptr;
+    const std::int16_t *material_ids = nullptr;
 
     inline std::array<core::real_t, Lattice::Q> operator()(
         const std::array<core::real_t, Lattice::Q>& f_in,
@@ -100,7 +106,38 @@ struct FluidCollapse {
         const ChannelStorage* extra,
         const core::Vector<core::real_t, Lattice::D>& force) const
     {
-        return relax_op.relax(f_in, state.value, state.u, force, idx, extra);
+        if (material_properties == nullptr || material_ids == nullptr)
+            return relax_op.relax(f_in, state.value, state.u, force, idx, extra);
+
+        const ResolvedMaterialProperty &property =
+            material_properties->viscosity(material_ids[idx]);
+        if (property.model == MaterialPropertyModel::None)
+            return relax_op.relax(f_in, state.value, state.u, force, idx, extra);
+
+        core::real_t viscosity = property.constant;
+        if (property.model == MaterialPropertyModel::Carreau)
+        {
+            MaterialLocalState local;
+            local.rho = state.value;
+            for (int d = 0; d < Lattice::D; ++d)
+                local.velocity[d] = state.u[d];
+            if (state.value > core::real_t(0))
+            {
+                const core::Tensor2<Lattice::D, core::real_t> stress =
+                    compute_noneq_stress<Lattice>(f_in.data(), state.value, state.u.data_ptr());
+                const core::real_t base_tau = core::real_t(1) / relax_op.base_omega();
+                const core::Tensor2<Lattice::D, core::real_t> strain =
+                    strain_rate_from_stress<Lattice::D>(stress, state.value, Lattice::cs_sq,
+                                                        base_tau);
+                for (int row = 0; row < Lattice::D; ++row)
+                    for (int column = 0; column < Lattice::D; ++column)
+                        local.velocity_gradient(row, column) = strain(row, column);
+            }
+            viscosity = evaluate_material_property(property, local);
+        }
+
+        const core::real_t omega = omega_from_viscosity(viscosity);
+        return relax_op.relax_with_omega(f_in, state.value, state.u, force, idx, extra, omega);
     }
 };
 
@@ -132,27 +169,27 @@ inline void collapse_after_gather(
 
     constexpr int Q = Lattice::Q;
     for (int i = 0; i < Q; ++i)
-        pdfs.f(idx, i, next_parity) = f_out[i];
+        pdfs.write(idx, i, next_parity) = f_out[i];
 }
 
 /**
- * @brief Gather-then-collapse kernel with pluggable macro/guard/collapse
- *        strategies, safe (bounds-checked) gather path.
+ * @brief Collapse kernel with pluggable macro/guard/collapse strategies.
  *
- * GATHER：对每个方向从邻居 x - c_i 拉取分布函数；越界邻居回退到使用本地
- * opp[i] 分子群的半程反弹。
+ * STREAMING：单缓冲布局下，对向方向在奇偶切换时交换槽位，流式结果已经
+ * 写入本节点的目标槽位；这里直接按 1-parity 读取本节点即可，不可用邻居的
+ * 半程反弹同样在流式阶段保留了反向分布。
  *
  * COLLAPSE：宏量写出策略把 f_in 转为 MacroState，守卫策略将稳定性位或入
- * err_mask，坍缩策略产生 f_out 并写入下一奇偶层。
+ * err_mask，坍缩策略产生 f_out 并写回同一槽位。
  *
  * A caller supplies the three strategies as self-contained value types; the
  * kernel owns no distribution-specific knowledge.  This is what lets the
  * thermal ADE solver share the streaming and parity contract with the fluid
  * solver while keeping its own scalar and guard semantics.
  *
- * @param pdfs         Population view (read from parity, write to 1-parity).
+ * @param pdfs         Population view (streamed values live at 1-parity).
  * @param idx          Current node flat index.
- * @param parity       Current time-step parity for reading.
+ * @param parity       Current time-step parity; data is read/written at 1-parity.
  * @param macro_writer Callable (f_in, idx, extra, force) -> MacroState<D>.
  * @param guard_policy Callable (scalar, |u|², idx) -> stability bitmask.
  * @param collapse     Callable (f_in, state, idx, extra, force) -> f_out.
@@ -174,34 +211,16 @@ inline void gather_then_collapse_custom(
     const ChannelStorage* extra = nullptr,
     const domain::FlagField* flag_field = nullptr)
 {
+    (void)flag_field;
     constexpr int Q = Lattice::Q;
-
-    const domain::GridGeometry geometry(pdfs.nx(), pdfs.ny(), pdfs.nz(), pdfs.per_x(), pdfs.per_y(),
-                                        pdfs.per_z());
+    const int next_parity = 1 - parity;
 
     std::array<core::real_t, Q> f_in;
-    for (int i = 0; i < Q; ++i) {
-        const int gather_dir = Lattice::opp[i];
-        auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, gather_dir);
+    for (int i = 0; i < Q; ++i)
+        f_in[i] = pdfs.read(idx, i, next_parity);
 
-        // 可用邻居 = 在数组内、且不是物理面包络。包络格点落在物理域之外，
-        // 没有任何 rank 会发送它；把它当邻居读等于读一块无人更新的内存。
-        // 越界与包络因此走同一条壁面闭合，单 rank 与多 rank 才能逐位同义。
-        const bool usable =
-            opt_neighbor &&
-            !(flag_field &&
-              flag_field->get_flag(*opt_neighbor) == NodeFlag::PHYSICAL_ENVELOPE);
-
-        if (usable) {
-            f_in[i] = pdfs.f(*opt_neighbor, i, parity);
-        } else {
-            // Half-way bounce-back fallback for domain boundaries.
-            f_in[i] = pdfs.f(idx, Lattice::opp[i], parity);
-        }
-    }
-
-    collapse_after_gather(pdfs, idx, 1 - parity, f_in, macro_writer,
-                          guard_policy, collapse, err_mask, force, extra);
+    collapse_after_gather(pdfs, idx, next_parity, f_in, macro_writer, guard_policy, collapse,
+                          err_mask, force, extra);
 }
 
 /**
@@ -211,23 +230,20 @@ inline void gather_then_collapse_custom(
  * strategies so the fluid path keeps its exact previous behaviour.
  */
 template <typename Lattice, typename RelaxOp>
-inline void gather_then_collapse(
-    opencal::representation::pdf::PdfView<Lattice>& pdfs,
-    opencal::representation::pdf::MacroView& macro,
-    core::Index idx,
-    int parity,
-    const RelaxOp& relax_op,
-    uint64_t& err_mask,
-    const core::Vector<core::real_t, Lattice::D>& force = {},
-    const ChannelStorage* extra = nullptr,
-    const domain::FlagField* flag_field = nullptr)
+inline void gather_then_collapse(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                                 opencal::representation::pdf::MacroView &macro, core::Index idx,
+                                 int parity, const RelaxOp &relax_op, uint64_t &err_mask,
+                                 const core::Vector<core::real_t, Lattice::D> &force = {},
+                                 const ChannelStorage *extra = nullptr,
+                                 const domain::FlagField *flag_field = nullptr,
+                                 const MaterialPropertyTable *material_properties = nullptr,
+                                 const std::int16_t *material_ids = nullptr)
 {
     gather_then_collapse_custom<Lattice>(
-        pdfs, idx, parity,
-        FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
+        pdfs, idx, parity, FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
         FluidGuardPolicy<Lattice, RelaxOp>{},
-        FluidCollapse<Lattice, RelaxOp>{relax_op},
-        err_mask, force, extra, flag_field);
+        FluidCollapse<Lattice, RelaxOp>{relax_op, material_properties, material_ids}, err_mask,
+        force, extra, flag_field);
 }
 
 // ============================================================================
@@ -235,38 +251,35 @@ inline void gather_then_collapse(
 // ============================================================================
 
 /**
- * @brief Fluid gather-then-collapse using precomputed neighbour offsets.
+ * @brief Fluid collapse using the same streamed-input contract.
  *
- * Replaces the coordinate-based neighbour lookup with a single integer
- * addition (nei = idx + offset[i]), removing the index→coord→index round-trip
- * and the bounds-check branch.  The collapse phase is shared with the safe
- * path so physics and guard bits stay identical.
+ * Kept as a separate overload for callers that still hold neighbour offsets;
+ * with streamed values already written to each node's target slots the
+ * offsets are no longer consulted, and both paths read identical inputs.
  */
 template <typename Lattice, typename RelaxOp>
-inline void gather_then_collapse(
-    opencal::representation::pdf::PdfView<Lattice>& pdfs,
-    opencal::representation::pdf::MacroView& macro,
-    core::Index idx,
-    int parity,
-    const domain::NeighborOffsets<Lattice>& offsets,
-    const RelaxOp& relax_op,
-    uint64_t& err_mask,
-    const core::Vector<core::real_t, Lattice::D>& force = {},
-    const ChannelStorage* extra = nullptr)
+inline void gather_then_collapse(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                                 opencal::representation::pdf::MacroView &macro, core::Index idx,
+                                 int parity, const domain::NeighborOffsets<Lattice> &offsets,
+                                 const RelaxOp &relax_op, uint64_t &err_mask,
+                                 const core::Vector<core::real_t, Lattice::D> &force = {},
+                                 const ChannelStorage *extra = nullptr,
+                                 const MaterialPropertyTable *material_properties = nullptr,
+                                 const std::int16_t *material_ids = nullptr)
 {
+    (void)offsets;
     constexpr int Q = Lattice::Q;
+    const int next_parity = 1 - parity;
 
     std::array<core::real_t, Q> f_in;
-    for (int i = 0; i < Q; ++i) {
-        const core::Index nei = idx + offsets.gather_offset[i];
-        f_in[i] = pdfs.f(nei, i, parity);
-    }
+    for (int i = 0; i < Q; ++i)
+        f_in[i] = pdfs.read(idx, i, next_parity);
 
-    collapse_after_gather(pdfs, idx, 1 - parity, f_in,
-                          FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
-                          FluidGuardPolicy<Lattice, RelaxOp>{},
-                          FluidCollapse<Lattice, RelaxOp>{relax_op},
-                          err_mask, force, extra);
+    collapse_after_gather(
+        pdfs, idx, next_parity, f_in, FluidMacroWriter<Lattice, RelaxOp>{relax_op, macro},
+        FluidGuardPolicy<Lattice, RelaxOp>{},
+        FluidCollapse<Lattice, RelaxOp>{relax_op, material_properties, material_ids}, err_mask,
+        force, extra);
 }
 
 } // namespace opencal::dynamics::relaxation

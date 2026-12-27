@@ -18,7 +18,7 @@
 
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/communication/moment_halo_exchange.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
@@ -114,7 +114,8 @@ void step(Engine<Lattice> &sim)
 {
     sim.begin_step();
     sim.collide_emit_pass();
-    sim.exchange_stage();
+    sim.exchange_begin();
+    sim.exchange_end();
     sim.stream_commit_pass();
     sim.commit_force();
     sim.swap_stage();
@@ -778,9 +779,8 @@ DecomposedFixture<Lattice> make_decomposed_fixture(
     ptrs.reserve(blocks.size());
     for (auto &block : blocks)
         ptrs.push_back(block.get());
-    using Halo = communication::MomentMpiHalo<
-        Lattice, core::real_t, core::real_t,
-        dynamics::relaxation::NoSgs>;
+    using Halo = pipeline::moment::MomentMpiHalo<Lattice, core::real_t, core::real_t,
+                                                 dynamics::relaxation::NoSgs>;
     auto halo = std::make_unique<Halo>();
     halo->init(ptrs, infos,
                std::make_unique<communication::IntraRankTransport>());
@@ -869,6 +869,76 @@ void copy_host_layers_multi(Engine<Lattice> &source, Engine<Lattice> &destinatio
     }
 }
 
+template <class Lattice, class Init>
+std::unique_ptr<Engine<Lattice>> make_single_block_reference(core::Index nx, core::Index ny,
+                                                             core::Index nz,
+                                                             std::array<bool, 3> periodic,
+                                                             int order, bool use_simd, Init init)
+{
+    typename Engine<Lattice>::grid_t grid;
+    grid.nx = static_cast<int>(nx);
+    grid.ny = static_cast<int>(ny);
+    grid.nz = static_cast<int>(nz);
+    grid.periodic = periodic;
+    const core::Index nodes = nx * ny * nz;
+    std::vector<std::uint8_t> solid(static_cast<std::size_t>(nodes), 0);
+    std::vector<core::SurfaceData> links;
+    auto sim = std::make_unique<Engine<Lattice>>(grid, solid, links, kOmega);
+    sim->kernel().set_reconstruction_order(order);
+    sim->kernel().set_use_simd(use_simd);
+    sim->initialize(init);
+    return sim;
+}
+
+/// 逐块内区按全局坐标映射到单块参考，比较全部 rho/u/Pi 的位模式。
+template <class Lattice>
+std::size_t count_inner_mismatches_bitwise(Engine<Lattice> &multi, Engine<Lattice> &reference,
+                                           core::Index nx, core::Index ny, core::Index nz)
+{
+    multi.sync_to_host();
+    reference.sync_to_host();
+    const domain::GridGeometry global_geometry(nx, ny, nz, /*per_x=*/true, /*per_y=*/true,
+                                               Lattice::D == 3);
+    auto ref_view = reference.current_view();
+    std::size_t mismatches = 0;
+    for (std::size_t block_index = 0; block_index < multi.num_local_blocks(); ++block_index)
+    {
+        const auto &block_domain = multi.block(static_cast<int>(block_index)).block_domain;
+        const domain::GridGeometry local_geometry(block_domain.nx(), block_domain.ny(),
+                                                  block_domain.nz());
+        const domain::BlockGeometry block_geometry(block_domain, global_geometry);
+        auto view = multi.block(static_cast<int>(block_index)).current_view();
+        for (core::Index iz = block_domain.inner_z_begin(); iz < block_domain.inner_z_end(); ++iz)
+            for (core::Index iy = block_domain.inner_y_begin(); iy < block_domain.inner_y_end();
+                 ++iy)
+                for (core::Index ix = block_domain.inner_x_begin(); ix < block_domain.inner_x_end();
+                     ++ix)
+                {
+                    const core::Index n = local_geometry.flat_index(core::LatticeIndex{
+                        static_cast<int>(ix), static_cast<int>(iy), static_cast<int>(iz)});
+                    const core::LatticeIndex global_cell =
+                        block_geometry.to_global(local_geometry.coords(n));
+                    if (global_cell.x < 0 || global_cell.x >= static_cast<int>(nx) ||
+                        global_cell.y < 0 || global_cell.y >= static_cast<int>(ny) ||
+                        (Lattice::D == 3 &&
+                         (global_cell.z < 0 || global_cell.z >= static_cast<int>(nz))))
+                        continue;
+                    const core::Index ref_index =
+                        static_cast<core::Index>(global_cell.x) +
+                        nx * (static_cast<core::Index>(global_cell.y) +
+                              ny * (Lattice::D == 3 ? static_cast<core::Index>(global_cell.z)
+                                                    : core::Index{0}));
+                    mismatches += view.rho(n) != ref_view.rho(ref_index);
+                    for (int d = 0; d < Lattice::D; ++d)
+                        mismatches += view.u(n, d) != ref_view.u(ref_index, d);
+                    for (int c = 0;
+                         c < opencal::representation::moment::MomentLayout<Lattice::D>::n_pi; ++c)
+                        mismatches += view.pi(n, c) != ref_view.pi(ref_index, c);
+                }
+    }
+    return mismatches;
+}
+
 } // namespace
 
 TEST(MomentGpuParity, DecomposedSingleBlockWithHaloMatchesCpu)
@@ -907,6 +977,77 @@ TEST(MomentGpuParity, DecomposedSingleBlockWithHaloMatchesCpu)
     std::printf("[parity] 多块 2x1x1（每 rank 1 块带分解 halo）5 步：max|Δ| = %.3e\n",
                 diff.max_abs);
     EXPECT_LT(diff.max_abs, 1e-12) << "多块 halo 最大绝对误差 " << diff.max_abs;
+}
+
+namespace
+{
+    constexpr core::Index kMixedNx = 9;
+    constexpr core::Index kMixedNy = 4;
+    constexpr core::Index kMixedNz = 4;
+
+    template <class Lattice, class Init>
+    auto make_mixed_size_pair(core::Index nx, core::Index ny, core::Index nz, bool use_simd,
+                              Init init)
+    {
+        auto reference =
+            make_single_block_reference<Lattice>(nx, ny, nz, {true, true, true}, 3, use_simd, init);
+        auto mixed = make_decomposed_fixture<Lattice>(nx, ny, nz, {2, 1, 1}, {true, true, true}, 3,
+                                                      use_simd, nullptr, init);
+        EXPECT_EQ(mixed.engine->num_local_blocks(), 2u);
+        if (mixed.engine->num_local_blocks() == 2u)
+            EXPECT_NE(mixed.engine->block(0).block_domain.nx(),
+                      mixed.engine->block(1).block_domain.nx());
+        return std::make_pair(std::move(reference), std::move(mixed));
+    }
+
+    template <class Lattice> auto make_mixed_size_tgv_pair(bool use_simd)
+    {
+        constexpr core::Index nx = kMixedNx;
+        constexpr core::Index ny = kMixedNy;
+        constexpr core::Index nz = kMixedNz;
+        auto init = [](int global_x, int global_y, int global_z, auto view, core::Index idx)
+        {
+            const double x = 2.0 * kPi * (global_x + 0.5) / nx;
+            const double y = 2.0 * kPi * (global_y + 0.5) / ny;
+            const double z = 2.0 * kPi * (global_z + 0.5) / nz;
+            view.set_rho(idx, 1.0 + 0.02 * std::sin(x) * std::cos(y));
+            view.set_u(idx, 0, kU0 * std::sin(x) * std::cos(y) * std::cos(z));
+            view.set_u(idx, 1, -kU0 * std::cos(x) * std::sin(y) * std::cos(z));
+            view.set_u(idx, 2, kU0 * std::sin(z) * std::cos(x) * 0.5);
+            for (int c = 0; c < opencal::representation::moment::MomentLayout<3>::n_pi; ++c)
+                view.set_pi(idx, c, 0.0);
+        };
+        return make_mixed_size_pair<Lattice>(nx, ny, nz, use_simd, init);
+    }
+} // namespace
+
+TEST(MomentGpuParity, MixedSizeBlocksOnSameRankMatchSingleBlockCpu)
+{
+    using Lattice = core::lattice::D3Q19;
+    auto pair = make_mixed_size_tgv_pair<Lattice>(/*use_simd=*/false);
+    auto &reference = *pair.first;
+    auto &mixed = *pair.second.engine;
+    run(reference, 5);
+    run(mixed, 5);
+    EXPECT_EQ(count_inner_mismatches_bitwise(mixed, reference, kMixedNx, kMixedNy, kMixedNz), 0u)
+        << "CPU 混合尺寸块与单块串行参考出现逐位差异";
+}
+
+TEST(MomentGpuParity, MixedSizeBlocksOnSameRankMatchSingleBlockGpu)
+{
+    using Lattice = core::lattice::D3Q19;
+    auto pair = make_mixed_size_tgv_pair<Lattice>(/*use_simd=*/true);
+    auto &reference = *pair.first;
+    auto &mixed = *pair.second.engine;
+    std::string error;
+    if (!reference.enable_gpu(error))
+        GTEST_SKIP() << error;
+    if (!mixed.enable_gpu(error))
+        GTEST_SKIP() << error;
+    run(reference, 5);
+    run(mixed, 5);
+    EXPECT_EQ(count_inner_mismatches_bitwise(mixed, reference, kMixedNx, kMixedNy, kMixedNz), 0u)
+        << "GPU 混合尺寸块与单块参考出现逐位差异";
 }
 
 TEST(MomentGpuParity, DecomposedEightBlocksD3Q27MatchesCpu)

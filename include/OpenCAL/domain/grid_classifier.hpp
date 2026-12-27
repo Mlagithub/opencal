@@ -37,6 +37,16 @@ namespace opencal::domain
         return pc == PointClass::MpiHaloCell || pc == PointClass::PhysicalEnvelope;
     }
 
+    /// Order in which inner/outer index lists are emitted. RowMajor walks the
+    /// flat memory order; MortonTile groups nodes into cache-sized bricks
+    /// visited in Z-order so tile-local working sets stay contiguous for
+    /// callers that iterate them. Both orders emit the same node set.
+    enum class NodeTraversalOrder
+    {
+        RowMajor,
+        MortonTile,
+    };
+
     // ============================================================================
     //  GridClassifier
     // ============================================================================
@@ -85,16 +95,22 @@ namespace opencal::domain
         //  Stage 2 — split FLUID nodes into inner / outer (templated on Lattice)
         // =========================================================================
         //
-        //  An inner node has all Q neighbours in {InteriorPhysical}.
+        //  An inner node has all Q neighbours in {InteriorPhysical} and flagged
+        //  FLUID, so its gather stays inside locally owned fluid values and can
+        //  run before halo completion and boundary projection.
         //  An outer node has at least one neighbour in {MpiHaloCell,
-        //  PhysicalEnvelope}.
+        //  PhysicalEnvelope} or flagged as a non-fluid boundary node.
 
         template <typename Lattice>
         /// nx/ny/nz are the *memory* dimensions of the block this rank owns (halo
         /// included).  Passing the global grid here decodes memory indices with the
         /// wrong stride, which mostly mislabels MPI halo neighbours as local.
-        static void build_inner_outer(Result &result, core::Index nx, core::Index ny,
-                                      core::Index nz);
+        /// traversal_order only reorders the emitted lists; membership is unchanged.
+        /// The default keeps flat memory order so the direction-major PDF
+        /// streams stay sequential during sweeps.
+        static void build_inner_outer(
+            Result &result, core::Index nx, core::Index ny, core::Index nz,
+            NodeTraversalOrder traversal_order = NodeTraversalOrder::RowMajor);
     };
 
 } // namespace opencal::domain

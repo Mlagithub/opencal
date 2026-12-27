@@ -32,6 +32,11 @@ struct MomentSpectrumStage
     int dim = 0;
     /// 节点交错布局：velocity[(z*nx*ny + y*nx + x) * dim + d]。
     std::vector<core::real_t> velocity;
+    /// 分布式路径只回传壳层能量，避免在 rank 0 物化整张全局速度表。
+    /// has_shell_energy 为真时 velocity 为空，写盘使用 shell_energy。
+    bool has_shell_energy = false;
+    int shell_max = 0;
+    std::vector<double> shell_energy;
 };
 
 /// Engine-native quantities that only the moment representation can provide.
@@ -95,6 +100,13 @@ public:
     /// 用无参调用即可。
     virtual std::optional<domain::MacroFieldView>
     macro(MacroRef /*where*/ = {}) const
+    {
+        return std::nullopt;
+    }
+
+    /// 表示状态导出的字段视图（用于场快照输出），与 checkpoint 共用同一套
+    /// 表示 codec 的字段枚举；没有可用状态时返回空。
+    virtual std::optional<domain::AnyFieldView> field_snapshot(MacroRef /*where*/ = {}) const
     {
         return std::nullopt;
     }

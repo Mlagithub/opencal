@@ -8,6 +8,7 @@
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/boundaries/pdf/wall/bounce_back_op.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall_op.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
@@ -75,14 +76,12 @@ __global__ void launch_bounce_back_kernel(
         if (!wall_neighbour<Lattice>(idx, i, topology, nei)) continue;
         if (nei >= N_total) continue;
         if (d_flag[nei] != static_cast<uint8_t>(NodeFlag::FLUID)) continue;
-        std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
-        core::real_t f_opp = d_pdfs[base
-                                  + static_cast<std::size_t>(Lattice::opp_at(i)) * N_total
-                                  + static_cast<std::size_t>(nei)];
+        const int slot_opp = core::pdf_slot<Lattice>(Lattice::opp_at(i), parity);
+        const int slot_i = core::pdf_slot<Lattice>(i, parity);
+        core::real_t f_opp =
+            d_pdfs[static_cast<std::size_t>(slot_opp) * N_total + static_cast<std::size_t>(nei)];
         // 与 CPU 端共用 BounceBackOp 计算方向反弹。
-        d_pdfs[base
-               + static_cast<std::size_t>(i) * N_total
-               + static_cast<std::size_t>(idx)] =
+        d_pdfs[static_cast<std::size_t>(slot_i) * N_total + static_cast<std::size_t>(idx)] =
             opencal::boundaries::pdf::wall::BounceBackOp<Lattice>{}.apply(i, f_opp);
     }
 }
@@ -96,28 +95,23 @@ __global__ void launch_bounce_back_kernel(
 
 template <typename Lattice>
 __global__ void launch_periodic_kernel(
-    core::real_t*       d_pdfs,
-    const core::Index*  d_src_dst_map,  // interleaved: [src0, dst0, src1, dst1, ...]
-    core::Index         N_pairs,
-    core::Index         N_total,
-    int                 parity)
+    core::real_t *d_pdfs,
+    const core::Index *d_pair_map, // interleaved: [source0, destination0, ...]
+    core::Index N_pairs, core::Index N_total, int parity)
 {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= N_pairs) return;
 
-    core::Index src = d_src_dst_map[2 * t];
-    core::Index dst = d_src_dst_map[2 * t + 1];
+    core::Index source_node = d_pair_map[2 * t];
+    core::Index destination_node = d_pair_map[2 * t + 1];
     // Boundaries write to current parity (same as CPU bounce-back semantics)
 
     #pragma unroll
     for (int q = 0; q < Lattice::Q; ++q) {
-        std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
-        core::real_t val = d_pdfs[base
-                                  + static_cast<std::size_t>(q) * N_total
-                                  + static_cast<std::size_t>(src)];
-        d_pdfs[base
-               + static_cast<std::size_t>(q) * N_total
-               + static_cast<std::size_t>(dst)] = val;
+        const int slot = core::pdf_slot<Lattice>(q, parity);
+        const std::size_t base = static_cast<std::size_t>(slot) * N_total;
+        core::real_t val = d_pdfs[base + static_cast<std::size_t>(source_node)];
+        d_pdfs[base + static_cast<std::size_t>(destination_node)] = val;
     }
 }
 
@@ -152,9 +146,8 @@ __global__ void launch_moving_wall_kernel(
 
     core::Index idx = d_wall_nodes[t];
     constexpr int Q = Lattice::Q;
-    std::size_t base = static_cast<std::size_t>(parity) * Q * N_total;
 
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < Q; ++i) {
         core::Index nei = 0;
         if (!wall_neighbour<Lattice>(idx, i, topology, nei)) continue;
@@ -163,9 +156,10 @@ __global__ void launch_moving_wall_kernel(
 
         int opp = Lattice::opp_at(i);
         std::size_t nei_sz = static_cast<std::size_t>(nei);
+        const int slot_opp = core::pdf_slot<Lattice>(opp, parity);
+        const int slot_i = core::pdf_slot<Lattice>(i, parity);
 
-        core::real_t f_opp = d_pdfs[base
-                                  + static_cast<std::size_t>(opp) * N_total + nei_sz];
+        core::real_t f_opp = d_pdfs[static_cast<std::size_t>(slot_opp) * N_total + nei_sz];
         core::real_t rho = d_macro[nei_sz];
 
         // 与 CPU 端共用 MovingWallOp 计算移动壁面反射。
@@ -174,8 +168,8 @@ __global__ void launch_moving_wall_kernel(
         op.wall_u[1] = wall_u[1];
         op.wall_u[2] = wall_u[2];
 
-        d_pdfs[base + static_cast<std::size_t>(i) * N_total + static_cast<std::size_t>(idx)]
-            = op.apply(i, f_opp, rho);
+        d_pdfs[static_cast<std::size_t>(slot_i) * N_total + static_cast<std::size_t>(idx)] =
+            op.apply(i, f_opp, rho);
     }
 }
 
@@ -219,10 +213,10 @@ __global__ void launch_zero_gradient_kernel(
                               clamp_axis(y, ny, params->direction.y) * nx +
                               clamp_axis(z, N_total / (nx * ny), params->direction.z) * nx * ny;
 
-    const std::size_t base = static_cast<std::size_t>(parity) * Lattice::Q * N_total;
     for (int i = 0; i < Lattice::Q; ++i) {
-        d_pdfs[base + static_cast<std::size_t>(i) * N_total + idx] =
-            d_pdfs[base + static_cast<std::size_t>(i) * N_total + donor];
+        const int slot = core::pdf_slot<Lattice>(i, parity);
+        const std::size_t base = static_cast<std::size_t>(slot) * N_total;
+        d_pdfs[base + idx] = d_pdfs[base + donor];
     }
 }
 

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -73,6 +74,55 @@ namespace
         (void)ny;
         fill(View2(storage.state(0)));
         fill(View2(storage.state(1)));
+    }
+
+    void fill_moment_sentinel(Storage2 &storage, core::real_t value, int layer_index)
+    {
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            View2 view(storage.state(layer));
+            for (Index n = 0; n < view.num_nodes(); ++n)
+            {
+                view.set_rho(n, value);
+                view.set_u(n, 0, value);
+                view.set_u(n, 1, value);
+                for (int c = 0; c < 3; ++c)
+                    view.set_pi(n, c, value);
+            }
+        }
+        storage.set_current_index(layer_index);
+    }
+
+    void expect_moment_sentinel(Storage2 &storage, core::real_t value, int layer_index)
+    {
+        EXPECT_EQ(storage.current_index(), layer_index);
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            View2 view(storage.state(layer));
+            for (Index n = 0; n < view.num_nodes(); ++n)
+            {
+                EXPECT_EQ(view.rho(n), value);
+                EXPECT_EQ(view.u(n, 0), value);
+                EXPECT_EQ(view.u(n, 1), value);
+                for (int c = 0; c < 3; ++c)
+                    EXPECT_EQ(view.pi(n, c), value);
+            }
+        }
+    }
+
+    std::vector<char> read_moment_file(const std::string &path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::vector<char>(std::istreambuf_iterator<char>(in),
+                                 std::istreambuf_iterator<char>());
+    }
+
+    void write_moment_file(const std::string &path, const std::vector<char> &bytes)
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        ASSERT_TRUE(out.good());
     }
 
 } // namespace
@@ -261,6 +311,172 @@ TEST(MomentIo, CheckpointRoundTripsState)
     std::filesystem::remove(bad_grid);
 }
 
+TEST(MomentIo, LegacyVersionOneCheckpointIsReadable)
+{
+    const int nx = 4, ny = 2, nz = 1;
+    const Index count = static_cast<Index>(nx) * ny * nz;
+    Storage2 source(count);
+    fill_distinct(source, nx, ny);
+    source.set_current_index(1);
+
+    std::vector<char> body;
+    const auto append_bytes = [&body](const void *data, std::size_t size)
+    {
+        const auto *first = static_cast<const char *>(data);
+        body.insert(body.end(), first, first + size);
+    };
+    const auto append_value = [&](auto value) { append_bytes(&value, sizeof(value)); };
+    const char magic[8] = {'O', 'C', 'A', 'L', 'M', 'O', 'M', '\0'};
+    append_bytes(magic, sizeof(magic));
+    append_value(static_cast<std::uint32_t>(1));
+    append_value(static_cast<std::uint32_t>(2));
+    append_value(static_cast<std::uint32_t>(3));
+    append_value(static_cast<std::uint32_t>(3));
+    append_value(static_cast<std::uint64_t>(count));
+    append_value(static_cast<std::uint64_t>(source.state(0).macro.padded_nodes()));
+    append_value(static_cast<std::uint64_t>(source.state(0).pi.padded_nodes()));
+    append_value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+    append_value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+    append_value(static_cast<std::uint8_t>(1));
+    append_value(static_cast<std::int32_t>(1));
+    append_value(static_cast<std::uint64_t>(77));
+    append_value(static_cast<double>(1.8));
+    append_value(static_cast<std::int32_t>(nx));
+    append_value(static_cast<std::int32_t>(ny));
+    append_value(static_cast<std::int32_t>(nz));
+    const std::size_t macro_bytes =
+        static_cast<std::size_t>(source.state(0).macro.padded_nodes()) * 3 * sizeof(core::real_t);
+    const std::size_t pi_bytes =
+        static_cast<std::size_t>(source.state(0).pi.padded_nodes()) * 3 * sizeof(core::real_t);
+    append_bytes(source.state(0).macro.data(), macro_bytes);
+    append_bytes(source.state(0).pi.data(), pi_bytes);
+    append_bytes(source.state(1).macro.data(), macro_bytes);
+    append_bytes(source.state(1).pi.data(), pi_bytes);
+    std::uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char byte : body)
+    {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+    append_value(static_cast<std::uint64_t>(hash));
+
+    const std::string path = temp_path("opencal_moment_v1.ckpt");
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        ASSERT_TRUE(out.good());
+    }
+
+    Storage2 target(count);
+    target.set_current_index(0);
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        View2 view(target.state(layer));
+        for (Index n = 0; n < view.num_nodes(); ++n)
+        {
+            view.set_rho(n, -1.0);
+            view.set_u(n, 0, -1.0);
+            view.set_u(n, 1, -1.0);
+            for (int c = 0; c < 3; ++c)
+                view.set_pi(n, c, -1.0);
+        }
+    }
+    const auto loaded = io::load_checkpoint(path, target);
+    EXPECT_EQ(loaded.step, 77u);
+    EXPECT_EQ(loaded.current, 1);
+    EXPECT_EQ(loaded.nx, nx);
+    EXPECT_EQ(target.current_index(), 1);
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        View2 view(target.state(layer));
+        for (Index n = 0; n < view.num_nodes(); ++n)
+        {
+            EXPECT_NEAR(view.rho(n), 1.0 + 0.01 * static_cast<double>(n), kRealTol);
+            EXPECT_NEAR(view.u(n, 0), 0.001 * static_cast<double>(n), kRealTol);
+            EXPECT_NEAR(view.u(n, 1), -0.002 * static_cast<double>(n), kRealTol);
+            for (int c = 0; c < 3; ++c)
+                EXPECT_NEAR(view.pi(n, c), 0.0001 * static_cast<double>(n + c), kRealTol);
+        }
+    }
+    std::filesystem::remove(path);
+}
+
+TEST(MomentIo, CorruptCurrentAndLegacyCheckpointsLeaveStateUntouched)
+{
+    const int nx = 4, ny = 2, nz = 1;
+    const Index count = static_cast<Index>(nx) * ny * nz;
+    constexpr core::real_t kSentinel = core::real_t(-7.25);
+    const std::string path = temp_path("opencal_moment_atomic.ckpt");
+
+    Storage2 source(count);
+    fill_distinct(source, nx, ny);
+    source.set_current_index(1);
+    io::save_checkpoint(path, source, 42, 1.8, nx, ny, nz);
+    const std::vector<char> body = read_moment_file(path);
+
+    Storage2 target(count);
+    fill_moment_sentinel(target, kSentinel, 0);
+
+    auto tampered = body;
+    tampered[tampered.size() / 2] ^= 0x01;
+    write_moment_file(path, tampered);
+    EXPECT_THROW(io::load_checkpoint(path, target), std::runtime_error);
+    expect_moment_sentinel(target, kSentinel, 0);
+
+    write_moment_file(path, std::vector<char>(body.begin(), body.begin() + body.size() / 2));
+    EXPECT_THROW(io::load_checkpoint(path, target), std::runtime_error);
+    expect_moment_sentinel(target, kSentinel, 0);
+
+    // Legacy version one: corrupt the trailing FNV checksum after the layers.
+    std::vector<char> legacy;
+    const auto append_bytes = [&legacy](const void *data, std::size_t size)
+    {
+        const auto *first = static_cast<const char *>(data);
+        legacy.insert(legacy.end(), first, first + size);
+    };
+    const auto append_value = [&append_bytes](auto value) { append_bytes(&value, sizeof(value)); };
+    const char magic[8] = {'O', 'C', 'A', 'L', 'M', 'O', 'M', '\0'};
+    append_bytes(magic, sizeof(magic));
+    append_value(static_cast<std::uint32_t>(1));
+    append_value(static_cast<std::uint32_t>(2));
+    append_value(static_cast<std::uint32_t>(3));
+    append_value(static_cast<std::uint32_t>(3));
+    append_value(static_cast<std::uint64_t>(count));
+    append_value(static_cast<std::uint64_t>(source.state(0).macro.padded_nodes()));
+    append_value(static_cast<std::uint64_t>(source.state(0).pi.padded_nodes()));
+    append_value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+    append_value(static_cast<std::uint32_t>(sizeof(core::real_t)));
+    append_value(static_cast<std::uint8_t>(1));
+    append_value(static_cast<std::int32_t>(1));
+    append_value(static_cast<std::uint64_t>(77));
+    append_value(static_cast<double>(1.8));
+    append_value(static_cast<std::int32_t>(nx));
+    append_value(static_cast<std::int32_t>(ny));
+    append_value(static_cast<std::int32_t>(nz));
+    const std::size_t macro_bytes =
+        static_cast<std::size_t>(source.state(0).macro.padded_nodes()) * 3 * sizeof(core::real_t);
+    const std::size_t pi_bytes =
+        static_cast<std::size_t>(source.state(0).pi.padded_nodes()) * 3 * sizeof(core::real_t);
+    append_bytes(source.state(0).macro.data(), macro_bytes);
+    append_bytes(source.state(0).pi.data(), pi_bytes);
+    append_bytes(source.state(1).macro.data(), macro_bytes);
+    append_bytes(source.state(1).pi.data(), pi_bytes);
+    std::uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char byte : legacy)
+    {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+    append_value(static_cast<std::uint64_t>(hash));
+    legacy.back() ^= 0x01;
+    write_moment_file(path, legacy);
+    EXPECT_THROW(io::load_checkpoint(path, target), std::runtime_error);
+    expect_moment_sentinel(target, kSentinel, 0);
+
+    std::filesystem::remove(path);
+}
+
 TEST(MomentIo, ProbeRecorderWritesLongRows)
 {
     const int nx = 4, ny = 3;
@@ -400,7 +616,8 @@ TEST(MomentIo, SimulationHostSyncHookIsCalled)
 
     simulation.begin_step();
     simulation.collide_emit_pass();
-    simulation.exchange_stage();
+    simulation.exchange_begin();
+    simulation.exchange_end();
     simulation.stream_commit_pass();
     simulation.swap_stage();
     simulation.sync_to_host();

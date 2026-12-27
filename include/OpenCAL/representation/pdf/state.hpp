@@ -41,11 +41,13 @@ private:
 };
 
 /**
- * @brief Owning PDF state: one double-buffered distribution plus its view.
+ * @brief Owning PDF state: one single-buffered distribution plus its view.
  *
  * The storage and the lattice-typed view are created together so a
  * distribution cannot end up holding one without the other, and the buffer
- * size (2 * Q) is derived here instead of at every construction site.
+ * size (Q slots per node) is derived here instead of at every construction
+ * site. Opposite directions share the slot pair and exchange it each parity,
+ * so a single buffer holds the whole distribution without a second copy.
  *
  * The lattice is only known at run time, so the view is kept in std::any.
  * Hot loops recover the typed view once and keep it; cold-path consumers use
@@ -53,22 +55,22 @@ private:
  */
 class PdfStateStorage {
 public:
-    PdfStateStorage(LatticeTag lattice,
-                    core::Index num_nodes,
-                    core::Index nx, core::Index ny, core::Index nz,
-                    bool per_x, bool per_y, bool per_z)
-        : lattice_(lattice),
-          storage_(std::make_shared<domain::FieldStorage>(
-              num_nodes, static_cast<core::Index>(2 * lattice_q(lattice))))
-    {
-        view_any_ =
-            LatticeFactory::create_pdf_view(lattice, *storage_, nx, ny, nz, per_x, per_y, per_z);
-    }
+  PdfStateStorage(LatticeTag lattice, core::Index num_nodes, core::Index nx, core::Index ny,
+                  core::Index nz, bool per_x, bool per_y, bool per_z)
+      : lattice_(lattice), storage_(std::make_shared<domain::FieldStorage>(
+                               num_nodes, static_cast<core::Index>(lattice_q(lattice))))
+  {
+      view_any_ =
+          LatticeFactory::create_pdf_view(lattice, *storage_, nx, ny, nz, per_x, per_y, per_z);
+  }
 
     LatticeTag lattice_tag() const { return lattice_; }
     int q() const { return lattice_q(lattice_); }
     core::Index num_nodes() const { return storage_->num_nodes(); }
-    int num_components() const { return 2 * q(); }
+    int num_components() const
+    {
+        return q();
+    }
 
     std::shared_ptr<domain::FieldStorage>& storage() { return storage_; }
     const std::shared_ptr<domain::FieldStorage>& storage() const { return storage_; }

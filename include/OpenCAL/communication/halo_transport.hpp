@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace opencal::communication {
@@ -37,6 +38,28 @@ public:
 
     /// Block until all outstanding sends and receives complete.
     virtual void wait_all() = 0;
+
+    /// True when this transport can hand device buffers to the communication
+    /// backend without copying them through host memory first.
+    virtual bool supports_device_buffers() const
+    {
+        return false;
+    }
+
+    /// Begin an asynchronous send from device memory.  Callers check
+    /// supports_device_buffers() before selecting this entry point.
+    virtual void isend_device(int /*target_rank*/, const void * /*device_buffer*/,
+                              std::size_t /*bytes*/, int /*tag*/)
+    {
+        throw std::logic_error("IHaloTransport: device buffers are not supported");
+    }
+
+    /// Begin an asynchronous receive into device memory.
+    virtual void irecv_device(int /*source_rank*/, void * /*device_buffer*/, std::size_t /*bytes*/,
+                              int /*tag*/)
+    {
+        throw std::logic_error("IHaloTransport: device buffers are not supported");
+    }
 
     /// Maximum number of in-flight requests this transport can handle.
     virtual int max_inflight() const { return 64; }

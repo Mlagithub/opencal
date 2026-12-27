@@ -54,9 +54,18 @@ public:
           const core::Vector<core::real_t, Lattice::D>& force,
           core::Index idx = 0, const ChannelStorage* extra = nullptr) const
     {
+        return relax_with_omega(f_in, rho, u, force, idx, extra, omega_);
+    }
+
+    std::array<core::real_t, Lattice::Q> relax_with_omega(
+        const std::array<core::real_t, Lattice::Q> &f_in, core::real_t rho,
+        const core::Vector<core::real_t, Lattice::D> &u,
+        const core::Vector<core::real_t, Lattice::D> &force, core::Index idx,
+        const ChannelStorage *extra, core::real_t omega) const
+    {
         std::array<core::real_t, Lattice::Q> f_out{};
 
-        ParamType params = CollisionType::make_device_params(omega_, body_force_);
+        ParamType params = CollisionType::make_device_params(omega, body_force_);
 
         core::real_t u_eff[Lattice::D];
         for (int d = 0; d < Lattice::D; ++d) u_eff[d] = u[d];
@@ -64,6 +73,11 @@ public:
         collision_(f_in.data(), rho, u_eff, force.data_ptr(),
                    &params, f_out.data(), idx, extra);
         return f_out;
+    }
+
+    core::real_t base_omega() const noexcept
+    {
+        return omega_;
     }
 
     void configure(const cfg::View& cfg) {

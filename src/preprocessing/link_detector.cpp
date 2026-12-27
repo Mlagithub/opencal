@@ -167,10 +167,41 @@ std::vector<CutLink> LinkDetector<Lattice>::detect_half_way(
 
 template <typename Lattice>
 void LinkDetector<Lattice>::compute_q(CutLink& link) {
+    const core::LatticeIndex wall_cell =
+        core::lattice_coords_from_flat(link.wall_idx, static_cast<int>(Nx_), static_cast<int>(Ny_));
+    const core::LatticeIndex fluid_cell = core::lattice_coords_from_flat(
+        link.fluid_idx, static_cast<int>(Nx_), static_cast<int>(Ny_));
+    compute_surface_parameters(link, indicator_, dmin_, spacing_, wall_cell, fluid_cell);
+}
+
+template <typename Lattice>
+void LinkDetector<Lattice>::compute_surface_parameters(
+    CutLink &link, const IGeometryIndicator &indicator,
+    const core::Vector<core::real_t, 3> &domain_min, const core::Vector<core::real_t, 3> &spacing,
+    const core::LatticeIndex &wall_cell, const core::LatticeIndex &fluid_cell)
+{
+    auto position_of = [&](const core::LatticeIndex &cell)
+    {
+        if constexpr (Lattice::D == 2)
+        {
+            return core::Vector<core::real_t, 3>{
+                domain_min[0] + static_cast<core::real_t>(cell.x) * spacing[0],
+                domain_min[1] + static_cast<core::real_t>(cell.y) * spacing[1], 0.f};
+        }
+        else
+        {
+            return core::Vector<core::real_t, 3>{
+                domain_min[0] + static_cast<core::real_t>(cell.x) * spacing[0],
+                domain_min[1] + static_cast<core::real_t>(cell.y) * spacing[1],
+                domain_min[2] + static_cast<core::real_t>(cell.z) * spacing[2]};
+        }
+    };
+    auto inside_at = [&](core::real_t x, core::real_t y, core::real_t z) -> core::real_t
+    { return indicator.is_inside({x, y, z}) ? 1.f : -1.f; };
+
     // Physical positions of wall and fluid centers
-    core::Vector<core::real_t, 3> p_wall, p_fluid;
-    index_to_phys(link.wall_idx,  p_wall);
-    index_to_phys(link.fluid_idx, p_fluid);
+    const core::Vector<core::real_t, 3> p_wall = position_of(wall_cell);
+    const core::Vector<core::real_t, 3> p_fluid = position_of(fluid_cell);
 
     // Direction vector (from wall to fluid)
     core::Vector<core::real_t, 3> dir{
@@ -184,19 +215,21 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
     if constexpr (Lattice::D >= 3) dir[2] /= link_len;
 
     // Binary search along the link for the wall surface
-    core::real_t lo = 0.f, hi = link_len;
+    core::real_t lower = 0.f, upper = link_len;
     for (int iter = 0; iter < 32; ++iter) {
-        core::real_t mid = (lo + hi) * 0.5f;
+        core::real_t mid = (lower + upper) * 0.5f;
         core::Vector<core::real_t, 3> pt{
             p_wall[0] + dir[0] * mid,
             p_wall[1] + dir[1] * mid,
             (Lattice::D >= 3) ? p_wall[2] + dir[2] * mid : p_wall[2]
         };
-        if (indicator_.is_inside(pt)) lo = mid;
-        else                         hi = mid;
+        if (indicator.is_inside(pt))
+            lower = mid;
+        else
+            upper = mid;
     }
 
-    core::real_t dist = (lo + hi) * 0.5f; // wall centre → surface
+    core::real_t dist = (lower + upper) * 0.5f; // wall centre → surface
     // q is measured from the FLUID node: q -> 1 means the surface sits on the
     // wall node, q -> 0 means it sits on the fluid node.  That is the quantity
     // the Bouzidi interpolation and the momentum-exchange moment arm expect.
@@ -210,36 +243,16 @@ void LinkDetector<Lattice>::compute_q(CutLink& link) {
     };
     core::real_t eps = link_len * 0.001f;
     link.normal = {
-        inside(surf[0]+eps, surf[1], surf[2]) - inside(surf[0]-eps, surf[1], surf[2]),
-        inside(surf[0], surf[1]+eps, surf[2]) - inside(surf[0], surf[1]-eps, surf[2]),
-        (Lattice::D >= 3)
-            ? inside(surf[0], surf[1], surf[2]+eps) - inside(surf[0], surf[1], surf[2]-eps)
-            : 0.f
-    };
+        inside_at(surf[0] + eps, surf[1], surf[2]) - inside_at(surf[0] - eps, surf[1], surf[2]),
+        inside_at(surf[0], surf[1] + eps, surf[2]) - inside_at(surf[0], surf[1] - eps, surf[2]),
+        (Lattice::D >= 3) ? inside_at(surf[0], surf[1], surf[2] + eps) -
+                                inside_at(surf[0], surf[1], surf[2] - eps)
+                          : 0.f};
     core::real_t nlen = std::sqrt(link.normal[0]*link.normal[0] +
                            link.normal[1]*link.normal[1] +
                            link.normal[2]*link.normal[2]);
     if (nlen > 1e-10f) {
         link.normal[0] /= nlen; link.normal[1] /= nlen; link.normal[2] /= nlen;
-    }
-}
-
-template <typename Lattice>
-core::real_t LinkDetector<Lattice>::inside(core::real_t x, core::real_t y, core::real_t z) const {
-    return indicator_.is_inside({x, y, z}) ? 1.f : -1.f;
-}
-
-template <typename Lattice>
-void LinkDetector<Lattice>::index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const {
-    const core::LatticeIndex cell =
-        core::lattice_coords_from_flat(idx, static_cast<int>(Nx_), static_cast<int>(Ny_));
-    if constexpr (Lattice::D == 2) {
-        p = {dmin_[0] + static_cast<core::real_t>(cell.x) * spacing_[0],
-             dmin_[1] + static_cast<core::real_t>(cell.y) * spacing_[1], 0.f};
-    } else {
-        p = {dmin_[0] + static_cast<core::real_t>(cell.x) * spacing_[0],
-             dmin_[1] + static_cast<core::real_t>(cell.y) * spacing_[1],
-             dmin_[2] + static_cast<core::real_t>(cell.z) * spacing_[2]};
     }
 }
 

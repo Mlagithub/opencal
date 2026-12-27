@@ -220,8 +220,8 @@ namespace opencal
                              static_cast<long long>(
                                  sim.assembly_->driver->current_step()));
             else
-                OPENCAL_WARN("Execution.Checkpoint.Restart is set but no usable "
-                             "checkpoint was found; starting from step 0");
+                OPENCAL_WARN("Execution.Checkpoint.Restart is set but no checkpoint "
+                             "was found; starting from step 0");
         }
 
         // Publish the committed initial state so interval observers record
@@ -331,8 +331,7 @@ namespace opencal
         if (!pipeline::restore_checkpoint(*assembly_, config_.checkpoint,
                                           output_dir_, summary))
             return false;
-        pipeline::publish_restored_state(*assembly_, summary.step,
-                                         summary.parity);
+        pipeline::publish_restored_state(*assembly_, summary);
         return true;
     }
 

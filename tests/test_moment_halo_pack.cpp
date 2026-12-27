@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <OpenCAL/communication/halo_pack_moment.hpp>
+#include <OpenCAL/pipeline/moment/halo_pack_moment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -34,7 +34,8 @@ using Lattice = core::lattice::D2Q9;
 using Storage = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
 using View = opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>;
 using Kernel = opencal::dynamics::relaxation::MomentRelaxationKernel<Lattice, opencal::core::real_t, opencal::core::real_t>;
-using Pack = communication::MomentHaloPack<Lattice, opencal::core::real_t, opencal::core::real_t>;
+using Pack =
+    pipeline::moment::MomentHaloPack<Lattice, opencal::core::real_t, opencal::core::real_t>;
 
 TEST(MomentHaloPack, RoundTripPreservesRelaxedState) {
     typename Kernel::Grid grid{1, 1, 1, {false, false, false}};

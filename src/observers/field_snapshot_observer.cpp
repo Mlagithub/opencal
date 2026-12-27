@@ -92,9 +92,12 @@ void FieldSnapshotObserver::process(core::Index step, int /*parity*/) const {
         const auto macro = sampling.live_macro(target);
         if (!macro)
             continue;
+        const auto field = sampling.live_field_snapshot(target);
+        const domain::MacroFieldView primary =
+            field ? domain::MacroFieldView(*field, macro->nx(), macro->ny(), macro->nz()) : *macro;
         const core::Index block_id =
             target.block != nullptr ? target.block->block_id() : core::Index(0);
-        pieces.push_back({*macro, naming::key_for_block(output_base_, block_id)});
+        pieces.push_back({primary, naming::key_for_block(output_base_, block_id)});
 
         std::vector<SnapshotField> fields;
         if (target.extras) {

@@ -25,6 +25,16 @@ namespace opencal
         Cuda,
     };
 
+    /// Split of the in-place streaming pass around the halo/boundary stages.
+    /// `InnerEdges` handles edges between two inner nodes before the halo wait,
+    /// so the inner collision can overlap communication; `RemainingEdges`
+    /// handles every other edge after boundaries have written their states.
+    enum class PdfStreamPhase : std::uint8_t
+    {
+        InnerEdges,
+        RemainingEdges,
+    };
+
     // ============================================================================
     //  GpuCollisionParamType — device parameter POD category
     // ============================================================================
@@ -88,9 +98,16 @@ namespace opencal
     {
         Reconstruct,
         Collide,
-        ExchangeHalo,
+        /// Posts asynchronous halo transfers without waiting for completion.
+        BeginHalo,
+        /// Collision batch whose neighbour reads stay inside the local owned region.
+        InnerCollision,
+        /// Waits for posted halo transfers and unpacks the received ghost values.
+        EndHalo,
         Stream,
         ApplyBoundary,
+        /// Collision batch that may read ghost values supplied by EndHalo.
+        OuterCollision,
         EvaluateMoments,
         Swap,
         /// Fused collide-and-stream update used when a scheme cannot separate them.

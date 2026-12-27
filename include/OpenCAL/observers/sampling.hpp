@@ -114,6 +114,52 @@ inline void fft3(std::vector<std::complex<double>> &field,
 
 } // namespace detail
 
+/// Highest shell index that the spectrum can populate for this grid.
+inline int spectrum_shell_max(core::Index nx, core::Index ny, core::Index nz)
+{
+    return static_cast<int>(
+        std::ceil(std::sqrt(3.0) * 0.5 * static_cast<double>(std::max(nx, std::max(ny, nz)))));
+}
+
+/// Fold one transformed velocity component into the shell energy bins.
+inline void accumulate_spectrum_shell(const std::vector<std::complex<double>> &field,
+                                      core::Index nx, core::Index ny, core::Index nz,
+                                      std::vector<double> &shell)
+{
+    const double volume = static_cast<double>(nx * ny * nz);
+    for (core::Index z = 0; z < nz; ++z)
+    {
+        const int kz = (nz == 1) ? 0
+                                 : (z <= nz / 2 ? static_cast<int>(z)
+                                                : static_cast<int>(z) - static_cast<int>(nz));
+        for (core::Index y = 0; y < ny; ++y)
+        {
+            const int ky =
+                (y <= ny / 2 ? static_cast<int>(y) : static_cast<int>(y) - static_cast<int>(ny));
+            for (core::Index x = 0; x < nx; ++x)
+            {
+                const int kx = (x <= nx / 2 ? static_cast<int>(x)
+                                            : static_cast<int>(x) - static_cast<int>(nx));
+                const double r = std::sqrt(static_cast<double>(kx * kx + ky * ky + kz * kz));
+                const int k = static_cast<int>(r + 0.5);
+                const auto &value = field[core::lattice_flat_index(
+                    core::LatticeIndex{static_cast<int>(x), static_cast<int>(y),
+                                       static_cast<int>(z)},
+                    static_cast<int>(nx), static_cast<int>(ny))];
+                shell[static_cast<std::size_t>(k)] += 0.5 * std::norm(value) / (volume * volume);
+            }
+        }
+    }
+}
+
+/// Emit one spectrum block from already accumulated shell energies.
+inline void write_spectrum_shells(core::Index step, int shell_max, const std::vector<double> &shell,
+                                  std::ostream &out)
+{
+    for (int k = 0; k <= shell_max; ++k)
+        out << step << ',' << k << ',' << shell[static_cast<std::size_t>(k)] << '\n';
+}
+
 /// Shell-averaged kinetic energy spectrum, sum_k E(k) = total energy / volume.
 ///
 /// 输入是已经拷出的速度分量（节点交错），因此可以在后台线程执行：任务不
@@ -123,9 +169,7 @@ inline void write_spectrum(const std::vector<core::real_t> &velocity,
                            int dim, core::Index step, std::ostream &out)
 {
     const core::Index nodes = nx * ny * nz;
-    const double volume = static_cast<double>(nodes);
-    const int kmax = static_cast<int>(std::ceil(
-        std::sqrt(3.0) * 0.5 * static_cast<double>(std::max(nx, std::max(ny, nz)))));
+    const int kmax = spectrum_shell_max(nx, ny, nz);
     std::vector<double> shell(static_cast<std::size_t>(kmax) + 2, 0.0);
 
     for (int d = 0; d < dim; ++d)
@@ -138,37 +182,10 @@ inline void write_spectrum(const std::vector<core::real_t> &velocity,
                          static_cast<std::size_t>(d)];
 
         detail::fft3(field, nx, ny, nz);
-
-        for (core::Index z = 0; z < nz; ++z)
-        {
-            const int kz = (nz == 1) ? 0
-                                     : (z <= nz / 2 ? static_cast<int>(z)
-                                                    : static_cast<int>(z) - static_cast<int>(nz));
-            for (core::Index y = 0; y < ny; ++y)
-            {
-                const int ky = (y <= ny / 2 ? static_cast<int>(y)
-                                            : static_cast<int>(y) - static_cast<int>(ny));
-                for (core::Index x = 0; x < nx; ++x)
-                {
-                    const int kx = (x <= nx / 2 ? static_cast<int>(x)
-                                                : static_cast<int>(x) - static_cast<int>(nx));
-                    const double r = std::sqrt(
-                        static_cast<double>(kx * kx + ky * ky + kz * kz));
-                    const int k = static_cast<int>(r + 0.5);
-                    const auto &value = field[core::lattice_flat_index(
-                        core::LatticeIndex{static_cast<int>(x), static_cast<int>(y),
-                                           static_cast<int>(z)},
-                        static_cast<int>(nx), static_cast<int>(ny))];
-                    shell[static_cast<std::size_t>(k)] +=
-                        0.5 * std::norm(value) / (volume * volume);
-                }
-            }
-        }
+        accumulate_spectrum_shell(field, nx, ny, nz, shell);
     }
 
-    for (int k = 0; k <= kmax; ++k)
-        out << step << ',' << k << ',' << shell[static_cast<std::size_t>(k)]
-            << '\n';
+    write_spectrum_shells(step, kmax, shell, out);
 }
 
 /// Convenience overload for a live view: copies the components out and reuses

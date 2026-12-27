@@ -1,5 +1,7 @@
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 
+#include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/io/state_codec_pdf.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 namespace opencal::observers {
@@ -17,6 +19,27 @@ PdfObservationServices::macro(MacroRef where) const
     if (where.distribution >= sim_.blocks[where.block].distributions.size())
         return std::nullopt;
     return cached_view(where);
+}
+
+std::optional<domain::AnyFieldView> PdfObservationServices::field_snapshot(MacroRef where) const
+{
+    if (where.block >= sim_.blocks.size())
+        return std::nullopt;
+    auto &block = sim_.blocks[where.block];
+    if (where.distribution >= block.distributions.size())
+        return std::nullopt;
+    auto &distribution = block.distributions[where.distribution];
+    if (!distribution.macro_view)
+        return std::nullopt;
+    std::optional<domain::AnyFieldView> result;
+    dispatch_by_lattice(distribution.lattice_tag,
+                        [&](auto lat)
+                        {
+                            using lattice_type = typename decltype(lat)::type;
+                            io::PdfStateCodec<lattice_type> codec(*distribution.macro_view);
+                            result = codec.field_snapshot();
+                        });
+    return result;
 }
 
 std::optional<domain::MacroFieldView>

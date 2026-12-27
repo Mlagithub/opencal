@@ -55,41 +55,10 @@ LAYER_ALLOWED = {
     },
 }
 
-# Existing cross-layer includes accepted only for the listed files.  Each entry
-# names the header and the direction of its eventual migration so new edges
-# cannot be added silently.
-LEGACY_EXCEPTIONS = {
-    "include/OpenCAL/communication/moment_halo_exchange.hpp": {
-        "OpenCAL/pipeline/moment_block.hpp",
-        "OpenCAL/scheme/moment_scheme.hpp",
-    },
-    "include/OpenCAL/communication/halo_pack_moment.hpp": {
-        "OpenCAL/representation/moment/storage.hpp",
-        "OpenCAL/representation/moment/view.hpp",
-        "OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp",
-    },
-    "include/OpenCAL/communication/mpi_halo_exchange.hpp": {
-        "OpenCAL/pipeline/local_domain.hpp",
-    },
-    "include/OpenCAL/communication/halo_pack_cpu.hpp": {
-        "OpenCAL/pipeline/simulation_assembly.hpp",
-    },
-    "src/communication/mpi_halo_exchange.cpp": {
-        "OpenCAL/pipeline/simulation_assembly.hpp",
-    },
-    "src/communication/halo_pack_cpu.cpp": {
-        "OpenCAL/dynamics/equilibrium.hpp",
-    },
-    "src/core/config.cpp": {
-        "OpenCAL/io/logger.hpp",
-        "OpenCAL/pipeline/scheme_registry.hpp",
-        "OpenCAL/preprocessing/grid_from_zones.hpp",
-    },
-    "include/OpenCAL/observers/moment_observation_services.hpp": {
-        "OpenCAL/dynamics/rules/force_rule.hpp",
-        "OpenCAL/scheme/moment_scheme.hpp",
-    },
-}
+# Cross-layer includes that are still accepted.  The table is empty: no
+# historical exception remains, and any new edge must be fixed by moving the
+# shared interface or the representation adapter rather than whitelisting it.
+LEGACY_EXCEPTIONS = {}
 
 # Migration list for the remaining thin adapters.  The gate rejects any new
 # file that relies on these legacy tokens; existing files are reported only as
@@ -309,14 +278,14 @@ def check_specific_invariants(errors):
                     f"{path.relative_to(ROOT)} still calls {token}"
                 )
 
-    halo_header = INCLUDE / "communication" / "moment_halo_exchange.hpp"
+    halo_header = INCLUDE / "pipeline" / "moment" / "moment_halo_exchange.hpp"
     halo_text = read(halo_header)
     for method in ("validate_blocks", "plan_cross_rank_messages",
                    "plan_local_copies"):
         if method not in halo_text:
             errors.append(f"moment_halo_exchange.hpp is missing {method}")
 
-    halo_direction = INCLUDE / "communication" / "moment_halo_exchange.hpp"
+    halo_direction = INCLUDE / "pipeline" / "moment" / "moment_halo_exchange.hpp"
     if halo_direction.exists() and "neighbor" not in read(halo_direction):
         errors.append("moment_halo_exchange.hpp is missing neighbor direction checks")
 

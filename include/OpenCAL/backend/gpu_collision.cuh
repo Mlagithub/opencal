@@ -12,7 +12,10 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/backend/gpu_memory.hpp>
+#include <OpenCAL/domain/block_transform.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 
 namespace opencal::backend {
@@ -29,23 +32,19 @@ static constexpr uint64_t GPU_ERR_MACH_EXCEEDED     = 1ULL << 2;
 //  GpuGatherConfig — how a kernel turns a node into its Q neighbour indices
 // ============================================================================
 //
-//  内侧节点用 __constant__ 里的 gather 偏移（一次加法）；外侧节点贴着数组
-//  边界，必须按坐标回绕或在越界方向退化成半程反弹，与宿主
-//  gather_then_collapse 的无偏移路径逐行同义。两套语义放在同一个核里，
-//  由启动参数选择，避免两份碰撞代码各自演化。
+//  每个块把自己的几何变换作为值参数传进内核，邻居偏移由该块的局部尺寸推导，
+//  因此同一进程里的不同尺寸块各自使用自己的变换，不依赖进程级共享表。
+//  内侧节点按块内偏移做一次加法；外侧节点贴着数组边界，必须按坐标回绕或在
+//  越界方向退化成半程反弹，与宿主 gather_then_collapse 的无偏移路径逐行同义。
+//  两套语义放在同一个核里，由启动参数选择，避免两份碰撞代码各自演化。
 
 struct GpuGatherConfig {
     enum Mode : int {
-        Offsets = 0,        ///< idx + d_gather_offset（要求 Q 个邻居都在数组内）
+        Offsets = 0,        ///< 按块内偏移取邻居（要求 Q 个邻居都在本块数组内）
         BoundsChecked = 1,  ///< 坐标回绕 + 越界方向半程反弹
     };
 
-    core::Index nx = 1;
-    core::Index ny = 1;
-    core::Index nz = 1;
-    int per_x = 0;
-    int per_y = 0;
-    int per_z = 0;
+    domain::BlockTransform transform{};
     int mode = Offsets;
     /// 标志场（设备指针）。BoundsChecked 分支用它识别物理面包络：包络没有
     /// 发送方，读到它等于读到一块无人更新的内存，必须与越界一样走壁面闭合。
@@ -77,6 +76,24 @@ launch_composed_collision_kernel(
     core::Index         N_stride,
     int                 parity,
     GpuGatherConfig     gather);
+
+// ============================================================================
+//  GpuStreamConfig — geometry needed by the in-place streaming pass
+// ============================================================================
+
+struct GpuStreamConfig
+{
+    domain::BlockTransform transform{};
+    const uint8_t *flags = nullptr;
+    const uint8_t *inner_mask = nullptr;
+};
+
+/// Move one phase of a distribution from the current parity layout to the
+/// streamed next parity layout in place. Must run on the compute stream before
+/// the collision kernel that consumes that phase.
+void launch_gpu_pdf_stream(LatticeTag tag, core::real_t *d_pdfs, core::Index N_total,
+                           GpuStreamConfig config, int parity, PdfStreamPhase phase,
+                           cudaStream_t stream);
 
 // ============================================================================
 //  launch_gpu_collision — host-callable kernel dispatch

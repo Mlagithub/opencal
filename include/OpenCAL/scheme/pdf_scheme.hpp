@@ -21,6 +21,7 @@
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/pdf_collision_operator.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/interfaces/IPdfEngine.hpp>
@@ -29,7 +30,9 @@
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
+#include <OpenCAL/pipeline/sweep_scheduler.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
+#include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <configweave/config.h>
@@ -78,6 +81,18 @@ public:
     /// 标志场：碰撞拉取要用它区分“可用邻居”和“物理面包络”。包络格点没有
     /// 发送方，读它等于读一块没人更新的内存，必须按壁面闭合处理。
     virtual void set_flag_field(const domain::FlagField* /*flags*/) {}
+
+    /// 两阶段流式所需的节点划分；必须在执行第一步前绑定。
+    virtual void set_stream_partition(
+        std::shared_ptr<const opencal::representation::pdf::PdfStreamPartition> /*partition*/)
+    {
+    }
+
+    /// 按材质编号解析的物性表；非空时流体碰撞按节点求值粘度。
+    virtual void set_material_properties(const dynamics::MaterialPropertyTable * /*properties*/,
+                                         const std::int16_t * /*material_ids*/)
+    {
+    }
 };
 
 /**
@@ -90,23 +105,17 @@ public:
  */
 class PdfScheme : public IPdfScheme, public ISweepHost {
 public:
-    /// A sweep paired with an optional label, pre-resolved perf index and the
-    /// stability interface resolved once at registration.
-    struct LabeledSweep {
-        std::shared_ptr<core::ISweep> sweep;
-        std::string label;
-        size_t perf_id = pipeline::PerformanceRegistry::kNoSweep;
-        /// Cached IStabilitySweep view (null when the sweep has no mask), so
-        /// the stability check does not downcast every step.
-        core::IStabilitySweep* stability = nullptr;
-    };
+  using LabeledSweep = pipeline::SweepScheduler::LabeledSweep;
 
-    explicit PdfScheme(pipeline::PerformanceRegistry& perf)
-        : perf_registry_(perf) {}
+  explicit PdfScheme(pipeline::PerformanceRegistry &perf) : perf_registry_(perf), scheduler_(perf)
+  {
+      scheduler_.set_reconstruct_hook([this]() { clear_force_fields(); });
+      scheduler_.set_swap_hook([this]() { time_step_.advance(); });
+  }
 
-    /// Override the logical stage order.  The default is the distribution
-    /// order: pre-collision, halo, boundaries, fused update, post-collision,
-    /// swap.
+    /// Override the logical stage order.  The default overlaps the inner
+    /// collision batch with the posted halo transfers, then waits for the
+    /// halo before applying boundaries and the outer collision batch.
     void set_schedule(core::StepSchedule schedule) {
         schedule_ = std::move(schedule);
     }
@@ -116,14 +125,28 @@ public:
                  core::span<const core::Index> nodes,
                  int parity) override;
 
-    bool step_completed() const override { return last_step_committed_; }
+    void stream(int /*current_parity*/, PdfStreamPhase /*phase*/) override
+    {
+        throw std::logic_error("PdfScheme: streaming is performed by each distribution engine");
+    }
+
+    bool step_completed() const override
+    {
+        return scheduler_.step_completed();
+    }
     core::Index step_index() const override { return time_step_.step(); }
     int current_parity() const override { return time_step_.parity(); }
     void set_clock(core::Index step, int parity) override {
         time_step_.set_step(step, parity);
+        // 恢复后的检查节拍从零开始：恢复前累计的错误掩码与步计数属于旧
+        // 时间线，若带入新时间线会让下一次集合判定提前触发并误报旧错误。
+        scheduler_.clear_pending_stability();
     }
     void sync_host_state() override;
-    std::uint64_t last_error_mask() const override { return last_error_mask_; }
+    std::uint64_t last_error_mask() const override
+    {
+        return scheduler_.last_error_mask();
+    }
 
     // =========================================================================
     // Registration — one entry point, phase-mapped
@@ -134,35 +157,13 @@ public:
     bool add_sweep(SweepPhase phase,
                    std::shared_ptr<core::ISweep> sweep,
                    std::string label = "") override {
-        if (!sweep)
-            return false;
+        return scheduler_.add_sweep(phase, std::move(sweep), std::move(label));
+    }
 
-        std::vector<LabeledSweep>* bucket = nullptr;
-        switch (phase) {
-        case SweepPhase::PreCollision:
-            bucket = &pre_collision_sweeps_;
-            break;
-        case SweepPhase::Boundary:
-            bucket = &boundary_sweeps_;
-            break;
-        case SweepPhase::InnerCollision:
-            bucket = &inner_collision_sweeps_;
-            break;
-        case SweepPhase::OuterCollision:
-            bucket = &outer_collision_sweeps_;
-            break;
-        case SweepPhase::PostCollision:
-            bucket = &post_collision_sweeps_;
-            break;
-        default:
-            return false;
-        }
-
-        size_t pid = perf_registry_.ensure_sweep(label);
-        auto* stability = dynamic_cast<core::IStabilitySweep*>(sweep.get());
-        bucket->push_back(
-            {std::move(sweep), std::move(label), pid, stability});
-        return true;
+    /// Read-only view of the sweeps registered in one phase bucket.
+    const std::vector<LabeledSweep> &sweeps_for(SweepPhase phase) const
+    {
+        return scheduler_.sweeps_for(phase);
     }
 
     /// Register a per-component ForceView for automatic clearing each step.
@@ -176,26 +177,30 @@ public:
 
     void set_halo_exchange(std::function<void(int)> begin_fn,
                            std::function<void()> end_fn) {
-        halo_begin_ = std::move(begin_fn);
-        halo_end_ = std::move(end_fn);
+        scheduler_.set_halo_exchange(std::move(begin_fn), std::move(end_fn));
     }
 
     void set_crash_handler(std::function<void(uint64_t)> dump_fn) {
-        crash_handler_ = std::move(dump_fn);
+        scheduler_.set_crash_handler(std::move(dump_fn));
     }
 
     void set_rollback_handler(std::function<void()> rollback_fn) {
-        rollback_handler_ = std::move(rollback_fn);
+        scheduler_.set_rollback_handler(std::move(rollback_fn));
     }
 
-    /// Set the interval (in steps) for cross-rank stability Allreduce.
-    /// 1 = every step, 0 or negative = disabled.
+    /// Set the interval (in steps) between cross-rank stability reductions.
+    /// Values of 1 or less reduce every step; larger values accumulate local
+    /// masks and reduce only on check steps so non-check steps stay free of
+    /// collective communication.
     void set_stability_check_interval(core::Index interval) {
-        stability_check_interval_ = interval;
+        scheduler_.set_stability_check_interval(interval);
     }
 
     /// Enable / disable MPI cross-rank stability reduction.
-    void set_mpi_enabled(bool enabled) { mpi_enabled_ = enabled; }
+    void set_mpi_enabled(bool enabled)
+    {
+        scheduler_.set_mpi_enabled(enabled);
+    }
 
     pipeline::PerformanceRegistry& perf_registry() { return perf_registry_; }
     const pipeline::PerformanceRegistry& perf_registry() const {
@@ -203,46 +208,20 @@ public:
     }
 
 private:
-    void run_sweeps(const std::vector<LabeledSweep>& sweeps,
-                    SweepPhase phase,
-                    int parity,
-                    core::Index step);
+  void clear_force_fields();
 
-    /// Aggregates the per-sweep error masks (with the configured MPI
-    /// reduction) and runs the crash/rollback handlers when one is set.
-    bool stability_ok();
+  std::vector<domain::ForceView> force_fields_;
 
-    std::vector<LabeledSweep> pre_collision_sweeps_;
-    std::vector<LabeledSweep> boundary_sweeps_;
-    std::vector<LabeledSweep> inner_collision_sweeps_;
-    std::vector<LabeledSweep> outer_collision_sweeps_;
-    std::vector<LabeledSweep> post_collision_sweeps_;
+  pipeline::PerformanceRegistry &perf_registry_;
 
-    std::vector<domain::ForceView> force_fields_;
+  pipeline::SweepScheduler scheduler_;
 
-    pipeline::PerformanceRegistry& perf_registry_;
+  pipeline::TimeStepManager time_step_;
 
-    pipeline::TimeStepManager time_step_;
-
-    core::StepSchedule schedule_{
-        StepStage::Reconstruct,
-        StepStage::ExchangeHalo,
-        StepStage::ApplyBoundary,
-        StepStage::Update,
-        StepStage::EvaluateMoments,
-        StepStage::Swap};
-
-    std::function<void(int)> halo_begin_;
-    std::function<void()> halo_end_;
-    std::function<void(uint64_t)> crash_handler_;
-    std::function<void()> rollback_handler_;
-
-    core::Index stability_check_interval_ = 1;
-    core::Index steps_since_stability_check_ = 0;
-    bool mpi_enabled_ = false;
-
-    bool last_step_committed_ = true;
-    std::uint64_t last_error_mask_ = 0;
+  core::StepSchedule schedule_{StepStage::Reconstruct,     StepStage::BeginHalo,
+                               StepStage::InnerCollision,  StepStage::EndHalo,
+                               StepStage::ApplyBoundary,   StepStage::OuterCollision,
+                               StepStage::EvaluateMoments, StepStage::Swap};
 };
 
 /**
@@ -294,6 +273,20 @@ public:
 
     bool step_completed() const override { return err_mask_ == 0; }
 
+    /// Stream one phase of the distribution before the collision batch that
+    /// consumes its streamed slots.
+    void stream(int current_parity, PdfStreamPhase phase) override
+    {
+        opencal::representation::pdf::stream_pdf_in_place<Lattice>(
+            pdfs_, current_parity, flag_field_, stream_partition_.get(), phase);
+    }
+
+    void set_stream_partition(
+        std::shared_ptr<const opencal::representation::pdf::PdfStreamPartition> partition) override
+    {
+        stream_partition_ = std::move(partition);
+    }
+
     // ── Fused collide-and-stream ────────────────────────────────────────
 
     void collide_and_stream_batch(core::span<const core::Index> indices,
@@ -306,6 +299,8 @@ public:
         context.offsets = offsets_;
         context.channels = channels_;
         context.flag_field = flag_field_;
+        context.material_properties = material_properties_;
+        context.material_ids = material_ids_;
         collision_op_->relax(pdfs_, indices, context);
         // 一个 step 会跑 inner、outer 两批；累计而不是覆盖，否则后一批会把
         // 前一批发现的失败抹掉（mask 在 Reconstruct 阶段统一清零）。
@@ -362,6 +357,13 @@ public:
     }
     const dynamics::ChannelStorage* channels() const { return channels_; }
 
+    void set_material_properties(const dynamics::MaterialPropertyTable *properties,
+                                 const std::int16_t *material_ids) override
+    {
+        material_properties_ = properties;
+        material_ids_ = material_ids;
+    }
+
     void set_offsets(const domain::NeighborOffsets<Lattice>* off) {
         offsets_ = off;
     }
@@ -404,6 +406,9 @@ private:
     const domain::NeighborOffsets<Lattice>* offsets_ = nullptr;
     const dynamics::ChannelStorage* channels_ = nullptr;
     const domain::FlagField* flag_field_ = nullptr;
+    const dynamics::MaterialPropertyTable *material_properties_ = nullptr;
+    const std::int16_t *material_ids_ = nullptr;
+    std::shared_ptr<const opencal::representation::pdf::PdfStreamPartition> stream_partition_;
     BackendKind backend_ = BackendKind::CpuSerial;
     std::uint64_t err_mask_ = 0;
 };

@@ -12,9 +12,12 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/backend/gpu_memory.hpp>
+#include <OpenCAL/communication/gpu_halo_stream.hpp>
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -51,6 +54,10 @@ struct DeviceDistribution {
     /// Named scalar fields (e.g. temperature for thermal LBM)
     std::unordered_map<std::string, DeviceFieldStorage> scalar_storages;
 
+    /// Device-side stability error mask accumulated by collision kernels.
+    /// Reset at the start of every step by whichever collision sweep runs.
+    std::shared_ptr<std::uint64_t> error_mask;
+
     DeviceDistribution(DeviceFieldStorage pdf, DeviceFieldStorage macro)
         : pdf_storage(std::move(pdf)), macro_storage(std::move(macro)) {}
 };
@@ -60,13 +67,47 @@ struct DeviceDistribution {
 // ============================================================================
 
 struct DeviceAssembly {
+    DeviceAssembly() = default;
+    ~DeviceAssembly()
+    {
+        if (compute_stream != nullptr)
+            cudaStreamDestroy(compute_stream);
+    }
+    DeviceAssembly(const DeviceAssembly &) = delete;
+    DeviceAssembly &operator=(const DeviceAssembly &) = delete;
+    DeviceAssembly(DeviceAssembly &&other) noexcept
+        : gpu_id(other.gpu_id), compute_stream(other.compute_stream),
+          halo_stream(std::move(other.halo_stream)), distributions(std::move(other.distributions)),
+          pinned_guards(std::move(other.pinned_guards))
+    {
+        other.compute_stream = nullptr;
+    }
+    DeviceAssembly &operator=(DeviceAssembly &&other) noexcept
+    {
+        if (this != &other)
+        {
+            if (compute_stream != nullptr)
+                cudaStreamDestroy(compute_stream);
+            gpu_id = other.gpu_id;
+            compute_stream = other.compute_stream;
+            halo_stream = std::move(other.halo_stream);
+            distributions = std::move(other.distributions);
+            pinned_guards = std::move(other.pinned_guards);
+            other.compute_stream = nullptr;
+        }
+        return *this;
+    }
+
     /// CUDA device ordinal (0 … device_count-1)
     int gpu_id = 0;
 
     /// Primary stream: collision kernel launches, H2D/D2H transfers.
-    /// Halo pack/unpack runs here too: it reads and writes the same device
-    /// buffers as the collision, so one stream is what keeps them ordered.
     cudaStream_t compute_stream = nullptr;
+
+    /// Dedicated halo stream and the two events ordering it against
+    /// compute_stream.  Shared with the halo codecs bound to this device so
+    /// their pack/unpack kernels use the same dependency points.
+    std::shared_ptr<communication::GpuHaloStream> halo_stream;
 
     /// One DeviceDistribution per LBM distribution (fluid, thermal, …)
     std::vector<DeviceDistribution> distributions;

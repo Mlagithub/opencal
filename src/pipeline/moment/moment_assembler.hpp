@@ -36,12 +36,15 @@ namespace opencal::pipeline
       private:
         struct BuildState;
         void prepare_geometry(BuildState &state);
-        void validate_configuration_and_links(BuildState &state);
+        void validate_configuration(BuildState &state);
         void collect_local_block_domains(BuildState &state);
+        void build_local_cut_link_plans(BuildState &state);
         void build_topology_and_projector(BuildState &state);
         void build_blocks(BuildState &state);
         void configure_forcing_and_collision(BuildState &state);
         void attach_gpu(BuildState &state);
+        void validate_couplings(BuildState &state);
+        void apply_couplings(BuildState &state);
         void project_boundaries(BuildState &state);
         void setup_observers(BuildState &state);
 

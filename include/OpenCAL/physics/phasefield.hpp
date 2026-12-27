@@ -339,7 +339,7 @@ public:
                 // Scalar PDF — linear equilibrium at u=0
                 for (int q = 0; q < SL::Q; ++q) {
                     core::real_t geq = compute_geq_scalar<SL>(q, phi_init, u_zero_s);
-                    pdfs_t.f(i, q, 0) = pdfs_t.f(i, q, 1) = geq;
+                    pdfs_t.write(i, q, 0) = geq;
                 }
             } // ── End Pass 1 ──
 
@@ -495,12 +495,12 @@ public:
                                 g_init = (FL::w_at(0) - core::real_t(1)) * rho_n;
                             else
                                 g_init = FL::w_at(q) * rho_n;
-                            pdfs.f(i, q, 0) = pdfs.f(i, q, 1) = g_init;
+                            pdfs.write(i, q, 0) = g_init;
                         } else {
                             // Standard BGK well-balanced init:
                             //   g_i(x,0) = w_i · ρ(φ(x + c_i))
                             // After streaming: Σ f_in = ρ(x), Σ c_i f_in = 0 (exact).
-                            pdfs.f(i, q, 0) = pdfs.f(i, q, 1) = FL::w_at(q) * rho_n;
+                            pdfs.write(i, q, 0) = FL::w_at(q) * rho_n;
                         }
                     }
                 }
@@ -550,21 +550,31 @@ public:
             ASSERT_ENSURE(td.force_view.has_value(), InvalidArgument, "force_view",
                           "PhaseField: scalar distribution has no force view");
 
-            // Bind channels for the scalar distribution
+            // Bind channels for the scalar distribution through the block-wide
+            // registry so each tag receives a distinct slot handle.
             auto& ch = td.channels;
-            ch.bind_out<dynamics::channel::OrderParameter>(phi_view.data());
+            auto &registry = blk.channel_registry;
+            const auto phi_handle = registry.register_channel<dynamics::channel::OrderParameter>(
+                "phase_field.order_parameter");
+            ch.bind_out(phi_handle, phi_view.data());
 
             // λn: D components from ForceView (zero copy)
             {
                 const core::real_t* lambda_n[3] = {};
                 for (int d = 0; d < SL::D; ++d)
                     lambda_n[d] = td.force_view->component_data(d);
-                ch.bind_vector_in<dynamics::channel::LambdaN<SL::D>>(lambda_n);
+                const auto lambda_handle =
+                    registry.register_channel<dynamics::channel::LambdaN<SL::D>>(
+                        "phase_field.lambda_n");
+                ch.bind_vector_in(lambda_handle, lambda_n);
             }
 
             // Advection velocity: peer fluid distribution's MacroView
-            adv_handle_ = ch.bind_macro(&*fd.macro_view);
-
+            const auto adv_channel =
+                registry.register_channel<dynamics::channel::AdvectionVelocity>(
+                    "phase_field.advection_velocity");
+            ch.bind_macro(adv_channel, &*fd.macro_view);
+            adv_handle_ = adv_channel.slot;
         }
     }
 

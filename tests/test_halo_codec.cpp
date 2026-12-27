@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <OpenCAL/communication/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -37,10 +37,9 @@ TEST(HaloCodec, FullPdfRoundTrip) {
 
     for (core::Index n = 0; n < 4; ++n)
         for (int q = 0; q < Lattice::Q; ++q)
-            for (int p = 0; p < 2; ++p)
-                view.f(n, q, p) = 1000.0 * p + 100.0 * n + q;
+            view.write(n, q, 0) = 100.0 * n + q;
 
-    communication::FullPdfPack strategy;
+    pipeline::pdf::FullPdfPack strategy;
     auto codec = strategy.make_codec(dist);
     ASSERT_TRUE(codec != nullptr);
     EXPECT_EQ(codec->payload_size(), static_cast<core::Index>(Lattice::Q));
@@ -90,7 +89,7 @@ TEST(HaloCodec, MacroscopicRoundTripReconstructsEquilibrium) {
         dist.macro_view->uy(n) = uy;
     }
 
-    communication::MacroscopicPack strategy;
+    pipeline::pdf::MacroscopicPack strategy;
     auto codec = strategy.make_codec(dist);
     ASSERT_TRUE(codec != nullptr);
     EXPECT_EQ(codec->payload_size(), 3u);
@@ -121,7 +120,7 @@ TEST(HaloCodec, MacroscopicRejectsDistributionWithoutMacro) {
     auto& dist = sim.block().add_fluid_distribution("f", LatticeTag::D2Q9,
                                                     /*has_force=*/false,
                                                     /*has_macro=*/false);
-    communication::MacroscopicPack strategy;
+    pipeline::pdf::MacroscopicPack strategy;
     EXPECT_THROW(strategy.make_codec(dist), std::invalid_argument);
 }
 

@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/communication/halo_topology_builder.hpp>
+#include <OpenCAL/communication/block_halo_plan.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
@@ -27,29 +28,7 @@ namespace opencal::communication
                                                   std::vector<core::Index> &out_send,
                                                   std::vector<core::Index> &out_recv)
     {
-        const core::LatticeIndex offset = lattice_offset(lattice_tag, direction);
-        if (offset.x == 0 && offset.y == 0 && offset.z == 0)
-            return; // rest particle — no face
-
-        const domain::GridGeometry memory_grid(block.nx(), block.ny(), block.nz());
-
-        // Delegate face-layer range computation to BlockDomain
-        auto fe = block.face_extent(offset);
-
-        core::Index face_nodes = fe.send_box.volume();
-        out_send.reserve(out_send.size() + face_nodes);
-        out_recv.reserve(out_recv.size() + face_nodes);
-
-        // Row-major traversal: z -> y -> x
-        for (int iz = fe.send_box.lo.z; iz < fe.send_box.hi.z; ++iz)
-            for (int iy = fe.send_box.lo.y; iy < fe.send_box.hi.y; ++iy)
-                for (int ix = fe.send_box.lo.x; ix < fe.send_box.hi.x; ++ix)
-                    out_send.push_back(memory_grid.flat_index(core::LatticeIndex{ix, iy, iz}));
-
-        for (int iz = fe.recv_box.lo.z; iz < fe.recv_box.hi.z; ++iz)
-            for (int iy = fe.recv_box.lo.y; iy < fe.recv_box.hi.y; ++iy)
-                for (int ix = fe.recv_box.lo.x; ix < fe.recv_box.hi.x; ++ix)
-                    out_recv.push_back(memory_grid.flat_index(core::LatticeIndex{ix, iy, iz}));
+        append_halo_face_nodes(block, lattice_tag, direction, out_send, out_recv);
     }
 
     // ============================================================================

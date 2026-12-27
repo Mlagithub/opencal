@@ -41,7 +41,7 @@ int dir_of(int cx, int cy) {
 
 /// 4×4 周期 x 网格：底排是壁面，其余是流体。
 struct PeriodicWallGrid {
-    std::array<core::real_t, 2 * Lattice::Q * kN> pdfs{};
+    std::array<core::real_t, Lattice::Q * kN> pdfs{};
     domain::FlagField flags{kN};
     std::array<Index, kNx> wall{at(0, 0), at(1, 0), at(2, 0), at(3, 0)};
     std::array<core::real_t, kN> rho{};

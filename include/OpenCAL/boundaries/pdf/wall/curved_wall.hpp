@@ -1,10 +1,11 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/boundary_spec.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/preprocessing/link_detector.hpp>
 #include <OpenCAL/boundaries/pdf/wall/interpolated_bb.hpp>
 #include <memory>
@@ -29,30 +30,28 @@ namespace opencal::boundaries::pdf::wall {
 template <typename Lattice>
 class CurvedWall : public DistributionBoundaryCondition {
 public:
-    /// Standard factory constructor (matches IBoundaryCondition registry builder signature).
-    CurvedWall(opencal::representation::pdf::PdfView<Lattice>& pdfs,
-               opencal::representation::pdf::MacroView& /*macro*/,
-               const domain::FlagField& flag_field,
-               core::span<const core::Index> /*indices*/,
-               const preprocessing::ZoneDescriptor& zd,
-               core::Index Nx, core::Index Ny, core::Index Nz)
-    {
-        // Run LinkDetector on the cold path to compute cut-links
-        if (zd.indicator) {
-            preprocessing::LinkDetector<Lattice> detector(
-                flag_field, *zd.indicator,
-                Nx, Ny, Nz,
-                zd.domain_min, zd.dx);
-            auto links = detector.detect();
-            auto cut_links = preprocessing::LinkDetector<Lattice>::by_wall(links);
-            ibb_ = std::make_unique<InterpolatedBB<Lattice>>(pdfs, std::move(cut_links));
-        } else {
-            // No indicator — create an empty IBB (no cut-links → no-op)
-            ibb_ = std::make_unique<InterpolatedBB<Lattice>>(
-                pdfs,
-                std::unordered_map<core::Index, std::vector<core::SurfaceData>>{});
-        }
-    }
+  /// Projector constructor driven by the shared boundary spec.
+  CurvedWall(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+             opencal::representation::pdf::MacroView & /*macro*/,
+             const domain::FlagField &flag_field, const BoundarySpec &spec, core::Index Nx,
+             core::Index Ny, core::Index Nz)
+  {
+      // Run LinkDetector on the cold path to compute cut-links
+      if (spec.indicator)
+      {
+          preprocessing::LinkDetector<Lattice> detector(flag_field, *spec.indicator, Nx, Ny, Nz,
+                                                        spec.domain_min, spec.spacing);
+          auto links = detector.detect();
+          auto cut_links = preprocessing::LinkDetector<Lattice>::by_wall(links);
+          ibb_ = std::make_unique<InterpolatedBB<Lattice>>(pdfs, std::move(cut_links));
+      }
+      else
+      {
+          // No indicator — create an empty IBB (no cut-links → no-op)
+          ibb_ = std::make_unique<InterpolatedBB<Lattice>>(
+              pdfs, std::unordered_map<core::Index, std::vector<core::SurfaceData>>{});
+      }
+  }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {
         if (stage != StepStage::ApplyBoundary) return;
@@ -67,24 +66,9 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D2Q9,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::CurvedWall, cw_d2q9);
-OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D3Q19,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::CurvedWall, cw_d3q19);
-OPENCAL_REGISTER_BOUNDARY(CurvedWall, core::lattice::D3Q27,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::CurvedWall, cw_d3q27);
+OPENCAL_REGISTER_PDF_BOUNDARY(CurvedWall, core::lattice::D2Q9, BoundaryKind::CurvedWall, cw_d2q9);
+OPENCAL_REGISTER_PDF_BOUNDARY(CurvedWall, core::lattice::D3Q19, BoundaryKind::CurvedWall, cw_d3q19);
+OPENCAL_REGISTER_PDF_BOUNDARY(CurvedWall, core::lattice::D3Q27, BoundaryKind::CurvedWall, cw_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::wall

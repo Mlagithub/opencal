@@ -76,19 +76,27 @@ void KineticEnergySpectrum::process(core::Index step, int /*parity*/) const
             }));
         return;
     }
-    if (stage->velocity.empty())
+    if (stage->velocity.empty() && !stage->has_shell_energy)
         return;
 
     const std::string path = path_;
-    const std::size_t payload =
-        stage->velocity.size() * sizeof(core::real_t);
+    const std::size_t payload = stage->has_shell_energy
+                                    ? stage->shell_energy.size() * sizeof(double)
+                                    : stage->velocity.size() * sizeof(core::real_t);
     auto writer = [path, step](const MomentSpectrumStage& staged) -> bool {
         std::ofstream out(path, std::ios::app);
         if (!out.is_open())
             return false;
-        opencal::observers::moment::write_spectrum(
-            staged.velocity, staged.nx, staged.ny, staged.nz, staged.dim,
-            step, out);
+        if (staged.has_shell_energy)
+        {
+            opencal::observers::moment::write_spectrum_shells(step, staged.shell_max,
+                                                              staged.shell_energy, out);
+        }
+        else
+        {
+            opencal::observers::moment::write_spectrum(staged.velocity, staged.nx, staged.ny,
+                                                       staged.nz, staged.dim, step, out);
+        }
         return static_cast<bool>(out);
     };
 

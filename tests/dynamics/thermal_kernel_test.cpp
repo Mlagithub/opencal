@@ -7,6 +7,7 @@
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <array>
@@ -129,7 +130,7 @@ TEST(ThermalKernel, UniformStateIsReproducedAndMacroIsWritten)
     const core::Index nx = 2;
     const core::Index ny = 2;
     const core::Index n = nx * ny;
-    domain::FieldStorage g_storage(n, 2 * kQ);
+    domain::FieldStorage g_storage(n, kQ);
     domain::FieldStorage temperature_storage(n, 1);
     domain::FieldStorage macro_storage(n, 4);
     opencal::representation::pdf::PdfView<TL> g(g_storage, nx, ny, 1);
@@ -146,10 +147,10 @@ TEST(ThermalKernel, UniformStateIsReproducedAndMacroIsWritten)
         for (int i = 0; i < kQ; ++i) {
             const core::real_t geq =
                 dynamics::thermal::compute_geq<TL>(i, T0, Force{});
-            g.f(idx, i, 0) = geq;
-            g.f(idx, i, 1) = geq;
+            g.write(idx, i, 0) = geq;
         }
     }
+    opencal::representation::pdf::stream_pdf_in_place<TL>(g, 0, nullptr);
 
     const dynamics::thermal::ThermalMacroWriter<TL> writer{temperature,
                                                            fluid_macro};
@@ -165,8 +166,7 @@ TEST(ThermalKernel, UniformStateIsReproducedAndMacroIsWritten)
     for (core::Index idx = 0; idx < n; ++idx) {
         EXPECT_DOUBLE_EQ(temperature(idx), T0);
         for (int i = 0; i < kQ; ++i)
-            EXPECT_NEAR(g.f(idx, i, 1),
-                        dynamics::thermal::compute_geq<TL>(i, T0, Force{}),
+            EXPECT_NEAR(g.read(idx, i, 1), dynamics::thermal::compute_geq<TL>(i, T0, Force{}),
                         core::real_t(1e-14));
     }
 }

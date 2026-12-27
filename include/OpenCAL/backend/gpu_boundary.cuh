@@ -70,15 +70,11 @@ __global__ void launch_moving_wall_kernel(
     GpuWallTopology     topology,
     int                 parity);
 
-/// Periodic boundary: copies PDFs from src nodes to dst nodes.
-/// d_src_dst_map is interleaved: [src0, dst0, src1, dst1, ...].
+/// Periodic boundary: copies PDFs from source nodes to destination nodes.
+/// d_pair_map is interleaved: [source0, destination0, source1, destination1, ...].
 template <typename Lattice>
-__global__ void launch_periodic_kernel(
-    core::real_t*       d_pdfs,
-    const core::Index*  d_src_dst_map,
-    core::Index         N_pairs,
-    core::Index         N_total,
-    int                 parity);
+__global__ void launch_periodic_kernel(core::real_t *d_pdfs, const core::Index *d_pair_map,
+                                       core::Index N_pairs, core::Index N_total, int parity);
 
 /// Zero-gradient outlet: every node copies its whole distribution from the
 /// donor one node inside the domain, matching the host implementation.

@@ -111,8 +111,6 @@ void write_pdf_state(SimulationAssembly::Distribution &d,
         }
     }
 
-    core::real_t *const base = pdfs.data();
-    const core::Index QN = static_cast<core::Index>(Lattice::Q) * f.n;
     for (core::Index i = 0; i < f.n; ++i)
     {
         if (!f.written[i])
@@ -126,8 +124,7 @@ void write_pdf_state(SimulationAssembly::Distribution &d,
         {
             const core::real_t feq =
                 dynamics::compute_feq<Lattice>(q, f.rho[i], u);
-            base[static_cast<core::Index>(q) * f.n + i] = feq;
-            base[QN + static_cast<core::Index>(q) * f.n + i] = feq;
+            pdfs.write(i, q, 0) = feq;
         }
     }
 }

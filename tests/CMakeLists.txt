@@ -7,12 +7,17 @@ add_executable(opencal_tests
     test_step_schedule.cpp
     test_driver_observer_gating.cpp
     test_model_definition.cpp
+    test_install_headers.cpp
     test_moment_scheme.cpp
     test_scheme_factory.cpp
+    test_channel_registry.cpp
+    test_coupling_dag.cpp
+    test_material_property.cpp
     test_moment_halo_pack.cpp
     test_moment_io.cpp
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
+    test_gpu_halo_exchange.cpp
     test_checkpoint_codec.cpp
     test_export_sink.cpp
     test_async_export.cpp
@@ -28,10 +33,14 @@ add_executable(opencal_tests
     test_cut_link_index.cpp
     test_force_accumulator.cpp
     test_moment_kernel.cpp
+    test_grid_transfer_operator.cpp
+    test_level_hierarchy.cpp
     test_moment_boundaries.cpp
     test_moment_pressure_outlet.cpp
     test_moment_block_assembly.cpp
     test_domain_geometry.cpp
+    test_preprocessing_blocks.cpp
+    test_cut_link_plan.cpp
     test_domain_scalability.cpp
     test_face_direction.cpp
     test_moment_config_validation.cpp
@@ -41,13 +50,19 @@ add_executable(opencal_tests
     test_moment_gpu_parity.cpp
     test_geometry_builder.cpp
     test_pdf_collision_operator.cpp
+    test_pdf_stability.cpp
+    test_pdf_single_buffer_pipeline.cpp
     test_boundary_condition.cpp
+    test_boundary_spec.cpp
     test_wall_periodic_neighbour.cpp
     test_initial_conditions.cpp
+    test_thermal_convection.cpp
     test_convergence_monitor.cpp
     communication/test_domain_decomposer.cpp
     communication/test_global_reduce.cpp
     communication/test_halo_tag_codec.cpp
+    communication/test_block_halo_plan.cpp
+    communication/test_halo_message_stats.cpp
     communication/test_moment_mpi_halo.cpp
     dynamics/capability_table_test.cpp
     dynamics/capability_matrix_test.cpp
@@ -94,10 +109,14 @@ target_precompile_headers(opencal_tests PRIVATE
 # 头文件守卫变成空操作，断言宏会丢失，因此这些源文件跳过预编译头。
 set_source_files_properties(
     test_domain_geometry.cpp
+    test_preprocessing_blocks.cpp
+    test_cut_link_plan.cpp
     test_domain_scalability.cpp
     test_grid_validation.cpp
     communication/test_domain_decomposer.cpp
     communication/test_halo_tag_codec.cpp
+    communication/test_block_halo_plan.cpp
+    communication/test_halo_message_stats.cpp
     communication/test_moment_mpi_halo.cpp
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
@@ -137,7 +156,9 @@ if(OPENCAL_ENABLE_MPI)
         foreach(mpi_case
                 "GlobalReduce.*"
                 "MpiSymmetry.*"
-                "MpiRealTwo.*")
+                "MpiRealTwo.*"
+                "MpiStability.*"
+                "MpiAmr.*")
             string(REPLACE "*" "" mpi_case_name "${mpi_case}")
             string(REPLACE "." "_" mpi_case_name "${mpi_case_name}")
             add_test(
@@ -166,6 +187,16 @@ if(Python3_Interpreter_FOUND)
         NAME GeometryLayerDependencies
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/check_layer_dependencies.py)
+    if(OPENCAL_ENABLE_MPI AND MPIEXEC_EXECUTABLE)
+        add_test(
+            NAME CutLinkGeometryParity
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/tests/verify_cut_link_parity.py
+                    $<TARGET_FILE:opencal_examples>
+                    ${MPIEXEC_EXECUTABLE})
+        set_tests_properties(CutLinkGeometryParity
+            PROPERTIES TIMEOUT 300)
+    endif()
 else()
     message(STATUS "Python 3 not found; skipping the optional geometry layer dependency gate")
 endif()

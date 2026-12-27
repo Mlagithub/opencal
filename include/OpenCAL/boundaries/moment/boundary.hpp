@@ -74,12 +74,10 @@ namespace opencal::boundaries::moment
         std::uint64_t step{0};
     };
 
-    /// Moment condition spec: the shared patch description plus the kind the
-    /// moment registry selects on.
-    struct BoundarySpec : boundaries::BoundarySpec
-    {
-        BoundaryKind kind{BoundaryKind::BounceBack};
-    };
+    /// Moment conditions consume the shared boundary description directly; the
+    /// kind travels inside the spec, so no representation-specific mirror type
+    /// is needed.
+    using BoundarySpec = boundaries::BoundarySpec;
 
     template <int D, class MacroT, class PiT>
     class IMomentBoundary

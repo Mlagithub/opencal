@@ -9,7 +9,7 @@
 //
 //    greedy_balancer.hpp  — sort by weight, assign to lightest rank
 //    morton_balancer.hpp  — Morton Z-order sort -> contiguous slicing
-//    metis_balancer.hpp   — graph partitioning via METIS (Phase 4+)
+//    metis_balancer.hpp   — weighted dual-graph partitioning with heuristic fallback
 //
 //  All balancers receive a const BlockForest reference and a per-block weight
 //  vector.  The weights are supplied by the assembly layer, which is the only

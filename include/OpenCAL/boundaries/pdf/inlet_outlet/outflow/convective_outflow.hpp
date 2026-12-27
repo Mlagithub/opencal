@@ -1,6 +1,8 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/boundary_spec.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
@@ -9,7 +11,6 @@
 #include <vector>
 #include <algorithm>
 #include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 namespace opencal::boundaries::pdf::inlet_outlet::outflow {
 
@@ -49,15 +50,13 @@ public:
   {
   }
 
-    /// Factory constructor (matches IBoundaryCondition registry builder signature)
+  /// Projector constructor driven by the shared boundary spec.
   ConvectiveOutflow(opencal::representation::pdf::PdfView<Lattice> &pdfs,
                     opencal::representation::pdf::MacroView &macro,
-                    const domain::FlagField &flag_field, core::span<const core::Index> indices,
-                    const preprocessing::ZoneDescriptor &zd, core::Index /*Nx*/, core::Index /*Ny*/,
-                    core::Index /*Nz*/)
-      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-        indices_(indices.begin(), indices.end()),
-        direction_(core::face_direction(zd.wall_axis, zd.wall_dir)), ref_vel_(zd.velocity)
+                    const domain::FlagField &flag_field, const BoundarySpec &spec,
+                    core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), indices_(spec.node_indices()),
+        direction_(spec.direction()), ref_vel_{spec.velocity[0], spec.velocity[1], spec.velocity[2]}
   {
   }
 
@@ -131,36 +130,16 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_BOUNDARY(ConvectiveOutflow, core::lattice::D2Q5,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q5>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::ConvectiveOutlet, co_d2q5);
-OPENCAL_REGISTER_BOUNDARY(ConvectiveOutflow, core::lattice::D2Q9,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::ConvectiveOutlet, co_d2q9);
-OPENCAL_REGISTER_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q7,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q7>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::ConvectiveOutlet, co_d3q7);
-OPENCAL_REGISTER_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q19,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::ConvectiveOutlet, co_d3q19);
-OPENCAL_REGISTER_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q27,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::ConvectiveOutlet, co_d3q27);
+OPENCAL_REGISTER_PDF_BOUNDARY(ConvectiveOutflow, core::lattice::D2Q5,
+                              BoundaryKind::ConvectiveOutlet, co_d2q5);
+OPENCAL_REGISTER_PDF_BOUNDARY(ConvectiveOutflow, core::lattice::D2Q9,
+                              BoundaryKind::ConvectiveOutlet, co_d2q9);
+OPENCAL_REGISTER_PDF_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q7,
+                              BoundaryKind::ConvectiveOutlet, co_d3q7);
+OPENCAL_REGISTER_PDF_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q19,
+                              BoundaryKind::ConvectiveOutlet, co_d3q19);
+OPENCAL_REGISTER_PDF_BOUNDARY(ConvectiveOutflow, core::lattice::D3Q27,
+                              BoundaryKind::ConvectiveOutlet, co_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::outflow

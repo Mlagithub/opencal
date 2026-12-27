@@ -92,7 +92,7 @@ TEST(BoundaryCondition, ZeroGradientOutletStepsInward) {
     using L = core::lattice::D2Q9;
     const core::Index nx = 4, ny = 2;
     const core::Index nodes = nx * ny;
-    domain::FieldStorage storage(nodes, 2 * L::Q);
+    domain::FieldStorage storage(nodes, L::Q);
     representation::pdf::PdfView<L> pdfs(storage, nx, ny, 1);
 
     const core::Index wall = 0;   // x = 0

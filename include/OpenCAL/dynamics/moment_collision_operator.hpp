@@ -18,6 +18,7 @@
 #include <OpenCAL/dynamics/collision/moment/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/moment/central_moment_collision.hpp>
 #include <OpenCAL/dynamics/collision/moment/cumulant_collision.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
@@ -45,6 +46,9 @@ struct MomentCollisionContext {
     core::Index pi_stride = 0;         ///< distance between two components
     core::real_t *omega_eff = nullptr; ///< one relaxed rate per node
     BackendKind backend = BackendKind::CpuSerial;
+    /// 按材质编号解析的物性表；为空表示使用常数松弛率。
+    const MaterialPropertyTable *material_properties = nullptr;
+    const std::int16_t *material_ids = nullptr;
 };
 
 /// Adapter from a moment collision policy to the generic collision interface.
@@ -66,8 +70,8 @@ public:
 
     void relax(view_t view, core::span<const core::Index> /*nodes*/,
                const context_t &context) override {
-        policy_.prepare(view, context.pi_post, context.pi_stride,
-                        context.omega_eff, context.backend);
+        policy_.prepare(view, context.pi_post, context.pi_stride, context.omega_eff,
+                        context.backend, context.material_properties, context.material_ids);
     }
 
     const char *name() const { return Policy::name(); }

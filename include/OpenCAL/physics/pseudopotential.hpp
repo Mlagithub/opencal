@@ -213,8 +213,7 @@ namespace opencal
             {
                 core::real_t rho_val = macro.rho(i);
                 for (int q = 0; q < Lattice::Q; ++q)
-                    pdfs.f(i, q, 0) = pdfs.f(i, q, 1) =
-                        dynamics::compute_feq<Lattice>(q, rho_val, u);
+                    pdfs.write(i, q, 0) = dynamics::compute_feq<Lattice>(q, rho_val, u);
             }
         }
 

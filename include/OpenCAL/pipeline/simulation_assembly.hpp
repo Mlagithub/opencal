@@ -204,6 +204,10 @@ namespace opencal
 
             std::vector<Distribution> distributions;
 
+            // 冷路径通道槽位分配器：同一块内所有分布的通道共享一个槽位命名空间，
+            // 避免不同耦合按各自的编译期常量抢占同一槽位。
+            dynamics::ChannelRegistry channel_registry;
+
             /// 本块在全局分解中的位置与通信元数据。串行运行时保持默认值，
             /// domain() 会按本地尺寸与全局周期标志合成一个无 halo 的块。
             communication::MpiBlockInfo info;
@@ -212,8 +216,15 @@ namespace opencal
             /// 本块的材质编号，与本地节点索引一一对应。
             std::vector<int16_t> material_ids;
 
+            /// 本块的局部固体掩码（含 halo 内存布局，1 = 壁面类节点或
+            /// 全局域外包络），供 moment 的 cut-link 与边界校验按块读取。
+            std::vector<std::uint8_t> solid;
+
             /// 全局材质表（块之间共享），材质编号是这张表的下标。
             const MaterialTable *material_table = nullptr;
+
+            /// 全局物性表（块之间共享），按材质编号解析热路径物性。
+            const dynamics::MaterialPropertyTable *material_properties = nullptr;
 
             /// 本块模型声明的分布名 → 分布指针。冷路径钩子按块取用，避免
             /// 只能看到第一块的分布。
@@ -252,6 +263,8 @@ namespace opencal
 #ifdef OPENCAL_ENABLE_CUDA
             /// 本块标志场的设备副本：边界内核与外侧 gather 都按块读取。
             std::shared_ptr<uint8_t> d_flags_guard;
+            /// 本块内点掩码的设备副本：两阶段流式按边端点是否均为内点分流。
+            std::shared_ptr<uint8_t> d_inner_mask_guard;
 #endif
 
             /// Count of distributions with has_macro_fields == true.
@@ -315,7 +328,7 @@ namespace opencal
             bool has_force, bool has_macro)
         {
             if (kind == RepresentationKind::Moment)
-                return add_moment_distribution(name, lattice);
+                return add_moment_distribution(name, lattice, has_force);
             ASSERT_ENSURE(kind == RepresentationKind::Pdf,
                           InvalidArgument, "representation",
                           "add_state: unsupported representation");
@@ -325,8 +338,8 @@ namespace opencal
         /// Allocate moment storage for a block.  Moments carry density,
         /// velocity and the deviatoric second moment in one buffer, so no PDF
         /// or separate macro field is created here.
-        Distribution& add_moment_distribution(const std::string& name,
-                                              LatticeTag lattice)
+        Distribution &add_moment_distribution(const std::string &name, LatticeTag lattice,
+                                              bool has_force = false)
         {
             const core::Index num_nodes = nx * ny * nz;
             auto& d = distributions.emplace_back();
@@ -334,7 +347,7 @@ namespace opencal
             d.lattice_tag = lattice;
             d.representation = RepresentationKind::Moment;
             d.has_macro_fields = true;
-            d.has_force_field = false;
+            d.has_force_field = has_force;
 
             switch (lattice_d(lattice))
             {
@@ -351,6 +364,11 @@ namespace opencal
             default:
                 ASSERT_ENSURE(false, InvalidArgument, "lattice",
                               "moment storage needs a 2D or 3D lattice");
+            }
+            if (has_force)
+            {
+                d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
+                d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
             }
             return d;
         }
@@ -451,6 +469,7 @@ namespace opencal
 
         // Material system
         MaterialTable material_table;
+        dynamics::MaterialPropertyTable material_properties;
 
         // ── MPI Parallel I/O Metadata ──
         bool use_mpi = false;

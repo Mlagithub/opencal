@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
@@ -127,6 +128,23 @@ public:
                 return nullptr;
         }
     }
+    core::real_t *component_data(int c)
+    {
+        switch (c)
+        {
+        case 0:
+            return rho_;
+        case 1:
+            return ux_;
+        case 2:
+            return uy_;
+        case 3:
+            return uz_;
+        default:
+            ASSERT_ENSURE(false, PreconditionFailed, "Invalid component index in MacroView");
+            return nullptr;
+        }
+    }
     static const char* component_name(int c) {
         switch (c) {
             case 0: return "rho";
@@ -213,15 +231,16 @@ private:
     bool per_x_, per_y_, per_z_;
 };
 
-
 /**
  * @brief Non-owning view for particle distribution functions (f_i).
  *
  * Carries grid dimensions and periodicity flags.  The neighbor()
  * member function replaces the free function neighbor_index().
  *
- * To avoid deep copies between time steps, a ping-pong buffer approach
- * is used natively through a 'parity' integer (0 or 1).
+ * Direction pairs share the Q slots of a node: the slot holding a logical
+ * direction is swapped with its opposite on every parity change, so one
+ * buffer carries the whole distribution while each slot still has a single
+ * owner during a step.
  */
 template <typename Lattice, size_t BlockSize = 0>
 class PdfView {
@@ -256,38 +275,57 @@ public:
     bool is_3d() const { return nz_ > 1; }
 
     // Hot path
-    inline core::real_t& f(core::Index idx, int q, int parity) {
+    /// Physical component index that holds logical direction q at `parity`.
+    /// Reads and writes both go through this mapping so a layout change only
+    /// has to touch the storage mapping, never the call sites.
+    static constexpr int slot_for(int q, int parity)
+    {
+        return core::pdf_slot<Lattice>(q, parity);
+    }
+
+    inline const core::real_t &read(core::Index idx, int q, int parity) const
+    {
         LBM_HOT_ASSERT(parity == 0 || parity == 1);
         LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
         LBM_HOT_ASSERT(idx < num_nodes_);
-        return data_[parity * (Lattice::Q * num_nodes_) + q * num_nodes_ + idx];
+        return data_[slot_for(q, parity) * num_nodes_ + idx];
     }
 
-    inline const core::real_t& f(core::Index idx, int q, int parity) const {
+    inline core::real_t &write(core::Index idx, int q, int parity)
+    {
         LBM_HOT_ASSERT(parity == 0 || parity == 1);
         LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
         LBM_HOT_ASSERT(idx < num_nodes_);
-        return data_[parity * (Lattice::Q * num_nodes_) + q * num_nodes_ + idx];
+        return data_[slot_for(q, parity) * num_nodes_ + idx];
     }
 
-    /// Raw pointer to the flat SoA buffer (parity-major: parity * Q*N + q * N + idx).
+    inline core::real_t &f(core::Index idx, int q, int parity)
+    {
+        return write(idx, q, parity);
+    }
+
+    inline const core::real_t &f(core::Index idx, int q, int parity) const
+    {
+        return read(idx, q, parity);
+    }
+
+    /// Raw pointer to the flat SoA buffer (slot-major, Q slots per node).
     core::real_t* data() { return data_; }
     const core::real_t* data() const { return data_; }
 
     // Cold path
-    static constexpr int num_components() { return 2 * Lattice::Q; }
+    static constexpr int num_components()
+    {
+        return Lattice::Q;
+    }
 
     const core::real_t* component_data(int c) const {
-        int parity = c / Lattice::Q;
-        int q = c % Lattice::Q;
-        return data_ + parity * (Lattice::Q * num_nodes_) + q * num_nodes_;
+        return data_ + static_cast<core::Index>(c) * num_nodes_;
     }
 
     static const char* component_name(int c) {
         static thread_local char buf[32];
-        int parity = c / Lattice::Q;
-        int q = c % Lattice::Q;
-        std::snprintf(buf, sizeof(buf), "f%d_p%d", q, parity);
+        std::snprintf(buf, sizeof(buf), "f_slot%d", c);
         return buf;
     }
 

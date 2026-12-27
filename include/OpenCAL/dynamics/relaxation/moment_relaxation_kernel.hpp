@@ -7,9 +7,9 @@
 //
 //    stage_i_collide   node-local: cache the relaxed Pi and the relaxation
 //                      rate actually used at the node (subgrid model included)
-//    stage_ii_gather   geometry-free: rebuild the post-collision value of each
-//                      node once, then pull only from fluid neighbours and
-//                      write provisional moments
+//    stage_ii_gather   geometry-free: tile the grid into bricks, rebuild the
+//                      post-collision values needed by a brick into a fixed
+//                      scratch, then pull fluid neighbours into the next state
 //
 //  The rebuild is separated from the pull because the post-collision value of
 //  a node is the same whichever direction it is later streamed in.  Fusing the
@@ -50,6 +50,7 @@
 
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
+#include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 
@@ -332,9 +333,7 @@ namespace opencal::dynamics::relaxation
                             static_cast<core::Index>(padded_nz_)),
               pidx_of_(grid_.num_nodes(), 0),
               solid_pad_(static_cast<std::size_t>(padded_nodes_), 0), bulk_(grid_.num_nodes(), 0),
-              f_post_(static_cast<std::size_t>(padded_nodes_) * static_cast<std::size_t>(Q),
-                      real_t(0)),
-              collision_name_("BGK")
+              target_mask_(grid_.num_nodes(), 0), collision_name_("BGK")
         {
             if (grid_.transform.nx <= 0 || grid_.transform.ny <= 0 || grid_.transform.nz <= 0)
                 throw std::invalid_argument(
@@ -362,15 +361,14 @@ namespace opencal::dynamics::relaxation
         void stage_i_collide(const view_t &cur, BackendKind backend = BackendKind::CpuSerial)
         {
             using context_t = dynamics::MomentCollisionContext<dim, MacroT, PiT>;
-            const context_t context{pi_post_.data(), pi_stride(), omega_eff_.data(), backend};
+            const context_t context{pi_post_.data(), pi_stride(),          omega_eff_.data(),
+                                    backend,         material_properties_, material_ids_};
             core::ICollisionOperator<view_t, context_t> &op = *collision_;
             op.relax(cur, core::span<const core::Index>{}, context);
 
-            bool has_force = false;
-            for (int d = 0; d < dim; ++d)
-                has_force = has_force || body_force_[d] != real_t(0);
-            if (!has_force)
+            if (!has_force_)
                 return;
+            const bool per_node_force = force_field_[0] != nullptr;
 
             auto add_force_increment = [&](core::Index n)
             {
@@ -378,17 +376,26 @@ namespace opencal::dynamics::relaxation
                 if (!(rho > real_t(0)))
                     return;
 
+                real_t local_force[dim];
+                const real_t *force = body_force_.data();
+                if (per_node_force)
+                {
+                    for (int d = 0; d < dim; ++d)
+                        local_force[d] = force_field_[d][n];
+                    force = local_force;
+                }
+
                 real_t u[dim];
                 real_t u_phys[dim];
                 real_t u_post[dim];
                 for (int d = 0; d < dim; ++d)
                     u[d] = cur.u(n, d);
-                rules::effective_velocity<Lattice>(rho, u, body_force_.data(), u_phys);
-                rules::post_velocity<Lattice>(rho, u, body_force_.data(), u_post);
+                rules::effective_velocity<Lattice>(rho, u, force, u_phys);
+                rules::post_velocity<Lattice>(rho, u, force, u_post);
 
                 real_t increment[layout::n_pi];
-                rules::moment_pi_increment<Lattice>(rho, u, u_phys, u_post, body_force_.data(),
-                                                    omega_eff_[n], increment);
+                rules::moment_pi_increment<Lattice>(rho, u, u_phys, u_post, force, omega_eff_[n],
+                                                    increment);
 
                 for (int c = 0; c < layout::n_pi; ++c)
                     pi_post_[pi_offset(n, c)] += increment[c];
@@ -412,6 +419,23 @@ namespace opencal::dynamics::relaxation
         const char *collision_name() const
         {
             return collision_name_.c_str();
+        }
+
+        /// Attach the per-material property table used to evaluate viscosity
+        /// for each node; null keeps the constant molecular rate.
+        void set_material_properties(const MaterialPropertyTable *material_properties,
+                                     const std::int16_t *material_ids)
+        {
+            material_properties_ = material_properties;
+            material_ids_ = material_ids;
+        }
+
+        /// Bytes of post-collision values retained between stage II calls.
+        /// Reconstruction is tiled into a fixed-size scratch, so the kernel
+        /// keeps no per-grid post-collision buffer.
+        std::size_t post_cache_bytes() const
+        {
+            return 0;
         }
 
         /// Subgrid model identity and its configured constant.  The device
@@ -468,39 +492,73 @@ namespace opencal::dynamics::relaxation
         /// Pull from fluid neighbours only.  Wall contributions are absent by
         /// construction; the cut-link wall pass adds them.
         ///
-        /// The post-collision value of a node does not depend on the direction
-        /// it is later streamed in, so the pass runs as two sweeps:
-        /// rebuild_post() reconstructs every node once into f_post_, and the
-        /// loop below is a plain neighbour lookup.  Reconstructing inside the
-        /// direction loop instead (the previous form) evaluated each node Q
-        /// times, once per destination, which is why the third-order term
-        /// dominated the step.
+        /// The grid is walked in bricks.  A brick reconstructs the post-
+        /// collision values of its source stencil into a fixed-size scratch,
+        /// then immediately pulls its target nodes into the next state; the
+        /// post values of a node are never stored for the whole grid, and the
+        /// scratch stays cache resident independently of the grid size.
         void stage_ii_gather(const view_t &cur, view_t &nxt, core::span<const core::Index> nodes,
                              BackendKind backend = BackendKind::CpuSerial)
         {
-            rebuild_post(cur, backend);
-
-            const std::size_t n = nodes.size();
-            if (n == 0)
+            if (nodes.empty())
                 return;
 
-            // The update list arrives in storage order, so a run of consecutive
-            // entries is a run of consecutive x cells: every read and every
-            // write of the gather is then unit-stride and a lane of cells costs
-            // one register instead of one node.  Chunks exist only to give the
-            // backend something to spread over threads; a run may straddle a
-            // boundary, which costs nothing because the tail stays scalar.
-            constexpr std::size_t chunk = 512;
-            const std::size_t n_chunks = (n + chunk - 1) / chunk;
+            for (const core::Index idx : nodes)
+                target_mask_[idx] = 1;
 
-            auto body = [&](core::Index c)
+            static thread_local std::array<real_t, tile_values> tile;
+
+            const int nx = grid_.transform.nx;
+            const int ny = grid_.transform.ny;
+            const int nz = grid_.transform.nz;
+            const int nbx = (nx + brick_x - 1) / brick_x;
+            const int nby = (ny + brick_y - 1) / brick_y;
+            const int nbz = (nz + brick_z - 1) / brick_z;
+            const int brick_count = nbx * nby * nbz;
+
+            auto body = [&](core::Index brick_index)
             {
-                const std::size_t b = c * chunk;
-                const std::size_t e = std::min(b + chunk, n);
-                gather_window(nxt, nodes, b, e);
+                const int bx = static_cast<int>(brick_index % nbx);
+                const int by = static_cast<int>((brick_index / nbx) % nby);
+                const int bz = static_cast<int>(
+                    brick_index / (static_cast<core::Index>(nbx) * static_cast<core::Index>(nby)));
+                const int x0 = bx * brick_x;
+                const int y0 = by * brick_y;
+                const int z0 = bz * brick_z;
+                const int x1 = std::min(x0 + brick_x, nx);
+                const int y1 = std::min(y0 + brick_y, ny);
+                const int z1 = std::min(z0 + brick_z, nz);
+
+                bool has_target = false;
+                for (int z = z0; z < z1 && !has_target; ++z)
+                {
+                    for (int y = y0; y < y1 && !has_target; ++y)
+                    {
+                        const core::Index row =
+                            static_cast<core::Index>(nx) *
+                            (static_cast<core::Index>(y) +
+                             static_cast<core::Index>(ny) * static_cast<core::Index>(z));
+                        for (int x = x0; x < x1; ++x)
+                        {
+                            if (target_mask_[row + static_cast<core::Index>(x)] != 0)
+                            {
+                                has_target = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!has_target)
+                    return;
+
+                rebuild_brick(cur, tile.data(), x0, y0, z0, x1, y1, z1);
+                gather_brick(nxt, tile.data(), x0, y0, z0, x1, y1, z1);
             };
 
-            backend::run_range(backend, 0, n_chunks, body);
+            backend::run_range(backend, 0, brick_count, body);
+
+            for (const core::Index idx : nodes)
+                target_mask_[idx] = 0;
         }
 
         // ── queries ─────────────────────────────────────────────────────────
@@ -539,13 +597,26 @@ namespace opencal::dynamics::relaxation
         void set_body_force(const std::array<real_t, dim> &force)
         {
             body_force_ = force;
-            has_force_ = false;
-            for (int d = 0; d < dim; ++d)
-                has_force_ = has_force_ || body_force_[d] != real_t(0);
+            refresh_force_flag();
         }
         const std::array<real_t, dim> &body_force() const
         {
             return body_force_;
+        }
+
+        /// Per-node force field in component-major arrays of `grid.num_nodes()`
+        /// entries.  It uses the same Guo convention as the uniform body force
+        /// so both paths share one update rule.
+        void set_force_field(const real_t *force_x, const real_t *force_y, const real_t *force_z)
+        {
+            force_field_[0] = force_x;
+            force_field_[1] = force_y;
+            force_field_[2] = force_z;
+            refresh_force_flag();
+        }
+        bool has_force_field() const
+        {
+            return force_field_[0] != nullptr;
         }
 
         const Grid &grid() const
@@ -606,6 +677,36 @@ namespace opencal::dynamics::relaxation
 
       private:
         static constexpr bool sgs_enabled = !std::is_same_v<SgsModel, NoSgs>;
+
+        /// Target brick and its one-cell source border on every active axis.
+        /// The scratch size depends only on the lattice, not on the grid.
+        static constexpr int brick_x = 32;
+        static constexpr int brick_y = dim >= 2 ? 8 : 1;
+        static constexpr int brick_z = dim >= 3 ? 4 : 1;
+        static constexpr int tile_nx = brick_x + 2;
+        static constexpr int tile_ny = dim >= 2 ? brick_y + 2 : 1;
+        static constexpr int tile_nz = dim >= 3 ? brick_z + 2 : 1;
+        static constexpr std::size_t tile_nodes = static_cast<std::size_t>(tile_nx) *
+                                                  static_cast<std::size_t>(tile_ny) *
+                                                  static_cast<std::size_t>(tile_nz);
+        static constexpr std::size_t tile_values = tile_nodes * static_cast<std::size_t>(Q);
+
+        static int wrap_axis(int v, int n)
+        {
+            return (v < 0) ? v + n : ((v >= n) ? v - n : v);
+        }
+
+        /// Offset from a brick cell to the source it pulls from along I,
+        /// in the local scratch layout.  The sign matches dir_offset().
+        template <int I> OPENCAL_FORCEINLINE static int tile_dir_offset()
+        {
+            int o = Lattice::c_at(I, 0);
+            if constexpr (dim >= 2)
+                o += Lattice::c_at(I, 1) * tile_nx;
+            if constexpr (dim >= 3)
+                o += Lattice::c_at(I, 2) * tile_nx * tile_ny;
+            return -o;
+        }
 
         static Grid normalize_grid(Grid grid)
         {
@@ -703,28 +804,7 @@ namespace opencal::dynamics::relaxation
         ///
         /// `S` is real_t for a single node and a lane of real_t for a batch, so
         /// the reductions below are written once and serve both.
-        template <class S> struct Terms
-        {
-            /// t_xxy, t_xyy in 2D, plus t_xxz, t_xzz, t_yzz, t_yyz and t_xyz
-            /// in 3D.
-            static constexpr int n_t3 = (dim == 2) ? 2 : 7;
-
-            S rho{};
-            S u2{};
-            S u[dim]{};
-            S pi[layout::n_pi]{};
-            S t3[n_t3]{};
-            bool third_order{false};
-        };
-
-        /// A run of non-solid cells that are consecutive along x inside one
-        /// row.  Rebuilding walks runs instead of node indices so that a batch
-        /// of cells is contiguous in the state rows and in f_post_.
-        struct Range
-        {
-            core::Index first;
-            std::size_t len;
-        };
+        template <class S> using Terms = moment_math::MomentTerms<dim, S>;
 
         /// A non-positive density carries no third-order term.  Only bulk fluid
         /// cells are batched, and those have positive density by construction,
@@ -745,55 +825,8 @@ namespace opencal::dynamics::relaxation
         template <class S>
         Terms<S> make_terms(S rho, const S (&u)[dim], const S (&pi)[layout::n_pi]) const
         {
-            Terms<S> t;
-            t.rho = rho;
-            for (int d = 0; d < dim; ++d)
-                t.u[d] = u[d];
-
-            t.u2 = S(0);
-            for (int d = 0; d < dim; ++d)
-                t.u2 += t.u[d] * t.u[d];
-
-            for (int c = 0; c < layout::n_pi; ++c)
-                t.pi[c] = pi[c];
-
-            // The third-order term needs the total second moment
-            // S = u u + Pi / rho.  The stored Pi is the off-equilibrium part of
-            // the deviatoric second moment, so the two add.  One reciprocal
-            // serves every component.
-            t.third_order = reconstruction_order_ >= 3 && positive(rho);
-            if (t.third_order)
-            {
-                const S inv_rho = real_t(1) / t.rho;
-                const auto S2 = [&](int a, int b) -> S
-                { return t.u[a] * t.u[b] + t.pi[layout::pi_index(a, b)] * inv_rho; };
-                const S S00 = S2(0, 0);
-                const S S01 = S2(0, 1);
-                const S S11 = S2(1, 1);
-
-                t.t3[0] =
-                    S00 * t.u[1] + real_t(2) * S01 * t.u[0] - real_t(2) * t.u[0] * t.u[0] * t.u[1];
-                t.t3[1] =
-                    S11 * t.u[0] + real_t(2) * S01 * t.u[1] - real_t(2) * t.u[0] * t.u[1] * t.u[1];
-                if constexpr (dim >= 3)
-                {
-                    const S S02 = S2(0, 2);
-                    const S S12 = S2(1, 2);
-                    const S S22 = S2(2, 2);
-
-                    t.t3[2] = S00 * t.u[2] + real_t(2) * S02 * t.u[0] -
-                              real_t(2) * t.u[0] * t.u[0] * t.u[2];
-                    t.t3[3] = S22 * t.u[0] + real_t(2) * S02 * t.u[2] -
-                              real_t(2) * t.u[0] * t.u[2] * t.u[2];
-                    t.t3[4] = S22 * t.u[1] + real_t(2) * S12 * t.u[2] -
-                              real_t(2) * t.u[1] * t.u[2] * t.u[2];
-                    t.t3[5] = S11 * t.u[2] + real_t(2) * S12 * t.u[1] -
-                              real_t(2) * t.u[1] * t.u[1] * t.u[2];
-                    t.t3[6] = S02 * t.u[1] + S12 * t.u[0] + S01 * t.u[2] -
-                              real_t(2) * t.u[0] * t.u[1] * t.u[2];
-                }
-            }
-            return t;
+            return moment_math::make_moment_terms<dim, S>(
+                rho, u, pi, reconstruction_order_ >= 3 && positive(rho));
         }
 
         /// Read the terms of one node.  The velocity the equilibrium uses is
@@ -808,85 +841,25 @@ namespace opencal::dynamics::relaxation
                 u[d] = cur.u(n, d);
 
             if (has_force_ && rho > real_t(0))
-                rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
+            {
+                if (force_field_[0] != nullptr)
+                {
+                    real_t local_force[dim];
+                    for (int d = 0; d < dim; ++d)
+                        local_force[d] = force_field_[d][n];
+                    rules::post_velocity<Lattice>(rho, u, local_force, u);
+                }
+                else
+                {
+                    rules::post_velocity<Lattice>(rho, u, body_force_.data(), u);
+                }
+            }
 
             real_t pi[layout::n_pi]{};
             for (int c = 0; c < layout::n_pi; ++c)
                 pi[c] = pi_post_[pi_offset(n, c)];
 
             return make_terms<real_t>(rho, u, pi);
-        }
-
-        /// Projection of the relaxed Pi onto the direction's second-order
-        /// Hermite polynomial, c c - cs^2 I.  Only the stored upper triangle is
-        /// read, so an off-diagonal pair is counted twice.
-        template <class S>
-        OPENCAL_FORCEINLINE static S pi_projection(const Terms<S> &t, real_t c0, real_t c1,
-                                                   real_t c2)
-        {
-            constexpr real_t cs2 = Lattice::cs_sq;
-            S ne = t.pi[layout::pi_index(0, 0)] * (c0 * c0 - cs2);
-            if constexpr (dim >= 2)
-            {
-                ne += real_t(2) * t.pi[layout::pi_index(0, 1)] * c0 * c1;
-                ne += t.pi[layout::pi_index(1, 1)] * (c1 * c1 - cs2);
-            }
-            if constexpr (dim >= 3)
-            {
-                ne += real_t(2) * t.pi[layout::pi_index(0, 2)] * c0 * c2;
-                ne += real_t(2) * t.pi[layout::pi_index(1, 2)] * c1 * c2;
-                ne += t.pi[layout::pi_index(2, 2)] * (c2 * c2 - cs2);
-            }
-            return ne;
-        }
-
-        /// Projection of the node's third-order tensor onto the direction's
-        /// Hermite tensor H_abc = c_a c_b c_c
-        ///   - (c_a d_bc + c_b d_ac + c_c d_ab) / 3.
-        /// The tensor itself is node-level, so only H(c) is built here.
-        template <class S>
-        OPENCAL_FORCEINLINE static S third_projection(const Terms<S> &t, real_t c0, real_t c1,
-                                                      real_t c2)
-        {
-            if constexpr (dim == 2)
-            {
-                const real_t H_xxy = c0 * c0 * c1 - c1 / real_t(3);
-                const real_t H_xyy = c0 * c1 * c1 - c0 / real_t(3);
-                return H_xxy * t.t3[0] + H_xyy * t.t3[1];
-            }
-            else
-            {
-                const real_t c[3] = {c0, c1, c2};
-                const auto H = [&](int a, int b, int e) -> real_t
-                {
-                    return c[a] * c[b] * c[e] - (c[a] * (b == e ? 1 : 0) + c[b] * (a == e ? 1 : 0) +
-                                                 c[e] * (a == b ? 1 : 0)) /
-                                                    real_t(3);
-                };
-                return H(0, 0, 1) * t.t3[0] + H(0, 1, 1) * t.t3[1] + H(0, 0, 2) * t.t3[2] +
-                       H(0, 2, 2) * t.t3[3] + H(1, 2, 2) * t.t3[4] + H(1, 1, 2) * t.t3[5] +
-                       H(0, 1, 2) * t.t3[6];
-            }
-        }
-
-        /// Equilibrium and non-equilibrium parts along one direction whose
-        /// lattice vector and weight are already known.  `i` is the direction
-        /// index the equilibrium rule needs; on the constant-folded path it is
-        /// a literal too.
-        template <class S>
-        OPENCAL_FORCEINLINE void parts(const Terms<S> &t, int i, real_t c0, real_t c1, real_t c2,
-                                       real_t w, S &feq, S &neq) const
-        {
-            S cu = c0 * t.u[0];
-            if constexpr (dim >= 2)
-                cu += c1 * t.u[1];
-            if constexpr (dim >= 3)
-                cu += c2 * t.u[2];
-
-            feq = rules::equilibrium_from<Lattice>(i, t.rho, cu, t.u2);
-            neq = real_t(4.5) * w * pi_projection<S>(t, c0, c1, c2);
-            if (t.third_order)
-                neq += w * t.rho * real_t(13.5) * third_projection<S>(t, c0, c1, c2);
         }
 
         /// Post-collision value along direction I, with c and w folded to
@@ -900,7 +873,7 @@ namespace opencal::dynamics::relaxation
 
             S feq{};
             S neq{};
-            parts(t, I, c0, c1, c2, w, feq, neq);
+            moment_math::post_value_parts<Lattice>(t, I, c0, c1, c2, w, feq, neq);
             return feq + neq;
         }
 
@@ -1023,39 +996,6 @@ namespace opencal::dynamics::relaxation
                             static_cast<core::Index>(sz) * static_cast<core::Index>(nx) *
                                 static_cast<core::Index>(ny);
                         solid_pad_[p] = solid_[s];
-                        if (!solid_[s])
-                            ghost_pairs_.push_back({p, static_cast<std::size_t>(pidx_of_[s])});
-                    }
-                }
-            }
-
-            // Runs of fluid cells along x, one per row.  Every non-solid node
-            // belongs to exactly one run, so the rebuild covers the grid
-            // without a mask test and can batch consecutive cells.
-            const int rows_y = dim >= 2 ? ny : 1;
-            const int rows_z = dim >= 3 ? nz : 1;
-            for (int z = 0; z < rows_z; ++z)
-            {
-                for (int y = 0; y < rows_y; ++y)
-                {
-                    const core::Index row =
-                        (static_cast<core::Index>(y) +
-                         static_cast<core::Index>(z) * static_cast<core::Index>(ny)) *
-                        static_cast<core::Index>(nx);
-                    int x = 0;
-                    while (x < nx)
-                    {
-                        if (solid_[row + static_cast<core::Index>(x)])
-                        {
-                            ++x;
-                            continue;
-                        }
-                        std::size_t len = 1;
-                        while (x + static_cast<int>(len) < nx &&
-                               !solid_[row + static_cast<core::Index>(x) + len])
-                            ++len;
-                        rebuild_ranges_.push_back({row + static_cast<core::Index>(x), len});
-                        x += static_cast<int>(len);
                     }
                 }
             }
@@ -1096,14 +1036,15 @@ namespace opencal::dynamics::relaxation
             false;
 #endif
 
-        /// Pull one node.  This is both the reference the lanes are checked
-        /// against and the path for every node that is not inside a bulk run.
-        void gather_node(view_t &nxt, core::Index idx) const
+        /// Pull one node from the brick scratch.  This is both the reference
+        /// the lanes are checked against and the path for every node that is
+        /// not inside a bulk run.
+        void gather_node_tile(view_t &nxt, core::Index idx, const real_t *tile,
+                              std::size_t center_local) const
         {
             if (solid_[idx])
                 return;
 
-            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
             const std::size_t p = static_cast<std::size_t>(pidx_of_[idx]);
 
             real_t sum_rho = real_t(0);
@@ -1141,7 +1082,9 @@ namespace opencal::dynamics::relaxation
                     // it.
                     if (!bulk_[idx] && solid_pad_[source_index])
                         return;
-                    const real_t f = f_post_[static_cast<std::size_t>(I) * pn + source_index];
+                    const std::size_t source_local = static_cast<std::size_t>(
+                        static_cast<std::ptrdiff_t>(center_local) + tile_dir_offset<I>());
+                    const real_t f = tile[static_cast<std::size_t>(I) * tile_nodes + source_local];
                     add(f, static_cast<real_t>(Lattice::c_at(I, 0)),
                         static_cast<real_t>(dim >= 2 ? Lattice::c_at(I, 1) : 0),
                         static_cast<real_t>(dim >= 3 ? Lattice::c_at(I, 2) : 0));
@@ -1164,45 +1107,13 @@ namespace opencal::dynamics::relaxation
                                    rho * (cs2 * (a == b ? real_t(1) : real_t(0)) + u[a] * u[b]));
         }
 
-        /// Gather nodes[b..e) of the update list, sending maximal ascending
-        /// runs of bulk nodes through the wide path.
-        void gather_window(view_t &nxt, core::span<const core::Index> nodes, std::size_t b,
-                           std::size_t e)
-        {
-            std::size_t k = b;
-            while (k < e)
-            {
-                const core::Index first = nodes[k];
-                if (!bulk_[first])
-                {
-                    gather_node(nxt, first);
-                    ++k;
-                    continue;
-                }
-
-                // Extend while the list stays consecutive in storage and does
-                // not wrap past the end of the row: only then are f_post_ and
-                // the output rows contiguous in x.
-                int x = static_cast<int>(first % static_cast<core::Index>(grid_.transform.nx));
-                std::size_t j = k + 1;
-                while (j < e && ++x < grid_.transform.nx && bulk_[nodes[j]] &&
-                       nodes[j] == nodes[j - 1] + 1)
-                    ++j;
-
-                gather_run(nxt, first, j - k);
-                k = j;
-            }
-        }
-
         /// Gather `len` cells starting at node `first`, all of them bulk and
-        /// consecutive along x.
-        void gather_run(view_t &nxt, core::Index first, std::size_t len)
+        /// consecutive along x, reading the post-collision values from the
+        /// brick scratch.
+        void gather_run_tile(view_t &nxt, core::Index first, std::size_t len, const real_t *tile,
+                             std::size_t center_local) const
         {
-            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
-            const std::size_t p0 = static_cast<std::size_t>(pidx_of_[first]);
-            const real_t *fp = f_post_.data();
             constexpr real_t cs2 = static_cast<real_t>(Lattice::cs_sq);
-
             std::size_t t = 0;
 #if defined(__AVX2__)
             if constexpr (vector_ok)
@@ -1230,22 +1141,9 @@ namespace opencal::dynamics::relaxation
                             m, reg::mul(rho, reg::add(reg::set1(cs2_term), reg::mul(ua, ub))));
                     };
 
-                    // The Q source rows are loop invariant.  Lifting their
-                    // offsets out keeps the row multiplies and the member reads
-                    // behind them out of the lane loop, where a store through
-                    // nxt would otherwise force them to be recomputed.
-                    std::size_t span[Q];
-                    core::static_for<static_cast<std::size_t>(Q)>(
-                        [&](auto ic)
-                        {
-                            constexpr int I = static_cast<int>(decltype(ic)::value);
-                            span[I] = static_cast<std::size_t>(I) * pn +
-                                      static_cast<std::size_t>(dir_offset<I>());
-                        });
-
                     for (; t + W <= len; t += W)
                     {
-                        const std::size_t q0 = p0 + t;
+                        const std::ptrdiff_t base = static_cast<std::ptrdiff_t>(center_local + t);
 
                         // Only the upper triangle is ever read back, so the
                         // mirror terms the scalar body accumulates are dropped.
@@ -1263,7 +1161,10 @@ namespace opencal::dynamics::relaxation
                                 constexpr int c1 = dim >= 2 ? Lattice::c_at(I, 1) : 0;
                                 constexpr int c2 = dim >= 3 ? Lattice::c_at(I, 2) : 0;
 
-                                const V f = reg::load(fp + span[I] + q0);
+                                const V f = reg::load(tile +
+                                                      static_cast<std::ptrdiff_t>(I) *
+                                                          static_cast<std::ptrdiff_t>(tile_nodes) +
+                                                      base + tile_dir_offset<I>());
 
                                 sr = reg::add(sr, f);
                                 reg::template axpy<c0>(su[0], f);
@@ -1324,54 +1225,84 @@ namespace opencal::dynamics::relaxation
             }
 #endif
             for (; t < len; ++t)
-                gather_node(nxt, first + static_cast<core::Index>(t));
+                gather_node_tile(nxt, first + static_cast<core::Index>(t), tile, center_local + t);
         }
 
-        /// Rebuild the post-collision value of every fluid node into f_post_.
-        /// Solid nodes are skipped because the gather never reads them, and the
-        /// storage is direction major so each later sweep walks the node index
-        /// contiguously.  Mirroring the periodic ghosts afterwards is cheaper
-        /// than testing the seam in every direction of every node.
-        void rebuild_post(const view_t &cur, BackendKind backend)
+        /// Pull every target node of one brick from its scratch.  Targets are
+        /// marked by stage_ii_gather; maximal ascending bulk runs take the wide
+        /// path, the rest fall back to the scalar node body.
+        void gather_brick(view_t &nxt, const real_t *tile, int x0, int y0, int z0, int x1, int y1,
+                          int z1) const
         {
-            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
-
-            auto body = [&](core::Index r) { rebuild_range(cur, rebuild_ranges_[r]); };
-
-            backend::run_range(backend, 0, rebuild_ranges_.size(), body);
-
-            for (const auto &g : ghost_pairs_)
-                for (int I = 0; I < Q; ++I)
-                    f_post_[static_cast<std::size_t>(I) * pn + g[0]] =
-                        f_post_[static_cast<std::size_t>(I) * pn + g[1]];
+            const int nx = grid_.transform.nx;
+            const int ny = grid_.transform.ny;
+            for (int z = z0; z < z1; ++z)
+            {
+                for (int y = y0; y < y1; ++y)
+                {
+                    const core::Index row =
+                        static_cast<core::Index>(nx) *
+                        (static_cast<core::Index>(y) +
+                         static_cast<core::Index>(ny) * static_cast<core::Index>(z));
+                    const int ly = y - y0 + 1;
+                    const int lz = dim >= 3 ? z - z0 + 1 : 0;
+                    const std::size_t row_local =
+                        static_cast<std::size_t>(tile_nx * (ly + tile_ny * lz));
+                    int x = x0;
+                    while (x < x1)
+                    {
+                        const core::Index idx = row + static_cast<core::Index>(x);
+                        if (target_mask_[idx] == 0 || solid_[idx])
+                        {
+                            ++x;
+                            continue;
+                        }
+                        if (!bulk_[idx])
+                        {
+                            gather_node_tile(nxt, idx, tile,
+                                             row_local + static_cast<std::size_t>(x - x0 + 1));
+                            ++x;
+                            continue;
+                        }
+                        int j = x + 1;
+                        while (j < x1 && target_mask_[row + static_cast<core::Index>(j)] != 0 &&
+                               bulk_[row + static_cast<core::Index>(j)])
+                            ++j;
+                        gather_run_tile(nxt, row + static_cast<core::Index>(x),
+                                        static_cast<std::size_t>(j - x), tile,
+                                        row_local + static_cast<std::size_t>(x - x0 + 1));
+                        x = j;
+                    }
+                }
+            }
         }
 
-        /// Rebuild one node.  The reference the lanes are checked against, and
-        /// the path for whatever a lane cannot cover.
-        void rebuild_node(const view_t &cur, core::Index n)
+        /// Rebuild one source cell into the brick scratch, only along the
+        /// directions whose target lies in the brick.
+        void rebuild_brick_cell(const view_t &cur, real_t *tile, core::Index node,
+                                std::size_t local_index, const bool *yz_ok) const
         {
-            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
-            const auto t = node_terms(cur, n);
-            const std::size_t p = static_cast<std::size_t>(pidx_of_[n]);
+            if (solid_[node])
+                return;
+            const auto terms = node_terms(cur, node);
             core::static_for<static_cast<std::size_t>(Q)>(
                 [&](auto ic)
                 {
                     constexpr int I = static_cast<int>(decltype(ic)::value);
-                    f_post_[static_cast<std::size_t>(I) * pn + p] = post_value<I>(t);
+                    if (yz_ok[I])
+                        tile[static_cast<std::size_t>(I) * tile_nodes + local_index] =
+                            post_value<I>(terms);
                 });
         }
 
-        /// Rebuild a run of non-solid cells that are consecutive along x.
-        ///
-        /// The terms of one cell do not depend on its neighbour, so a lane of
-        /// cells carries the whole reconstruction and every direction writes a
-        /// unit-stride slice of f_post_ afterwards.
-        void rebuild_range(const view_t &cur, const Range &range)
+        /// Rebuild a run of non-solid cells consecutive along x into the brick
+        /// scratch.  Terms of one cell do not depend on its neighbour, so a lane
+        /// of cells carries the reconstruction and writes one slice per active
+        /// direction.
+        void rebuild_brick_range(const view_t &cur, real_t *tile, core::Index grid_first,
+                                 std::size_t local_first, std::size_t len, const bool *yz_ok) const
         {
-            const std::size_t pn = static_cast<std::size_t>(padded_nodes_);
-            const std::size_t p0 = static_cast<std::size_t>(pidx_of_[range.first]);
             std::size_t t = 0;
-
 #if defined(__AVX2__)
             if constexpr (vector_ok)
             {
@@ -1381,26 +1312,14 @@ namespace opencal::dynamics::relaxation
                 // A lane reads the same scalars through unit-stride loads and
                 // writes the moment rows the same way.  A body force would have
                 // to be masked lane by lane, so that case stays scalar.
-                if (use_simd_ && !has_force_ && range.len >= static_cast<std::size_t>(W))
+                if (use_simd_ && !has_force_ && len >= static_cast<std::size_t>(W))
                 {
-                    const real_t *rho_in = cur.component_data(0) + range.first;
+                    const real_t *rho_in = cur.component_data(0) + grid_first;
                     const real_t *u_in[dim];
                     for (int d = 0; d < dim; ++d)
-                        u_in[d] = cur.component_data(1 + d) + range.first;
+                        u_in[d] = cur.component_data(1 + d) + grid_first;
 
-                    // The Q destinations are loop invariant; lifting them out
-                    // keeps the row multiplies and the member reads behind them
-                    // out of the lane loop.
-                    real_t *destination_rows[Q];
-                    core::static_for<static_cast<std::size_t>(Q)>(
-                        [&](auto ic)
-                        {
-                            constexpr int I = static_cast<int>(decltype(ic)::value);
-                            destination_rows[I] =
-                                f_post_.data() + static_cast<std::size_t>(I) * pn + p0;
-                        });
-
-                    for (; t + W <= range.len; t += W)
+                    for (; t + W <= len; t += W)
                     {
                         lane_t ur[dim];
                         for (int d = 0; d < dim; ++d)
@@ -1408,7 +1327,7 @@ namespace opencal::dynamics::relaxation
 
                         // Pi is component major, so every component of the
                         // batch is one unit-stride vector load.
-                        const real_t *pi_base = pi_post_.data() + range.first + t;
+                        const real_t *pi_base = pi_post_.data() + grid_first + t;
                         lane_t pr[layout::n_pi];
                         for (int c = 0; c < layout::n_pi; ++c)
                             pr[c] =
@@ -1420,14 +1339,144 @@ namespace opencal::dynamics::relaxation
                             [&](auto ic)
                             {
                                 constexpr int I = static_cast<int>(decltype(ic)::value);
-                                lane_t::store(destination_rows[I] + t, post_value<I>(terms));
+                                if (yz_ok[I])
+                                    lane_t::store(tile + static_cast<std::size_t>(I) * tile_nodes +
+                                                      local_first + t,
+                                                  post_value<I>(terms));
                             });
                     }
                 }
             }
 #endif
-            for (; t < range.len; ++t)
-                rebuild_node(cur, range.first + static_cast<core::Index>(t));
+            for (; t < len; ++t)
+            {
+                const auto terms = node_terms(cur, grid_first + static_cast<core::Index>(t));
+                core::static_for<static_cast<std::size_t>(Q)>(
+                    [&](auto ic)
+                    {
+                        constexpr int I = static_cast<int>(decltype(ic)::value);
+                        if (yz_ok[I])
+                            tile[static_cast<std::size_t>(I) * tile_nodes + local_first + t] =
+                                post_value<I>(terms);
+                    });
+            }
+        }
+
+        /// Rebuild one brick row's non-solid runs into the scratch.  The row
+        /// lies inside the grid; wrapped x borders are rebuilt separately.
+        void rebuild_brick_row(const view_t &cur, real_t *tile, core::Index row_base, int row_local,
+                               int x_begin, int x_end, int x0, const bool *yz_ok) const
+        {
+            int x = x_begin;
+            while (x < x_end)
+            {
+                if (solid_[row_base + static_cast<core::Index>(x)])
+                {
+                    ++x;
+                    continue;
+                }
+                const int run_begin = x;
+                while (x < x_end && !solid_[row_base + static_cast<core::Index>(x)])
+                    ++x;
+                const std::size_t local_first =
+                    static_cast<std::size_t>(row_local + (run_begin - x0 + 1));
+                rebuild_brick_range(cur, tile, row_base + static_cast<core::Index>(run_begin),
+                                    local_first, static_cast<std::size_t>(x - run_begin), yz_ok);
+            }
+        }
+
+        /// Rebuild the source stencil of one brick into its fixed scratch.
+        /// Only directions whose target lies in the brick are evaluated, so a
+        /// source shared by two bricks is reconstructed once per direction that
+        /// consumes it; periodic ghosts wrap to their mirrored cell.
+        void rebuild_brick(const view_t &cur, real_t *tile, int x0, int y0, int z0, int x1, int y1,
+                           int z1) const
+        {
+            const int nx = grid_.transform.nx;
+            const int ny = grid_.transform.ny;
+            const int nz = grid_.transform.nz;
+            const int cw = x1 - x0;
+            const int y_begin = y0 - 1;
+            const int y_end = y1 + 1;
+            const int z_begin = dim >= 3 ? z0 - 1 : 0;
+            const int z_end = dim >= 3 ? z1 + 1 : 1;
+
+            for (int grid_z = z_begin; grid_z < z_end; ++grid_z)
+            {
+                int sz = 0;
+                if constexpr (dim >= 3)
+                {
+                    sz = grid_z;
+                    if (grid_z < 0 || grid_z >= nz)
+                    {
+                        if (!is_periodic(2))
+                            continue;
+                        sz = wrap_axis(grid_z, nz);
+                    }
+                }
+                for (int grid_y = y_begin; grid_y < y_end; ++grid_y)
+                {
+                    int sy = grid_y;
+                    if constexpr (dim >= 2)
+                    {
+                        if (grid_y < 0 || grid_y >= ny)
+                        {
+                            if (!is_periodic(1))
+                                continue;
+                            sy = wrap_axis(grid_y, ny);
+                        }
+                    }
+                    else
+                        sy = 0;
+
+                    bool yz_ok[Q]{};
+                    core::static_for<static_cast<std::size_t>(Q)>(
+                        [&](auto ic)
+                        {
+                            constexpr int I = static_cast<int>(decltype(ic)::value);
+                            bool ok = true;
+                            if constexpr (dim >= 2)
+                            {
+                                constexpr int offset_y = Lattice::c_at(I, 1);
+                                const int target_y = grid_y + offset_y;
+                                ok = ok && target_y >= y0 && target_y < y1;
+                            }
+                            if constexpr (dim >= 3)
+                            {
+                                constexpr int offset_z = Lattice::c_at(I, 2);
+                                const int target_z = grid_z + offset_z;
+                                ok = ok && target_z >= z0 && target_z < z1;
+                            }
+                            yz_ok[I] = ok;
+                        });
+
+                    const int ly = grid_y - y0 + 1;
+                    const int lz = dim >= 3 ? grid_z - z0 + 1 : 0;
+                    const int row_local = tile_nx * (ly + tile_ny * lz);
+                    const core::Index row_base =
+                        static_cast<core::Index>(nx) *
+                        (static_cast<core::Index>(sy) +
+                         static_cast<core::Index>(ny) * static_cast<core::Index>(sz));
+
+                    const int inside_begin = std::max(x0 - 1, 0);
+                    const int inside_end = std::min(x1 + 1, nx);
+                    if (inside_begin < inside_end)
+                        rebuild_brick_row(cur, tile, row_base, row_local, inside_begin, inside_end,
+                                          x0, yz_ok);
+                    if (x0 == 0 && is_periodic(0))
+                    {
+                        const int sx = wrap_axis(-1, nx);
+                        rebuild_brick_cell(cur, tile, row_base + static_cast<core::Index>(sx),
+                                           static_cast<std::size_t>(row_local), yz_ok);
+                    }
+                    if (x1 == nx && is_periodic(0))
+                    {
+                        const int sx = wrap_axis(nx, nx);
+                        rebuild_brick_cell(cur, tile, row_base + static_cast<core::Index>(sx),
+                                           static_cast<std::size_t>(row_local + cw + 1), yz_ok);
+                    }
+                }
+            }
         }
 
       public:
@@ -1439,7 +1488,7 @@ namespace opencal::dynamics::relaxation
         ///
         /// This single-direction entry rebuilds the node terms on every call,
         /// which suits the cut-link wall pass: it visits cut links, not the
-        /// whole grid.  The gather uses rebuild_post() instead.
+        /// whole grid.  The gather uses the brick scratch instead.
         OPENCAL_FORCEINLINE void post_parts(const view_t &cur, core::Index n, int i,
                                             real_t &feq_out, real_t &neq_out) const
         {
@@ -1449,7 +1498,7 @@ namespace opencal::dynamics::relaxation
             const real_t c1 = dim >= 2 ? static_cast<real_t>(Lattice::c_at(i, 1)) : real_t(0);
             const real_t c2 = dim >= 3 ? static_cast<real_t>(Lattice::c_at(i, 2)) : real_t(0);
 
-            parts(t, i, c0, c1, c2, w, feq_out, neq_out);
+            moment_math::post_value_parts<Lattice>(t, i, c0, c1, c2, w, feq_out, neq_out);
         }
 
         /// Post-collision value along direction i at node n, rebuilt from the
@@ -1488,19 +1537,22 @@ namespace opencal::dynamics::relaxation
         /// 1 when all Q padded neighbours of the node are available fluid
         /// cells, so the gather needs no per-direction test.
         std::vector<std::uint8_t> bulk_;
-        /// Non-solid cells grouped into runs that are consecutive along x.
-        std::vector<Range> rebuild_ranges_;
-        /// Ghost cell and the cell it mirrors, for periodic faces.
-        std::vector<std::array<std::size_t, 2>> ghost_pairs_;
-        /// Post-collision populations cached by the most recent stage II
-        /// rebuild, direction-major on the padded grid (direction I occupies
-        /// [I * padded_nodes_, (I + 1) * padded_nodes_)).  Storing the value
-        /// once per node is what keeps the reconstruction out of the
-        /// per-direction gather; the cost is one real per (node, direction).
-        std::vector<real_t> f_post_;
+        /// Marks the update list for the current brick sweep so a brick can
+        /// skip empty regions and test membership without an extra scan.
+        std::vector<std::uint8_t> target_mask_;
+        void refresh_force_flag()
+        {
+            has_force_ = force_field_[0] != nullptr;
+            for (int d = 0; d < dim; ++d)
+                has_force_ = has_force_ || body_force_[d] != real_t(0);
+        }
+
         std::array<real_t, dim> body_force_{};
+        const real_t *force_field_[3] = {nullptr, nullptr, nullptr};
         bool has_force_ = false;
         std::unique_ptr<collision_t> collision_;
+        const MaterialPropertyTable *material_properties_ = nullptr;
+        const std::int16_t *material_ids_ = nullptr;
         std::string collision_name_;
         int reconstruction_order_ = 2;
         bool use_simd_ = true;

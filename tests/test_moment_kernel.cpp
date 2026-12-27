@@ -24,6 +24,28 @@ namespace
                                             : core::real_t(1e-12);
 } // namespace
 
+/// 后碰撞分布按块内固定大小缓冲重建，内核不得为整张网格常驻 Q 倍节点数的数组。
+TEST(MomentKernel, GatherDoesNotKeepGridSizedPostBuffer)
+{
+    using L = core::lattice::D3Q19;
+    const int n = 64;
+    const Index n3 = static_cast<Index>(n) * n * n;
+    std::vector<std::uint8_t> solid(n3, 0);
+
+    opencal::dynamics::relaxation::MomentRelaxationKernel<L>::Grid g;
+    g.nx = n;
+    g.ny = n;
+    g.nz = n;
+    g.periodic = {true, true, true};
+
+    opencal::dynamics::relaxation::MomentRelaxationKernel<L> kern(g, solid, 1.9);
+    const std::size_t padded = static_cast<std::size_t>(n + 2) * static_cast<std::size_t>(n + 2) *
+                               static_cast<std::size_t>(n + 2);
+    EXPECT_EQ(kern.post_cache_bytes(), std::size_t{0});
+    EXPECT_LT(kern.post_cache_bytes(),
+              padded * static_cast<std::size_t>(L::Q) * sizeof(core::real_t));
+}
+
 TEST(MomentKernel, PreservesUniformFlowIn3D)
 {
     using L = core::lattice::D3Q19;

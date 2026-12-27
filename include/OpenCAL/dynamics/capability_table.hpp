@@ -227,4 +227,122 @@ inline void validate_physics(RepresentationKind representation,
                      has_body_force);
 }
 
+/// Inter-distribution coupling kinds that a representation may register.
+enum class CouplingKind
+{
+    Pseudopotential,
+    Boussinesq,
+    PhaseField,
+};
+
+struct CouplingInfo
+{
+    const char *name;
+    bool pdf;
+    bool moment;
+    /// Whether the device Moment path implements this coupling.
+    bool moment_cuda;
+    /// Why the coupling cannot run on the Moment representation.
+    const char *moment_reason;
+};
+
+inline constexpr CouplingInfo kCouplingTable[] = {
+    {"Pseudopotential", true, false, false,
+     "the Moment representation has no Shan-Chen collision sweep or pseudopotential force path"},
+    {"Boussinesq", true, true, false,
+     "the device Moment kernel applies only a uniform body force; use CpuSerial or CpuOmp"},
+    {"PhaseField", true, false, false,
+     "the Moment representation has no order-parameter scalar block or phase-field coupling path"},
+};
+
+inline constexpr const CouplingInfo *find_coupling(CouplingKind kind)
+{
+    switch (kind)
+    {
+    case CouplingKind::Pseudopotential:
+        return &kCouplingTable[0];
+    case CouplingKind::Boussinesq:
+        return &kCouplingTable[1];
+    case CouplingKind::PhaseField:
+        return &kCouplingTable[2];
+    }
+    return nullptr;
+}
+
+/// Reject a coupling the selected representation or backend cannot apply,
+/// naming the configuration field and the concrete reason.
+inline void validate_coupling(RepresentationKind representation, CouplingKind kind,
+                              BackendKind backend)
+{
+    const CouplingInfo *info = find_coupling(kind);
+    if (info == nullptr)
+        throw std::invalid_argument("Physics.Coupling: unknown coupling kind");
+    if (representation == RepresentationKind::Pdf)
+    {
+        if (!info->pdf)
+            throw std::invalid_argument("Physics.Coupling: '" + std::string(info->name) +
+                                        "' is not supported for the Pdf representation");
+        return;
+    }
+    if (!info->moment)
+    {
+        throw std::invalid_argument(
+            "Physics.Coupling: '" + std::string(info->name) +
+            "' is not supported for the Moment representation: " + info->moment_reason);
+    }
+    if (backend == BackendKind::Cuda && !info->moment_cuda)
+    {
+        throw std::invalid_argument("Physics.Coupling: '" + std::string(info->name) +
+                                    "' with Execution.Backend=Cuda is not supported for the Moment "
+                                    "representation: " +
+                                    info->moment_reason);
+    }
+}
+
+/// Model rows record representation restrictions that the collision-rule
+/// table cannot express.  A model absent from this table relies on its
+/// declared block storage and the assembler's generic checks.
+struct ModelInfo
+{
+    const char *name;
+    bool pdf;
+    bool moment;
+    /// Why the model cannot run on the Moment representation.
+    const char *moment_reason;
+};
+
+inline constexpr ModelInfo kModelTable[] = {
+    {"ThermalConvection", true, false,
+     "the Moment path does not implement temperature scalar transport or thermal wall "
+     "evolution, so the temperature field would stay a static buoyancy source; use the "
+     "Pdf representation"},
+};
+
+inline constexpr const ModelInfo *find_model_info(std::string_view name)
+{
+    for (const auto &model : kModelTable)
+        if (std::string_view(model.name) == name)
+            return &model;
+    return nullptr;
+}
+
+/// Reject a model/representation pair before storage or a time step exists.
+inline void validate_model_representation(std::string_view model, RepresentationKind representation)
+{
+    const ModelInfo *info = find_model_info(model);
+    if (info == nullptr)
+        return;
+    if (representation == RepresentationKind::Pdf)
+    {
+        if (!info->pdf)
+            throw std::invalid_argument("Physics.Representation: model '" + std::string(model) +
+                                        "' does not support the Pdf representation");
+        return;
+    }
+    if (!info->moment)
+        throw std::invalid_argument(
+            "Physics.Representation: model '" + std::string(model) +
+            "' does not support the Moment representation: " + info->moment_reason);
+}
+
 } // namespace opencal::dynamics

@@ -18,9 +18,11 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/io/ICheckpointCodec.hpp>
+#include <OpenCAL/io/state_codec.hpp>
 #include <OpenCAL/io/export_sink.hpp>
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,8 @@ namespace opencal::pipeline
     {
         core::Index step = 0;
         int parity = 0;
+        /// Per-level clocks of a static hierarchy; empty for a uniform run.
+        std::vector<core::LevelClock> level_clocks;
     };
 
     /// Directory snapshots are written to and restored from.  A relative
@@ -60,13 +64,21 @@ namespace opencal::pipeline
      * `write` captures the clock passed at construction; `read` stores the
      * clock found in the file and leaves the caller to publish it.
      */
-    class AssemblyCheckpointCodec final : public io::ICheckpointCodec
+    class AssemblyCheckpointCodec final : public io::IStateCodec
     {
     public:
         AssemblyCheckpointCodec(SimulationAssembly &sim, core::Index step,
                                 int parity);
 
         RepresentationKind representation() const override;
+
+        io::StateHeader header() const override;
+        void validate_header(const io::StateHeader &file) const override;
+        void write_payload(io::StateSink &sink) const override;
+        void read_payload(io::StateSource &source, const io::StateHeader &file,
+                          bool apply) override;
+        void apply_header(const io::StateHeader &file) override;
+        std::optional<domain::AnyFieldView> field_snapshot() const override;
 
         void write(std::ostream &out) const override;
         void read(std::istream &in) override;
@@ -102,6 +114,7 @@ namespace opencal::pipeline
     /// snapshot instead of the freshly initialised device buffers.
     void publish_restored_state(SimulationAssembly &sim, core::Index step,
                                 int parity);
+    void publish_restored_state(SimulationAssembly &sim, const CheckpointSummary &summary);
 
     /**
      * @brief Periodic snapshot writer.

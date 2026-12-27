@@ -73,6 +73,32 @@ struct GpuDataFetchPolicy {
 };
 
 // ============================================================================
+//  GpuStreamingSweep — ISweep for the in-place PDF streaming pass
+// ============================================================================
+
+class GpuStreamingSweep : public core::ISweep
+{
+  public:
+    using Launcher = std::function<void(int parity, void *stream)>;
+
+    void add_gpu(Launcher launcher, void *stream)
+    {
+        launchers_.push_back(std::move(launcher));
+        streams_.push_back(stream);
+    }
+
+    void execute(int parity, core::Index /*step*/) override
+    {
+        for (std::size_t g = 0; g < launchers_.size(); ++g)
+            launchers_[g](parity, streams_[g]);
+    }
+
+  private:
+    std::vector<Launcher> launchers_;
+    std::vector<void *> streams_;
+};
+
+// ============================================================================
 //  GpuCollisionSweep
 // ============================================================================
 
@@ -84,15 +110,7 @@ public:
 
     GpuCollisionSweep() : last_error_(std::make_shared<std::uint64_t>(0)) {}
 
-    ~GpuCollisionSweep() {
-#ifdef OPENCAL_ENABLE_CUDA
-        for (auto* s : streams_) {
-            if (s) {
-                cudaStreamDestroy(static_cast<cudaStream_t>(s));
-            }
-        }
-#endif
-    }
+    ~GpuCollisionSweep() = default;
 
     // Non-copyable, movable
     GpuCollisionSweep(const GpuCollisionSweep&) = delete;
@@ -108,12 +126,8 @@ public:
         other.syncable_ = nullptr;
     }
     GpuCollisionSweep& operator=(GpuCollisionSweep&& other) noexcept {
-        if (this != &other) {
-#ifdef OPENCAL_ENABLE_CUDA
-            for (auto* s : streams_) {
-                if (s) cudaStreamDestroy(static_cast<cudaStream_t>(s));
-            }
-#endif
+        if (this != &other)
+        {
             launchers_ = std::move(other.launchers_);
             streams_ = std::move(other.streams_);
             scheme_ = std::move(other.scheme_);
@@ -125,9 +139,8 @@ public:
         return *this;
     }
 
-    /// Register a GPU's launcher + stream.
-    /// Ownership of the stream transfers to GpuCollisionSweep — it will be
-    /// destroyed via cudaStreamDestroy in the destructor.
+    /// Register a GPU's launcher + stream.  The stream is owned by the device
+    /// assembly that created it; several sweeps share the same compute stream.
     void add_gpu(KernelLauncher launcher, void* stream) {
         launchers_.push_back(std::move(launcher));
         streams_.push_back(stream);

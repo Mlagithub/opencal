@@ -1,71 +1,82 @@
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
-namespace opencal::preprocessing {
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 
-PreprocessingResult PreprocessingPipeline::execute() {
-    core::Index num_nodes = Nx_ * Ny_ * Nz_;
+namespace opencal::preprocessing
+{
 
-    // Initialize: everything is FLUID
-    domain::FlagField ff(num_nodes);
-    std::vector<int16_t> mat_ids(num_nodes, -1);  // -1 = no material assigned
-    for (core::Index i = 0; i < num_nodes; ++i) {
-        ff.set_flag(i, NodeFlag::FLUID);
+    std::vector<ZoneDescriptor> PreprocessingPipeline::describe_zones() const
+    {
+        std::vector<ZoneDescriptor> descriptors;
+        descriptors.reserve(zones_.size());
+        for (const auto &zs : zones_)
+        {
+            descriptors.push_back({zs.name, zs.flag_type, zs.boundary_kind, zs.velocity, zs.density,
+                                   zs.temperature, zs.wall_dir, zs.wall_axis, zs.material_name,
+                                   zs.indicator, domain_min_, spacing_, zs.profile});
+        }
+        return descriptors;
     }
 
-    // Voxelize: apply each zone in order (later zones override)
-    for (size_t zi = 0; zi < zones_.size(); ++zi) {
-        const auto& zs = zones_[zi];
-        for (core::Index z = 0; z < Nz_; ++z) {
-            for (core::Index y = 0; y < Ny_; ++y) {
-                for (core::Index x = 0; x < Nx_; ++x) {
-                    core::Vector<core::real_t, 3> p{
-                        domain_min_[0] + static_cast<core::real_t>(x) * dx_[0],
-                        domain_min_[1] + static_cast<core::real_t>(y) * dx_[1],
-                        domain_min_[2] + static_cast<core::real_t>(z) * dx_[2]
-                    };
+    BlockPreprocessingResult preprocess_block(const std::vector<ZoneDescriptor> &zones,
+                                              const std::vector<int16_t> &zone_material_ids,
+                                              const domain::BlockDomain &block,
+                                              const GridSpec &global_grid, bool build_material_ids)
+    {
+        const domain::GridGeometry global_geometry(global_grid);
+        const domain::BlockGeometry block_geometry(block, global_geometry);
+        const core::Index total = block.total_nodes();
 
-                    if (zs.indicator->is_inside(p)) {
-                        core::Index idx = z * (Nx_ * Ny_) + y * Nx_ + x;
-                        ff.set_flag(idx, zs.flag_type);
-                        mat_ids[idx] = static_cast<int16_t>(zi);
+        domain::FlagField flag_field(total);
+        std::vector<int16_t> material_ids;
+        if (build_material_ids)
+            material_ids.assign(static_cast<std::size_t>(total), 0);
+        std::vector<std::uint8_t> solid(static_cast<std::size_t>(total), 0);
+
+        block_geometry.for_each_memory_cell(
+            [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                core::Index local_index)
+            {
+                if (!global_geometry.box().contains(global_cell))
+                {
+                    flag_field.set_flag(local_index, NodeFlag::SOLID_BOUNCE_BACK);
+                    solid[static_cast<std::size_t>(local_index)] = 1;
+                    return;
+                }
+
+                const core::Vector<core::real_t, 3> point{
+                    global_grid.domain_min[0] +
+                        static_cast<core::real_t>(global_cell.x) * global_grid.dx[0],
+                    global_grid.domain_min[1] +
+                        static_cast<core::real_t>(global_cell.y) * global_grid.dx[1],
+                    global_grid.domain_min[2] +
+                        static_cast<core::real_t>(global_cell.z) * global_grid.dx[2]};
+
+                NodeFlag flag = NodeFlag::FLUID;
+                int zone_index = -1;
+                for (std::size_t zi = 0; zi < zones.size(); ++zi)
+                {
+                    const ZoneDescriptor &zone = zones[zi];
+                    if (zone.indicator && zone.indicator->is_inside(point))
+                    {
+                        flag = zone.flag_type;
+                        zone_index = static_cast<int>(zi);
                     }
                 }
-            }
-        }
-    }
 
-    // Build IndexLists from the populated FlagField
-    domain::IndexLists il;
-    std::vector<std::uint8_t> solid(num_nodes, std::uint8_t{0});
-    for (core::Index i = 0; i < num_nodes; ++i) {
-        NodeFlag nf = ff.get_flag(i);
-        il.add_node(i, nf);
-        solid[i] = core::is_solid(nf) ? std::uint8_t{1} : std::uint8_t{0};
-    }
+                flag_field.set_flag(local_index, flag);
+                solid[static_cast<std::size_t>(local_index)] =
+                    core::is_solid(flag) ? std::uint8_t{1} : std::uint8_t{0};
+                if (build_material_ids && zone_index >= 0 &&
+                    static_cast<std::size_t>(zone_index) < zone_material_ids.size())
+                {
+                    material_ids[static_cast<std::size_t>(local_index)] =
+                        zone_material_ids[static_cast<std::size_t>(zone_index)];
+                }
+            });
 
-    // Build ZoneDescriptor list
-    std::vector<ZoneDescriptor> descriptors;
-    descriptors.reserve(zones_.size());
-    for (const auto& zs : zones_) {
-        descriptors.push_back({
-            zs.name,
-            zs.flag_type,
-            zs.boundary_kind,
-            zs.velocity,
-            zs.density,
-            zs.temperature,
-            zs.wall_dir,
-            zs.wall_axis,
-            zs.material_name,
-            zs.indicator,       // preserve for CurvedWall / LinkDetector
-            domain_min_,        // needed by LinkDetector
-            dx_,                // needed by LinkDetector
-            zs.profile
-        });
+        return {std::move(flag_field), std::move(material_ids), std::move(solid)};
     }
-
-    return {std::move(ff), std::move(il), std::move(descriptors),
-            std::move(mat_ids), std::move(solid)};
-}
 
 } // namespace opencal::preprocessing

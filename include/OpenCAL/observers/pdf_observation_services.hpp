@@ -23,6 +23,8 @@ public:
     std::optional<domain::MacroFieldView>
     macro(MacroRef where = {}) const override;
 
+    std::optional<domain::AnyFieldView> field_snapshot(MacroRef where = {}) const override;
+
     /// 已构造并缓存的宏观视图个数：同一（块, 分布）只构造一次，命中缓存
     /// 不再增加。
     std::size_t macro_view_builds() const { return view_builds_; }

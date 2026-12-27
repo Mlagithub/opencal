@@ -10,6 +10,7 @@
 #include <OpenCAL/dynamics/composed_collision.hpp>
 #include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <array>
@@ -42,11 +43,7 @@ struct Grid {
     MacroView macro;
 
     Grid(core::Index nx_, core::Index ny_, bool periodic)
-        : nx(nx_),
-          ny(ny_),
-          n(nx_ * ny_),
-          pdf_storage(n, 2 * kQ),
-          macro_storage(n, 4),
+        : nx(nx_), ny(ny_), n(nx_ * ny_), pdf_storage(n, kQ), macro_storage(n, 4),
           pdfs(pdf_storage, nx_, ny_, 1, periodic, periodic, false),
           macro(macro_storage, nx_, ny_, 1, periodic, periodic, false)
     {
@@ -72,25 +69,18 @@ struct Grid {
     }
 };
 
-/// Independent reference: gather with the bounds-checked neighbour lookup, let
-/// the collision operator compute and write the macro state, run its own
-/// stability-mask expression, then relax and write the next parity.  This is
-/// the behaviour the thin wrapper is expected to delegate to.
+/// Independent reference for the collapse contract: after the streaming pass
+/// the streamed populations live in the next parity slots of the same node.
+/// The operator writes the macro state, checks stability, relaxes and writes
+/// the result back to those slots.
 void reference_collapse(Grid& grid, core::Index idx, int parity,
                         const RelaxOp& op, const Force& force,
                         std::uint64_t& err_mask)
 {
     std::array<core::real_t, kQ> f_in;
-    const domain::GridGeometry geometry(grid.pdfs.nx(), grid.pdfs.ny(), grid.pdfs.nz(),
-                                        grid.pdfs.per_x(), grid.pdfs.per_y(), grid.pdfs.per_z());
-    for (int i = 0; i < kQ; ++i) {
-        const int gather_dir = Lattice::opp[i];
-        const auto opt_neighbor = geometry.neighbor_index<Lattice>(idx, gather_dir);
-        if (opt_neighbor)
-            f_in[i] = grid.pdfs.f(*opt_neighbor, i, parity);
-        else
-            f_in[i] = grid.pdfs.f(idx, Lattice::opp[i], parity);
-    }
+    const int next_parity = 1 - parity;
+    for (int i = 0; i < kQ; ++i)
+        f_in[i] = grid.pdfs.read(idx, i, next_parity);
 
     core::real_t rho = core::real_t(0);
     core::real_t u_arr[kD] = {};
@@ -105,7 +95,7 @@ void reference_collapse(Grid& grid, core::Index idx, int parity,
 
     const auto f_out = op.relax(f_in, rho, u, force, idx, nullptr);
     for (int i = 0; i < kQ; ++i)
-        grid.pdfs.f(idx, i, 1 - parity) = f_out[i];
+        grid.pdfs.write(idx, i, next_parity) = f_out[i];
 }
 
 void expect_same_state(const Grid& a, const Grid& b)
@@ -131,6 +121,9 @@ void check_wrapper_matches_reference(core::Index nx, core::Index ny,
     Grid reference(nx, ny, periodic);
     const RelaxOp op(core::real_t(1.7));
 
+    opencal::representation::pdf::stream_pdf_in_place<Lattice>(wrapped.pdfs, 0, nullptr);
+    opencal::representation::pdf::stream_pdf_in_place<Lattice>(reference.pdfs, 0, nullptr);
+
     std::uint64_t wrapped_mask = 0;
     std::uint64_t reference_mask = 0;
     for (core::Index idx = 0; idx < wrapped.n; ++idx) {
@@ -151,6 +144,9 @@ void check_offset_path_matches_safe_path(core::Index nx, core::Index ny,
     Grid fast(nx, ny, periodic);
     const RelaxOp op(core::real_t(1.7));
     const auto offsets = domain::NeighborOffsets<Lattice>::compute(nx, ny, 1);
+
+    opencal::representation::pdf::stream_pdf_in_place<Lattice>(safe.pdfs, 0, nullptr);
+    opencal::representation::pdf::stream_pdf_in_place<Lattice>(fast.pdfs, 0, nullptr);
 
     std::uint64_t safe_mask = 0;
     std::uint64_t fast_mask = 0;

@@ -383,7 +383,7 @@ OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输�
 
 #### A. 编译与设备分配
 在 `Simulation::compile()` 中，若启用了 CUDA 后端：
-1. **统一上传**：`upload_flag_field` 上传格点标记；`upload_gather_offsets` 将邻居线性寻址偏移表上传至 GPU 的 `__constant__` 内存。
+1. **统一上传**：`upload_flag_field` 上传格点标记；每个块把自己的 `BlockTransform`（原点、halo、局部/全局尺寸与周期掩码）作为内核值参数传入，邻居偏移按该块尺寸在核内推导，不依赖进程级共享偏移表。
 2. **分布编译**：对每个分布，`compile_distribution` 分配 GPU 二进制缓冲（`d_pdf`、`d_macro` 等 SoA 数据场）以及错误监控掩码 `d_err_mask`。
 3. **边界编译**：`compile_boundary` 将边界网格索引上传，并生成对应的 `GpuBoundarySweep`。
 
@@ -398,13 +398,13 @@ OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输�
 
 对于多节点 CPU 并行，OpenCAL++ 通过 `BlockForest` 和 `compi` 通信库实现了强扩展性的并行计算管线。
 
-#### A. 阶段前置的 Halo 交换
+#### A. 阶段前置的 Halo 交换与单缓冲重叠
 ```
-[Phase A: 预碰撞计算] ──> [beginHaloExchange()] ──> [endHaloExchange()] ──> [Phase B1: 边界计算] ──> [Phase B2/B3: 碰撞计算]
-                             (异步发送/接收包打包)      (等待通信就绪并解包)      (可正常拉取邻居 Halo 值)
+[Phase A: 预碰撞] -> [BeginHalo] -> [InnerCollision: 内点边流式 + 深内点碰撞] -> [EndHalo]
+                  -> [ApplyBoundary] -> [OuterCollision: 剩余边流式 + 迟碰撞] -> [PostCollision]
 ```
-1. **通信启动与等待**：在 Phase A 预碰撞计算之后、边界计算 Phase B1 之前，依次调用 `halo_begin` 和 `halo_end`。`begin()` 发起非阻塞的 MPI 异步发送/接收（`MPI_Isend` / `MPI_Irecv`）传输当前 parity 的分布函数值，并由 `end()` 等待通信就绪并解包到幽灵层。
-2. **时序合理性**：这确保了在执行 Phase B1 边界条件以及后续碰撞（Phase B2 / Phase B3）时，节点拉取外部邻域（MpiHaloCell）数据时总能获取到最新的、来自相邻 rank 的上一步已碰撞数据。
+1. **通信启动与等待**：在 Phase A 之后调用 `halo_begin`，发起非阻塞 MPI 异步发送/接收传输当前 parity 的分布函数值；`halo_end` 等待通信并解包到幽灵层。
+2. **内点重叠**：PDF 单缓冲布局把流式拆为两段。仅涉及两个内点的边在 `InnerCollision` 阶段先原地交换槽位，随后所有邻居均为内点的“深内点”节点完成碰撞；这段计算与 `BeginHalo` 后尚未完成的传输重叠，且不触碰边界阶段要读取的外点旧状态。边界阶段之后再做剩余边（涉及外点/幽灵/非流体）的流式与其余流体节点碰撞，结果与一次性全量流式逐位一致。
 
 #### B. 并行 I/O 与全局观测器归约
 * **并行快照**：采用 MPI-IO 直接向单个共享 VTI/VTR 文件写入，绕过了繁琐的单节点串行合并步骤。
@@ -412,3 +412,14 @@ OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输�
 * **一致性重启**：保存点（Checkpoint）和重启逻辑自动考虑了 rank 分割与幽灵层状态，支持在不同 MPI rank 数量间进行恢复。
 
 
+
+
+---
+
+### 7.10 单缓冲 AA-Pattern、遍历顺序配置与断点迁移
+
+- **单缓冲槽位**：PDF 每个节点只分配 `Q` 个槽位。逻辑方向 `q` 在偶 parity 位于槽位 `q`，奇 parity 位于槽位 `opp[q]`；对向方向共享槽位对并在奇偶切换时交换。碰撞核读取本节点目标 parity 槽位后原位写回，内存从 `2*Q*N` 降为 `Q*N`。
+- **两阶段流式**：`Execution.InnerOuterTraversalOrder` 不改变节点集合，只影响内点/外点列表生成顺序：
+  - `RowMajor`（默认）：保持行主序遍历，适合方向主序 SoA 的流式访问。
+  - `MortonTile`：按 `CacheBlockMapper` 的 Z-order tile 遍历生成列表，集合与逐位结果不变；在方向主序布局下实测较慢，仅在下游访问模式受益时显式开启。
+- **断点格式迁移**：单缓冲 PDF 使旧双缓冲 checkpoint 不再兼容。装配级快照版本升至 5，`PdfCheckpointCodec` 仅接受版本 3（单缓冲活跃 parity 的 `Q` 个分量）。读取旧版本（装配级 v1–v4、PDF 编解码 v2）会明确抛出包含版本号与迁移提示的错误，重启路径不会静默回退到第 0 步；需要从旧版本重新导出或从头重算。

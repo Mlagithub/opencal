@@ -130,7 +130,7 @@
 #include "backend/policy.hpp"
 #include "backend/cpu_serial.hpp"
 #include "backend/cpu_omp.hpp"
-#include "backend/gpu_memory.hpp"     // DeviceFieldStorage + __constant__ offsets
+#include "backend/gpu_memory.hpp"     // DeviceFieldStorage
 #include "backend/gpu_dynamics.hpp"   // IDeviceSyncable + DeviceXxxParams
 #include "backend/gpu_sweep.hpp"      // GpuCollisionSweep
 #include "backend/gpu_collision.cuh"   // GPU collision kernel declarations
@@ -139,8 +139,8 @@
 
 // Communication — MPI domain decomposition & halo exchange
 #include "communication/halo_pack.hpp"
-#include "communication/halo_pack_pdf.hpp"
-#include "communication/halo_pack_moment.hpp"
+#include "pipeline/pdf/halo_pack_pdf.hpp"
+#include "pipeline/moment/halo_pack_moment.hpp"
 #include "communication/mpi_environment.hpp"
 
 // Observers — in-situ analysis
@@ -181,6 +181,10 @@
 #include "io/checkpoint_codec_pdf.hpp"
 #include "io/checkpoint_codec_moment.hpp"
 #include "io/ICheckpointCodec.hpp"
+#include "io/checksum.hpp"
+#include "io/state_codec.hpp"
+#include "io/state_codec_pdf.hpp"
+#include "io/state_codec_moment.hpp"
 #include "io/crash_dump.hpp"
 #include "io/async_export.hpp"
 

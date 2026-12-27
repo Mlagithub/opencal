@@ -10,6 +10,7 @@
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -40,7 +41,8 @@ __global__ void launch_equilibrium_inlet_kernel(
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
         core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
-        d_pdfs[parity * Q * N_total + i * N_total + idx] = feq;
+        const int slot = core::pdf_slot<Lattice>(i, parity);
+        d_pdfs[static_cast<std::size_t>(slot) * N_total + idx] = feq;
     }
 
     // Write macro fields

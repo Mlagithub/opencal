@@ -96,6 +96,10 @@ option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with d
 option(OPENCAL_COMPUTE_FLOAT "Use float as core::real_t (compute precision)" OFF)
 # CPU sanitizer build (MSVC: AddressSanitizer; GCC/Clang: ASan + UBSan)
 option(OPENCAL_ENABLE_SANITIZERS "Enable CPU Address/UndefinedBehavior sanitizers" OFF)
+# Optional graph partitioning through an installed METIS library (Apache-2.0).
+# Source is not vendored; OFF keeps the deterministic built-in heuristic.
+option(OPENCAL_USE_METIS "Link against an installed METIS library for graph partitioning" OFF)
+set(OPENCAL_METIS_ROOT "" CACHE PATH "Root directory of an installed METIS library")
 
 if(OPENCAL_ENABLE_SANITIZERS)
     if(OPENCAL_ENABLE_CUDA)
@@ -136,6 +140,7 @@ add_library(OpenCAL++ STATIC
     src/io/vtk_xml.cpp
     src/io/cli_args.cpp
     src/core/config.cpp
+    src/pipeline/config_setup.cpp
     src/boundaries/register_builtins.cpp
     src/pipeline/compile_case.cpp
     src/pipeline/checkpoint.cpp
@@ -146,11 +151,16 @@ add_library(OpenCAL++ STATIC
     src/pipeline/moment/moment_block_projector.cpp
     src/pipeline/moment/moment_builder.cpp
     src/pipeline/pdf/pdf_builder.cpp
+    src/pipeline/pdf/halo_pack_cpu.cpp
+    src/pipeline/pdf/gpu_halo_codec.cpp
+    src/pipeline/pdf/mpi_halo_exchange.cpp
     src/pipeline/initialization.cpp
     src/pipeline/state_factory.cpp
     src/pipeline/scheme_registry.cpp
     src/pipeline/interaction_registry.cpp
+    src/pipeline/coupling_descriptors.cpp
     src/pipeline/model_boundary_builder.cpp
+    src/pipeline/sweep_scheduler.cpp
     src/scheme/pdf_scheme.cpp
     src/dynamics/channel.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
@@ -182,12 +192,12 @@ add_library(OpenCAL++ STATIC
 
 # MPI sources — always compiled (stub implementations when MPI=OFF).
 target_sources(OpenCAL++ PRIVATE
+    src/communication/grid_transfer_operator.cpp
     src/communication/halo_topology_builder.cpp
+    src/communication/block_halo_plan.cpp
+    src/communication/block_halo_engine.cpp
     src/communication/mpi_environment.cpp
     src/communication/mpi_transport.cpp
-    src/communication/halo_pack_cpu.cpp
-    src/communication/gpu_halo_codec.cpp
-    src/communication/mpi_halo_exchange.cpp
     src/communication/global_reduce.cpp
 )
 
@@ -205,6 +215,51 @@ if(OpenMP_CXX_FOUND)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_link_options(OpenCAL++ PUBLIC ${OpenMP_CXX_FLAGS})
     endif()
+endif()
+
+# Optional METIS graph partitioning.  The probe accepts an explicit root or
+# standard CMake include/library hints; a missing library fails configuration
+# instead of silently falling back, because OPENCAL_USE_METIS=ON is an explicit
+# request for the real partitioner.  Source is never downloaded or vendored.
+if(OPENCAL_USE_METIS)
+    find_path(OPENCAL_METIS_INCLUDE_DIR
+        NAMES metis.h
+        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}"
+        PATH_SUFFIXES include)
+    find_library(OPENCAL_METIS_LIBRARY
+        NAMES metis
+        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}"
+        PATH_SUFFIXES lib lib64)
+    find_path(OPENCAL_GKLIB_INCLUDE_DIR
+        NAMES GKlib.h
+        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}" "$ENV{GKLIB_ROOT}"
+        PATH_SUFFIXES include)
+    find_library(OPENCAL_GKLIB_LIBRARY
+        NAMES gklib GKlib
+        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}" "$ENV{GKLIB_ROOT}"
+        PATH_SUFFIXES lib lib64)
+    if(NOT OPENCAL_METIS_INCLUDE_DIR OR NOT OPENCAL_METIS_LIBRARY)
+        message(FATAL_ERROR
+            "OPENCAL_USE_METIS=ON but METIS was not found.\n"
+            "Set OPENCAL_METIS_ROOT (or OPENCAL_METIS_INCLUDE_DIR and "
+            "OPENCAL_METIS_LIBRARY) to an installed METIS 5.x build, or "
+            "configure with -DOPENCAL_USE_METIS=OFF to use the built-in heuristic.")
+    endif()
+    if(NOT OPENCAL_GKLIB_LIBRARY OR NOT OPENCAL_GKLIB_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "OPENCAL_USE_METIS=ON requires GKlib (METIS depends on it).\n"
+            "Set OPENCAL_GKLIB_LIBRARY and OPENCAL_GKLIB_INCLUDE_DIR, or point "
+            "OPENCAL_METIS_ROOT at an install prefix that contains both METIS and GKlib.")
+    endif()
+    target_include_directories(OpenCAL++ PRIVATE
+        "${OPENCAL_METIS_INCLUDE_DIR}" "${OPENCAL_GKLIB_INCLUDE_DIR}")
+    target_link_libraries(OpenCAL++ PRIVATE
+        "${OPENCAL_METIS_LIBRARY}" "${OPENCAL_GKLIB_LIBRARY}")
+    target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_USE_METIS=1)
+    target_compile_definitions(OpenCAL++ PRIVATE IDXTYPEWIDTH=32 REALTYPEWIDTH=32)
+    message(STATUS "METIS graph partitioning: ENABLED (${OPENCAL_METIS_LIBRARY}, ${OPENCAL_GKLIB_LIBRARY})")
+else()
+    message(STATUS "METIS graph partitioning: DISABLED (built-in heuristic fallback)")
 endif()
 
 # Performance monitoring compile definition
@@ -378,6 +433,34 @@ else()
     message(STATUS "CUDA backend: DISABLED")
 endif()
 
+# GPU-aware MPI: let the halo transport pass device pointers straight to MPI
+# instead of staging every message through host memory.  The option is not a
+# hard dependency and defaults to OFF: a library name or path containing
+# cuda/ucx/gdr does not prove that the linked MPI runtime accepts device
+# pointers, so enabling it requires an explicit opt-in from the user.
+if(NOT DEFINED OPENCAL_GPU_AWARE_MPI)
+    set(OPENCAL_GPU_AWARE_MPI OFF CACHE BOOL
+        "Enable direct device-buffer halo transfers through GPU-aware MPI")
+endif()
+if(OPENCAL_GPU_AWARE_MPI)
+    if(NOT (OPENCAL_ENABLE_CUDA AND OPENCAL_ENABLE_MPI))
+        message(WARNING "OPENCAL_GPU_AWARE_MPI requires OPENCAL_ENABLE_CUDA and "
+                        "OPENCAL_ENABLE_MPI; disabling")
+        set(OPENCAL_GPU_AWARE_MPI OFF CACHE BOOL
+            "Enable direct device-buffer halo transfers through GPU-aware MPI" FORCE)
+    else()
+        target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_GPU_AWARE_MPI=1)
+        message(STATUS "GPU-aware MPI: ENABLED (device-buffer halo transfers)")
+    endif()
+else()
+    if(OPENCAL_ENABLE_CUDA AND OPENCAL_ENABLE_MPI)
+        message(STATUS "GPU-aware MPI: DISABLED (default OFF; pass "
+                       "-DOPENCAL_GPU_AWARE_MPI=ON only for a CUDA-aware MPI runtime)")
+    else()
+        message(STATUS "GPU-aware MPI: DISABLED")
+    endif()
+endif()
+
 # LBM Parameters Schema Code Generation
 set(LBM_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/schema/lbm_parameters.yaml")
 set(LBM_CODEGEN_INC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
@@ -434,7 +517,8 @@ install(TARGETS OpenCAL++ OpenCAL_LBM_Config
 include(cmake/opencal_install_headers.cmake)
 foreach(_header IN LISTS OPENCAL_INSTALL_HEADERS)
     get_filename_component(_header_dir "${_header}" DIRECTORY)
+    string(REGEX REPLACE "^include/" "" _header_rel "${_header_dir}")
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_header}"
-            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${_header_dir}")
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/${_header_rel}")
 endforeach()
 install(DIRECTORY ${LBM_CODEGEN_INC_DIR}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

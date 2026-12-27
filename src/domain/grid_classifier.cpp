@@ -5,6 +5,7 @@
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/cache_blocking.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -88,7 +89,8 @@ namespace opencal::domain
 
     template <typename Lattice>
     void GridClassifier::build_inner_outer(Result &result, core::Index alloc_Nx,
-                                           core::Index alloc_Ny, core::Index alloc_Nz)
+                                           core::Index alloc_Ny, core::Index alloc_Nz,
+                                           NodeTraversalOrder traversal_order)
     {
         auto &idx_lists = result.index_lists;
         const GridGeometry memory_grid(alloc_Nx, alloc_Ny, alloc_Nz);
@@ -99,7 +101,7 @@ namespace opencal::domain
         inner.reserve(fluid.size());
         outer.reserve(fluid.size() / kOuterReserveDivisor);
 
-        for (core::Index mem_idx : fluid)
+        auto classify_node = [&](core::Index mem_idx)
         {
             const core::LatticeIndex cell = memory_grid.coords(mem_idx);
             const core::Index mx = static_cast<core::Index>(cell.x);
@@ -129,12 +131,13 @@ namespace opencal::domain
 
                 const core::Index nidx = memory_grid.flat_index(core::LatticeIndex{nmx, nmy, nmz});
 
-                // Decision 4: O(1) array lookup (not unordered_set)
+                // 邻居不是本块拥有的流体节点时不能进内点表：边界投影写当前层
+                // 的壁面/入口节点，内点碰撞又排在边界与 halo 完成之前，读了会
+                // 拿到上一时间层的值。
                 auto pc = result.point_classes[nidx];
-                if (is_non_local(pc))
+                if (is_non_local(pc) || result.flag_field.get_flag(nidx) != NodeFlag::FLUID)
                 {
                     all_local = false;
-                    // Don't break — there may also be other non-local neighbours
                 }
             }
 
@@ -146,6 +149,34 @@ namespace opencal::domain
             {
                 outer.push_back(mem_idx);
             }
+        };
+
+        if (traversal_order == NodeTraversalOrder::RowMajor)
+        {
+            for (core::Index mem_idx : fluid)
+            {
+                classify_node(mem_idx);
+            }
+        }
+        else
+        {
+            // 列表成员仍由 fluid 集合决定，分块顺序只改变节点在表中的先后。
+            std::vector<std::uint8_t> is_fluid(memory_grid.num_nodes(), 0);
+            for (core::Index mem_idx : fluid)
+            {
+                is_fluid[mem_idx] = 1;
+            }
+            const BlockShape shape =
+                CacheBlockMapper::optimize(alloc_Nx, alloc_Ny, alloc_Nz, 256 * 1024, Lattice::Q);
+            const std::vector<core::Index> traversal =
+                CacheBlockMapper().build_traversal_order(alloc_Nx, alloc_Ny, alloc_Nz, shape);
+            for (core::Index mem_idx : traversal)
+            {
+                if (is_fluid[mem_idx])
+                {
+                    classify_node(mem_idx);
+                }
+            }
         }
 
         idx_lists.set_inner_outer(std::move(inner), std::move(outer));
@@ -156,14 +187,19 @@ namespace opencal::domain
     // ============================================================================
 
     template void GridClassifier::build_inner_outer<core::lattice::D2Q5>(Result &, core::Index,
-                                                                         core::Index, core::Index);
+                                                                         core::Index, core::Index,
+                                                                         NodeTraversalOrder);
     template void GridClassifier::build_inner_outer<core::lattice::D2Q9>(Result &, core::Index,
-                                                                         core::Index, core::Index);
+                                                                         core::Index, core::Index,
+                                                                         NodeTraversalOrder);
     template void GridClassifier::build_inner_outer<core::lattice::D3Q7>(Result &, core::Index,
-                                                                         core::Index, core::Index);
+                                                                         core::Index, core::Index,
+                                                                         NodeTraversalOrder);
     template void GridClassifier::build_inner_outer<core::lattice::D3Q19>(Result &, core::Index,
-                                                                          core::Index, core::Index);
+                                                                          core::Index, core::Index,
+                                                                          NodeTraversalOrder);
     template void GridClassifier::build_inner_outer<core::lattice::D3Q27>(Result &, core::Index,
-                                                                          core::Index, core::Index);
+                                                                          core::Index, core::Index,
+                                                                          NodeTraversalOrder);
 
 } // namespace opencal::domain

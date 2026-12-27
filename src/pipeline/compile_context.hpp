@@ -12,6 +12,7 @@
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+#include <OpenCAL/representation/pdf/streaming.hpp>
 
 #include <configweave/config.h>
 
@@ -22,7 +23,7 @@
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
-#include <OpenCAL/communication/gpu_halo_codec.hpp>
+#include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #endif
 
 namespace opencal
@@ -73,8 +74,9 @@ struct CompileContext {
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;
 
     // Material data owned by the compile transaction, moved into the assembly
-    // when compilation finishes.
-    std::vector<int16_t> global_material_ids;
+    // when compilation finishes.  Per-block nodes resolve their zone through
+    // zone_material_ids, so no global per-node material array is kept.
+    std::vector<int16_t> zone_material_ids;
     MaterialTable material_table;
 
     // The assembly being built (reference to compile() local — avoids
@@ -98,6 +100,9 @@ struct CompileContext {
         block_index = i;
     }
 
+    /// 逐块的 PDF 两阶段流式节点划分，与 sim.blocks 同序。
+    std::vector<std::shared_ptr<representation::pdf::PdfStreamPartition>> pdf_stream_partitions;
+
 #ifdef OPENCAL_ENABLE_CUDA
     // GPU state shared between compile_gpu_setup() and compile_boundaries()
     std::vector<std::shared_ptr<backend::GpuBoundarySweep>> gpu_boundary_sweeps;
@@ -105,7 +110,7 @@ struct CompileContext {
     std::vector<std::shared_ptr<backend::GpuCollisionSweep>> gpu_collision_sweeps;
     // 设备侧 halo 交换的绑定，索引与分布无关，靠分布地址匹配；只在
     // MPI + GPU 下被 compile_mpi_halo 消费。
-    std::vector<communication::GpuHaloBinding> gpu_halo_bindings;
+    std::vector<pipeline::pdf::GpuHaloBinding> gpu_halo_bindings;
 #endif
 };
 

@@ -16,7 +16,6 @@
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/boundaries/moment/boundary_kind_traits.hpp>
-#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/decomposition_topology.hpp>
@@ -76,15 +75,15 @@ namespace opencal::pipeline::moment
       public:
         MomentBlockProjector(const domain::DecompositionTopology &topology,
                              std::vector<const std::vector<std::uint8_t> *> solids,
-                             const boundaries::moment::BoundaryKindTraitsTable &traits,
-                             BackendKind backend = BackendKind::CpuSerial);
+                             const boundaries::moment::BoundaryKindTraitsTable &traits);
 
         const domain::DecompositionTopology &topology() const noexcept
         {
             return *topology_;
         }
 
-        /// Split the global cut-link plan by the block owning each fluid node.
+        /// Split an externally supplied cut-link list by the block owning each
+        /// fluid node.
         LinkPartition partition_cut_links(const std::vector<core::SurfaceData> &global_links) const;
 
         /// Project a global boundary patch onto the local blocks and translate

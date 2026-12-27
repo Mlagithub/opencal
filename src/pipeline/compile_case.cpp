@@ -23,8 +23,8 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
-#include <OpenCAL/communication/mpi_halo_exchange.hpp>
-#include <OpenCAL/communication/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
@@ -420,13 +420,13 @@ namespace opencal
                           s.grid.domain_min, s.grid.dx);
             if (auto zv = ctx.root.subobj("Zones"))
                 add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
-            ctx.prep = pp.execute();
+            preprocessing::PreprocessingResult metadata;
+            metadata.zones = pp.describe_zones();
+            ctx.prep = std::move(metadata);
             validate_periodic_zones(ctx);
 
-            OPENCAL_INFO("Preprocessing: fluid=",
-                         static_cast<long long>(ctx.prep->index_lists.fluid().size()),
-                         " solid=",
-                         static_cast<long long>(ctx.prep->index_lists.solid_bounce_back().size()));
+            OPENCAL_INFO("Preprocessing: ", ctx.prep->zones.size(),
+                         " zone(s) described for per-block voxelization");
         }
 
         // ═══ 2. Material system ═══
@@ -470,6 +470,26 @@ namespace opencal
                         m.thermal_diffusivity = read_num("thermal_diffusivity");
                         m.phase_value = read_num("phase_value");
                         m.contact_angle = read_num("contact_angle");
+
+                        const cfg::View material_view(*mat_obj_ptr);
+                        if (auto model_view = material_view.subobj("viscosity_model"))
+                        {
+                            const std::string model_type =
+                                core::get_val_or<std::string>(*model_view, "type", "");
+                            ASSERT_ENSURE(!model_type.empty(), ConfigValidationFailed,
+                                          "Materials." + mat_name + ".viscosity_model.type",
+                                          "viscosity_model requires a non-empty 'type'");
+                            auto property = dynamics::material_property_registry().try_create(
+                                model_type, *model_view);
+                            ASSERT_ENSURE(property != nullptr, ConfigValidationFailed,
+                                          "Materials." + mat_name + ".viscosity_model.type",
+                                          "unknown viscosity_model type '" + model_type + "'");
+                            m.viscosity_property =
+                                std::shared_ptr<const dynamics::IMaterialProperty>(
+                                    std::move(property));
+                            OPENCAL_INFO("Material: '", mat_name, "' viscosity model '", model_type,
+                                         "' registered");
+                        }
                         int id = static_cast<int>(mat_table.size());
                         name_to_id[mat_name] = id;
                         mat_table.push_back(std::move(m));
@@ -499,22 +519,15 @@ namespace opencal
                     mat_table[id].density = zd.density;
             }
 
-            auto mat_ids = ctx.prep->material_ids;
-            for (auto &mid : mat_ids)
+            ctx.zone_material_ids.assign(ctx.prep->zones.size(), int16_t{0});
+            for (size_t zi = 0; zi < ctx.prep->zones.size(); ++zi)
             {
-                if (mid >= 0 && static_cast<size_t>(mid) < ctx.prep->zones.size())
-                {
-                    const auto &zd = ctx.prep->zones[mid];
-                    std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
-                    auto it = name_to_id.find(mat_key);
-                    mid = static_cast<int16_t>(it != name_to_id.end() ? it->second : 0);
-                }
-                else
-                {
-                    mid = 0;
-                }
+                const auto &zd = ctx.prep->zones[zi];
+                std::string mat_key = zd.material_name.empty() ? zd.name : zd.material_name;
+                auto it = name_to_id.find(mat_key);
+                ctx.zone_material_ids[zi] =
+                    static_cast<int16_t>(it != name_to_id.end() ? it->second : 0);
             }
-            ctx.global_material_ids = std::move(mat_ids);
             ctx.material_table = std::move(mat_table);
         }
 
@@ -589,12 +602,10 @@ namespace opencal
                         balancer = std::make_unique<decomposition::GreedyBalancer>();
                     }
 
-                    // 权重由装配层给出：全局标志场按全局下标存储，只有森林
-                    // 同时持有全局尺寸和块偏移，能把两者对齐；balancer 只做
-                    // 分配算术。
-                    const decomposition::BlockWeights block_weights =
-                        ctx.use_mpi ? forest.fluid_node_counts(ctx.prep->flag_field)
-                                    : decomposition::BlockWeights{};
+                    // 分解只依赖网格规格与块布局：体素化后的流体节点数
+                    // 尚未产生，这里使用均匀块权重，避免分解反过来依赖
+                    // 几何/标志结果而被迫排在预处理之后。
+                    const decomposition::BlockWeights block_weights{};
                     auto rank_to_blocks =
                         balancer->assign(forest, mpi.size(), block_weights);
 
@@ -719,44 +730,28 @@ namespace opencal
                 return blk;
             };
 
+            auto preprocess_into_block = [&](SimulationAssembly::BlockState &blk)
+            {
+                auto preprocessed = preprocessing::preprocess_block(
+                    ctx.prep->zones, ctx.zone_material_ids, blk.domain(), ctx.global_domain);
+                blk.flag_field =
+                    std::make_shared<domain::FlagField>(std::move(preprocessed.flag_field));
+                blk.material_ids = std::move(preprocessed.material_ids);
+                blk.solid = std::move(preprocessed.solid);
+            };
+
             if (ctx.use_mpi)
             {
                 for (const auto &info : ctx.local_domain.blocks)
                 {
                     auto &blk = add_block(&info);
-                    const core::Index n = blk.num_nodes();
-                    blk.material_ids.assign(n, 0);
-                    blk.flag_field = std::make_shared<domain::FlagField>(n);
-
-                    // 块的本地索引 0 对应全局内存范围下限（含 halo 偏移），
-                    // 越界的 halo 层在全局域外，按实壁处理。
-                    const domain::GridGeometry global_grid(ctx.global_domain);
-                    const domain::BlockGeometry geometry(info.block, global_grid);
-                    geometry.for_each_memory_cell(
-                        [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
-                            core::Index local_idx)
-                        {
-                            if (global_grid.box().contains(global_cell))
-                            {
-                                const core::Index global_idx = global_grid.flat_index(global_cell);
-                                blk.flag_field->set_flag(local_idx,
-                                                         ctx.prep->flag_field.get_flag(global_idx));
-                                blk.material_ids[local_idx] = ctx.global_material_ids[global_idx];
-                            }
-                            else
-                            {
-                                blk.flag_field->set_flag(local_idx, NodeFlag::SOLID_BOUNCE_BACK);
-                                blk.material_ids[local_idx] = 0;
-                            }
-                        });
+                    preprocess_into_block(blk);
                 }
             }
             else
             {
                 auto &blk = add_block(nullptr);
-                blk.material_ids = ctx.global_material_ids;
-                blk.flag_field =
-                    std::make_shared<domain::FlagField>(ctx.prep->flag_field);
+                preprocess_into_block(blk);
             }
 
             // ── Build assembly base ──
@@ -770,9 +765,13 @@ namespace opencal
         static void compile_assembly_base(CompileContext &ctx)
         {
             ctx.sim.material_table = std::move(ctx.material_table);
-            // 材质表是全局的、块之间共享；块只持有材质编号数组。
+            ctx.sim.material_properties = build_material_property_table(ctx.sim.material_table);
+            // 材质表与物性表是全局的、块之间共享；块只持有材质编号数组。
             for (auto &blk : ctx.sim.blocks)
+            {
                 blk.material_table = &ctx.sim.material_table;
+                blk.material_properties = &ctx.sim.material_properties;
+            }
             OPENCAL_INFO("Assembly base created.");
         }
 

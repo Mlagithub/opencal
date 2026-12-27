@@ -89,6 +89,16 @@ public:
         const std::array<bool, 3>& periodic = {false, false, false},
         std::int16_t zone_id = 0);
 
+    /// Compute q and normal for one link from the global lattice coordinates
+    /// of its wall and fluid nodes.  Block-local detection calls this same
+    /// entry point so a link crossing a block boundary keeps the exact
+    /// surface parameters of a global scan.
+    static void compute_surface_parameters(CutLink &link, const IGeometryIndicator &indicator,
+                                           const core::Vector<core::real_t, 3> &domain_min,
+                                           const core::Vector<core::real_t, 3> &spacing,
+                                           const core::LatticeIndex &wall_cell,
+                                           const core::LatticeIndex &fluid_cell);
+
     /**
      * @brief Organize cut-links by wall node for fast access.
      *
@@ -104,10 +114,6 @@ public:
 
 private:
     void compute_q(CutLink& link);
-
-    core::real_t inside(core::real_t x, core::real_t y, core::real_t z) const;
-
-    void index_to_phys(core::Index idx, core::Vector<core::real_t, 3>& p) const;
 
     const domain::FlagField& ff_;
     const IGeometryIndicator& indicator_;

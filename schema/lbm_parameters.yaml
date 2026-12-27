@@ -69,14 +69,24 @@ Materials:
     material name; each value is an object with the physical properties the
     runtime actually consumes:
       density       — density
+      viscosity     — constant kinematic viscosity (optional)
       temperature   — wall temperature (thermal models)
       phase_value   — order-parameter value (phase-field models)
+      viscosity_model — optional field-dependent viscosity evaluator:
+        type: Carreau
+        mu0: 0.02       # zero-shear viscosity
+        mu_inf: 0.002   # infinite-shear viscosity
+        lambda: 1.0     # relaxation time
+        exponent: 0.5   # power-law exponent n
+    A viscosity_model entry takes precedence over a constant viscosity value.
     Example:
       Materials:
         water:   { density: 1000, phase_value: -1.0 }
         air:     { density: 1.2, phase_value: 1.0 }
         hot_wall: { temperature: 373 }
         cold_wall: { temperature: 273 }
+        shear_thinning:
+          viscosity_model: { type: Carreau, mu0: 0.02, mu_inf: 0.002, lambda: 1.0, exponent: 0.5 }
 
 Physics:
   # ── Model selection ──
@@ -96,7 +106,10 @@ Physics:
     required: false
     default: "Pdf"
     enum: ["Pdf", "Moment"]
-    description: Per-node state representation. Moment supports periodic single-block cases today.
+    description: >-
+      Per-node state representation. Moment supports periodic single-block
+      cases today. ThermalConvection requires Pdf because the Moment path does
+      not implement temperature scalar transport or thermal wall evolution.
   ReconstructionOrder:
     type: int64
     required: false
@@ -155,6 +168,15 @@ Physics:
     default: 0.71
     min: 0.01
     description: Prandtl number (momentum / thermal diffusivity ratio)
+  g_beta:
+    type: number
+    required: false
+    default: 0.0
+    min: 0.0
+    description: >-
+      Explicit Boussinesq buoyancy coefficient. A positive value overrides
+      the coefficient derived from Ra, viscosity and thermal diffusivity;
+      0 derives it from those quantities and the global domain height.
   # ── Pseudopotential multiphase ──
   G:
     type: number
@@ -311,6 +333,18 @@ Execution:
       OpenMP thread count for the CpuOmp backend.
       0 = OpenMP default (OMP_NUM_THREADS or every available core).
       Ignored by other backends.
+  InnerOuterTraversalOrder:
+    type: string
+    required: false
+    default: "RowMajor"
+    enum: ["RowMajor", "MortonTile"]
+    description: >
+      Node order used when building the PDF inner/outer collision lists.
+      RowMajor preserves lexicographic direction-major streaming access and is
+      the default; MortonTile walks nodes in CacheBlockMapper Z-order tiles,
+      which keeps the same node set and bitwise results but is slower on the
+      direction-major SoA layout unless a downstream consumer benefits from
+      tile locality.
   IOThreads:
     type: int64
     required: false

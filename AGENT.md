@@ -74,7 +74,7 @@ for (int i = 0; i < n; ++i) sum += a[i];
   - 新文件用 `clang-format --dry-run --Werror <file>`；
   - 已跟踪修改文件用 `git clang-format --diff <base> -- <files>` 只检查改动行；
   - 统一入口：`py -3 tools/check_changed_style.py`（可选 `--tidy`、`--base`；依赖 `build/cpu-release/compile_commands.json`，行过滤覆盖改动源文件与相关头文件，检查禁用缩写并把告警视为失败；缺失工具默认失败，仅本地可显式 `--allow-missing-tools`）；
-  - 层次与接口门禁：`py -3 tools/check_layer_dependencies.py`，同时作为 ctest 用例 `GeometryLayerDependencies` 运行。
+  - 层次与接口门禁：`py -3 tools/check_layer_dependencies.py`，同时作为 ctest 用例 `GeometryLayerDependencies` 运行。门禁当前为零历史异常（`LEGACY_EXCEPTIONS` 为空）；不得新增跨层 `#include` 或向白名单添加条目，表示专用适配器放在 `pipeline`，`communication`/`observers` 只依赖低层接口。
 - 注释遵守本文件“注释规范”：解释约束原因、自包含，不写阶段编号或文档引用。
 
 ## 算例配置命名与目录规范
@@ -207,7 +207,7 @@ GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
 
 - **一个 rank 只算一张卡**。域分解只有 MPI 那一套（BlockMap / BlockDomain / IndexLists / halo 拓扑），GPU 只是这个块的计算设备；没有「每节点多卡」的配置项，要多用几张卡就多开 rank。
 - **一个 rank 可以持有多块**：块的存储、分类、边界、halo、输出都按块进行，rank 只是块的宿主。同 rank 相邻块之间的 ghost 层在内存里直接拷贝（`MpiBlockInfo::local_halos`），不走 MPI。观测器同样按块采样：配置里的坐标是全局格点，逐块命中后各自累加，跨 rank 的归约只做一次；逐 rank 的字段文件按块拆分（文件名带块号）。
-- **CUDA 后端要求同 rank 的块尺寸一致**：采集偏移是 rank 级常量表，尺寸不同的块会拿到错误偏移，装配期直接拒绝；宿主后端没有这个限制。
+- **同 rank 可以持有不同尺寸的块**：设备内核按块接收各自的 `BlockTransform`（原点、halo、局部/全局尺寸与周期掩码）作为值参数，邻居偏移由该块几何在核内推导；不存在 rank 级偏移表或尺寸一致限制，宿主与 CUDA 后端一致支持混合尺寸块。
 - **设备选择是 `rank % device_count`**，rank 数多于卡数时复用（正确但互相争用）。
 - **MPI 交换走设备**：`Execution.Backend=Cuda` 时 halo 由 `GpuHaloPackStrategy` 打包/解包（读设备上的分布函数），宿主缓冲只做传输载体，`Execution.Communication.PdfMode` 只能是 `FullPdf`。
 - 单机多 rank 都落在 device 0（`CMAKE_CUDA_ARCHITECTURES=75`），多卡真机与 GPU-aware MPI 都还没做。

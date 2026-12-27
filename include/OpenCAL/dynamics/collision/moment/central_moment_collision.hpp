@@ -27,14 +27,12 @@ struct CentralMomentCollision
 
     static constexpr const char *name() { return "CentralMoment"; }
 
-    void prepare(const view_t &cur,
-                 real_t *pi_post,
-                 core::Index pi_stride,
-                 real_t *omega_eff,
-                 BackendKind backend) const
+    void prepare(const view_t &cur, real_t *pi_post, core::Index pi_stride, real_t *omega_eff,
+                 BackendKind backend, const MaterialPropertyTable *material_properties = nullptr,
+                 const std::int16_t *material_ids = nullptr) const
     {
-        detail::fill_relaxation_rates<HasSgs, Lattice>(
-            cur, solid_, omega_, sgs_, omega_eff, backend);
+        detail::fill_relaxation_rates<HasSgs, Lattice>(cur, solid_, omega_, sgs_, omega_eff,
+                                                       backend, material_properties, material_ids);
 
         const core::Index count = cur.num_nodes();
         auto relax_node = [&](core::Index n) {

@@ -9,6 +9,7 @@
 
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -41,18 +42,17 @@ __global__ void launch_anti_bounce_back_kernel(
     for (int d = 0; d < D; ++d)
         u[d] = d_macro[(1 + d) * N_total + idx];
 
-    std::size_t base = static_cast<std::size_t>(parity) * Q * N_total;
-
     // Anti-bounce-back for all Q directions
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
         int o = Lattice::opp_at(i);
-        core::real_t f_opp = d_pdfs[base + static_cast<std::size_t>(o) * N_total
-                                    + static_cast<std::size_t>(idx)];
+        const int slot_o = core::pdf_slot<Lattice>(o, parity);
+        const int slot_i = core::pdf_slot<Lattice>(i, parity);
+        core::real_t f_opp =
+            d_pdfs[static_cast<std::size_t>(slot_o) * N_total + static_cast<std::size_t>(idx)];
         core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho_target, u);
-        d_pdfs[base + static_cast<std::size_t>(i) * N_total
-               + static_cast<std::size_t>(idx)]
-            = -f_opp + core::real_t(2.0) * feq;
+        d_pdfs[static_cast<std::size_t>(slot_i) * N_total + static_cast<std::size_t>(idx)] =
+            -f_opp + core::real_t(2.0) * feq;
     }
 
     // Write rho_target to macro

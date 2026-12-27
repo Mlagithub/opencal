@@ -898,7 +898,8 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
         {
             engine->begin_step();
             engine->collide_emit_pass();
-            engine->exchange_stage();
+            engine->exchange_begin();
+            engine->exchange_end();
             engine->stream_commit_pass();
             engine->swap_stage();
         }
@@ -918,80 +919,44 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     }
 }
 
-TEST(MomentBlockAssembly, DeviceBlockSizeValidationRunsAtConstruction)
+TEST(MomentBlockAssembly, ProjectorAcceptsUnequalLocalBlocks)
 {
     const auto traits = make_boundary_traits();
     const domain::BlockDomain flat(
         0, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
     {
         const auto topology = make_topology({flat}, {flat}, make_grid(4, 2));
-        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
-                                                          opencal::BackendKind::Cuda));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits));
     }
 
-    const domain::BlockDomain haloed(
-        0, 5, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
-    // A single halo block is valid: halo exchange and the owned mask are
-    // handled on the device path.
+    const domain::BlockDomain haloed(0, 5, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     {
         const auto topology = make_topology({haloed}, {haloed}, make_grid(3, 2));
-        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
-                                                          opencal::BackendKind::Cuda));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits));
     }
 
     const std::vector<domain::BlockDomain> split = make_split_x_domains();
     {
         const auto topology = make_topology(split, split, make_grid(4, 2));
-        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits,
-                                                          opencal::BackendKind::Cuda));
+        EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits));
     }
 
     const domain::BlockDomain uneven_a(0, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
     const domain::BlockDomain uneven_b(1, 4, 2, 1, 1, 0, 0, 3, 0, 0, 0, false, false, false);
     const auto uneven_grid = make_grid(5, 2);
-    const auto uneven_topology =
+
+    // 同一 rank 持有两块不同尺寸的局部块：每块的几何各自携带，不共享进程级表。
+    const auto same_rank_topology =
+        make_topology({uneven_a, uneven_b}, {uneven_a, uneven_b}, uneven_grid, {0, 0});
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(same_rank_topology, no_solids(), traits));
+
+    // 不同 rank 各持一块时同样按各自的块尺寸工作。
+    const auto rank0_topology =
         make_topology({uneven_a, uneven_b}, {uneven_a}, uneven_grid, {0, 0});
-    const auto expect_layout_error = [&](const domain::DecompositionTopology &topology)
-    {
-        std::string message;
-        try
-        {
-            const moment_proj::MomentBlockProjector projector(topology, no_solids(), traits,
-                                                              opencal::BackendKind::Cuda);
-            ADD_FAILURE() << "expected the Cuda layout validation to reject uneven blocks";
-        }
-        catch (const opencal::ConfigValidationFailed &error)
-        {
-            message = error.what();
-        }
-        EXPECT_FALSE(message.empty());
-        EXPECT_NE(message.find("identical local dimensions"), std::string::npos) << message;
-        EXPECT_NE(message.find("block 0"), std::string::npos) << message;
-        EXPECT_NE(message.find("block 1"), std::string::npos) << message;
-        EXPECT_NE(message.find("rank 0"), std::string::npos) << message;
-        return message;
-    };
-    const std::string uneven_error = expect_layout_error(uneven_topology);
-
-    // Unequal layouts are rejected on the CPU path too only when the device
-    // backend is requested; the CPU backend permits uneven local blocks.
-    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(uneven_topology, no_solids(), traits));
-
-    // A rank with a different local block count sees the same global layout
-    // and therefore the same rejection as its peers.
-    const auto topology_rank0 =
-        make_topology({uneven_a, uneven_b}, {uneven_a}, uneven_grid, {0, 0});
-    const auto topology_rank1 =
-        make_topology({uneven_a, uneven_b}, {uneven_b}, uneven_grid, {0, 0});
-    EXPECT_EQ(expect_layout_error(topology_rank0), uneven_error);
-    EXPECT_EQ(expect_layout_error(topology_rank1), uneven_error);
-
-    // Unequal sizes on different ranks are allowed: each rank's own blocks
-    // are uniform.
-    const auto other_topology =
+    const auto rank1_topology =
         make_topology({uneven_a, uneven_b}, {uneven_b}, uneven_grid, {0, 1});
-    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(other_topology, no_solids(), traits,
-                                                      opencal::BackendKind::Cuda));
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(rank0_topology, no_solids(), traits));
+    EXPECT_NO_THROW(moment_proj::MomentBlockProjector(rank1_topology, no_solids(), traits));
 }
 
 TEST(MomentBlockAssembly, ProjectorValidatesSolidViewsAtConstruction)
@@ -1052,16 +1017,13 @@ TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
     if (!engine.enable_gpu(error))
     {
         EXPECT_EQ(error.find("halo"), std::string::npos) << error;
-        EXPECT_EQ(error.find("several local blocks"), std::string::npos)
-            << error;
-        EXPECT_EQ(error.find("same local dimensions"), std::string::npos)
-            << error;
+        EXPECT_EQ(error.find("several local blocks"), std::string::npos) << error;
         GTEST_SKIP() << error;
     }
     EXPECT_TRUE(engine.uses_gpu());
 }
 
-TEST(MomentBlockAssembly, DeviceBackendRejectsUnequalLocalBlocks)
+TEST(MomentBlockAssembly, DeviceBackendAcceptsUnequalLocalBlocks)
 {
     const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     const domain::BlockDomain uneven(
@@ -1088,10 +1050,15 @@ TEST(MomentBlockAssembly, DeviceBackendRejectsUnequalLocalBlocks)
     Engine2D engine(global, std::move(blocks), nullptr, real_t(1.9));
 
     std::string error;
-    EXPECT_FALSE(engine.enable_gpu(error));
-    EXPECT_FALSE(engine.uses_gpu());
-    EXPECT_NE(error.find("same local dimensions"), std::string::npos) << error;
-    EXPECT_NE(error.find("block 1"), std::string::npos) << error;
+    if (!engine.enable_gpu(error))
+    {
+        const bool unavailable = error.find("no CUDA backend") != std::string::npos ||
+                                 error.find("no CUDA device") != std::string::npos;
+        if (unavailable)
+            GTEST_SKIP() << error;
+        FAIL() << "device backend rejected unequal local blocks: " << error;
+    }
+    EXPECT_TRUE(engine.uses_gpu());
 }
 
 TEST(MomentBlockAssembly, KernelConsumesPackedBlockTransform)

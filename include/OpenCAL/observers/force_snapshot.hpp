@@ -57,10 +57,6 @@ ForceSnapshot sample_momentum_exchange(
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
 
-    std::array<const core::real_t*, Q> outgoing{};
-    for (int i = 0; i < Q; ++i)
-        outgoing[i] = view.data(parity * Q + i);
-
     ForceSnapshot snapshot;
     snapshot.node_force.reserve(wall_nodes.size());
     const domain::GridGeometry geometry(nx, ny, nz, per_x, per_y, per_z);
@@ -71,7 +67,7 @@ ForceSnapshot sample_momentum_exchange(
             const auto neighbor = geometry.neighbor_index<Lattice>(idx, i);
             if (!neighbor || flags.get_flag(*neighbor) != NodeFlag::FLUID)
                 continue;
-            const core::real_t f = outgoing[i][idx];
+            const core::real_t f = view.read(idx, i, parity);
             for (int d = 0; d < D; ++d)
                 force[d] -= 2.0 * f * static_cast<core::real_t>(Lattice::c[i][d]);
         }
@@ -104,10 +100,6 @@ ForceSnapshot sample_momentum_exchange_pressure(
     constexpr int Q = Lattice::Q;
     constexpr int D = Lattice::D;
 
-    std::array<const core::real_t*, Q> populations{};
-    for (int i = 0; i < Q; ++i)
-        populations[i] = view.data(parity * Q + i);
-
     ForceSnapshot snapshot;
     snapshot.node_force.reserve(wall_nodes.size());
     const domain::GridGeometry geometry(nx, ny, nz, per_x, per_y, per_z);
@@ -115,7 +107,7 @@ ForceSnapshot sample_momentum_exchange_pressure(
     for (const core::Index idx : wall_nodes) {
         core::real_t rho = 0;
         for (int i = 0; i < Q; ++i)
-            rho += populations[i][idx];
+            rho += view.read(idx, i, parity);
 
         core::Vector<core::real_t, 3> force{};
         for (int i = 0; i < Q; ++i) {

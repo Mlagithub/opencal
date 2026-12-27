@@ -16,13 +16,17 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
-#include <OpenCAL/communication/mpi_halo_exchange.hpp>
-#include <OpenCAL/communication/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
+#include <OpenCAL/boundaries/boundary_capabilities.hpp>
 #include <OpenCAL/boundaries/boundary_condition.hpp>
 #include <OpenCAL/boundaries/boundary_kind.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
+#include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/decomposition/load_balancer.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
@@ -47,7 +51,7 @@
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
-#include <OpenCAL/communication/gpu_halo_codec.hpp>
+#include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #endif
 
 #include "../compile_context.hpp"
@@ -109,7 +113,7 @@ std::shared_ptr<core::IStepScheme> assemble_pdf_scheme(
     // 模型的冷路径配置也按块进行：通道、标志场指针都是块内的对象。
     for (auto& blk : sim.blocks)
         ctx.model.configure_schemes(blk, blk.model_blocks);
-    apply_interactions(sim, *ctx.sweep_host, ctx.model.coupling_specs());
+    apply_interactions(sim, *ctx.sweep_host, ctx.model.coupling_specs(), ctx.spec.backend);
     compile_gpu_setup(ctx);
 
     // Mixture velocity (lazy — only when >= 2 fluid distributions), per block
@@ -143,11 +147,25 @@ static void compile_classify_and_build(CompileContext& ctx)
 {
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
+    ctx.pdf_stream_partitions.assign(sim.blocks.size(), nullptr);
+
+    const std::string traversal_name = core::get_val_or<std::string>(
+        ctx.root, "Execution.InnerOuterTraversalOrder", std::string("RowMajor"));
+    domain::NodeTraversalOrder traversal_order = domain::NodeTraversalOrder::RowMajor;
+    if (traversal_name == "RowMajor")
+        traversal_order = domain::NodeTraversalOrder::RowMajor;
+    else if (traversal_name == "MortonTile")
+        traversal_order = domain::NodeTraversalOrder::MortonTile;
+    else
+        ASSERT_ENSURE(false, ConfigValidationFailed, "Execution.InnerOuterTraversalOrder",
+                      "unsupported node traversal order '" + traversal_name +
+                          "'; valid values: RowMajor, MortonTile");
 
     // 分类、内外点切分与索引表都是块内的量：每块各自算一次。
-    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+    for (std::size_t block_ordinal = 0; block_ordinal < sim.blocks.size(); ++block_ordinal)
     {
-        ctx.select_block(bi);
+        ctx.select_block(block_ordinal);
+
         auto& blk = ctx.block();
         OPENCAL_INFO("GridClassifier: classifying ", blk.num_nodes(),
                      " nodes of block ", static_cast<long long>(blk.block_id()),
@@ -169,7 +187,7 @@ static void compile_classify_and_build(CompileContext& ctx)
                                     using L = typename decltype(lat)::type;
                                     // 内存坐标是本地块（含 halo）的布局，不是全局网格。
                                     domain::GridClassifier::build_inner_outer<L>(
-                                        classify_result, blk.nx, blk.ny, blk.nz);
+                                        classify_result, blk.nx, blk.ny, blk.nz, traversal_order);
                                 });
         }
 
@@ -178,6 +196,19 @@ static void compile_classify_and_build(CompileContext& ctx)
         std::move(classify_result.flag_field));
     blk.index_lists = std::make_shared<domain::IndexLists>(
         std::move(classify_result.index_lists));
+    if (!blk.distributions.empty())
+    {
+        dispatch_by_lattice(
+            blk.distributions[0].lattice_tag,
+            [&](auto lat)
+            {
+                using L = typename decltype(lat)::type;
+                ctx.pdf_stream_partitions[block_ordinal] =
+                    std::make_shared<opencal::representation::pdf::PdfStreamPartition>(
+                        opencal::representation::pdf::make_stream_partition<L>(
+                            *blk.index_lists, blk.nx, blk.ny, blk.nz));
+            });
+    }
     }
     ctx.select_block(0);
 
@@ -355,50 +386,6 @@ static void compile_gpu_setup(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
-    // 采集偏移放在一张 rank 级常量表里：块尺寸不一致时这张表对第二块就是错
-    // 的，于是在装配期拒绝，而不是让某些块按错误的偏移拉取邻居。
-    if (s.backend >= BackendKind::Cuda && !sim.blocks.empty())
-    {
-        const auto& first = sim.blocks.front();
-        for (const auto& blk : sim.blocks)
-            ASSERT_ENSURE(blk.nx == first.nx && blk.ny == first.ny &&
-                              blk.nz == first.nz,
-                          ConfigValidationFailed, "Execution.Blocks",
-                          "the Cuda backend keeps one gather-offset table per rank, "
-                          "so all blocks of a rank must have the same dimensions");
-    }
-
-    // ── Upload NeighborOffsets to __constant__ memory ──
-    if (s.backend >= BackendKind::Cuda)
-    {
-        cudaError_t init_err = cudaSetDevice(0);
-        if (init_err != cudaSuccess) {
-            OPENCAL_ERROR("cudaSetDevice(0) before gather-offset upload failed: ",
-                          cudaGetErrorString(init_err));
-        }
-        cudaDeviceSynchronize();
-
-        OPENCAL_INFO("GPU backend detected. Computing gather offsets...");
-        if (!sim.blocks.empty() && !sim.blocks.front().distributions.empty())
-        {
-            const auto& blk = sim.blocks.front();
-            dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat)
-            {
-                using L = typename decltype(lat)::type;
-                domain::NeighborOffsets<L> host_offsets =
-                    domain::NeighborOffsets<L>::compute(blk.nx, blk.ny, blk.nz);
-                OPENCAL_INFO("Uploading gather offsets to GPU constant memory...");
-                backend::upload_gather_offsets<L>(host_offsets);
-                OPENCAL_INFO("Gather offsets uploaded to GPU.");
-            });
-        }
-        cudaError_t sync_err = cudaDeviceSynchronize();
-        if (sync_err != cudaSuccess) {
-            OPENCAL_ERROR("cudaDeviceSynchronize after gather-offset upload failed: ",
-                          cudaGetErrorString(sync_err));
-        }
-    }
-
     // ═══ GPU collision sweeps (BackendKind::Cuda) ═══
     ctx.gpu_boundary_sweeps.clear();
     ctx.gpu_boundary_dispatches.clear();
@@ -443,25 +430,47 @@ static void compile_gpu_setup(CompileContext& ctx)
                           "Execution.Backend",
                           std::string("cudaStreamCreate failed: ") +
                               cudaGetErrorString(err));
+            asm_.halo_stream = std::make_shared<communication::GpuHaloStream>();
+            asm_.halo_stream->create(gpu_id);
         }
         DeviceAssembly& dev = sim.device_assemblies.front();
+        const domain::GridGeometry global_geometry(ctx.global_domain);
 
         // 每块各自上传标志场、建立自己的设备分布副本与扫部；设备组装只有
         // 一个，分布按块顺序追加，索引与布局都由各块自己的尺寸决定。
-        for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+        for (std::size_t block_ordinal = 0; block_ordinal < sim.blocks.size(); ++block_ordinal)
         {
-        ctx.select_block(bi);
-        auto& blk = ctx.block();
-        auto& idx_lists = *blk.index_lists;
+            ctx.select_block(block_ordinal);
 
-        // Upload flag field to device (RAII via CudaDeviceBuffer)
-        std::size_t flag_bytes = static_cast<std::size_t>(blk.num_nodes()) * sizeof(uint8_t);
-        backend::CudaDeviceBuffer flag_buf(blk.flag_field->data(), flag_bytes);
-        uint8_t* d_flags = static_cast<uint8_t*>(flag_buf.release());
-        blk.d_flags_guard = std::shared_ptr<uint8_t>(
-            d_flags, [](uint8_t* p) { cudaFree(p); });
-        OPENCAL_DEBUG("GPU backend: flag field uploaded (", blk.num_nodes(),
-                      " nodes of block ", static_cast<long long>(blk.block_id()), ")");
+            auto &blk = ctx.block();
+            auto &idx_lists = *blk.index_lists;
+            const domain::BlockDomain block_domain = blk.domain();
+            const domain::BlockTransform block_transform =
+                domain::BlockGeometry(block_domain, global_geometry).transform();
+
+            // Upload flag field to device (RAII via CudaDeviceBuffer)
+            std::size_t flag_bytes = static_cast<std::size_t>(blk.num_nodes()) * sizeof(uint8_t);
+            backend::CudaDeviceBuffer flag_buf(blk.flag_field->data(), flag_bytes);
+            uint8_t *d_flags = static_cast<uint8_t *>(flag_buf.release());
+            blk.d_flags_guard = std::shared_ptr<uint8_t>(d_flags, [](uint8_t *p) { cudaFree(p); });
+            OPENCAL_DEBUG("GPU backend: flag field uploaded (", blk.num_nodes(), " nodes of block ",
+                          static_cast<long long>(blk.block_id()), ")");
+
+            auto partition = block_ordinal < ctx.pdf_stream_partitions.size()
+                                 ? ctx.pdf_stream_partitions[block_ordinal]
+                                 : nullptr;
+            const uint8_t *d_inner_mask = nullptr;
+            if (partition)
+            {
+                std::vector<uint8_t> host_mask(blk.num_nodes(), 0);
+                for (core::Index node : partition->inner_nodes)
+                    host_mask[static_cast<std::size_t>(node)] = 1;
+                backend::CudaDeviceBuffer mask_buf(host_mask.data(), host_mask.size());
+                uint8_t *raw_mask = static_cast<uint8_t *>(mask_buf.release());
+                blk.d_inner_mask_guard =
+                    std::shared_ptr<uint8_t>(raw_mask, [](uint8_t *p) { cudaFree(p); });
+                d_inner_mask = raw_mask;
+            }
 
         // Track per-distribution GPU state
         struct GpuDistState {
@@ -473,6 +482,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             std::shared_ptr<core::Index> d_inner_idx;
             std::shared_ptr<core::Index> d_outer_idx;
             const uint8_t* d_flags = nullptr;
+            const uint8_t *d_inner_mask = nullptr;
         };
 
         for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
@@ -527,6 +537,7 @@ static void compile_gpu_setup(CompileContext& ctx)
                 st.d_macro = dd.macro_storage.data();
                 st.d_force = dd.force_storage ? dd.force_storage->data() : nullptr;
                 st.d_flags = d_flags;
+                st.d_inner_mask = d_inner_mask;
 
                 // Collision parameters
                 st.d_params = make_collision_params_device(collision_type, d, s);
@@ -539,23 +550,31 @@ static void compile_gpu_setup(CompileContext& ctx)
                                    "compile/cudaMemset d_err_raw");
                 st.d_err_mask = std::shared_ptr<uint64_t>(
                     d_err_raw, [](uint64_t* p) { cudaFree(p); });
+                dev.distributions.back().error_mask = st.d_err_mask;
 
-                // Inner node index list
-                auto inner_nodes = idx_lists.inner_nodes();
+                // Inner (deep) node index list: collides before the halo wait.
+                auto inner_nodes =
+                    partition ? core::span<const core::Index>(partition->deep_inner_nodes.data(),
+                                                              partition->deep_inner_nodes.size())
+                              : idx_lists.inner_nodes();
                 core::Index N_inner = static_cast<core::Index>(inner_nodes.size());
                 core::Index* d_indices = nullptr;
                 OPENCAL_DEBUG("GPU backend: uploading ", N_inner, " inner node indices to GPU ", dev.gpu_id);
                 OPENCAL_CUDA_CHECK(cudaMalloc(&d_indices, N_inner * sizeof(core::Index)),
                                    "compile/cudaMalloc d_indices");
-                OPENCAL_CUDA_CHECK(
-                    cudaMemcpy(d_indices, inner_nodes.data(),
-                               N_inner * sizeof(core::Index), cudaMemcpyHostToDevice),
-                    "compile/cudaMemcpy d_indices");
+                if (N_inner > 0)
+                    OPENCAL_CUDA_CHECK(cudaMemcpy(d_indices, inner_nodes.data(),
+                                                  N_inner * sizeof(core::Index),
+                                                  cudaMemcpyHostToDevice),
+                                       "compile/cudaMemcpy d_indices");
                 st.d_inner_idx = std::shared_ptr<core::Index>(
                     d_indices, [](core::Index* p) { cudaFree(p); });
 
-                // Outer node index list — 贴数组边界的流体点，gather 偏移不成立
-                auto outer_nodes = idx_lists.outer_nodes();
+                // Late node index list: deferred inner plus outer fluid nodes.
+                auto outer_nodes = partition
+                                       ? core::span<const core::Index>(partition->late_nodes.data(),
+                                                                       partition->late_nodes.size())
+                                       : idx_lists.outer_nodes();
                 core::Index N_outer = static_cast<core::Index>(outer_nodes.size());
                 if (N_outer > 0) {
                     core::Index* d_outer = nullptr;
@@ -581,7 +600,10 @@ static void compile_gpu_setup(CompileContext& ctx)
             std::size_t sz_pdf   = nbytes_pdf;
             std::size_t sz_macro = nbytes_macro;
             core::Index N_total = blk.num_nodes();
-            auto inner_nodes = idx_lists.inner_nodes();
+            auto inner_nodes =
+                partition ? core::span<const core::Index>(partition->deep_inner_nodes.data(),
+                                                          partition->deep_inner_nodes.size())
+                          : idx_lists.inner_nodes();
             core::Index N_inner = static_cast<core::Index>(inner_nodes.size());
 
             // ── Build GpuCollisionSweep ──
@@ -604,14 +626,14 @@ static void compile_gpu_setup(CompileContext& ctx)
             ctx.gpu_boundary_sweeps.push_back(gpu_boundary_sweep);
 
             {
-                GpuBoundaryDispatch bd;
-                bd.lattice_tag  = lattice_tag;
-                bd.d_pdf        = st.d_pdf;
-                bd.d_macro      = st.d_macro;
-                bd.d_flags_ptr  = st.d_flags;
-                bd.N_total      = N_total;
-                bd.block        = bi;
-                ctx.gpu_boundary_dispatches.push_back(bd);
+                GpuBoundaryDispatch boundary_dispatch;
+                boundary_dispatch.lattice_tag = lattice_tag;
+                boundary_dispatch.d_pdf = st.d_pdf;
+                boundary_dispatch.d_macro = st.d_macro;
+                boundary_dispatch.d_flags_ptr = st.d_flags;
+                boundary_dispatch.N_total = N_total;
+                boundary_dispatch.block = block_ordinal;
+                ctx.gpu_boundary_dispatches.push_back(boundary_dispatch);
             }
 
             // ── Register GPU launchers ──
@@ -619,17 +641,14 @@ static void compile_gpu_setup(CompileContext& ctx)
             if (st.d_force)
                 force_bytes_gpu = static_cast<std::size_t>(blk.num_nodes()) * 3 * sizeof(core::real_t);
 
-            core::Index N_outer = static_cast<core::Index>(idx_lists.outer_nodes().size());
+            core::Index N_outer = static_cast<core::Index>(
+                partition ? partition->late_nodes.size() : idx_lists.outer_nodes().size());
 
-            // gather 参数：内侧用 __constant__ 偏移，外侧贴数组边界，必须按
-            // 坐标回绕（周期轴）或在越界方向做半程反弹，与宿主无偏移路径同义。
+            // gather 参数：每块携带自己的几何变换，内侧按块内偏移取邻居，
+            // 外侧贴数组边界，必须按坐标回绕（周期轴）或在越界方向做半程反弹，
+            // 与宿主无偏移路径同义。
             backend::GpuGatherConfig gather_cfg;
-            gather_cfg.nx = blk.nx;
-            gather_cfg.ny = blk.ny;
-            gather_cfg.nz = blk.nz;
-            gather_cfg.per_x = blk.per_x ? 1 : 0;
-            gather_cfg.per_y = blk.per_y ? 1 : 0;
-            gather_cfg.per_z = blk.per_z ? 1 : 0;
+            gather_cfg.transform = block_transform;
             gather_cfg.mode = backend::GpuGatherConfig::Offsets;
             auto gather_outer_cfg = gather_cfg;
             gather_outer_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
@@ -696,29 +715,69 @@ static void compile_gpu_setup(CompileContext& ctx)
                               static_cast<void*>(dev.compute_stream));
             };
 
-            attach_launchers(*gpu_sweep, true, gather_cfg,
-                             /*reset_buffers=*/true, /*report=*/N_outer == 0);
+            backend::GpuStreamConfig stream_cfg;
+            stream_cfg.transform = block_transform;
+            stream_cfg.flags = st.d_flags;
+            stream_cfg.inner_mask = st.d_inner_mask;
+            auto d_pdf_stream = st.d_pdf;
+            auto make_stream_sweep = [&](PdfStreamPhase phase, const char *label)
+            {
+                auto stream_sweep = std::make_shared<backend::GpuStreamingSweep>();
+                stream_sweep->add_gpu(
+                    [d_pdf_stream, N_total, stream_cfg, lattice_tag, phase](int parity,
+                                                                            void *st_void)
+                    {
+                        backend::launch_gpu_pdf_stream(lattice_tag, d_pdf_stream, N_total,
+                                                       stream_cfg, parity, phase,
+                                                       static_cast<cudaStream_t>(st_void));
+                    },
+                    static_cast<void *>(dev.compute_stream));
+                register_sweep(ctx,
+                               phase == PdfStreamPhase::InnerEdges ? SweepPhase::InnerCollision
+                                                                   : SweepPhase::OuterCollision,
+                               stream_sweep, label);
+            };
+
+            make_stream_sweep(PdfStreamPhase::InnerEdges, "gpu_stream_inner");
             if (N_inner > 0)
-                register_sweep(ctx, SweepPhase::InnerCollision, gpu_sweep,
-                               "gpu_collision");
+            {
+                attach_launchers(*gpu_sweep, true, gather_cfg,
+                                 /*reset_buffers=*/true, /*report=*/N_outer == 0);
+                register_sweep(ctx, SweepPhase::InnerCollision, gpu_sweep, "gpu_collision");
+            }
+            make_stream_sweep(PdfStreamPhase::RemainingEdges, "gpu_stream_outer");
 
             // ── 外侧节点：同一个核的 bounds-checked 分支，独立的扫 ──
             if (N_outer > 0) {
-                auto gpu_outer_sweep = std::make_shared<backend::GpuCollisionSweep>();
-                gpu_outer_sweep->set_scheme(d.engine);
+                if (N_inner == 0)
                 {
-                    auto coll_type = collision_type;
-                    auto d_params_shared = st.d_params;
-                    gpu_outer_sweep->set_param_uploader(
-                        [&d, d_params_shared, &s, coll_type, lt = d.lattice_tag]() {
-                            reupload_collision_params(coll_type, d, s, lt,
-                                                      d_params_shared.get());
-                        });
+                    // 没有内点扫部时把外侧碰撞挂到同一个扫部对象上：观测器
+                    // 的 D2H 脏标记只跟踪 ctx.gpu_collision_sweeps 里的对象，
+                    // 另建对象会让宏观场永远不被取回。
+                    attach_launchers(*gpu_sweep, false, gather_outer_cfg,
+                                     /*reset_buffers=*/true, /*report=*/true);
+                    register_sweep(ctx, SweepPhase::OuterCollision, gpu_sweep,
+                                   "gpu_collision_outer");
                 }
-                attach_launchers(*gpu_outer_sweep, false, gather_outer_cfg,
-                                 /*reset_buffers=*/false, /*report=*/true);
-                register_sweep(ctx, SweepPhase::OuterCollision, gpu_outer_sweep,
-                               "gpu_collision_outer");
+                else
+                {
+                    auto gpu_outer_sweep = std::make_shared<backend::GpuCollisionSweep>();
+                    gpu_outer_sweep->set_scheme(d.engine);
+                    {
+                        auto coll_type = collision_type;
+                        auto d_params_shared = st.d_params;
+                        gpu_outer_sweep->set_param_uploader(
+                            [&d, d_params_shared, &s, coll_type, lt = d.lattice_tag]()
+                            {
+                                reupload_collision_params(coll_type, d, s, lt,
+                                                          d_params_shared.get());
+                            });
+                    }
+                    attach_launchers(*gpu_outer_sweep, false, gather_outer_cfg,
+                                     /*reset_buffers=*/false, /*report=*/true);
+                    register_sweep(ctx, SweepPhase::OuterCollision, gpu_outer_sweep,
+                                   "gpu_collision_outer");
+                }
                 OPENCAL_INFO("GPU sweep '", d.name, "': lattice=",
                              lattice_name(lattice_tag), " N_inner=",
                              static_cast<long long>(N_inner), " N_outer=",
@@ -751,10 +810,11 @@ static void compile_gpu_setup(CompileContext& ctx)
 
             // 设备侧 halo 交换的绑定：交换直接读设备上的分布函数，宿主副本在
             // 两步之间是过期的（只在观测/断点时 D2H 下来）。
-            communication::GpuHaloBinding binding;
+            pipeline::pdf::GpuHaloBinding binding;
             binding.dist      = &d;
             binding.device_id = dev.gpu_id;
             binding.stream    = dev.compute_stream;
+            binding.halo = dev.halo_stream;
             binding.d_pdf     = st.d_pdf;
             binding.d_macro   = st.d_macro;
             binding.num_nodes = blk.num_nodes();
@@ -840,61 +900,85 @@ static void compile_collision_sweeps(CompileContext& ctx)
         has_body_force = has_body_force || body_force_cfg[d] != core::real_t(0);
 
     // 扫部绑定的是块的分布视图与索引表，因此逐块创建。
-    for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
+    for (std::size_t block_ordinal = 0; block_ordinal < sim.blocks.size(); ++block_ordinal)
     {
-    ctx.select_block(bi);
-    auto& blk = ctx.block();
-    auto& idx_lists = *blk.index_lists;
+        ctx.select_block(block_ordinal);
 
-    for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
-    {
-        auto &d = blk.distributions[i];
+        auto &blk = ctx.block();
+        auto &idx_lists = *blk.index_lists;
 
-        // Build the update scheme if the model did not install one.  A block
-        // that carries scalar fields is a scalar block even when it also has a
-        // macro view (phase-field), so test it first.
-        if (!d.engine)
+        for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
         {
-            if (!d.scalar_views.empty())
+            auto &d = blk.distributions[i];
+
+            // 纯流体分布可按材质解析粘度；标量分布保持各自的松弛率。
+            bool material_per_node = false;
+            const bool is_fluid_distribution = d.scalar_views.empty() && d.has_macro_fields;
+            if (is_fluid_distribution && blk.material_properties && !blk.material_ids.empty())
             {
-                auto &fluid_macro = *blk.distributions[0].macro_view;
-                auto &scalar = d.scalar_views.begin()->second;
-                d.engine = dynamics::create_scalar_scheme(
-                    d.lattice_tag, d.collision_type,
-                    d.pdf_view_any(), scalar,
-                    d.macro_view ? &*d.macro_view : nullptr,
-                    fluid_macro, d.omega());
-                if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get())) {
-                    if (d.has_force_field && d.force_view)
-                        pdf->set_force_field(&d.force_view.value());
-                    pdf->set_channels(&d.channels);
-                }
-            }
-            else if (d.has_macro_fields)
-            {
-                d.engine = dynamics::create_fluid_scheme(
-                    d.lattice_tag, d.collision_type, sgs_type, s.backend,
-                    d.pdf_view_any(), *d.macro_view, d.omega(),
-                    has_body_force);
-                if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get()))
+                const core::span<const int16_t> material_ids(blk.material_ids.data(),
+                                                             blk.material_ids.size());
+                core::real_t material_viscosity = 0;
+                if (blk.material_properties->uniform_constant_for(material_ids, material_viscosity))
                 {
-                    if (d.has_force_field && d.force_view)
-                        pdf->set_force_field(&d.force_view.value());
-                    // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
-                    pdf->set_channels(&d.channels);
+                    d.tau = dynamics::tau_from_viscosity(material_viscosity);
+                }
+                else if (blk.material_properties->has_override_for(material_ids))
+                {
+                    material_per_node = true;
+                    ASSERT_ENSURE(s.backend != BackendKind::Cuda, ConfigValidationFailed,
+                                  "Materials.viscosity_model",
+                                  "non-uniform or field-dependent material viscosity is "
+                                  "not supported on the Cuda backend");
                 }
             }
-        }
 
-        // Configure the collision operator from YAML (body force, SGS constants).
-        if (auto* pdf = dynamic_cast<scheme::IPdfScheme*>(d.engine.get())) {
-            pdf->configure(ctx.model.physics_config());
-            // 碰撞拉取要靠标志场识别物理面包络；必须在任何一步执行前绑定。
-            pdf->set_flag_field(blk.flag_field.get());
-        }
+            // Build the update scheme if the model did not install one.  A block
+            // that carries scalar fields is a scalar block even when it also has a
+            // macro view (phase-field), so test it first.
+            if (!d.engine)
+            {
+                if (!d.scalar_views.empty())
+                {
+                    auto &fluid_macro = *blk.distributions[0].macro_view;
+                    auto &scalar = d.scalar_views.begin()->second;
+                    d.engine = dynamics::create_scalar_scheme(
+                        d.lattice_tag, d.collision_type, d.pdf_view_any(), scalar,
+                        d.macro_view ? &*d.macro_view : nullptr, fluid_macro, d.omega());
+                    if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+                    {
+                        if (d.has_force_field && d.force_view)
+                            pdf->set_force_field(&d.force_view.value());
+                        pdf->set_channels(&d.channels);
+                    }
+                }
+                else if (d.has_macro_fields)
+                {
+                    d.engine = dynamics::create_fluid_scheme(
+                        d.lattice_tag, d.collision_type, sgs_type, s.backend, d.pdf_view_any(),
+                        *d.macro_view, d.omega(), has_body_force);
+                    if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+                    {
+                        if (d.has_force_field && d.force_view)
+                            pdf->set_force_field(&d.force_view.value());
+                        // Connect ChannelStorage (for ZCS m^(φC)/∇ρ, scalar advection, etc.)
+                        pdf->set_channels(&d.channels);
+                    }
+                }
+            }
 
-        if (!d.engine)
-            continue;
+            // Configure the collision operator from YAML (body force, SGS constants).
+            if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+            {
+                pdf->configure(ctx.model.physics_config());
+                // 碰撞拉取要靠标志场识别物理面包络；必须在任何一步执行前绑定。
+                pdf->set_flag_field(blk.flag_field.get());
+                if (material_per_node)
+                    pdf->set_material_properties(blk.material_properties, blk.material_ids.data());
+            }
+
+            if (!d.engine)
+                continue;
 
 #ifdef OPENCAL_ENABLE_CUDA
         bool const use_gpu = (s.backend == BackendKind::Cuda);
@@ -906,24 +990,58 @@ static void compile_collision_sweeps(CompileContext& ctx)
         if (!use_gpu)
         {
             bool is_primary = (d.lattice_tag == blk.distributions[0].lattice_tag);
-            auto inner = idx_lists.inner_nodes();
-            auto outer = idx_lists.outer_nodes();
+            auto partition = is_primary && block_ordinal < ctx.pdf_stream_partitions.size()
+                                 ? ctx.pdf_stream_partitions[block_ordinal]
+                                 : nullptr;
 
-            if (is_primary && !inner.empty() && !outer.empty())
+            if (partition && !fluid_all.empty())
             {
-                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    {
+                if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+                    pdf->set_stream_partition(partition);
+
+                // 内点相关的边先流式，随后在 EndHalo 前执行内点碰撞，恢复与
+                // Halo 传输的重叠；边界读取步前外点状态的约束使与边界相邻的
+                // 内点及外点留到边界之后的第二段。
                 register_sweep(ctx, SweepPhase::InnerCollision,
-                               make_sweep(*d.engine, inner),
-                               d.name + ":inner");
+                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                   *d.engine, PdfStreamPhase::InnerEdges),
+                               d.name + ":stream_inner");
+                auto deep_inner = core::span<const core::Index>(partition->deep_inner_nodes.data(),
+                                                                partition->deep_inner_nodes.size());
+                if (!deep_inner.empty())
+                    dispatch_by_lattice(d.lattice_tag,
+                                        [&](auto lat)
+                                        {
+                                            register_sweep(ctx, SweepPhase::InnerCollision,
+                                                           make_sweep(*d.engine, deep_inner),
+                                                           d.name + ":inner");
+                                        });
+
                 register_sweep(ctx, SweepPhase::OuterCollision,
-                               make_sweep(*d.engine, outer),
-                               d.name + ":outer"); });
+                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                   *d.engine, PdfStreamPhase::RemainingEdges),
+                               d.name + ":stream_outer");
+                auto late_nodes = core::span<const core::Index>(partition->late_nodes.data(),
+                                                                partition->late_nodes.size());
+                if (!late_nodes.empty())
+                    dispatch_by_lattice(d.lattice_tag,
+                                        [&](auto lat)
+                                        {
+                                            register_sweep(ctx, SweepPhase::OuterCollision,
+                                                           make_sweep(*d.engine, late_nodes),
+                                                           d.name + ":outer");
+                                        });
             }
             else if (!fluid_all.empty())
             {
+                // 次级分布（如温度）的碰撞读取主分布的宏观速度，必须排在主分布
+                // 外点碰撞之后，否则块界面外点会在本步读到上一步的速度。
+                register_sweep(ctx, SweepPhase::OuterCollision,
+                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                   *d.engine, PdfStreamPhase::RemainingEdges),
+                               d.name + ":stream");
                 dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { register_sweep(ctx, SweepPhase::InnerCollision,
+                                    { register_sweep(ctx, SweepPhase::OuterCollision,
                                                      make_sweep(*d.engine, fluid_all),
                                                      d.name); });
             }
@@ -944,6 +1062,15 @@ static void compile_boundaries(CompileContext& ctx)
     auto& s = ctx.spec;
     auto& sim = ctx.sim;
 
+    // 每个 zone 的标量配置只解析一次；逐块只补上该块坐标空间里的 patch。
+    std::vector<boundaries::BoundarySpec> base_specs(ctx.prep->zones.size());
+    for (std::size_t zi = 0; zi < ctx.prep->zones.size(); ++zi)
+    {
+        const auto &zd = ctx.prep->zones[zi];
+        if (!zd.boundary_kind.empty())
+            base_specs[zi] = boundaries::make_boundary_spec_base(zd, static_cast<std::int16_t>(zi));
+    }
+
     // 边界作用于本块的索引表与标志场（区域在分解后只保留本块节点），
     // 因此逐块注册。
     for (std::size_t bi = 0; bi < sim.blocks.size(); ++bi)
@@ -952,20 +1079,47 @@ static void compile_boundaries(CompileContext& ctx)
     auto& blk = ctx.block();
     auto& idx_lists = *blk.index_lists;
 
-    for (const auto &zd : ctx.prep->zones)
+    for (std::size_t zi = 0; zi < ctx.prep->zones.size(); ++zi)
     {
+        const auto &zd = ctx.prep->zones[zi];
         if (zd.boundary_kind.empty())
             continue;
 
-        // Resolved once per zone; both the device lookup and the host registry
-        // below select on the kind, so the two paths cannot disagree about what
-        // the zone name means.
-        const BoundaryKind kind = boundaries::parse_boundary_kind(zd.boundary_kind);
+        const BoundaryKind kind = base_specs[zi].kind;
         auto indices = idx_lists.get_nodes(zd.flag_type);
         if (indices.empty())
             continue;
 
-        auto vec = std::vector<core::Index>(indices.begin(), indices.end());
+        const std::string capability_error = boundaries::boundary_capability_error(
+            RepresentationKind::Pdf, kind, BackendKind::CpuSerial);
+        ASSERT_ENSURE(capability_error.empty(), ConfigValidationFailed, "Zones.boundary",
+                      capability_error);
+
+        boundaries::BoundarySpec spec = base_specs[zi];
+        boundaries::attach_boundary_patch(spec, indices, blk.nx, blk.ny, blk.nz,
+                                          blk.distributions[0].d());
+        const std::vector<core::Index> vec = spec.node_indices();
+
+        const auto register_host_boundary = [&]()
+        {
+            dispatch_by_lattice(
+                blk.distributions[0].lattice_tag,
+                [&](auto lat)
+                {
+                    using L = typename decltype(lat)::type;
+                    auto &pdfs = blk.distributions[0].pdf_view<L>();
+                    auto &macro = *blk.distributions[0].macro_view;
+                    const boundaries::pdf::PdfBoundaryProjector projector;
+                    auto bc = projector.project<L>(pdfs, macro, *blk.flag_field, spec, blk.nx,
+                                                   blk.ny, blk.nz);
+                    ASSERT_ENSURE(bc != nullptr, ConfigValidationFailed, "Zones.boundary",
+                                  "unsupported boundary condition '" + zd.boundary_kind +
+                                      "' for the Pdf representation");
+                    register_sweep(ctx, SweepPhase::Boundary,
+                                   std::make_shared<pipeline::BoundarySweep>(std::move(bc)),
+                                   zd.boundary_kind);
+                });
+        };
 
 #ifdef OPENCAL_ENABLE_CUDA
         bool use_gpu_boundaries = (s.backend == BackendKind::Cuda);
@@ -976,6 +1130,10 @@ static void compile_boundaries(CompileContext& ctx)
                 backend::GpuBoundaryKey{kind, lattice_tag});
 
             if (!ctx.gpu_boundary_sweeps.empty()) {
+                const std::string device_capability_error = boundaries::boundary_capability_error(
+                    RepresentationKind::Pdf, kind, BackendKind::Cuda);
+                ASSERT_ENSURE(device_capability_error.empty(), ConfigValidationFailed,
+                              "Zones.boundary", device_capability_error);
                 // 设备持有权威状态：宿主 sweep 改的是过期副本，等于这条边界被
                 // 静默丢弃。没有内核就立刻失败，让用户补内核或换 CPU 后端。
                 ASSERT_ENSURE(entry != nullptr, ConfigValidationFailed,
@@ -1007,19 +1165,16 @@ static void compile_boundaries(CompileContext& ctx)
                     // CUDA runtime).  Velocity must stay in HOST memory so the launcher
                     // can dereference it safely.  Using device memory here would cause
                     // a segfault when the launcher does *vel on the host side.
-                    auto* vel = new core::Vector<core::real_t, 3>{
-                        static_cast<core::real_t>(zd.velocity[0]),
-                        static_cast<core::real_t>(zd.velocity[1]),
-                        static_cast<core::real_t>(zd.velocity[2])
-                    };
+                    auto *vel = new core::Vector<core::real_t, 3>{
+                        spec.velocity[0], spec.velocity[1], spec.velocity[2]};
                     d_boundary_params = static_cast<void*>(vel);
                     boundary_params_on_host = true;
                 } else if (kind == BoundaryKind::VelocityInlet) {
                     backend::DeviceEquilibriumInletParams hp;
-                    hp.rho = zd.density > 0 ? static_cast<core::real_t>(zd.density) : core::real_t(1.0);
-                    hp.u[0] = static_cast<core::real_t>(zd.velocity[0]);
-                    hp.u[1] = static_cast<core::real_t>(zd.velocity[1]);
-                    hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
+                    hp.rho = spec.rho > 0 ? spec.rho : core::real_t(1.0);
+                    hp.u[0] = spec.velocity[0];
+                    hp.u[1] = spec.velocity[1];
+                    hp.u[2] = spec.velocity[2];
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc VelocityInlet params");
@@ -1030,10 +1185,12 @@ static void compile_boundaries(CompileContext& ctx)
                 } else if (kind == BoundaryKind::ConvectiveOutlet) {
                     backend::DeviceConvectiveOutflowParams hp;
                     core::Index stride = 1;
-                    if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = blk.nx;
+                    if (spec.axis == 0)
+                        stride = 1;
+                    else if (spec.axis == 1)
+                        stride = blk.nx;
                     else stride = blk.nx * blk.ny;
-                    hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
+                    hp.interior_offset = static_cast<core::Index>(spec.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc ConvectiveOutflow params");
@@ -1045,7 +1202,7 @@ static void compile_boundaries(CompileContext& ctx)
                     backend::DeviceZeroGradientParams hp;
                     hp.nx = blk.nx;
                     hp.ny = blk.ny;
-                    hp.direction = core::offset(core::face_direction(zd.wall_axis, zd.wall_dir));
+                    hp.direction = core::offset(spec.direction());
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc ZeroGradient params");
@@ -1055,7 +1212,7 @@ static void compile_boundaries(CompileContext& ctx)
                         "boundary/cudaMemcpy ZeroGradient params");
                 } else if (kind == BoundaryKind::PressureOutlet) {
                     backend::DeviceAntiBounceBackParams hp;
-                    hp.rho = zd.density > 0 ? static_cast<core::real_t>(zd.density) : core::real_t(1.0);
+                    hp.rho = spec.rho > 0 ? spec.rho : core::real_t(1.0);
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc Pressure_AntiBB params");
@@ -1065,14 +1222,16 @@ static void compile_boundaries(CompileContext& ctx)
                         "boundary/cudaMemcpy Pressure_AntiBB params");
                 } else if (kind == BoundaryKind::NeeVelocityInlet) {
                     backend::DeviceNeeInletParams hp;
-                    hp.u[0] = static_cast<core::real_t>(zd.velocity[0]);
-                    hp.u[1] = static_cast<core::real_t>(zd.velocity[1]);
-                    hp.u[2] = static_cast<core::real_t>(zd.velocity[2]);
+                    hp.u[0] = spec.velocity[0];
+                    hp.u[1] = spec.velocity[1];
+                    hp.u[2] = spec.velocity[2];
                     core::Index stride = 1;
-                    if (zd.wall_axis == 0) stride = 1;
-                    else if (zd.wall_axis == 1) stride = blk.nx;
+                    if (spec.axis == 0)
+                        stride = 1;
+                    else if (spec.axis == 1)
+                        stride = blk.nx;
                     else stride = blk.nx * blk.ny;
-                    hp.interior_offset = static_cast<core::Index>(zd.wall_dir) * stride;
+                    hp.interior_offset = static_cast<core::Index>(spec.wall_dir) * stride;
                     OPENCAL_CUDA_CHECK(
                         cudaMalloc(&d_boundary_params, sizeof(hp)),
                         "boundary/cudaMalloc VelocityInlet_NEE params");
@@ -1134,60 +1293,13 @@ static void compile_boundaries(CompileContext& ctx)
             {
                 // 没有任何分布落到设备上（碰撞模型或配置不支持），宿主就是
                 // 权威状态，所有边界和 CPU 后端一样在宿主上执行。
-                dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
-                    using L = typename decltype(lat)::type;
-                    auto& pdfs = blk.distributions[0].pdf_view<L>();
-                    auto& macro = *blk.distributions[0].macro_view;
-                    using BoundaryConditionRegistry = core::Registry<
-                        BoundaryKind,
-                        std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
-                        opencal::representation::pdf::PdfView<L>&,
-                        opencal::representation::pdf::MacroView&,
-                        const domain::FlagField&, core::span<const core::Index>,
-                        const preprocessing::ZoneDescriptor&,
-                        core::Index, core::Index, core::Index>;
-                    auto bc = BoundaryConditionRegistry::instance().try_create(
-                        kind, pdfs, macro,
-                        *blk.flag_field,
-                        core::span<const core::Index>(vec.data(), vec.size()),
-                        zd, blk.nx, blk.ny, blk.nz);
-                    ASSERT_ENSURE(
-                        bc != nullptr, ConfigValidationFailed, "Zones.boundary",
-                        "unsupported boundary condition '" + zd.boundary_kind +
-                            "' for the Pdf representation");
-                    register_sweep(ctx, SweepPhase::Boundary,
-                        std::make_shared<pipeline::BoundarySweep>(std::move(bc)),
-                        zd.boundary_kind);
-                });
+                register_host_boundary();
             }
         } else
 #endif // OPENCAL_ENABLE_CUDA
         {
             // ── CPU boundary path ──
-            dispatch_by_lattice(blk.distributions[0].lattice_tag, [&](auto lat) {
-            using L = typename decltype(lat)::type;
-            auto& pdfs = blk.distributions[0].pdf_view<L>();
-            auto& macro = *blk.distributions[0].macro_view;
-            using BoundaryConditionRegistry = core::Registry<
-                BoundaryKind,
-                std::unique_ptr<opencal::boundaries::DistributionBoundaryCondition>,
-                opencal::representation::pdf::PdfView<L>&,
-                opencal::representation::pdf::MacroView&,
-                const domain::FlagField&, core::span<const core::Index>,
-                const preprocessing::ZoneDescriptor&,
-                core::Index, core::Index, core::Index>;
-            auto bc = BoundaryConditionRegistry::instance().try_create(
-                kind, pdfs, macro, *blk.flag_field,
-                core::span<const core::Index>(vec.data(), vec.size()),
-                zd, blk.nx, blk.ny, blk.nz);
-            ASSERT_ENSURE(
-                bc != nullptr, ConfigValidationFailed, "Zones.boundary",
-                "unsupported boundary condition '" + zd.boundary_kind +
-                    "' for the Pdf representation");
-            register_sweep(ctx, SweepPhase::Boundary,
-                std::make_shared<pipeline::BoundarySweep>(std::move(bc)),
-                zd.boundary_kind);
-            });
+            register_host_boundary();
         }
     }
     }
@@ -1241,7 +1353,7 @@ static void compile_mpi_halo(CompileContext& ctx, scheme::PdfScheme& pdf)
         auto pack_mode = core::get_val_or<std::string>(ctx.root,
             "Execution.Communication.PdfMode", std::string("FullPdf"));
 
-        std::unique_ptr<communication::IHaloPackStrategy> pack_strat;
+        std::unique_ptr<pipeline::pdf::IHaloPackStrategy> pack_strat;
 #ifdef OPENCAL_ENABLE_CUDA
         // GPU 后端里分布函数只在设备上推进，宿主副本要等观测才 D2H 下来；用宿主
         // codec 打包会把上一步的副本发出去。这里换成绑到设备指针的 codec：打包
@@ -1251,22 +1363,23 @@ static void compile_mpi_halo(CompileContext& ctx, scheme::PdfScheme& pdf)
                           "Execution.Communication.PdfMode",
                           "the Cuda backend exchanges distribution functions; "
                           "PdfMode must be FullPdf");
-            pack_strat = std::make_unique<communication::GpuHaloPackStrategy>(
-                ctx.gpu_halo_bindings);
+            pack_strat =
+                std::make_unique<pipeline::pdf::GpuHaloPackStrategy>(ctx.gpu_halo_bindings);
         } else
 #endif
         {
-            pack_strat = communication::create_pack_strategy(pack_mode);
+            pack_strat = pipeline::pdf::create_pack_strategy(pack_mode);
         }
 
-        auto halo_xchg = std::make_shared<communication::MpiHaloExchange>();
+        auto halo_xchg = std::make_shared<pipeline::pdf::MpiHaloExchange>();
         halo_xchg->init(std::move(ctx.local_domain), ctx.sim,
                         std::move(transport), std::move(pack_strat));
 
         pdf.set_halo_exchange(
             [halo_xchg](int p) { halo_xchg->begin(p); },
             [halo_xchg]()      { halo_xchg->end(); });
-        OPENCAL_INFO_ALL("MPI: halo exchange registered");
+        OPENCAL_INFO_ALL("MPI: halo exchange registered (",
+                         halo_xchg->uses_device_transfer() ? "device-direct" : "host-staging", ")");
     }
 #endif
 }

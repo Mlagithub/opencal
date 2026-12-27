@@ -10,6 +10,7 @@
 
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -50,7 +51,6 @@ __global__ void launch_nee_inlet_kernel(
 
     core::real_t u_target[3] = {p->u[0], p->u[1], p->u[2]};
 
-    std::size_t base = static_cast<std::size_t>(parity) * Q * N_total;
     std::size_t idx_sz = static_cast<std::size_t>(idx);
     std::size_t adj_sz = static_cast<std::size_t>(adj);
 
@@ -59,9 +59,10 @@ __global__ void launch_nee_inlet_kernel(
     for (int i = 0; i < Q; ++i) {
         core::real_t feq_boundary = opencal::dynamics::compute_feq<Lattice>(i, rho_adj, u_target);
         core::real_t feq_adj      = opencal::dynamics::compute_feq<Lattice>(i, rho_adj, u_adj);
-        core::real_t f_adj = d_pdfs[base + static_cast<std::size_t>(i) * N_total + adj_sz];
-        d_pdfs[base + static_cast<std::size_t>(i) * N_total + idx_sz]
-            = feq_boundary + (f_adj - feq_adj);
+        const int slot = core::pdf_slot<Lattice>(i, parity);
+        const std::size_t base = static_cast<std::size_t>(slot) * N_total;
+        core::real_t f_adj = d_pdfs[base + adj_sz];
+        d_pdfs[base + idx_sz] = feq_boundary + (f_adj - feq_adj);
     }
 
     // Write macroscopic state at the inlet

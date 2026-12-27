@@ -80,6 +80,8 @@ namespace opencal::observers
         std::vector<core::Index> nodes;
         /// 本块本步的宏观场入口。为空表示该目标不提供宏观场。
         std::function<std::optional<domain::MacroFieldView>()> macro;
+        /// 本块本步的表示状态字段视图，供场快照导出复用表示 codec。
+        std::function<std::optional<domain::AnyFieldView>()> field_snapshot;
         /// 该片的附加数组：副分布宏观场（前缀为分布名）与块上的标量场，只由
         /// 快照消费。为空表示该片没有附加字段。
         std::function<std::vector<std::pair<std::string, domain::AnyFieldView>>()> extras;
@@ -118,6 +120,9 @@ namespace opencal::observers
             target.macro =
                 [svc, block_index = target.block_index, distribution = target.distribution]()
             { return svc->macro(MacroRef{block_index, distribution}); };
+            target.field_snapshot =
+                [svc, block_index = target.block_index, distribution = target.distribution]()
+            { return svc->field_snapshot(MacroRef{block_index, distribution}); };
             targets.push_back(std::move(target));
             return targets;
         }
@@ -139,6 +144,9 @@ namespace opencal::observers
             target.macro =
                 [svc, block_index = target.block_index, distribution = target.distribution]()
             { return svc->macro(MacroRef{block_index, distribution}); };
+            target.field_snapshot =
+                [svc, block_index = target.block_index, distribution = target.distribution]()
+            { return svc->field_snapshot(MacroRef{block_index, distribution}); };
             target.extras = [svc, local_block_index, block = &blk]()
             {
                 // 数组顺序与逐分布遍历一致：每块的标量场紧跟在该分布的宏观场
@@ -186,6 +194,13 @@ namespace opencal::observers
         std::optional<domain::MacroFieldView> live_macro(const SampleTarget &target) const
         {
             return target.macro ? target.macro() : std::nullopt;
+        }
+
+        /// 场快照导出的表示字段视图；入口由表示 codec 提供，缺失时调用方
+        /// 退回宏观场视图。
+        std::optional<domain::AnyFieldView> live_field_snapshot(const SampleTarget &target) const
+        {
+            return target.field_snapshot ? target.field_snapshot() : std::nullopt;
         }
 
         /// 收敛监控的节点表按基线口径回填：本块 index_lists 的流体节点。

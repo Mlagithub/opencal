@@ -13,7 +13,7 @@
 #include <OpenCAL/observers/enstrophy.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/kinetic_energy.hpp>
-#include <OpenCAL/observers/moment_observation_services.hpp>
+#include <OpenCAL/pipeline/moment/moment_observation_services.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 #include <OpenCAL/observers/point_probe.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
@@ -737,8 +737,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     engine.set_body_force(std::array<real_t, 2>{FORCE_X, real_t(0)});
     const real_t U_PHYS = UX + FORCE_X / (real_t(2) * real_t(1));
 
-    opencal::observers::moment::MomentObservationServices<Lattice> services(
-        engine, NX * NY, 2, NX, NY, 1);
+    opencal::pipeline::moment::MomentObservationServices<Lattice> services(engine, NX * NY, 2, NX,
+                                                                           NY, 1);
 
     const auto first = services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(first.has_value());
@@ -746,6 +746,15 @@ TEST(ObserverMacroSnapshot, MomentServicesRebuildOncePerStep) {
     EXPECT_NEAR(first->rho(0), 1.0, kTestTolerance);
     EXPECT_NEAR(first->ux(0), U_PHYS, kTestTolerance);
     EXPECT_NEAR(engine.current_view().u(0, 0), UX, kTestTolerance);
+
+    const auto fields = services.field_snapshot(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(fields.has_value());
+    EXPECT_EQ(fields->num_components(), 6);
+    EXPECT_STREQ(fields->name(0), "rho");
+    EXPECT_STREQ(fields->name(1), "ux");
+    EXPECT_STREQ(fields->name(3), "pi_xx");
+    EXPECT_NEAR(fields->data(0)[0], 1.0, kTestTolerance);
+    EXPECT_NEAR(fields->data(1)[0], U_PHYS, kTestTolerance);
 
     // 缓冲区跨步复用，但读取必须点名步号：别的步或别的层取不到这份数据，
     // 不会把当前步的缓冲区当成历史快照返回。
@@ -842,9 +851,8 @@ TEST(ObserverMacroSnapshot, RestoreInvalidatesSameKeySnapshotCache) {
 
     opencal::SimulationAssembly sim;
     sim.scheme = scheme;
-    auto services =
-        std::make_shared<opencal::observers::moment::MomentObservationServices<
-            Lattice>>(*engine_ptr, NX * NY, 2, NX, NY, 1);
+    auto services = std::make_shared<opencal::pipeline::moment::MomentObservationServices<Lattice>>(
+        *engine_ptr, NX * NY, 2, NX, NY, 1);
     auto* services_ptr = services.get();
     sim.observation_services = std::move(services);
     sim.driver = std::make_unique<opencal::pipeline::Driver>();
@@ -909,8 +917,8 @@ TEST(ObserverMacroSnapshot, KineticEnergyMaterialisesPhysicalSnapshotFirst) {
     std::size_t downloads = 0;
     engine.set_host_sync([&]() { ++downloads; });
 
-    opencal::observers::moment::MomentObservationServices<Lattice> services(
-        engine, NX * NY, 2, NX, NY, 1);
+    opencal::pipeline::moment::MomentObservationServices<Lattice> services(engine, NX * NY, 2, NX,
+                                                                           NY, 1);
 
     const double ek = services.kinetic_energy();
     EXPECT_EQ(services.macro_rebuilds(), 1u);
@@ -1002,7 +1010,7 @@ void fill_macro(opencal::SimulationAssembly::BlockState& blk,
 /// 重建中途抛异常：标记在写入前已被撤销，旧步读不到，重建计数不增加。
 /// `macro_at()` 与 `macro_rebuilds()` 查询的正是这两个量。
 TEST(ObserverMacroSnapshot, FailedRebuildLeavesNoUsableSnapshot) {
-    opencal::observers::moment::StepTaggedSnapshot tag;
+    opencal::pipeline::moment::StepTaggedSnapshot tag;
     tag.complete(7, 1);
     ASSERT_TRUE(tag.matches(7, 1));
     const std::size_t before = tag.rebuilds();
@@ -1050,6 +1058,15 @@ TEST(ObserverMacroSnapshot, PdfServicesAnswerPerBlockAndDistribution) {
         services.macro(opencal::observers::MacroRef{0, 0});
     ASSERT_TRUE(first.has_value());
     EXPECT_NEAR(first->rho(0), 1.0, kTestTolerance);
+
+    const auto fields = services.field_snapshot(opencal::observers::MacroRef{0, 0});
+    ASSERT_TRUE(fields.has_value());
+    EXPECT_EQ(fields->num_components(), 4);
+    EXPECT_STREQ(fields->name(0), "rho");
+    EXPECT_STREQ(fields->name(1), "ux");
+    EXPECT_NEAR(fields->data(0)[0], 1.0, kTestTolerance);
+    EXPECT_NEAR(fields->data(1)[0], real_t(0.1), kTestTolerance);
+    EXPECT_FALSE(services.field_snapshot(opencal::observers::MacroRef{2, 0}).has_value());
 
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{2, 0}).has_value());
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 5}).has_value());
@@ -1110,8 +1127,8 @@ TEST(ObserverMacroSnapshot, MomentServicesRejectNonZeroAddress) {
             view.set_pi(idx, c, real_t(0));
     });
 
-    opencal::observers::moment::MomentObservationServices<Lattice> services(
-        engine, NX * NY, 2, NX, NY, 1);
+    opencal::pipeline::moment::MomentObservationServices<Lattice> services(engine, NX * NY, 2, NX,
+                                                                           NY, 1);
 
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{1, 0}).has_value());
     EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 1}).has_value());
@@ -1238,8 +1255,7 @@ TEST(ObserverMacroSnapshot, MomentServicesMultiBlockMacroEnergyAndSpectrum) {
     engine->set_body_force(
         std::array<real_t, 2>{kMultiForceX, real_t(0)});
 
-    using Services = opencal::observers::moment::MomentObservationServices<
-        MomentBlockLattice>;
+    using Services = opencal::pipeline::moment::MomentObservationServices<MomentBlockLattice>;
     Services services(*engine, kGlobalNodes, 2, kGlobalNx, kGlobalNy, 1);
 
     const auto first = services.macro(opencal::observers::MacroRef{0, 0});
@@ -1368,8 +1384,7 @@ TEST(ObserverMacroSnapshot, MomentServicesRejectDisagreeingLocalLayers) {
     engine->block(0).storage->set_current_index(0);
     engine->block(1).storage->set_current_index(1);
 
-    using Services = opencal::observers::moment::MomentObservationServices<
-        MomentBlockLattice>;
+    using Services = opencal::pipeline::moment::MomentObservationServices<MomentBlockLattice>;
     Services services(*engine, kGlobalNodes, 2, kGlobalNx, kGlobalNy, 1);
 
     EXPECT_THROW(services.macro(opencal::observers::MacroRef{0, 0}),

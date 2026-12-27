@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-//  gpu_memory.hpp — Device-side field storage + __constant__ neighbour offsets
+//  gpu_memory.hpp — Device-side field storage
 // ============================================================================
 //
 //  Keeps domain/ and core/ modules CUDA-free.  DeviceFieldStorage is an
@@ -9,7 +9,6 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
-#include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -101,51 +100,6 @@ private:
     DeviceFieldStorage() = default;
 #endif
 };
-
-// ============================================================================
-//  Per-lattice __constant__ neighbour offsets (device-only, __CUDACC__ guarded)
-// ============================================================================
-
-// __constant__ variable declarations — only visible to device code.
-// On the MSVC host side, both __constant__ and extern __constant__ expand to
-// "static", so exposing them to the host compiler together with the .cu
-// definitions causes C2086 redefinition errors.
-#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
-extern __constant__ core::Index d_gather_offsets_D2Q5[5];
-extern __constant__ core::Index d_gather_offsets_D2Q9[9];
-extern __constant__ core::Index d_gather_offsets_D3Q7[7];
-extern __constant__ core::Index d_gather_offsets_D3Q19[19];
-extern __constant__ core::Index d_gather_offsets_D3Q27[27];
-#endif // __CUDACC__ && __CUDA_ARCH__
-
-#ifdef __CUDACC__
-namespace detail {
-template <typename Lattice>
-__device__ inline const core::Index* device_constant_ptr() {
-#ifdef __CUDA_ARCH__
-    if constexpr (Lattice::Q == 5)  return d_gather_offsets_D2Q5;
-    if constexpr (Lattice::Q == 7)  return d_gather_offsets_D3Q7;
-    if constexpr (Lattice::Q == 9)  return d_gather_offsets_D2Q9;
-    if constexpr (Lattice::Q == 19) return d_gather_offsets_D3Q19;
-    return d_gather_offsets_D3Q27;
-#else
-    return nullptr;
-#endif
-}
-} // namespace detail
-
-template <typename Lattice>
-__device__ inline core::Index d_gather_offset(int i) {
-    return detail::device_constant_ptr<Lattice>()[i];
-}
-#endif // __CUDACC__
-
-#ifdef OPENCAL_ENABLE_CUDA
-
-template <typename Lattice>
-void upload_gather_offsets(const domain::NeighborOffsets<Lattice>& host_offsets);
-
-#endif // OPENCAL_ENABLE_CUDA
 
 // ============================================================================
 //  PinnedMemoryGuard — RAII wrapper for cudaHostRegister / cudaHostUnregister

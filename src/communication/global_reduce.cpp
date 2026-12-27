@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <cstdint>
 #include <map>
 #include <stdexcept>
@@ -122,6 +123,65 @@ void global_max_array(core::span<core::real_t> values) {
     }
 #endif
     (void)values;
+}
+
+std::vector<char> global_gather_bytes_to_root(std::vector<char> local)
+{
+#ifdef OPENCAL_ENABLE_MPI
+    auto &guard = MpiGuard::instance();
+    if (guard.enabled() && guard.size() > 1)
+    {
+        auto &ctx = mpi_ctx();
+        auto gathered = compi::collectives::gatherv<char>(ctx, 0, local);
+        if (ctx.rank() == 0)
+            return gathered;
+        return {};
+    }
+#endif
+    return local;
+}
+
+std::vector<char> global_allgather_framed_bytes(const std::vector<char> &local)
+{
+    std::vector<char> framed;
+    framed.resize(sizeof(std::uint64_t) + local.size());
+    const std::uint64_t length = static_cast<std::uint64_t>(local.size());
+    std::memcpy(framed.data(), &length, sizeof(length));
+    if (!local.empty())
+        std::memcpy(framed.data() + sizeof(length), local.data(), local.size());
+
+#ifdef OPENCAL_ENABLE_MPI
+    auto &guard = MpiGuard::instance();
+    if (guard.enabled() && guard.size() > 1)
+        return compi::collectives::allgatherv<char>(mpi_ctx(), framed);
+#endif
+    return framed;
+}
+
+void global_allgatherv_bytes(const void *send_buffer, int send_bytes, void *recv_buffer,
+                             const std::vector<int> &counts, const std::vector<int> &displacements)
+{
+#ifdef OPENCAL_ENABLE_MPI
+    auto &guard = MpiGuard::instance();
+    if (guard.enabled() && guard.size() > 1)
+    {
+        auto &ctx = mpi_ctx();
+        (void)ctx.call_mpi(
+            [&]()
+            {
+                return MPI_Allgatherv(send_buffer, send_bytes, MPI_BYTE, recv_buffer, counts.data(),
+                                      displacements.data(), MPI_BYTE, ctx.comm());
+            },
+            "MPI_Allgatherv failed (level transfer)");
+        return;
+    }
+#endif
+    if (send_bytes > 0 && send_buffer != nullptr && recv_buffer != nullptr)
+    {
+        const int displacement = displacements.empty() ? 0 : displacements[0];
+        std::memcpy(static_cast<char *>(recv_buffer) + displacement, send_buffer,
+                    static_cast<std::size_t>(send_bytes));
+    }
 }
 
 core::Vector<core::real_t, 3> global_sum_vec(

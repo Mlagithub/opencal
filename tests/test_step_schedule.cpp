@@ -4,6 +4,8 @@
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace opencal {
@@ -34,20 +36,82 @@ struct RecordingScheme : core::IStepScheme {
     int current_parity() const override { return parity; }
 };
 
+struct RecordingSweep final : core::ISweep
+{
+    std::vector<std::string> *order = nullptr;
+    const char *name = "";
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+        if (order)
+            order->push_back(name);
+    }
+};
+
 TEST(StepSchedule, PdfSchemeDefaultOrder) {
     pipeline::PerformanceRegistry registry;
     scheme::PdfScheme pdf(registry);
     const auto stages = pdf.schedule().stages();
 
-    EXPECT_EQ(stages.size(), 6u);
-    if (stages.size() == 6u) {
+    EXPECT_EQ(stages.size(), 8u);
+    if (stages.size() == 8u)
+    {
         EXPECT_EQ(stages[0], StepStage::Reconstruct);
-        EXPECT_EQ(stages[1], StepStage::ExchangeHalo);
-        EXPECT_EQ(stages[2], StepStage::ApplyBoundary);
-        EXPECT_EQ(stages[3], StepStage::Update);
-        EXPECT_EQ(stages[4], StepStage::EvaluateMoments);
-        EXPECT_EQ(stages[5], StepStage::Swap);
+        EXPECT_EQ(stages[1], StepStage::BeginHalo);
+        EXPECT_EQ(stages[2], StepStage::InnerCollision);
+        EXPECT_EQ(stages[3], StepStage::EndHalo);
+        EXPECT_EQ(stages[4], StepStage::ApplyBoundary);
+        EXPECT_EQ(stages[5], StepStage::OuterCollision);
+        EXPECT_EQ(stages[6], StepStage::EvaluateMoments);
+        EXPECT_EQ(stages[7], StepStage::Swap);
     }
+}
+
+TEST(StepSchedule, PdfSchemeOverlapsInnerCollisionWithHalo)
+{
+    pipeline::PerformanceRegistry registry;
+    scheme::PdfScheme pdf(registry);
+
+    std::vector<std::string> order;
+    int begin_parity = -1;
+    pdf.set_halo_exchange(
+        [&](int parity)
+        {
+            begin_parity = parity;
+            order.push_back("begin");
+        },
+        [&]() { order.push_back("end"); });
+
+    auto add = [&](SweepPhase phase, const char *name)
+    {
+        auto sweep = std::make_shared<RecordingSweep>();
+        sweep->order = &order;
+        sweep->name = name;
+        ASSERT_TRUE(pdf.add_sweep(phase, sweep, name));
+    };
+    add(SweepPhase::InnerCollision, "inner");
+    add(SweepPhase::Boundary, "boundary");
+    add(SweepPhase::OuterCollision, "outer");
+    add(SweepPhase::PostCollision, "post");
+
+    pipeline::Driver driver;
+    driver.execute_step(pdf);
+
+    const std::vector<std::string> expected{"begin", "inner", "end", "boundary", "outer", "post"};
+    EXPECT_EQ(order, expected);
+    EXPECT_EQ(begin_parity, 0);
+}
+
+TEST(StepSchedule, PdfSchemeHaloStagesAreNoOpsWithoutCallbacks)
+{
+    pipeline::PerformanceRegistry registry;
+    scheme::PdfScheme pdf(registry);
+
+    pipeline::Driver driver;
+    auto outcome = driver.execute_step(pdf);
+    EXPECT_TRUE(outcome.advanced);
+    EXPECT_EQ(driver.current_step(), 1u);
+    EXPECT_EQ(driver.current_parity(), 1);
 }
 
 TEST(StepSchedule, CanOverride) {

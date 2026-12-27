@@ -27,11 +27,14 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
+#include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+#include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
+#include <OpenCAL/pipeline/sweep_scheduler.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
 
 #include <algorithm>
@@ -59,7 +62,7 @@ namespace opencal::scheme {
     /// 归各块自己的设备引擎；策略把每个发送/接收列表交给这里，由具体后端
     /// 在设备层完成打包、解包与缓存刷新，避免宿主层在两次同步之间被当成
     /// 权威数据读出旧一步的值。
-    class IMomentDeviceHalo
+    class IMomentDeviceHalo : public core::IDeviceHaloBuffers
     {
     public:
         virtual ~IMomentDeviceHalo() = default;
@@ -77,6 +80,18 @@ namespace opencal::scheme {
                                        const core::Index *nodes,
                                        core::Index count,
                                        const core::real_t *buffer) = 0;
+
+        /// 直接对设备缓冲打包/解包本地块 `block_index` 的节点。
+        virtual void pack_block_halo_device(int /*block_index*/, const core::Index * /*nodes*/,
+                                            core::Index /*count*/, void * /*device_buffer*/)
+        {
+            throw std::logic_error("IMomentDeviceHalo: device buffers are not supported");
+        }
+        virtual void unpack_block_halo_device(int /*block_index*/, const core::Index * /*nodes*/,
+                                              core::Index /*count*/, const void * /*device_buffer*/)
+        {
+            throw std::logic_error("IMomentDeviceHalo: device buffers are not supported");
+        }
     };
 
     /// The exchange runs between stage I (which caches the post-collision Pi)
@@ -91,9 +106,19 @@ namespace opencal::scheme {
         virtual ~IMomentHalo() = default;
 
         /// `device` 非空时所有打包/解包都经它路由到设备状态；为空时按宿主
-        /// 层交换。
-        virtual void exchange(std::vector<std::unique_ptr<block_t>> &blocks,
-                              IMomentDeviceHalo *device = nullptr) = 0;
+        /// 层交换。begin 只打包并投递异步收发，不等待完成。
+        virtual void begin(std::vector<std::unique_ptr<block_t>> &blocks,
+                           IMomentDeviceHalo *device = nullptr) = 0;
+
+        /// 等待 begin 投递的收发完成并解包 ghost 节点，随后同步同 rank 拷贝。
+        virtual void end(std::vector<std::unique_ptr<block_t>> &blocks,
+                         IMomentDeviceHalo *device = nullptr) = 0;
+
+        /// 设备后端挂载完成后的冷路径准备入口。交换层可据此预分配设备缓冲；
+        /// 无法提供设备缓冲时保持宿主中转路径。
+        virtual void prepare_device(IMomentDeviceHalo * /*device*/)
+        {
+        }
 
         virtual void reduce_force(
             domain::ForceAccumulator<Lattice::D> &force) = 0;
@@ -156,20 +181,17 @@ namespace opencal::scheme {
                 std::move(link_copy), std::move(storage), omega, sgs));
             force_.resize_zones(blocks_.front()->wall_force.num_zones());
             init_gpu_block_slots();
+            block_force_fields_.assign(blocks_.size(), domain::ForceView{});
         }
 
         /// Decomposed construction: the caller supplies halo-padded blocks and
         /// the communication strategy (nullptr for pure local blocks).
-        HOMEEngine(GridSpec grid_spec,
-                         std::vector<std::unique_ptr<block_t>> blocks,
-                         std::unique_ptr<halo_t> halo,
-                         core::real_t omega,
-                         domain::ForceReference<dim> reference = {},
-                         BackendKind backend =
-                             BackendKind::CpuSerial)
-            : grid_spec_(grid_spec), blocks_(std::move(blocks)),
-              halo_(std::move(halo)), backend_(backend), omega_(omega),
-              force_(reference)
+        HOMEEngine(GridSpec grid_spec, std::vector<std::unique_ptr<block_t>> blocks,
+                   std::unique_ptr<halo_t> halo, core::real_t omega,
+                   domain::ForceReference<dim> reference = {},
+                   BackendKind backend = BackendKind::CpuSerial)
+            : grid_spec_(grid_spec), blocks_(std::move(blocks)), gpu_blocks_(),
+              halo_(std::move(halo)), backend_(backend), omega_(omega), force_(reference)
         {
             if (blocks_.empty())
                 throw std::invalid_argument(
@@ -179,6 +201,7 @@ namespace opencal::scheme {
                 zones = std::max(zones, block->wall_force.num_zones());
             force_.resize_zones(zones);
             init_gpu_block_slots();
+            block_force_fields_.assign(blocks_.size(), domain::ForceView{});
         }
 
         // The kernel keeps spans into each block's vectors; copying or moving a
@@ -200,6 +223,7 @@ namespace opencal::scheme {
         void begin_step()
         {
             reset_force();
+            clear_force_fields();
         }
 
         /// First fused full-grid pass: the node-local collision/emit step.
@@ -235,6 +259,14 @@ namespace opencal::scheme {
         /// the sparse cut-link wall correction.  Logical Stream is folded here;
         /// post-stream boundaries are sweeps run by the scheme afterwards.
         void stream_commit_pass()
+        {
+            gather_pass();
+            cut_link_wall_pass();
+        }
+
+        /// Gather pass alone.  On the device the cut-link wall kernel is fused
+        /// into the gather launch, so the host wall pass below is a no-op.
+        void gather_pass()
         {
             if (uses_gpu())
             {
@@ -280,7 +312,18 @@ namespace opencal::scheme {
                 auto nxt = block->next_view();
                 block->kernel->stage_ii_gather(cur, nxt, block->update_nodes,
                                                backend_);
+            }
+        }
 
+        /// Sparse cut-link wall correction after the gather pass.
+        void cut_link_wall_pass()
+        {
+            if (uses_gpu())
+                return;
+            for (auto &block : blocks_)
+            {
+                auto cur = block->current_view();
+                auto nxt = block->next_view();
                 boundaries::moment::apply_cut_link_wall(
                     *block->kernel, cur, nxt, block->links, block->solid,
                     block->zone_wall_velocity, block->wall_force);
@@ -294,11 +337,31 @@ namespace opencal::scheme {
             collect_force();
         }
 
-        /// Exchanges post-collision moments; a serial run has no strategy.
-        void exchange_stage()
+        /// Starts packing post-collision moments and posting asynchronous
+        /// transfers; a serial run has no strategy and skips the hook.
+        void exchange_begin()
         {
             if (halo_)
-                halo_->exchange(blocks_, uses_gpu() ? this : nullptr);
+                halo_->begin(blocks_, uses_gpu() ? this : nullptr);
+        }
+
+        /// Connect the engine's step hooks and halo callbacks to the shared
+        /// scheduler so the scheme never invokes them directly.
+        void attach_scheduler(pipeline::SweepScheduler &scheduler)
+        {
+            scheduler.set_reconstruct_hook([this]() { begin_step(); });
+            scheduler.set_boundary_done_hook([this]() { commit_force(); });
+            scheduler.set_swap_hook([this]() { swap_stage(); });
+            scheduler.set_halo_exchange([this](int /*parity*/) { exchange_begin(); },
+                                        [this]() { exchange_end(); });
+        }
+
+        /// Waits for the transfers started by exchange_begin and unpacks the
+        /// ghost layers; a serial run skips the hook.
+        void exchange_end()
+        {
+            if (halo_)
+                halo_->end(blocks_, uses_gpu() ? this : nullptr);
         }
 
         /// Publishes the produced layer and advances the step counter.  This is
@@ -399,6 +462,19 @@ namespace opencal::scheme {
             return body_force_;
         }
 
+        /// Bind a per-node force field to one local block.  The device engine
+        /// only carries a uniform body force, so a device run rejects this
+        /// instead of silently ignoring the field.
+        void set_force_field(int block_index, domain::ForceView field)
+        {
+            if (uses_gpu())
+                throw std::logic_error(
+                    "HOMEEngine: the device moment engine supports only a uniform body force");
+            auto &block = block_at(block_index);
+            block.kernel->set_force_field(field.fx_data(), field.fy_data(), field.fz_data());
+            block_force_fields_[static_cast<std::size_t>(block_index)] = field;
+        }
+
         const grid_t &grid() const { return blocks_.front()->grid; }
         const GridSpec &grid_spec() const { return grid_spec_; }
 
@@ -420,8 +496,7 @@ namespace opencal::scheme {
 
         /// Attach one device engine per local block.  Returns false and fills
         /// `error` when the geometry or the physics is outside the device
-        /// subset, when local blocks on this rank have different dimensions,
-        /// or when the build has no CUDA backend.
+        /// subset or when the build has no CUDA backend.
         bool enable_gpu(std::string &error)
         {
             static_assert(std::is_same_v<MacroT, core::real_t> &&
@@ -441,40 +516,19 @@ namespace opencal::scheme {
                 return false;
             }
 
-            // 同 rank 的块必须同尺寸：设备层的节点映射按块自己的局部网格
-            // 解码，而多块共用同一套按 rank 常量的偏移表做批量校验与拷贝，
-            // 尺寸不一致时偏移无法统一，直接在挂载期拒绝。
-            if (blocks_.size() > 1)
-            {
-                const auto &base = blocks_.front()->block_domain;
-                for (std::size_t local_block_index = 1; local_block_index < blocks_.size();
-                     ++local_block_index)
-                {
-                    const auto &block_domain = blocks_[local_block_index]->block_domain;
-                    if (block_domain.nx() != base.nx() || block_domain.ny() != base.ny() ||
-                        block_domain.nz() != base.nz())
-                    {
-                        error = "the device moment backend requires every block "
-                                "on a rank to have the same local dimensions; "
-                                "block " +
-                                std::to_string(block_domain.block_id()) + " is " +
-                                std::to_string(block_domain.nx()) + "x" +
-                                std::to_string(block_domain.ny()) + "x" +
-                                std::to_string(block_domain.nz()) + " while block " +
-                                std::to_string(base.block_id()) + " is " +
-                                std::to_string(base.nx()) + "x" + std::to_string(base.ny()) + "x" +
-                                std::to_string(base.nz());
-                        return false;
-                    }
-                }
-            }
-
             std::vector<std::unique_ptr<GpuBlockState>> built;
             built.reserve(blocks_.size());
             for (std::size_t local_block_index = 0; local_block_index < blocks_.size();
                  ++local_block_index)
             {
                 auto &block = *blocks_[local_block_index];
+                if (block.kernel->has_force_field())
+                {
+                    error = "block " + std::to_string(block.block_domain.block_id()) +
+                            ": the device moment kernel applies only a uniform body force, "
+                            "not a per-node force field";
+                    return false;
+                }
                 // 松弛规则：设备内核只实现 BGK 与 CentralMoment；Cumulant
                 // 需要完整的矩变换链，在这里明确拒绝。
                 const std::string collision_name =
@@ -534,6 +588,15 @@ namespace opencal::scheme {
                     config.transform.nx = block.grid.nx;
                     config.transform.ny = block.grid.ny;
                     config.transform.nz = block.grid.nz;
+                    config.transform.origin_x = 0;
+                    config.transform.origin_y = 0;
+                    config.transform.origin_z = 0;
+                    config.transform.halo_x = 0;
+                    config.transform.halo_y = 0;
+                    config.transform.halo_z = 0;
+                    config.transform.global_nx = block.grid.nx;
+                    config.transform.global_ny = block.grid.ny;
+                    config.transform.global_nz = block.grid.nz;
                     config.transform.periodic_mask = static_cast<std::uint8_t>(
                         (block.grid.periodic[0] ? 1u : 0u) | (block.grid.periodic[1] ? 2u : 0u) |
                         (block.grid.periodic[2] ? 4u : 0u));
@@ -599,6 +662,8 @@ namespace opencal::scheme {
             backend_ = BackendKind::Cuda;
             gpu_host_dirty_ = true; // 宿主状态此刻是权威
             host_sync_valid_ = false;
+            if (halo_)
+                halo_->prepare_device(this);
             return true;
         }
 
@@ -630,6 +695,63 @@ namespace opencal::scheme {
                                const core::real_t *buffer) override
         {
             gpu_engine_at(block_index).unpack_halo(nodes, count, buffer);
+        }
+
+        bool supports_device_buffers() const override
+        {
+            if (gpu_blocks_.empty())
+                return false;
+            for (const auto &gb : gpu_blocks_)
+                if (!gb->engine->supports_device_buffers())
+                    return false;
+            return true;
+        }
+
+        void *allocate_device_buffer(std::size_t bytes) override
+        {
+            if (gpu_blocks_.empty())
+                return nullptr;
+            return gpu_blocks_.front()->engine->allocate_device_buffer(bytes);
+        }
+
+        void free_device_buffer(void *buffer) override
+        {
+            if (!gpu_blocks_.empty() && buffer != nullptr)
+                gpu_blocks_.front()->engine->free_device_buffer(buffer);
+        }
+
+        void upload_device_bytes(void *device_destination, const void *host_source,
+                                 std::size_t bytes) override
+        {
+            if (!gpu_blocks_.empty())
+                gpu_blocks_.front()->engine->upload_device_bytes(device_destination, host_source,
+                                                                 bytes);
+        }
+
+        void download_device_bytes(void *host_destination, const void *device_source,
+                                   std::size_t bytes) override
+        {
+            if (!gpu_blocks_.empty())
+                gpu_blocks_.front()->engine->download_device_bytes(host_destination, device_source,
+                                                                   bytes);
+        }
+
+        void pack_block_halo_device(int block_index, const core::Index *nodes, core::Index count,
+                                    void *device_buffer) override
+        {
+            gpu_engine_at(block_index).pack_block_halo_device(nodes, count, device_buffer);
+        }
+
+        void unpack_block_halo_device(int block_index, const core::Index *nodes, core::Index count,
+                                      const void *device_buffer) override
+        {
+            gpu_engine_at(block_index).unpack_block_halo_device(nodes, count, device_buffer);
+        }
+
+        void synchronize_halo_streams() override
+        {
+            for (auto &gb : gpu_blocks_)
+                gb->engine->synchronize_halo_streams();
         }
 
         /// 追加一批非周期面补丁（MomentScheme::add_boundary 逐 zone 调用）。
@@ -829,6 +951,18 @@ namespace opencal::scheme {
             return spec;
         }
 
+        void clear_force_fields()
+        {
+            for (auto &field : block_force_fields_)
+            {
+                if (field.num_nodes() == 0)
+                    continue;
+                std::fill_n(field.fx_data(), field.num_nodes(), core::real_t(0));
+                std::fill_n(field.fy_data(), field.num_nodes(), core::real_t(0));
+                std::fill_n(field.fz_data(), field.num_nodes(), core::real_t(0));
+            }
+        }
+
         void reset_force()
         {
             for (auto &block : blocks_)
@@ -915,9 +1049,11 @@ namespace opencal::scheme {
         GridSpec grid_spec_;
         std::array<core::real_t, dim> body_force_{};
         std::vector<std::unique_ptr<block_t>> blocks_;
-        std::unique_ptr<halo_t> halo_;
-        /// 每个本地块一个设备引擎；为空表示纯 CPU。
+        std::vector<domain::ForceView> block_force_fields_;
+        /// 每个本地块一个设备引擎；为空表示纯 CPU。声明在 halo_ 之前，
+        /// 使 halo 策略先于设备引擎析构，交换层可以在析构时归还设备缓冲。
         std::vector<std::unique_ptr<GpuBlockState>> gpu_blocks_;
+        std::unique_ptr<halo_t> halo_;
         /// 宿主层比设备层新（初始化、复位外力），下一次 collide 前要上传。
         bool gpu_host_dirty_ = false;
         /// 上一次整层 D2H 已取回的 (step, parity)；同步请求与设备写入都会
@@ -963,28 +1099,33 @@ typename Block::boundary_context_t make_moment_boundary_context(
 template <typename Lattice, class MacroT, class PiT, class SgsModel>
 class MomentPreStreamBoundarySweep final : public core::ISweep {
 public:
-    using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
-    using condition_t = typename block_t::boundary_condition_t;
+  using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+  using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
+  using condition_t = typename block_t::boundary_condition_t;
 
-    MomentPreStreamBoundarySweep(block_t &block,
-                                 std::shared_ptr<condition_t> boundary)
-        : block_(block), boundary_(std::move(boundary))
-    {
-        if (!boundary_)
-            throw std::invalid_argument(
-                "MomentPreStreamBoundarySweep: boundary must not be null");
-    }
+  MomentPreStreamBoundarySweep(engine_t &engine, block_t &block,
+                               std::shared_ptr<condition_t> boundary, bool device_handled)
+      : engine_(&engine), block_(block), boundary_(std::move(boundary)),
+        device_handled_(device_handled)
+  {
+      if (!boundary_)
+          throw std::invalid_argument("MomentPreStreamBoundarySweep: boundary must not be null");
+  }
 
     void execute(int /*parity*/, core::Index step) override
     {
+        if (device_handled_ && engine_->uses_gpu())
+            return;
         auto context = detail::make_moment_boundary_context(block_, step);
         boundary_->apply(StepStage::Reconstruct,
                          core::span<const core::Index>{}, context);
     }
 
 private:
-    block_t &block_;
-    std::shared_ptr<condition_t> boundary_;
+  engine_t *engine_;
+  block_t &block_;
+  std::shared_ptr<condition_t> boundary_;
+  bool device_handled_ = false;
 };
 
 /**
@@ -996,28 +1137,148 @@ private:
 template <typename Lattice, class MacroT, class PiT, class SgsModel>
 class MomentPostStreamBoundarySweep final : public core::ISweep {
 public:
-    using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
-    using condition_t = typename block_t::boundary_condition_t;
+  using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+  using block_t = pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
+  using condition_t = typename block_t::boundary_condition_t;
 
-    MomentPostStreamBoundarySweep(block_t &block,
-                                  std::shared_ptr<condition_t> boundary)
-        : block_(block), boundary_(std::move(boundary))
-    {
-        if (!boundary_)
-            throw std::invalid_argument(
-                "MomentPostStreamBoundarySweep: boundary must not be null");
-    }
+  MomentPostStreamBoundarySweep(engine_t &engine, block_t &block,
+                                std::shared_ptr<condition_t> boundary, bool device_handled)
+      : engine_(&engine), block_(block), boundary_(std::move(boundary)),
+        device_handled_(device_handled)
+  {
+      if (!boundary_)
+          throw std::invalid_argument("MomentPostStreamBoundarySweep: boundary must not be null");
+  }
 
     void execute(int /*parity*/, core::Index step) override
     {
+        if (device_handled_ && engine_->uses_gpu())
+            return;
         auto context = detail::make_moment_boundary_context(block_, step);
         boundary_->apply(StepStage::ApplyBoundary,
                          core::span<const core::Index>{}, context);
     }
 
 private:
-    block_t &block_;
-    std::shared_ptr<condition_t> boundary_;
+  engine_t *engine_;
+  block_t &block_;
+  std::shared_ptr<condition_t> boundary_;
+  bool device_handled_ = false;
+};
+
+/// Stage I collision sweep: advances every local block through the fused
+/// collide/emit pass that the moment kernel exposes.
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentCollideSweep final : public core::ISweep
+{
+  public:
+    using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+
+    explicit MomentCollideSweep(engine_t &engine) : engine_(&engine)
+    {
+    }
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+        engine_->collide_emit_pass();
+    }
+
+  private:
+    engine_t *engine_;
+};
+
+/// Stage II gather sweep: pulls post-collision moments from fluid neighbours.
+/// On the device the cut-link wall correction is fused into this launch.
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentGatherSweep final : public core::ISweep
+{
+  public:
+    using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+
+    explicit MomentGatherSweep(engine_t &engine) : engine_(&engine)
+    {
+    }
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+        engine_->gather_pass();
+    }
+
+  private:
+    engine_t *engine_;
+};
+
+/// Sparse cut-link wall correction sweep.  The device gather kernel already
+/// applies it, so this host sweep only runs on the CPU path.
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentCutLinkWallSweep final : public core::ISweep
+{
+  public:
+    using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+
+    explicit MomentCutLinkWallSweep(engine_t &engine) : engine_(&engine)
+    {
+    }
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+        engine_->cut_link_wall_pass();
+    }
+
+  private:
+    engine_t *engine_;
+};
+
+/// Reports a non-finite produced density as a stability mask so the scheme's
+/// commit decision goes through the shared collective stability check.
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentStateStabilitySweep final : public core::IStabilitySweep
+{
+  public:
+    using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+
+    explicit MomentStateStabilitySweep(engine_t &engine) : engine_(&engine)
+    {
+    }
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+    }
+
+    std::uint64_t last_error_mask() const override
+    {
+        const std::size_t block_count = engine_->num_local_blocks();
+        for (std::size_t local_block_index = 0; local_block_index < block_count;
+             ++local_block_index)
+        {
+            auto &block = engine_->block(static_cast<int>(local_block_index));
+            const auto next = block.next_view();
+            bool finite = true;
+            // Only cells inside the block interior belong to this block's
+            // produced layer.  Ghost cells keep values from an earlier step,
+            // and a rejected attempt could leave them non-finite; checking
+            // them would reject a valid step for data that is never published.
+            const domain::GridGeometry memory_grid(block.block_domain.nx(), block.block_domain.ny(),
+                                                   block.block_domain.nz());
+            const domain::BlockGeometry geometry(block.block_domain, memory_grid);
+            geometry.for_each_inner_cell(
+                [&](const core::LatticeIndex &, const core::LatticeIndex &, core::Index node)
+                {
+                    if (finite && !std::isfinite(next.rho(node)))
+                        finite = false;
+                });
+            if (!finite)
+                return dynamics::relaxation::ERR_NAN_DENSITY;
+        }
+        return 0;
+    }
+
+    void reset_error_mask() override
+    {
+    }
+
+  private:
+    engine_t *engine_;
 };
 
 /**
@@ -1033,69 +1294,56 @@ template <typename Lattice = core::lattice::D2Q9,
 class MomentScheme final : public core::IStepScheme, public ISweepHost {
 public:
     using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+    using labeled_sweep_t = pipeline::SweepScheduler::LabeledSweep;
 
-    MomentScheme(std::unique_ptr<engine_t> engine,
-                 pipeline::PerformanceRegistry &perf)
-        : engine_(std::move(engine)),
-          perf_registry_(perf),
-          schedule_(default_schedule())
+    MomentScheme(std::unique_ptr<engine_t> engine, pipeline::PerformanceRegistry &perf)
+        : engine_(std::move(engine)), schedule_(default_schedule()), scheduler_(perf)
     {
         if (!engine_) {
             throw std::invalid_argument(
                 "MomentScheme: engine must not be null");
         }
+
+        engine_->attach_scheduler(scheduler_);
+        scheduler_.set_update_hook(
+            [this](int parity, core::Index step)
+            {
+                for (StepStage stage : schedule_.stages())
+                    scheduler_.execute(stage, parity, step);
+            });
+
+        register_internal_sweep(
+            SweepPhase::InnerCollision,
+            std::make_shared<MomentCollideSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
+            "moment:collide");
+        register_internal_sweep(
+            SweepPhase::OuterCollision,
+            std::make_shared<MomentGatherSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
+            "moment:gather");
+        register_internal_sweep(
+            SweepPhase::Boundary,
+            std::make_shared<MomentCutLinkWallSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
+            "moment:cut_link_wall");
+        register_internal_sweep(
+            SweepPhase::PostCollision,
+            std::make_shared<MomentStateStabilitySweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
+            "moment:state_finite");
     }
 
     // ── sweep assembly ──────────────────────────────────────────────────
 
-    /// A sweep plus a label and its pre-resolved timing index.
-    struct NamedSweep {
-        std::shared_ptr<core::ISweep> sweep;
-        std::string label;
-        std::size_t perf_id = pipeline::PerformanceRegistry::kNoSweep;
-        /// 该 sweep 的语义已经在设备内核里实现（入口与出口面条件）。
-        /// 挂上设备后宿主 sweep 不再运行：宿主层此时不是权威，跑了只会写过期
-        /// 缓冲。CPU 路径上这个标记没有作用。
-        bool device_handled = false;
-    };
-
-    /// Moment supports the three wrapper phases.  Core collision and streaming
-    /// stay fused, so InnerCollision/OuterCollision are refused for
-    /// registration; their buckets only carry the fused passes' timing.
+    /// All representation-neutral phases map onto the scheme's sweeps; the
+    /// scheduler resolves the concrete phase bucket.
     bool add_sweep(SweepPhase phase,
                    std::shared_ptr<core::ISweep> sweep,
                    std::string label = {}) override
     {
-        if (!sweep)
-            return false;
-        return push_sweep(phase, std::move(sweep), std::move(label),
-                          /*device_handled=*/false);
+        return scheduler_.add_sweep(phase, std::move(sweep), std::move(label));
     }
 
-    bool push_sweep(SweepPhase phase,
-                    std::shared_ptr<core::ISweep> sweep,
-                    std::string label,
-                    bool device_handled)
+    const std::vector<labeled_sweep_t> &sweeps_for(SweepPhase phase) const
     {
-        std::vector<NamedSweep> *bucket = nullptr;
-        switch (phase) {
-        case SweepPhase::PreCollision:
-            bucket = &pre_collision_sweeps_;
-            break;
-        case SweepPhase::Boundary:
-            bucket = &boundary_sweeps_;
-            break;
-        case SweepPhase::PostCollision:
-            bucket = &post_collision_sweeps_;
-            break;
-        default:
-            return false;
-        }
-
-        const std::size_t perf_id = perf_registry_.ensure_sweep(label);
-        bucket->push_back(
-            {std::move(sweep), std::move(label), perf_id, device_handled});
-        return true;
+        return scheduler_.sweeps_for(phase);
     }
 
     // ── boundary registration ────────────────────────────────────────────
@@ -1124,19 +1372,16 @@ public:
             append_gpu_patches(block_index, kind, spec);
 
         const std::string label = boundaries::boundary_kind_name(kind);
-        // PreCollision and Boundary are always supported by this scheme, so a
-        // false return would mean the phase table drifted: treat it as an
-        // internal error instead of silently dropping a boundary stage.
-        const bool pre_ok = push_sweep(
+        const bool pre_ok = scheduler_.add_sweep(
             SweepPhase::PreCollision,
-            std::make_shared<MomentPreStreamBoundarySweep<
-                Lattice, MacroT, PiT, SgsModel>>(block, condition),
-            label, device_handled);
-        const bool post_ok = push_sweep(
+            std::make_shared<MomentPreStreamBoundarySweep<Lattice, MacroT, PiT, SgsModel>>(
+                *engine_, block, condition, device_handled),
+            label);
+        const bool post_ok = scheduler_.add_sweep(
             SweepPhase::Boundary,
-            std::make_shared<MomentPostStreamBoundarySweep<
-                Lattice, MacroT, PiT, SgsModel>>(block, condition),
-            label + ":post", device_handled);
+            std::make_shared<MomentPostStreamBoundarySweep<Lattice, MacroT, PiT, SgsModel>>(
+                *engine_, block, condition, device_handled),
+            label + ":post");
         if (!pre_ok || !post_ok)
             throw std::logic_error(
                 "MomentScheme: boundary sweep phase registration failed");
@@ -1173,19 +1418,18 @@ public:
 
     static const core::StepSchedule &default_schedule() {
         static const core::StepSchedule schedule{
-            StepStage::Reconstruct,
-            StepStage::Collide,
-            StepStage::ExchangeHalo,
-            StepStage::Stream,
-            StepStage::ApplyBoundary,
-            StepStage::EvaluateMoments,
-            StepStage::Swap};
+            StepStage::Reconstruct,     StepStage::Collide, StepStage::BeginHalo,
+            StepStage::EndHalo,         StepStage::Stream,  StepStage::ApplyBoundary,
+            StepStage::EvaluateMoments, StepStage::Swap};
         return schedule;
     }
 
     const core::StepSchedule &schedule() const override { return schedule_; }
 
-    bool step_completed() const override { return last_step_committed_; }
+    bool step_completed() const override
+    {
+        return scheduler_.step_completed();
+    }
 
     /// The moment engine owns the counter that its Swap advances.
     core::Index step_index() const override {
@@ -1199,134 +1443,63 @@ public:
     void set_clock(core::Index step, int parity) override {
         engine_->set_step(static_cast<std::uint64_t>(step));
         engine_->set_current_parity(parity);
+        scheduler_.clear_pending_stability();
     }
 
     void state_restored() override { engine_->mark_host_dirty(); }
 
     void sync_host_state() override { engine_->sync_to_host(); }
 
-    void execute(StepStage stage,
-                 core::span<const core::Index> nodes,
-                 int parity) override
+    std::uint64_t last_error_mask() const override
     {
-        switch (stage) {
-        case StepStage::Reconstruct:
-            // Reset commit state at step entry; only a finite Swap commits.
-            last_step_committed_ = true;
-            // Step entry order matches the pre-sweep engine: reset the force
-            // accumulators, then run pre-collision sweeps (pre-stream
-            // boundaries), then the fused collision pass.
-            engine_->begin_step();
-            run_sweeps(pre_collision_sweeps_, SweepPhase::PreCollision);
-            {
-                // The fused collide/emit pass is the update's collision half.
-                pipeline::ScopedPhaseTimer timer(perf_registry_,
-                                                 SweepPhase::InnerCollision);
-                engine_->collide_emit_pass();
-            }
-            break;
-        case StepStage::Collide:
-            // Folded into Reconstruct by the CPU backend.
-            break;
-        case StepStage::ExchangeHalo:
-            engine_->exchange_stage();
-            break;
-        case StepStage::Stream:
-            // CPU backend fusion: Stream is the gather + cut-link wall pass.
-            {
-                // The fused gather/wall pass is the update's streaming half.
-                pipeline::ScopedPhaseTimer timer(perf_registry_,
-                                                 SweepPhase::OuterCollision);
-                engine_->stream_commit_pass();
-            }
-            break;
-        case StepStage::ApplyBoundary:
-            // Post-stream boundaries run after every block finished gather and
-            // the cut-link wall pass.  Each boundary sweep only reads and
-            // writes its own block's next layer; a sweep that reads a
-            // neighbour's next layer would need halo exchange before this
-            // phase, otherwise multi-block ordering differs from the serial
-            // path.
-            run_sweeps(boundary_sweeps_, SweepPhase::Boundary);
-            engine_->commit_force();
-            break;
-        case StepStage::EvaluateMoments:
-            run_sweeps(post_collision_sweeps_, SweepPhase::PostCollision);
-            break;
-        case StepStage::Swap:
-            // Verify the produced buffer before flipping current() so a
-            // diverged step is never published to observers.
-            last_step_committed_ = next_state_finite();
-            if (last_step_committed_) {
-                engine_->swap_stage();
-            }
-            break;
-        case StepStage::Update:
-            for (StepStage s : schedule_.stages()) {
-                execute(s, nodes, parity);
-            }
-            break;
-        default:
-            throw std::invalid_argument(
-                "MomentScheme: unsupported step stage");
-        }
+        return scheduler_.last_error_mask();
     }
 
-    engine_t &engine() { return *engine_; }
-    const engine_t &engine() const { return *engine_; }
-
-private:
-    void run_sweeps(const std::vector<NamedSweep> &sweeps, SweepPhase phase)
+    void set_crash_handler(std::function<void(std::uint64_t)> dump_fn)
     {
-        pipeline::ScopedPhaseTimer phase_timer(perf_registry_, phase);
-        const core::Index step = static_cast<core::Index>(engine_->step_index());
-        const int parity = current_parity();
-        for (const auto &entry : sweeps) {
-            // 设备已实现的条件不在宿主上重跑：宿主层此时可能整层过期。
-            if (entry.device_handled && engine_->uses_gpu())
-                continue;
-            pipeline::ScopedSweepTimer sweep_timer(perf_registry_,
-                                                   entry.perf_id);
-            entry.sweep->execute(parity, step);
-        }
+        scheduler_.set_crash_handler(std::move(dump_fn));
     }
 
-    bool next_state_finite() const {
-        const std::size_t n_blocks = engine_->num_local_blocks();
-        for (std::size_t b = 0; b < n_blocks; ++b) {
-            auto &block = engine_->block(static_cast<int>(b));
-            const auto nxt = block.next_view();
-            bool finite = true;
-            // Only cells inside the block interior belong to this block's
-            // produced layer.  Ghost cells keep values from an earlier step,
-            // and a rejected attempt could leave them non-finite; checking
-            // them would reject a valid step for data that is never published.
-            const domain::GridGeometry memory_grid(block.block_domain.nx(), block.block_domain.ny(),
-                                                   block.block_domain.nz());
-            const domain::BlockGeometry geometry(block.block_domain, memory_grid);
-            geometry.for_each_inner_cell(
-                [&](const core::LatticeIndex &, const core::LatticeIndex &, core::Index i)
-                {
-                    if (finite && !std::isfinite(nxt.rho(i)))
-                    {
-                        finite = false;
-                    }
-                });
-            if (!finite)
-            {
-                return false;
-            }
-        }
-        return true;
+    void set_rollback_handler(std::function<void()> rollback_fn)
+    {
+        scheduler_.set_rollback_handler(std::move(rollback_fn));
+    }
+
+    void set_stability_check_interval(core::Index interval)
+    {
+        scheduler_.set_stability_check_interval(interval);
+    }
+
+    void set_mpi_enabled(bool enabled)
+    {
+        scheduler_.set_mpi_enabled(enabled);
+    }
+
+    void execute(StepStage stage, core::span<const core::Index> /*nodes*/, int parity) override
+    {
+        scheduler_.execute(stage, parity, static_cast<core::Index>(engine_->step_index()));
+    }
+
+    engine_t &engine()
+    {
+        return *engine_;
+    }
+    const engine_t &engine() const
+    {
+        return *engine_;
+    }
+
+  private:
+    void register_internal_sweep(SweepPhase phase, std::shared_ptr<core::ISweep> sweep,
+                                 std::string label)
+    {
+        if (!scheduler_.add_sweep(phase, std::move(sweep), std::move(label)))
+            throw std::logic_error("MomentScheme: internal sweep phase registration failed");
     }
 
     std::unique_ptr<engine_t> engine_;
-    pipeline::PerformanceRegistry &perf_registry_;
     core::StepSchedule schedule_;
-    std::vector<NamedSweep> pre_collision_sweeps_;
-    std::vector<NamedSweep> boundary_sweeps_;
-    std::vector<NamedSweep> post_collision_sweeps_;
-    bool last_step_committed_ = true;
+    pipeline::SweepScheduler scheduler_;
 };
 
 } // namespace opencal::scheme

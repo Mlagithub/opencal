@@ -47,6 +47,32 @@ protected:
 };
 
 /**
+ * @brief Adapter sweep that performs one phase of the single-buffer
+ *        streaming pass.
+ *
+ * The inner-edge phase is registered before the inner collision batch so the
+ * halo transfer overlaps the collision work; the remaining-edge phase runs
+ * after boundary writes and before the late collision batch.
+ */
+class PdfStreamingSweep : public core::ISweep
+{
+  public:
+    PdfStreamingSweep(core::IPdfEngine &engine, PdfStreamPhase phase)
+        : engine_(engine), phase_(phase)
+    {
+    }
+
+    void execute(int current_parity, core::Index /*step*/) override
+    {
+        engine_.stream(current_parity, phase_);
+    }
+
+  private:
+    core::IPdfEngine &engine_;
+    PdfStreamPhase phase_;
+};
+
+/**
  * @brief Adapter sweep that applies a boundary condition (Phase B1).
  *
  * The sweep owns the generic condition, so every boundary the scheduler runs

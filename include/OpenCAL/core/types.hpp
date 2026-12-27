@@ -38,6 +38,16 @@ using Index = std::size_t;
 template <typename T, std::size_t Extent = kp::dynamic_extent>
 using span = kp::span<T, Extent>;
 
+/// Clock of one refinement level when a driver advances a static hierarchy.
+/// Coarse and fine schemes keep independent step/parity counters, so a restart
+/// must persist every level's clock instead of inferring them from one number.
+struct LevelClock
+{
+    int level = 0;
+    Index step = 0;
+    int parity = 0;
+};
+
 // ── CUDA C++17 backports for C++20 std:: features used in the codebase ──
 #if !defined(__cpp_lib_type_identity) || __cpp_lib_type_identity < 201806L
 template <typename T>

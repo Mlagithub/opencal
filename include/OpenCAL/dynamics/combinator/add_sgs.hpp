@@ -18,36 +18,10 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
-#include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/collision_concepts.hpp>
+#include <OpenCAL/dynamics/noneq_stress.hpp>
 
 namespace opencal::dynamics {
-
-// 计算非平衡应力张量 Π_{αβ} = Σ_i c_{iα} c_{iβ} (f_i - f_i^eq)
-template <typename Lattice>
-OPENCAL_HOST_DEV inline core::Tensor2<Lattice::D, core::real_t>
-compute_noneq_stress(const core::real_t f_in[], core::real_t rho,
-                     const core::real_t u[])
-{
-    constexpr int Q = Lattice::Q;
-    constexpr int D = Lattice::D;
-
-    core::Tensor2<D, core::real_t> Pi{};
-
-    // 使用统一 equilibrium 函数 (与碰撞内部一致)
-    for (int i = 0; i < Q; ++i) {
-        core::real_t feq = opencal::dynamics::compute_feq<Lattice>(i, rho, u);
-        core::real_t f_neq = f_in[i] - feq;
-        for (int a = 0; a < D; ++a) {
-            core::real_t ca = static_cast<core::real_t>(Lattice::c_at(i, a));
-            for (int b = 0; b < D; ++b) {
-                core::real_t cb = static_cast<core::real_t>(Lattice::c_at(i, b));
-                Pi(a, b) += ca * cb * f_neq;
-            }
-        }
-    }
-    return Pi;
-}
 
 template <typename BaseCollision, typename SgsModel, typename Lattice>
 struct AddSGS : BaseCollision {
@@ -85,7 +59,7 @@ struct AddSGS : BaseCollision {
 
         // 3) 应变率: S = -Π_neq / (2 ρ cs² τ₀)
         core::real_t cs2 = Lattice::cs_sq;
-        auto S = Pi_neq * (core::real_t(-1) / (core::real_t(2) * rho * cs2 * base_tau));
+        auto S = strain_rate_from_stress<Lattice::D>(Pi_neq, rho, cs2, base_tau);
 
         // 4) 涡粘
         core::real_t nu_t = sgs_model.compute_nu_t(S);

@@ -121,11 +121,12 @@ namespace opencal
             for (int q = 0; q < Lattice::Q; ++q)
                 feq[q] = dynamics::compute_feq<Lattice>(q, core::RHO_0, u);
 
-            core::real_t* const base = pdfs.data();
-            const core::Index QN = static_cast<core::Index>(Lattice::Q) * num_nodes;
-            for (int q = 0; q < Lattice::Q; ++q) {
-                std::fill_n(base + 0 * QN + q * num_nodes, num_nodes, feq[q]);
-                std::fill_n(base + 1 * QN + q * num_nodes, num_nodes, feq[q]);
+            for (core::Index i = 0; i < num_nodes; ++i)
+            {
+                for (int q = 0; q < Lattice::Q; ++q)
+                {
+                    pdfs.write(i, q, 0) = feq[q];
+                }
             }
         }
 

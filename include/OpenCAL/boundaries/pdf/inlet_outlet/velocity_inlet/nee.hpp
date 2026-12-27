@@ -1,7 +1,8 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
-#include <OpenCAL/boundaries/zone_boundary.hpp>
+#include <OpenCAL/boundaries/boundary_spec.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/block.hpp>
@@ -53,30 +54,25 @@ public:
   {
   }
 
-    /// Factory constructor (matches IBoundaryCondition registry builder signature)
+  /// Projector constructor driven by the shared boundary spec.
   NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
                    opencal::representation::pdf::MacroView &macro,
-                   const domain::FlagField &flag_field, core::span<const core::Index> indices,
-                   const preprocessing::ZoneDescriptor &zd, core::Index Nx, core::Index Ny,
-                   core::Index Nz)
-      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-        indices_(indices.begin(), indices.end()), u_target_{},
-        direction_(core::face_direction(zd.wall_axis, zd.wall_dir)),
-        ramp_steps_(zd.profile.ramp_steps)
+                   const domain::FlagField &flag_field, const BoundarySpec &spec,
+                   core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), indices_(spec.node_indices()),
+        u_target_{}, direction_(spec.direction()), ramp_steps_(spec.ramp_steps)
   {
       for (int d = 0; d < Lattice::D && d < 3; ++d)
-          u_target_[d] = static_cast<core::real_t>(zd.velocity[d]);
+          u_target_[d] = spec.velocity[static_cast<std::size_t>(d)];
 
-      // 剖面在构造期展开成逐节点速度：入口节点集合在编译后不再变化，
+      // 剖面在投影期已展开成逐节点速度：入口节点集合在编译后不再变化，
       // 每步重算剖面只会给内层循环多加一次查表。
-      const auto factors =
-          opencal::boundaries::inlet_profile_factors(zd.profile, indices, Nx, Ny, Nz, Lattice::D);
-      if (!factors.empty())
+      if (!spec.node_velocity.empty())
       {
           node_u_.resize(indices_.size(), u_target_);
           for (std::size_t i = 0; i < indices_.size(); ++i)
               for (int d = 0; d < Lattice::D; ++d)
-                  node_u_[i][d] = u_target_[d] * factors[i];
+                  node_u_[i][d] = spec.node_velocity[i][static_cast<std::size_t>(d)];
       }
   }
 
@@ -173,66 +169,26 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q5>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::VelocityInlet, vi_d2q5);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q5>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::NeeVelocityInlet, vine_d2q5);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::VelocityInlet, vi_d2q9);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::NeeVelocityInlet, vine_d2q9);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q7>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::VelocityInlet, vi_d3q7);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q7>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::NeeVelocityInlet, vine_d3q7);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::VelocityInlet, vi_d3q19);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::NeeVelocityInlet, vine_d3q19);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::VelocityInlet, vi_d3q27);
-OPENCAL_REGISTER_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::NeeVelocityInlet, vine_d3q27);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5, BoundaryKind::VelocityInlet,
+                              vi_d2q5);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5, BoundaryKind::NeeVelocityInlet,
+                              vine_d2q5);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9, BoundaryKind::VelocityInlet,
+                              vi_d2q9);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9, BoundaryKind::NeeVelocityInlet,
+                              vine_d2q9);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7, BoundaryKind::VelocityInlet,
+                              vi_d3q7);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7, BoundaryKind::NeeVelocityInlet,
+                              vine_d3q7);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19, BoundaryKind::VelocityInlet,
+                              vi_d3q19);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19,
+                              BoundaryKind::NeeVelocityInlet, vine_d3q19);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27, BoundaryKind::VelocityInlet,
+                              vi_d3q27);
+OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27,
+                              BoundaryKind::NeeVelocityInlet, vine_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet

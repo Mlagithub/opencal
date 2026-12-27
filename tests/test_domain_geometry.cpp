@@ -5,11 +5,13 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_index.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/block_id.hpp>
+#include <OpenCAL/domain/cache_blocking.hpp>
 #include <OpenCAL/domain/decomposition_topology.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
@@ -691,6 +693,164 @@ namespace
         const core::Index inner = 1 * 10 + 1; // (1, 1, 0)
         EXPECT_EQ(result.point_classes[inner], opencal::PointClass::InteriorPhysical);
         EXPECT_EQ(result.index_lists.fluid().size(), Index(48));
+    }
+
+    TEST(GridClassifier, InnerOuterListsUseMortonTileOrder)
+    {
+        opencal::GridSpec spec;
+        spec.Nx = 40;
+        spec.Ny = 24;
+        spec.Nz = 12;
+        const domain::BlockDomain block(0, 40, 24, 12, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+        domain::FlagField flags(block.total_nodes());
+        const domain::GridGeometry memory_grid(block.nx(), block.ny(), block.nz());
+        // 固体障碍让内外点划分同时取决于数组边界和邻居标志，避免只有一层外壳。
+        for (core::Index z = 4; z < 8; ++z)
+            for (core::Index y = 8; y < 14; ++y)
+                for (core::Index x = 15; x < 22; ++x)
+                    flags.set_flag(memory_grid.flat_index(core::LatticeIndex{static_cast<int>(x),
+                                                                             static_cast<int>(y),
+                                                                             static_cast<int>(z)}),
+                                   opencal::NodeFlag::SOLID_BOUNCE_BACK);
+
+        domain::GridClassifier::Result classified =
+            domain::GridClassifier::classify_points(block, flags, spec);
+        domain::GridClassifier::Result row_major = classified;
+        domain::GridClassifier::build_inner_outer<core::lattice::D3Q19>(
+            row_major, block.nx(), block.ny(), block.nz(), domain::NodeTraversalOrder::RowMajor);
+        domain::GridClassifier::Result morton_tile = classified;
+        domain::GridClassifier::build_inner_outer<core::lattice::D3Q19>(
+            morton_tile, block.nx(), block.ny(), block.nz(),
+            domain::NodeTraversalOrder::MortonTile);
+        domain::GridClassifier::Result default_order = classified;
+        domain::GridClassifier::build_inner_outer<core::lattice::D3Q19>(default_order, block.nx(),
+                                                                        block.ny(), block.nz());
+
+        std::vector<core::Index> reference_inner;
+        std::vector<core::Index> reference_outer;
+        std::vector<std::uint8_t> is_inner(block.total_nodes(), 0);
+        std::vector<std::uint8_t> is_outer(block.total_nodes(), 0);
+        for (core::Index mem_idx : classified.index_lists.fluid())
+        {
+            const core::LatticeIndex cell = memory_grid.coords(mem_idx);
+            bool all_local = true;
+            for (int i = 0; i < core::lattice::D3Q19::Q; ++i)
+            {
+                const int neighbor_x = cell.x + core::lattice::D3Q19::c[i][0];
+                const int neighbor_y = cell.y + core::lattice::D3Q19::c[i][1];
+                const int neighbor_z = cell.z + core::lattice::D3Q19::c[i][2];
+                if (neighbor_x < 0 || neighbor_x >= static_cast<int>(block.nx()) ||
+                    neighbor_y < 0 || neighbor_y >= static_cast<int>(block.ny()) ||
+                    neighbor_z < 0 || neighbor_z >= static_cast<int>(block.nz()))
+                {
+                    all_local = false;
+                    break;
+                }
+                const core::Index neighbor_idx =
+                    memory_grid.flat_index(core::LatticeIndex{neighbor_x, neighbor_y, neighbor_z});
+                if (domain::is_non_local(classified.point_classes[neighbor_idx]) ||
+                    classified.flag_field.get_flag(neighbor_idx) != opencal::NodeFlag::FLUID)
+                {
+                    all_local = false;
+                }
+            }
+            if (all_local)
+            {
+                reference_inner.push_back(mem_idx);
+                is_inner[mem_idx] = 1;
+            }
+            else
+            {
+                reference_outer.push_back(mem_idx);
+                is_outer[mem_idx] = 1;
+            }
+        }
+
+        const domain::BlockShape shape = domain::CacheBlockMapper::optimize(
+            block.nx(), block.ny(), block.nz(), 256 * 1024, core::lattice::D3Q19::Q);
+        const std::vector<core::Index> traversal = domain::CacheBlockMapper().build_traversal_order(
+            block.nx(), block.ny(), block.nz(), shape);
+        std::vector<core::Index> expected_inner;
+        std::vector<core::Index> expected_outer;
+        for (core::Index mem_idx : traversal)
+        {
+            if (is_inner[mem_idx])
+                expected_inner.push_back(mem_idx);
+            else if (is_outer[mem_idx])
+                expected_outer.push_back(mem_idx);
+        }
+
+        auto inner_of = [](const domain::GridClassifier::Result &result)
+        {
+            const auto nodes = result.index_lists.inner_nodes();
+            return std::vector<core::Index>(nodes.begin(), nodes.end());
+        };
+        auto outer_of = [](const domain::GridClassifier::Result &result)
+        {
+            const auto nodes = result.index_lists.outer_nodes();
+            return std::vector<core::Index>(nodes.begin(), nodes.end());
+        };
+        const std::vector<core::Index> row_inner = inner_of(row_major);
+        const std::vector<core::Index> row_outer = outer_of(row_major);
+        const std::vector<core::Index> morton_inner = inner_of(morton_tile);
+        const std::vector<core::Index> morton_outer = outer_of(morton_tile);
+        ASSERT_FALSE(row_inner.empty());
+        ASSERT_FALSE(row_outer.empty());
+
+        EXPECT_EQ(row_inner, reference_inner);
+        EXPECT_EQ(row_outer, reference_outer);
+        EXPECT_EQ(inner_of(default_order), row_inner);
+        EXPECT_EQ(outer_of(default_order), row_outer);
+        EXPECT_EQ(morton_inner, expected_inner);
+        EXPECT_EQ(morton_outer, expected_outer);
+        EXPECT_NE(morton_inner, row_inner);
+
+        std::vector<core::Index> sorted_morton_inner = morton_inner;
+        std::vector<core::Index> sorted_row_inner = row_inner;
+        std::sort(sorted_morton_inner.begin(), sorted_morton_inner.end());
+        std::sort(sorted_row_inner.begin(), sorted_row_inner.end());
+        EXPECT_EQ(sorted_morton_inner, sorted_row_inner);
+
+        std::vector<core::Index> sorted_morton_outer = morton_outer;
+        std::vector<core::Index> sorted_row_outer = row_outer;
+        std::sort(sorted_morton_outer.begin(), sorted_morton_outer.end());
+        std::sort(sorted_row_outer.begin(), sorted_row_outer.end());
+        EXPECT_EQ(sorted_morton_outer, sorted_row_outer);
+    }
+
+    TEST(GridClassifier, InnerNodesOnlyReadLocalFluidNeighbours)
+    {
+        opencal::GridSpec spec;
+        spec.Nx = 8;
+        spec.Ny = 6;
+        spec.Nz = 1;
+        spec.per_x = true;
+        const domain::BlockDomain block(0, 10, 8, 1, 1, 1, 0, 0, 0, 0, 0, true, false, false);
+        domain::FlagField flags(block.total_nodes());
+        const domain::GridGeometry memory_grid(block.nx(), block.ny(), block.nz());
+        const core::Index solid_node = memory_grid.flat_index(core::LatticeIndex{4, 4, 0});
+        flags.set_flag(solid_node, opencal::NodeFlag::SOLID_BOUNCE_BACK);
+
+        domain::GridClassifier::Result result =
+            domain::GridClassifier::classify_points(block, flags, spec);
+        domain::GridClassifier::build_inner_outer<core::lattice::D2Q9>(result, block.nx(),
+                                                                       block.ny(), block.nz());
+
+        EXPECT_FALSE(result.index_lists.inner_nodes().empty());
+        for (core::Index idx : result.index_lists.inner_nodes())
+        {
+            for (int q = 0; q < core::lattice::D2Q9::Q; ++q)
+            {
+                const auto neighbor = memory_grid.neighbor_index<core::lattice::D2Q9>(idx, q);
+                ASSERT_TRUE(neighbor.has_value());
+                EXPECT_EQ(result.point_classes[*neighbor], opencal::PointClass::InteriorPhysical);
+                EXPECT_EQ(result.flag_field.get_flag(*neighbor), opencal::NodeFlag::FLUID);
+            }
+        }
+
+        const core::Index wall_neighbor = memory_grid.flat_index(core::LatticeIndex{3, 4, 0});
+        const auto outer = result.index_lists.outer_nodes();
+        EXPECT_NE(std::find(outer.begin(), outer.end(), wall_neighbor), outer.end());
     }
 
     TEST(GridClassifier, TwoDimensionalNonPeriodicBlockKeepsEnvelopeOutOfFluidList)

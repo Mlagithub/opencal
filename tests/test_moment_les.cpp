@@ -15,7 +15,7 @@
 
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/communication/moment_halo_exchange.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -442,7 +442,8 @@ void run_les_steps(Engine &engine, int steps)
     {
         engine.begin_step();
         engine.collide_emit_pass();
-        engine.exchange_stage();
+        engine.exchange_begin();
+        engine.exchange_end();
         engine.stream_commit_pass();
         engine.commit_force();
         engine.swap_stage();
@@ -635,9 +636,7 @@ LesDecomposedFixture<Lattice, SgsModel> make_les_decomposed(
     ptrs.reserve(blocks.size());
     for (auto &block : blocks)
         ptrs.push_back(block.get());
-    using Halo =
-        communication::MomentMpiHalo<Lattice, core::real_t, core::real_t,
-                                     SgsModel>;
+    using Halo = pipeline::moment::MomentMpiHalo<Lattice, core::real_t, core::real_t, SgsModel>;
     auto halo = std::make_unique<Halo>();
     halo->init(ptrs, infos,
                std::make_unique<communication::IntraRankTransport>());

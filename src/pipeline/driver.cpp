@@ -1,11 +1,18 @@
 #include <OpenCAL/pipeline/driver.hpp>
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/io/logger.hpp>
+
+#include <algorithm>
+#include <stdexcept>
 
 namespace opencal::pipeline {
 
 StepOutcome Driver::execute_step(core::IStepScheme& scheme)
 {
+    if (!levels_.empty())
+        return execute_hierarchy_step();
+
     const int parity = scheme.current_parity();
     {
         ScopedStepTimer step_timer(perf_registry_);
@@ -38,6 +45,170 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
         return {true, StopReason::Diverged};
     }
     if (converged()) {
+        OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
+        return {true, StopReason::Converged};
+    }
+    return {true, StopReason::None};
+}
+
+void Driver::configure_levels(const domain::BlockForest &forest,
+                              std::vector<LevelSchemeBinding> levels,
+                              std::function<void()> synchronize)
+{
+    ASSERT_ENSURE(!forest.blocks().empty(), ConfigValidationFailed, "Driver",
+                  "a level hierarchy needs at least one block in the forest");
+    ASSERT_ENSURE(!levels.empty(), ConfigValidationFailed, "Driver",
+                  "a level hierarchy needs at least one scheme binding");
+
+    std::vector<int> forest_levels;
+    forest_levels.reserve(forest.blocks().size());
+    for (const auto &block : forest.blocks())
+        forest_levels.push_back(block->level());
+    std::sort(forest_levels.begin(), forest_levels.end());
+    forest_levels.erase(std::unique(forest_levels.begin(), forest_levels.end()),
+                        forest_levels.end());
+
+    ASSERT_ENSURE(!forest_levels.empty() && forest_levels.front() == 0, ConfigValidationFailed,
+                  "Driver", "the level hierarchy must include coarse level 0");
+    for (std::size_t index = 1; index < forest_levels.size(); ++index)
+        ASSERT_ENSURE(forest_levels[index] == forest_levels[index - 1] + 1, ConfigValidationFailed,
+                      "Driver", "the level hierarchy must use contiguous refinement levels");
+    ASSERT_ENSURE(forest_levels.back() <= 30, ConfigValidationFailed, "Driver",
+                  "the level hierarchy depth exceeds the supported range");
+
+    std::sort(levels.begin(), levels.end(),
+              [](const LevelSchemeBinding &left, const LevelSchemeBinding &right)
+              { return left.level < right.level; });
+    ASSERT_ENSURE(levels.size() == forest_levels.size(), ConfigValidationFailed, "Driver",
+                  "every level in the forest needs exactly one scheme binding");
+    for (std::size_t index = 0; index < levels.size(); ++index)
+    {
+        ASSERT_ENSURE(levels[index].scheme != nullptr, ConfigValidationFailed, "Driver",
+                      "a level scheme binding must not be null");
+        ASSERT_ENSURE(levels[index].level == forest_levels[index], ConfigValidationFailed, "Driver",
+                      "scheme bindings disagree with the levels present in the forest");
+    }
+
+    levels_.clear();
+    levels_.reserve(levels.size());
+    level_clocks_.clear();
+    level_clocks_.reserve(levels.size());
+    for (const LevelSchemeBinding &binding : levels)
+    {
+        levels_.push_back(LevelPlan{binding.level, binding.scheme});
+        level_clocks_.push_back(core::LevelClock{binding.level, binding.scheme->step_index(),
+                                                 binding.scheme->current_parity()});
+    }
+    level_sync_ = std::move(synchronize);
+    level_sync_pending_ = true;
+    step_ = level_clocks_.front().step;
+    parity_ = level_clocks_.front().parity;
+}
+
+void Driver::set_level_clocks(const std::vector<core::LevelClock> &clocks)
+{
+    ASSERT_ENSURE(!levels_.empty(), ConfigValidationFailed, "Driver",
+                  "level clocks require a configured level hierarchy");
+    ASSERT_ENSURE(clocks.size() == levels_.size(), ConfigValidationFailed, "Driver",
+                  "restored level clock count disagrees with the configured hierarchy");
+    for (std::size_t index = 0; index < clocks.size(); ++index)
+    {
+        ASSERT_ENSURE(clocks[index].level == levels_[index].level, ConfigValidationFailed, "Driver",
+                      "restored level clock identity disagrees with the configured hierarchy");
+        ASSERT_ENSURE(clocks[index].parity == 0 || clocks[index].parity == 1,
+                      ConfigValidationFailed, "Driver", "restored level parity must be 0 or 1");
+    }
+
+    for (std::size_t index = 0; index < clocks.size(); ++index)
+    {
+        levels_[index].scheme->set_clock(clocks[index].step, clocks[index].parity);
+        level_clocks_[index] = clocks[index];
+    }
+    // A snapshot is taken at a coarse sync point, so the restored state
+    // already has synchronised interfaces; only step zero still needs the
+    // initial exchange before its first advance.
+    level_sync_pending_ = level_clocks_.front().step == 0;
+    step_ = level_clocks_.front().step;
+    parity_ = level_clocks_.front().parity;
+}
+
+void Driver::restore_level_clocks(const std::vector<core::LevelClock> &clocks)
+{
+    set_level_clocks(clocks);
+    for (const LevelPlan &plan : levels_)
+        plan.scheme->state_restored();
+}
+
+bool Driver::run_scheme_step(core::IStepScheme &scheme)
+{
+    const int parity = scheme.current_parity();
+    for (StepStage stage : scheme.schedule().stages())
+        scheme.execute(stage, core::span<const core::Index>{}, parity);
+    return scheme.step_completed();
+}
+
+StepOutcome Driver::execute_hierarchy_step()
+{
+    bool completed = true;
+    {
+        ScopedStepTimer step_timer(perf_registry_);
+        if (level_sync_pending_)
+        {
+            if (level_sync_)
+                level_sync_();
+            level_sync_pending_ = false;
+        }
+        for (const LevelPlan &plan : levels_)
+        {
+            const core::Index substeps = core::Index(1) << static_cast<unsigned>(plan.level);
+            for (core::Index substep = 0; substep < substeps; ++substep)
+            {
+                if (!run_scheme_step(*plan.scheme))
+                {
+                    completed = false;
+                    break;
+                }
+            }
+            if (!completed)
+                break;
+        }
+        if (completed && level_sync_)
+            level_sync_();
+    }
+
+    for (std::size_t index = 0; index < levels_.size(); ++index)
+    {
+        const LevelPlan &plan = levels_[index];
+        level_clocks_[index] =
+            core::LevelClock{plan.level, plan.scheme->step_index(), plan.scheme->current_parity()};
+    }
+
+    if (!completed)
+    {
+        if (diverged())
+        {
+            OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
+            return {false, StopReason::Diverged};
+        }
+        if (converged())
+        {
+            OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
+            return {false, StopReason::Converged};
+        }
+        return {false, StopReason::None};
+    }
+
+    step_ = level_clocks_.front().step;
+    parity_ = level_clocks_.front().parity;
+    notify_observers(step_, parity_);
+
+    if (diverged())
+    {
+        OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
+        return {true, StopReason::Diverged};
+    }
+    if (converged())
+    {
         OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
         return {true, StopReason::Converged};
     }

@@ -8,10 +8,12 @@
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/pdf_collision_config.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace opencal::dynamics {
 
@@ -31,6 +33,9 @@ struct PdfCollisionContext {
     const ChannelStorage* channels = nullptr;
     /// 标志场，用于区分可用邻居与物理面包络（包络没有发送方）。
     const domain::FlagField* flag_field = nullptr;
+    /// 按材质编号解析的物性表；为空表示使用碰撞算子的常数松弛率。
+    const MaterialPropertyTable *material_properties = nullptr;
+    const std::int16_t *material_ids = nullptr;
 };
 
 /**
@@ -75,26 +80,67 @@ public:
         };
 
         if (context.offsets) {
-            err_mask_ = backend::run_for_each_mask(
-                context.backend, nodes, [&](core::Index idx) {
-                    std::uint64_t local = 0;
-                    const auto force = node_force(idx);
-                    relaxation::gather_then_collapse<Lattice>(
-                        view, macro_, idx, context.parity, *context.offsets,
-                        collision_, local, force, context.channels);
-                    return local;
-                });
+            auto run_batch = [&](auto material_tag)
+            {
+                constexpr bool with_material = decltype(material_tag)::value;
+                err_mask_ = backend::run_for_each_mask(
+                    context.backend, nodes,
+                    [&](core::Index idx)
+                    {
+                        std::uint64_t local = 0;
+                        const auto force = node_force(idx);
+                        if constexpr (with_material)
+                        {
+                            relaxation::gather_then_collapse<Lattice>(
+                                view, macro_, idx, context.parity, *context.offsets, collision_,
+                                local, force, context.channels, context.material_properties,
+                                context.material_ids);
+                        }
+                        else
+                        {
+                            relaxation::gather_then_collapse<Lattice>(
+                                view, macro_, idx, context.parity, *context.offsets, collision_,
+                                local, force, context.channels);
+                        }
+                        return local;
+                    });
+            };
+            if (context.material_properties && context.material_ids &&
+                context.material_properties->has_viscosity_override())
+                run_batch(std::true_type{});
+            else
+                run_batch(std::false_type{});
         } else {
-            err_mask_ = backend::run_for_each_mask(
-                context.backend, nodes, [&](core::Index idx) {
-                    std::uint64_t local = 0;
-                    const auto force = node_force(idx);
-                    relaxation::gather_then_collapse<Lattice>(
-                        view, macro_, idx, context.parity,
-                        collision_, local, force, context.channels,
-                        context.flag_field);
-                    return local;
-                });
+            auto run_batch = [&](auto material_tag)
+            {
+                constexpr bool with_material = decltype(material_tag)::value;
+                err_mask_ = backend::run_for_each_mask(
+                    context.backend, nodes,
+                    [&](core::Index idx)
+                    {
+                        std::uint64_t local = 0;
+                        const auto force = node_force(idx);
+                        if constexpr (with_material)
+                        {
+                            relaxation::gather_then_collapse<Lattice>(
+                                view, macro_, idx, context.parity, collision_, local, force,
+                                context.channels, context.flag_field, context.material_properties,
+                                context.material_ids);
+                        }
+                        else
+                        {
+                            relaxation::gather_then_collapse<Lattice>(
+                                view, macro_, idx, context.parity, collision_, local, force,
+                                context.channels, context.flag_field);
+                        }
+                        return local;
+                    });
+            };
+            if (context.material_properties && context.material_ids &&
+                context.material_properties->has_viscosity_override())
+                run_batch(std::true_type{});
+            else
+                run_batch(std::false_type{});
         }
     }
 

@@ -11,6 +11,7 @@
 
 #include <OpenCAL/backend/gpu_boundary_registry.hpp>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -43,8 +44,10 @@ __global__ void launch_convective_outflow_kernel(
     // Copy PDFs from interior neighbour to outlet
     #pragma unroll
     for (int i = 0; i < Q; ++i) {
-        core::real_t f_nei = d_pdfs[parity * Q * N_total + i * N_total + nei];
-        d_pdfs[parity * Q * N_total + i * N_total + idx] = f_nei;
+        const int slot = core::pdf_slot<Lattice>(i, parity);
+        const std::size_t base = static_cast<std::size_t>(slot) * N_total;
+        core::real_t f_nei = d_pdfs[base + nei];
+        d_pdfs[base + idx] = f_nei;
     }
 
     // Copy macro from interior neighbour

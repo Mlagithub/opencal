@@ -9,11 +9,12 @@
 
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/backend/moment_gpu.hpp>
+#include <OpenCAL/boundaries/boundary_capabilities.hpp>
 #include <OpenCAL/boundaries/moment/boundary_kind_traits.hpp>
 #include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/communication/moment_halo_exchange.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
@@ -23,21 +24,22 @@
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
-#include <OpenCAL/observers/moment_observation_services.hpp>
+#include <OpenCAL/pipeline/moment/moment_observation_services.hpp>
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include "../convergence_builder.hpp"
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/cut_link_plan.hpp>
-#include <OpenCAL/preprocessing/link_detector.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 #include "moment_assembler.hpp"
 #include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
@@ -48,12 +50,14 @@
 #include <complex>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace opencal
@@ -95,6 +99,51 @@ namespace
         }
         agree_local_error(use_mpi, context, local_error);
     }
+
+    /// Global flat indices of the local blocks' owned inner cells carrying the
+    /// requested flag, sorted so a multi-block rank sees the same order as the
+    /// single global node list it replaces.
+    std::vector<core::Index> collect_local_zone_nodes(const SimulationAssembly &assembly,
+                                                      const domain::GridGeometry &global_geometry,
+                                                      NodeFlag flag_type)
+    {
+        std::vector<core::Index> nodes;
+        for (const auto &block_state : assembly.blocks)
+        {
+            if (!block_state.flag_field)
+                continue;
+            const domain::BlockDomain block_domain = block_state.domain();
+            const domain::BlockGeometry geometry(block_domain, global_geometry);
+            geometry.for_each_inner_cell(
+                [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                    core::Index local_index)
+                {
+                    if (!global_geometry.box().contains(global_cell))
+                        return;
+                    if (block_state.flag_field->get_flag(local_index) == flag_type)
+                        nodes.push_back(global_geometry.flat_index(global_cell));
+                });
+        }
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+        return nodes;
+    }
+
+    dynamics::CouplingKind coupling_kind_of(const CouplingSpec &spec)
+    {
+        return std::visit(
+            [](const auto &value) -> dynamics::CouplingKind
+            {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, PseudopotentialCoupling>)
+                    return dynamics::CouplingKind::Pseudopotential;
+                else if constexpr (std::is_same_v<T, BoussinesqCoupling>)
+                    return dynamics::CouplingKind::Boussinesq;
+                else
+                    return dynamics::CouplingKind::PhaseField;
+            },
+            spec);
+    }
 } // namespace
 
 namespace pipeline
@@ -112,7 +161,9 @@ namespace pipeline
         std::array<bool, 3> global_periodic{};
         core::real_t omega = 0;
         ModelDefinition definition;
-        std::vector<core::SurfaceData> links;
+        std::vector<std::vector<core::SurfaceData>> local_links;
+        std::size_t local_link_count = 0;
+        std::size_t global_link_count = 0;
         std::size_t global_zone_count = 0;
         GridSpec global_grid;
         std::optional<domain::GridGeometry> global_geometry;
@@ -124,12 +175,12 @@ namespace pipeline
         boundaries::moment::BoundaryKindTraitsTable boundary_traits;
         std::vector<const std::vector<std::uint8_t> *> solid_ptrs;
         std::unique_ptr<pipeline::moment::MomentBlockProjector> projector;
-        pipeline::moment::LinkPartition partition;
         std::vector<std::unique_ptr<Block>> blocks;
         std::unique_ptr<Simulation> engine;
         Simulation *sim = nullptr;
         std::shared_ptr<Scheme> moment_scheme;
         int reconstruction_order = 3;
+        bool material_per_node = false;
     };
 
     template <class Lattice, class SgsModel>
@@ -148,16 +199,21 @@ namespace pipeline
     template <class Lattice, class SgsModel>
     void MomentAssembler<Lattice, SgsModel>::prepare_geometry(BuildState &state)
     {
-        validate_configuration_and_links(state);
+        validate_configuration(state);
         collect_local_block_domains(state);
+        build_local_cut_link_plans(state);
         build_topology_and_projector(state);
     }
 
     template <class Lattice, class SgsModel>
-    void MomentAssembler<Lattice, SgsModel>::validate_configuration_and_links(BuildState &state)
+    void MomentAssembler<Lattice, SgsModel>::validate_configuration(BuildState &state)
     {
         constexpr int dim = Lattice::D;
         const bool use_mpi = assembly.use_mpi;
+
+        validate_symmetrically(
+            use_mpi, "Physics.Representation", [&]()
+            { dynamics::validate_model_representation(model.name(), RepresentationKind::Moment); });
 
         validate_symmetrically(
             use_mpi, "Physics.Re",
@@ -196,33 +252,75 @@ namespace pipeline
                               "Moment relaxation rate is outside (0, 2)");
                 state.omega = coefficients->omega();
 
-                // The model must declare moment storage for this representation.  A model
-                // written for distributions is rejected instead of silently ignored.
+                state.material_per_node = false;
+                if (!assembly.blocks.empty())
+                {
+                    bool any_override = false;
+                    bool uniform = true;
+                    bool have_value = false;
+                    core::real_t uniform_viscosity = 0;
+                    for (const auto &block_state : assembly.blocks)
+                    {
+                        if (block_state.material_ids.empty())
+                            continue;
+                        const core::span<const std::int16_t> material_ids(
+                            block_state.material_ids.data(), block_state.material_ids.size());
+                        if (assembly.material_properties.has_override_for(material_ids))
+                            any_override = true;
+                        core::real_t block_viscosity = 0;
+                        if (!assembly.material_properties.uniform_constant_for(material_ids,
+                                                                               block_viscosity))
+                        {
+                            uniform = false;
+                        }
+                        else if (!have_value)
+                        {
+                            uniform_viscosity = block_viscosity;
+                            have_value = true;
+                        }
+                        else if (block_viscosity != uniform_viscosity)
+                        {
+                            uniform = false;
+                        }
+                    }
+                    if (any_override && uniform && have_value)
+                    {
+                        state.omega = dynamics::omega_from_viscosity(uniform_viscosity);
+                    }
+                    else if (any_override)
+                    {
+                        ASSERT_ENSURE(spec.backend != BackendKind::Cuda, ConfigValidationFailed,
+                                      "Materials.viscosity_model",
+                                      "non-uniform or field-dependent material viscosity "
+                                      "is not supported on the Cuda backend");
+                        state.material_per_node = true;
+                    }
+                }
+
+                // The fluid block must be moment storage; auxiliary scalar
+                // blocks stay PDF-backed and are read by coupling sweeps.  Models
+                // with a declared representation restriction are rejected above
+                // through the capability table, and a model written only for
+                // distribution fluids is rejected instead of silently ignored.
                 state.definition = model.definition();
                 ASSERT_ENSURE(!state.definition.blocks.empty(), ConfigValidationFailed,
                               "ModelDefinition.blocks", "model declares no storage blocks");
-                ASSERT_ENSURE(
-                    std::all_of(state.definition.blocks.begin(), state.definition.blocks.end(),
-                                [](const BlockDefinition &block)
-                                { return block.representation == RepresentationKind::Moment; }),
-                    ConfigValidationFailed, "Physics.Representation",
-                    "model '" + std::string(model.name()) +
-                        "' does not support the Moment representation");
-
-                // Wall geometry comes from the shared preprocessing stage.
-                ASSERT_ENSURE(prep.solid.size() == state.nodes, ConfigValidationFailed,
-                              "PreprocessingResult.solid",
-                              "solid mask and moment grid have different node counts");
-
-                // The global geometry is built once from the physical grid so every block
-                // sees the same wall links and zone labels as a single-block run.  A
-                // block's own solid mask and cut links are derived from it below.
-                state.links = preprocessing::build_cut_link_plan<Lattice>(
-                    prep, state.nx, state.ny, state.nz, state.global_periodic);
-                for (const core::SurfaceData &link : state.links)
-                    if (link.zone_id >= 0)
-                        state.global_zone_count = std::max(
-                            state.global_zone_count, static_cast<std::size_t>(link.zone_id) + 1);
+                const bool fluid_supported =
+                    state.definition.blocks.front().kind == BlockKind::Fluid &&
+                    state.definition.blocks.front().representation == RepresentationKind::Moment;
+                bool auxiliaries_supported = true;
+                for (std::size_t block_index = 1; block_index < state.definition.blocks.size();
+                     ++block_index)
+                {
+                    const BlockDefinition &block = state.definition.blocks[block_index];
+                    auxiliaries_supported = auxiliaries_supported &&
+                                            block.kind == BlockKind::Scalar &&
+                                            block.representation == RepresentationKind::Pdf;
+                }
+                ASSERT_ENSURE(fluid_supported && auxiliaries_supported, ConfigValidationFailed,
+                              "Physics.Representation",
+                              "model '" + std::string(model.name()) +
+                                  "' does not support the Moment representation");
 
                 // The configured global domain is finalized before any decomposition so
                 // every block and the output metadata agree on the physical extent.
@@ -257,30 +355,21 @@ namespace pipeline
             use_mpi, "SimulationAssembly",
             [&]()
             {
-                const std::vector<std::uint8_t> &solid = prep.solid;
                 for (std::size_t local_block_index = 0; local_block_index < state.n_local_blocks;
                      ++local_block_index)
                 {
-                    const auto &block_state = assembly.blocks[local_block_index];
+                    auto &block_state = assembly.blocks[local_block_index];
                     domain::BlockDomain block_domain = block_state.domain();
                     const core::Index total = block_domain.total_nodes();
                     ASSERT_ENSURE(total > 0, ConfigValidationFailed, "SimulationAssembly",
                                   "moment block has no nodes");
+                    ASSERT_ENSURE(block_state.solid.size() == static_cast<std::size_t>(total),
+                                  ConfigValidationFailed, "PreprocessingResult.solid",
+                                  "block solid mask and moment block have different node counts");
+                    state.local_solids.push_back(std::move(block_state.solid));
+                    const std::vector<std::uint8_t> &local_solid = state.local_solids.back();
 
                     const domain::BlockGeometry block_geometry(block_domain, global_geometry);
-                    std::vector<std::uint8_t> local_solid(static_cast<std::size_t>(total), 0);
-                    block_geometry.for_each_memory_cell(
-                        [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
-                            core::Index n)
-                        {
-                            if (global_geometry.box().contains(global_cell))
-                                local_solid[static_cast<std::size_t>(n)] =
-                                    solid[static_cast<std::size_t>(
-                                        global_geometry.flat_index(global_cell))];
-                            else
-                                local_solid[static_cast<std::size_t>(n)] = 1;
-                        });
-
                     // Owned means: inner cell, fluid, and not on a global physical face.
                     // A physical face still collides so its inner neighbours can gather
                     // from it, but a boundary sweep writes its next-layer value.
@@ -314,10 +403,53 @@ namespace pipeline
                         });
 
                     state.domains.push_back(std::move(block_domain));
-                    state.local_solids.push_back(std::move(local_solid));
                     state.owned_masks.push_back(std::move(owned));
                 }
             });
+    }
+
+    template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::build_local_cut_link_plans(BuildState &state)
+    {
+        const bool use_mpi = assembly.use_mpi;
+        state.local_links.clear();
+        state.local_links.resize(state.n_local_blocks);
+        state.local_link_count = 0;
+
+        validate_symmetrically(
+            use_mpi, "SimulationAssembly",
+            [&]()
+            {
+                for (std::size_t local_block_index = 0; local_block_index < state.n_local_blocks;
+                     ++local_block_index)
+                {
+                    const auto &block_state = assembly.blocks[local_block_index];
+                    ASSERT_ENSURE(block_state.flag_field != nullptr, ConfigValidationFailed,
+                                  "SimulationAssembly",
+                                  "moment block has no flag field for cut-link construction");
+                    const std::vector<std::uint8_t> &local_solid =
+                        state.local_solids[local_block_index];
+                    auto plan = preprocessing::build_block_cut_link_plan<Lattice>(
+                        prep.zones, *block_state.flag_field,
+                        core::span<const std::uint8_t>(local_solid.data(), local_solid.size()),
+                        state.domains[local_block_index], state.global_grid);
+                    ASSERT_ENSURE(plan.ok(), ConfigValidationFailed, "SimulationAssembly",
+                                  plan.error);
+                    state.local_link_count += plan.links.size();
+                    state.local_links[local_block_index] = std::move(plan.links);
+                }
+            });
+
+        std::size_t local_zone_count = 0;
+        for (const auto &links : state.local_links)
+            for (const core::SurfaceData &link : links)
+                if (link.zone_id >= 0)
+                    local_zone_count =
+                        std::max(local_zone_count, static_cast<std::size_t>(link.zone_id) + 1);
+        state.global_link_count = static_cast<std::size_t>(
+            communication::global_sum(static_cast<core::real_t>(state.local_link_count)));
+        state.global_zone_count = static_cast<std::size_t>(
+            communication::global_max(static_cast<core::real_t>(local_zone_count)));
     }
 
     template <class Lattice, class SgsModel>
@@ -325,9 +457,6 @@ namespace pipeline
     {
         const bool use_mpi = assembly.use_mpi;
         const domain::GridGeometry &global_geometry = *state.global_geometry;
-        // The global link table covers every block, but a rank only owns its local
-        // subset.  The full decomposition from the assembly lets the partition
-        // skip links owned elsewhere while still rejecting a node no block covers.
         std::vector<domain::BlockDomain> global_domains;
         std::vector<int> owner_ranks;
         if (!assembly.mpi_blocks.empty())
@@ -365,21 +494,6 @@ namespace pipeline
 
         state.solid_ptrs.assign(state.n_local_blocks, nullptr);
         state.boundary_traits = boundaries::moment::make_builtin_moment_boundary_traits();
-
-        // Cuda 后端要求同一 rank 的块尺寸一致；判定只读各 rank 一致的全局块表与
-        // 归属 rank，避免每 rank 块数不同时部分 rank 先行失败、其余 rank 卡在后续
-        // 集合通信上。CPU 后端不设这项限制，同 rank 可以持有不同尺寸的块。
-        // 构造器同时完成设备布局校验，调用方无法绕过。
-        validate_symmetrically(use_mpi, "Execution.Blocks",
-                               [&]()
-                               {
-                                   const pipeline::moment::MomentBlockProjector layout_projector(
-                                       *state.topology, {}, state.boundary_traits, spec.backend);
-                                   state.partition =
-                                       layout_projector.partition_cut_links(state.links);
-                                   ASSERT_ENSURE(state.partition.ok(), ConfigValidationFailed,
-                                                 "SimulationAssembly", state.partition.error);
-                               });
     }
 
     template <class Lattice, class SgsModel>
@@ -425,13 +539,21 @@ namespace pipeline
                         domain::BlockGeometry(state.domains[local_block_index], global_geometry)
                             .transform();
 
-                    auto block =
-                        std::make_unique<Block>(state.domains[local_block_index], grid,
-                                                std::move(state.local_solids[local_block_index]),
-                                                std::move(state.partition.links[local_block_index]),
-                                                storage, state.omega, sgs);
+                    auto block = std::make_unique<Block>(
+                        state.domains[local_block_index], grid,
+                        std::move(state.local_solids[local_block_index]),
+                        std::move(state.local_links[local_block_index]), storage, state.omega, sgs);
                     block->kernel->set_owned_mask(std::move(state.owned_masks[local_block_index]));
+                    if (state.material_per_node &&
+                        !assembly.blocks[local_block_index].material_ids.empty())
+                        block->kernel->set_material_properties(
+                            &assembly.material_properties,
+                            assembly.blocks[local_block_index].material_ids.data());
                     block->update_nodes = block->kernel->interior_nodes();
+                    if (dist->force_view)
+                        block->kernel->set_force_field(dist->force_view->fx_data(),
+                                                       dist->force_view->fy_data(),
+                                                       dist->force_view->fz_data());
                     block->wall_force.zones.resize(state.global_zone_count);
                     block->zone_wall_velocity.assign(state.global_zone_count,
                                                      std::array<core::real_t, dim>{});
@@ -439,7 +561,7 @@ namespace pipeline
                     state.blocks.push_back(std::move(block));
                 }
                 state.projector = std::make_unique<pipeline::moment::MomentBlockProjector>(
-                    *state.topology, state.solid_ptrs, state.boundary_traits, spec.backend);
+                    *state.topology, state.solid_ptrs, state.boundary_traits);
             });
 
         // Every block carries the same zone table; a rank that sees a different
@@ -487,7 +609,7 @@ namespace pipeline
                 });
 
             auto moment_halo = std::make_unique<
-                communication::MomentMpiHalo<Lattice, core::real_t, core::real_t, SgsModel>>();
+                pipeline::moment::MomentMpiHalo<Lattice, core::real_t, core::real_t, SgsModel>>();
             try
             {
                 moment_halo->init(std::move(block_ptrs), local_infos,
@@ -597,6 +719,9 @@ namespace pipeline
         // registration goes through the scheme so the sweeps share the instances.
         state.moment_scheme = std::make_shared<typename BuildState::Scheme>(
             std::move(state.engine), assembly.driver->perf_registry());
+        state.moment_scheme->set_mpi_enabled(assembly.use_mpi);
+        state.moment_scheme->set_stability_check_interval(
+            static_cast<core::Index>(spec.stability_check_interval));
 
         // 断点保存直接编码宿主层；设备运行时权威层留在设备上，所以在读取宿主
         // 分布状态的观察器命中前同步一次当前层。回调只在声明需要宿主分布的
@@ -605,10 +730,106 @@ namespace pipeline
     }
 
     template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::validate_couplings(BuildState &state)
+    {
+        (void)state;
+        for (const CouplingSpec &coupling : model.coupling_specs())
+            dynamics::validate_coupling(RepresentationKind::Moment, coupling_kind_of(coupling),
+                                        spec.backend);
+    }
+
+    template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::apply_couplings(BuildState &state)
+    {
+        const std::vector<CouplingSpec> specs = model.coupling_specs();
+        if (specs.empty())
+            return;
+
+        // Boussinesq enumerates the fluid nodes of each block; the moment
+        // block's owned nodes are the same set its kernel writes.
+        for (std::size_t local_block_index = 0; local_block_index < state.n_local_blocks;
+             ++local_block_index)
+        {
+            auto &block_state = assembly.blocks[local_block_index];
+            if (block_state.index_lists)
+                continue;
+            auto lists = std::make_shared<domain::IndexLists>();
+            const auto &block =
+                state.moment_scheme->engine().block(static_cast<int>(local_block_index));
+            for (const core::Index node : block.update_nodes)
+                lists->add_node(node, NodeFlag::FLUID);
+            block_state.index_lists = std::move(lists);
+        }
+
+        apply_interactions(assembly, *state.moment_scheme, specs, spec.backend);
+    }
+
+    template <class Lattice, class SgsModel>
     void MomentAssembler<Lattice, SgsModel>::project_boundaries(BuildState &state)
     {
         constexpr int dim = Lattice::D;
         auto *sim = state.sim;
+        const domain::GridGeometry &global_geometry = *state.global_geometry;
+
+        // 每个 zone 的标量配置只解析一次；逐块的 patch 在投影前按本 rank
+        // 持有的节点补全。
+        std::vector<boundaries::BoundarySpec> zone_specs(prep.zones.size());
+        for (std::size_t zi = 0; zi < prep.zones.size(); ++zi)
+        {
+            const auto &zd = prep.zones[zi];
+            if (!zd.boundary_kind.empty())
+                zone_specs[zi] =
+                    boundaries::make_boundary_spec_base(zd, static_cast<std::int16_t>(zi));
+        }
+
+        // 入口剖面的纵向范围必须取自全局 patch：只拿到本 rank 节点的块不能
+        // 用自己的局部跨度算系数。所有 rank 按同一 zone 顺序参与一次打包归约。
+        std::vector<int> profile_min(prep.zones.size(), 0);
+        std::vector<int> profile_max(prep.zones.size(), 0);
+        bool any_parabolic = false;
+        for (const auto &zone_spec : zone_specs)
+            any_parabolic = any_parabolic || zone_spec.inlet_profile == "parabolic";
+        if (any_parabolic)
+        {
+            const core::real_t unset = -std::numeric_limits<core::real_t>::infinity();
+            std::vector<core::real_t> bounds(prep.zones.size() * 2, unset);
+            for (std::size_t zi = 0; zi < prep.zones.size(); ++zi)
+            {
+                const auto &zd = prep.zones[zi];
+                const auto &zone_spec = zone_specs[zi];
+                if (zone_spec.inlet_profile != "parabolic")
+                    continue;
+                const auto nodes =
+                    collect_local_zone_nodes(assembly, global_geometry, zd.flag_type);
+                const auto profile = boundaries::inlet_profile_of(zone_spec);
+                int local_min = std::numeric_limits<int>::max();
+                int local_max = std::numeric_limits<int>::min();
+                for (const core::Index node : nodes)
+                {
+                    const int coordinate = boundaries::inlet_profile_coordinate(
+                        profile, node, state.nx, state.ny, state.nz, dim);
+                    local_min = std::min(local_min, coordinate);
+                    local_max = std::max(local_max, coordinate);
+                }
+                if (local_max != std::numeric_limits<int>::min())
+                {
+                    bounds[zi * 2] = static_cast<core::real_t>(local_max);
+                    bounds[zi * 2 + 1] = static_cast<core::real_t>(-local_min);
+                }
+            }
+            communication::global_max_array(core::span<core::real_t>(bounds.data(), bounds.size()));
+            for (std::size_t zi = 0; zi < prep.zones.size(); ++zi)
+            {
+                if (zone_specs[zi].inlet_profile != "parabolic")
+                    continue;
+                if (bounds[zi * 2] != unset)
+                {
+                    profile_max[zi] = static_cast<int>(bounds[zi * 2]);
+                    profile_min[zi] = static_cast<int>(-bounds[zi * 2 + 1]);
+                }
+            }
+        }
+
         std::string local_error;
         try
         {
@@ -622,39 +843,33 @@ namespace pipeline
                 if (zd.boundary_kind.empty())
                     continue;
 
-                // Resolved once here; the registry below selects on the kind, so the
-                // moment side and the distribution side cannot disagree on what a zone
-                // name means.
-                const BoundaryKind kind = boundaries::parse_boundary_kind(zd.boundary_kind);
+                auto &boundary_spec = zone_specs[zi];
+                const BoundaryKind kind = boundary_spec.kind;
 
                 if (kind == BoundaryKind::BounceBack || kind == BoundaryKind::MovingWall ||
                     kind == BoundaryKind::CurvedWall)
                     continue; // handled by cut links / the wall stage
 
-                // 设备内核实现了入口与出口（写下一层的补丁节点）；其余面条件
-                // （对称等）只有宿主 sweep。宿主 sweep 读写宿主层，而设备层的当前层
-                // 才是权威，混用只会得到过期数据，所以在挂载时显式拒绝。
-                backend::MomentGpuPatch::Kind device_patch_kind =
-                    backend::MomentGpuPatch::VelocityInlet;
-                const bool device_handled = backend::moment_gpu_patch_kind(kind, device_patch_kind);
-                if (spec.backend == BackendKind::Cuda && !device_handled)
-                {
-                    local_error = "zone '" + zd.name + "' uses boundary '" + zd.boundary_kind +
-                                  "', which the device moment backend does not implement; use "
-                                  "CpuSerial/CpuOmp, or a face condition with a device patch "
-                                  "(VelocityInlet, ZeroGradientOutlet, ConvectiveOutlet, "
-                                  "PressureOutlet)";
-                    break;
-                }
-
-                const auto zone_nodes = prep.index_lists.get_nodes(zd.flag_type);
+                const auto zone_nodes =
+                    collect_local_zone_nodes(assembly, global_geometry, zd.flag_type);
                 if (zone_nodes.empty())
                     continue;
 
-                boundaries::moment::BoundarySpec boundary_spec;
-                static_cast<boundaries::BoundarySpec &>(boundary_spec) =
-                    boundaries::make_boundary_spec(zd, zone_nodes, state.nx, state.ny, state.nz,
-                                                   dim, static_cast<std::int16_t>(zi));
+                const std::string capability_error = boundaries::boundary_capability_error(
+                    RepresentationKind::Moment, kind, spec.backend);
+                if (!capability_error.empty())
+                {
+                    local_error = "zone '" + zd.name + "': " + capability_error;
+                    break;
+                }
+
+                if (boundary_spec.inlet_profile == "parabolic")
+                    boundaries::attach_boundary_patch_with_profile_range(
+                        boundary_spec, zone_nodes, state.nx, state.ny, state.nz, dim,
+                        profile_min[zi], profile_max[zi]);
+                else
+                    boundaries::attach_boundary_patch(boundary_spec, zone_nodes, state.nx, state.ny,
+                                                      state.nz, dim);
 
                 const pipeline::moment::BoundaryProjectionRequest projection_request{
                     zd.name, zd.boundary_kind, kind, &boundary_spec};
@@ -759,7 +974,7 @@ namespace pipeline
         // observer compiler.  The engine is owned by the scheme; this adapter only
         // borrows it and is destroyed before the scheme.
         assembly.observation_services =
-            std::make_shared<observers::moment::MomentObservationServices<Lattice, SgsModel>>(
+            std::make_shared<pipeline::moment::MomentObservationServices<Lattice, SgsModel>>(
                 *sim, state.nodes, dim, state.nx, state.ny, state.nz);
 
         // Observation is compiled by the collection: generic scheduling keys are
@@ -790,18 +1005,24 @@ namespace pipeline
 
         // 碰撞规则由同一个配置项统一写入所有本地块，日志取第 0 块报告即可，
         // 不经过只代表第 0 块的引擎整体视图。
-        const std::vector<std::uint8_t> &solid = prep.solid;
-        OPENCAL_INFO(
-            "Moment engine: ", static_cast<long long>(state.nx), "x",
-            static_cast<long long>(state.ny), "x", static_cast<long long>(state.nz),
-            " lattice=", Lattice::Q, " order=", state.reconstruction_order,
-            " collision=", sim->block(0).kernel->collision_name(),
-            " sgs=", dynamics::sgs_variant_name(physics.sgs), " omega=", state.omega,
-            " periodic=", state.global_periodic[0], state.global_periodic[1],
-            state.global_periodic[2], " solid=",
-            static_cast<long long>(std::count(solid.begin(), solid.end(), std::uint8_t{1})),
-            " links=", static_cast<long long>(state.links.size()),
-            " backend=", sim->uses_gpu() ? sim->gpu_name() : "cpu");
+        long long local_solid_count = 0;
+        for (std::size_t local_block_index = 0; local_block_index < sim->num_local_blocks();
+             ++local_block_index)
+        {
+            const auto &solid = sim->block(static_cast<int>(local_block_index)).solid;
+            local_solid_count +=
+                static_cast<long long>(std::count(solid.begin(), solid.end(), std::uint8_t{1}));
+        }
+        OPENCAL_INFO("Moment engine: ", static_cast<long long>(state.nx), "x",
+                     static_cast<long long>(state.ny), "x", static_cast<long long>(state.nz),
+                     " lattice=", Lattice::Q, " order=", state.reconstruction_order,
+                     " collision=", sim->block(0).kernel->collision_name(),
+                     " sgs=", dynamics::sgs_variant_name(physics.sgs), " omega=", state.omega,
+                     " periodic=", state.global_periodic[0], state.global_periodic[1],
+                     state.global_periodic[2], " local_solid=", local_solid_count,
+                     " links=", static_cast<long long>(state.global_link_count),
+                     " local_links=", static_cast<long long>(state.local_link_count),
+                     " backend=", sim->uses_gpu() ? sim->gpu_name() : "cpu");
 
         for (std::size_t local_block_index = 0; local_block_index < sim->num_local_blocks();
              ++local_block_index)
@@ -834,7 +1055,9 @@ namespace pipeline
         prepare_geometry(state);
         build_blocks(state);
         configure_forcing_and_collision(state);
+        validate_couplings(state);
         attach_gpu(state);
+        apply_couplings(state);
         project_boundaries(state);
         setup_observers(state);
         return state.moment_scheme;

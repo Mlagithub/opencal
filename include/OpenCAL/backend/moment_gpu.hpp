@@ -42,11 +42,13 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_transform.hpp>
 #include <OpenCAL/dynamics/sgs/sgs_constants.hpp>
+#include <OpenCAL/interfaces/IDeviceHaloBuffers.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -176,7 +178,7 @@ namespace opencal::backend
 
     /// 设备侧 moment 引擎。纯虚接口是为了让 HOMEEngine（宿主头文件模板，
     /// 也会在未开 CUDA 的 TU 里实例化）不需要看见 CUDA 类型。
-    class MomentGpuEngine
+    class MomentGpuEngine : public core::IDeviceHaloBuffers
     {
       public:
         virtual ~MomentGpuEngine() = default;
@@ -231,6 +233,20 @@ namespace opencal::backend
         /// 与宿主交换解包得到的项缓存一致，后续 gather 才能读到邻块的最新矩。
         virtual void unpack_halo(const core::Index *nodes, core::Index count,
                                  const core::real_t *buffer) = 0;
+
+        /// 把节点载荷直接打包进设备缓冲（载荷布局与 pack_halo 相同）。
+        virtual void pack_block_halo_device(const core::Index * /*nodes*/, core::Index /*count*/,
+                                            void * /*device_buffer*/)
+        {
+            throw std::logic_error("moment gpu: device halo buffers are not supported");
+        }
+
+        /// 从设备缓冲直接解包到 ghost 节点，并让计算流等待解包完成。
+        virtual void unpack_block_halo_device(const core::Index * /*nodes*/, core::Index /*count*/,
+                                              const void * /*device_buffer*/)
+        {
+            throw std::logic_error("moment gpu: device halo buffers are not supported");
+        }
 
         /// 最近一次 download_next() 看到的发散标志。
         virtual bool diverged() const = 0;

@@ -21,6 +21,10 @@ $$ \psi(\rho) = \sqrt{\frac{2(p(\rho) - c_s^2 \rho)}{G c_s^2}} $$
 Boussinesq 近似用于不可压缩温差驱动流动。温度作为标量被耦合到流体的体力中：
 $$ \mathbf{F}_b = \rho \mathbf{g} \beta (T - T_{ref}) $$
 
+配置项 `Physics.g_beta` 为可选字段，默认值 `0` 表示不显式给定浮力系数：此时由瑞利数关系 $\beta g = Ra \cdot \nu \cdot \alpha / (\Delta T \cdot H^3)$ 推导，其中 $H$ 取全局域高度（不含 halo，与块划分无关）。当 `Physics.g_beta` 配置为正值时，该值直接作为浮力系数使用，优先于上述公式推导结果。两种来源最终解析为同一份耦合系数，Boussinesq 耦合与初始化日志都读取这一结果。
+
+`ThermalConvection` 目前只支持 `Physics.Representation: Pdf`。`Moment` 路径尚未实现温度标量的对流-扩散输运与热壁面演化，运行下去只会把初始温度作为静态浮力源；因此 `ThermalConvection + Moment` 会在配置阶段被明确拒绝并提示改用 `Pdf`，不会静默运行。通用的 `Moment` 流体与 `BoussinesqCoupling` 组合能力仍在 scheme 层保留。
+
 ---
 
 ## 💻 代码映射 (Code Mapping)

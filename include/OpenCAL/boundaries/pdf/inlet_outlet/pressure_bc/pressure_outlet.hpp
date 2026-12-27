@@ -1,13 +1,14 @@
 #pragma once
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/boundary_spec.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <vector>
 
@@ -44,16 +45,13 @@ public:
   {
   }
 
-    /// Factory constructor (matches IBoundaryCondition registry builder signature)
+  /// Projector constructor driven by the shared boundary spec.
   PressureOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
                  opencal::representation::pdf::MacroView &macro,
-                 const domain::FlagField &flag_field, core::span<const core::Index> indices,
-                 const preprocessing::ZoneDescriptor &zd, core::Index /*Nx*/, core::Index /*Ny*/,
-                 core::Index /*Nz*/)
-      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-        indices_(indices.begin(), indices.end()),
-        rho_target_(zd.density > 0 ? zd.density : core::real_t(1)),
-        direction_(core::face_direction(zd.wall_axis, zd.wall_dir))
+                 const domain::FlagField &flag_field, const BoundarySpec &spec, core::Index /*Nx*/,
+                 core::Index /*Ny*/, core::Index /*Nz*/)
+      : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), indices_(spec.node_indices()),
+        rho_target_(spec.rho > 0 ? spec.rho : core::real_t(1)), direction_(spec.direction())
   {
   }
 
@@ -117,24 +115,12 @@ private:
 
 // ── Self-registration ────────────────────────────────────────────────
 // NOLINTBEGIN(cert-err58-cpp)
-OPENCAL_REGISTER_BOUNDARY(PressureOutlet, core::lattice::D2Q9,
-                 (opencal::representation::pdf::PdfView<core::lattice::D2Q9>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::PressureOutlet, po_d2q9);
-OPENCAL_REGISTER_BOUNDARY(PressureOutlet, core::lattice::D3Q19,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q19>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::PressureOutlet, po_d3q19);
-OPENCAL_REGISTER_BOUNDARY(PressureOutlet, core::lattice::D3Q27,
-                 (opencal::representation::pdf::PdfView<core::lattice::D3Q27>&, opencal::representation::pdf::MacroView&,
-                  const domain::FlagField&, core::span<const core::Index>,
-                  const preprocessing::ZoneDescriptor&,
-                  core::Index, core::Index, core::Index),
-                 BoundaryKind::PressureOutlet, po_d3q27);
+OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D2Q9, BoundaryKind::PressureOutlet,
+                              po_d2q9);
+OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D3Q19, BoundaryKind::PressureOutlet,
+                              po_d3q19);
+OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D3Q27, BoundaryKind::PressureOutlet,
+                              po_d3q27);
 // NOLINTEND(cert-err58-cpp)
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::pressure_bc

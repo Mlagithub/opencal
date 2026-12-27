@@ -1,0 +1,256 @@
+{
+  "cases": {
+    "moment_tgv_3d_d3q19": {
+      "config": "examples/flow/tgv_3d_re2000.yaml",
+      "enforce_rank_parity": true,
+      "fields": [
+        "Velocity_0",
+        "Velocity_1",
+        "Velocity_2",
+        "pi_xx",
+        "pi_xy",
+        "pi_xz",
+        "pi_yy",
+        "pi_yz",
+        "pi_zz",
+        "rho"
+      ],
+      "overrides": {
+        "Domain.Resolution": 16,
+        "Execution.Backend": "CpuOmp",
+        "Execution.MaxSteps": 50,
+        "Execution.Observers[0].interval": 50,
+        "Execution.Observers[1].interval": 1000000,
+        "Execution.Observers[2].interval": 1000000,
+        "Execution.Threads": 1,
+        "InitialCondition.u0": 0.05,
+        "Physics.Dynamics": "CentralMoment",
+        "Physics.Lattice": "D3Q19",
+        "Physics.LatticeVelocity": 0.05,
+        "Physics.Re": 100.0,
+        "Physics.Representation": "Moment"
+      },
+      "runs": {
+        "rank1": {
+          "blocks": [
+            1,
+            1,
+            1
+          ],
+          "dims": [
+            16,
+            16,
+            16
+          ],
+          "field_sha256": {
+            "Velocity_0": "28cd61d26dec069a1565003db00f550e74b925f707a2e0bd792e9403e6705811",
+            "Velocity_1": "5bea8dab8dd896b722a829bf1a59d20358e98ac367e90ca74a27333b41ea00a1",
+            "Velocity_2": "5ccb6a128d26a4f3f988bdda1f522e86603ffc1210ff33e75013a64fe4e24a99",
+            "pi_xx": "15803068f7e98e02d0bfc03bb1d19ccab7f1e03ee76c1931061a9de355f47004",
+            "pi_xy": "949316aae5cf7875d96818866e795c2a4386a28d05dc99ab7815a0b4276a4b16",
+            "pi_xz": "3b82a0849e107294a5bb59e6fbf56a2287693a312c9f1095683914805168b247",
+            "pi_yy": "aca243044fea9d967cd9dde966c00a0717b4a37e650327fa5291903559aa28e8",
+            "pi_yz": "8abb15bc8cc07c841db506b3612ce66e8a1e6091139d1b1595d3de383209999d",
+            "pi_zz": "9395cc6527e2ca7b12443d4fb87111d6230b4e27eae48f5ed6f9964b92df1cad",
+            "rho": "f189c8810f555fd5e8c2b859886a864e62300175f54b8837a37cb891172f8b1b"
+          },
+          "halo": [
+            0,
+            0,
+            0
+          ],
+          "ranks": 1,
+          "sha256": "dd79e5176de9918cf3c0d7cece6acd0cc3aa704905d07a22f8619e7f0451aaf8",
+          "step": 50
+        },
+        "rank4": {
+          "blocks": [
+            2,
+            2,
+            1
+          ],
+          "dims": [
+            16,
+            16,
+            16
+          ],
+          "field_sha256": {
+            "Velocity_0": "28cd61d26dec069a1565003db00f550e74b925f707a2e0bd792e9403e6705811",
+            "Velocity_1": "5bea8dab8dd896b722a829bf1a59d20358e98ac367e90ca74a27333b41ea00a1",
+            "Velocity_2": "5ccb6a128d26a4f3f988bdda1f522e86603ffc1210ff33e75013a64fe4e24a99",
+            "pi_xx": "15803068f7e98e02d0bfc03bb1d19ccab7f1e03ee76c1931061a9de355f47004",
+            "pi_xy": "949316aae5cf7875d96818866e795c2a4386a28d05dc99ab7815a0b4276a4b16",
+            "pi_xz": "3b82a0849e107294a5bb59e6fbf56a2287693a312c9f1095683914805168b247",
+            "pi_yy": "aca243044fea9d967cd9dde966c00a0717b4a37e650327fa5291903559aa28e8",
+            "pi_yz": "8abb15bc8cc07c841db506b3612ce66e8a1e6091139d1b1595d3de383209999d",
+            "pi_zz": "9395cc6527e2ca7b12443d4fb87111d6230b4e27eae48f5ed6f9964b92df1cad",
+            "rho": "f189c8810f555fd5e8c2b859886a864e62300175f54b8837a37cb891172f8b1b"
+          },
+          "halo": [
+            1,
+            1,
+            0
+          ],
+          "ranks": 4,
+          "sha256": "dd79e5176de9918cf3c0d7cece6acd0cc3aa704905d07a22f8619e7f0451aaf8",
+          "step": 50
+        }
+      },
+      "steps": 50
+    },
+    "pdf_cavity_3d_d3q19": {
+      "config": "examples/flow/cavity_3d_re100.yaml",
+      "enforce_rank_parity": true,
+      "fields": [
+        "Velocity_0",
+        "Velocity_1",
+        "Velocity_2",
+        "rho"
+      ],
+      "overrides": {
+        "Domain.Resolution": 16,
+        "Execution.Backend": "CpuOmp",
+        "Execution.Convergence.Enabled": false,
+        "Execution.MaxSteps": 50,
+        "Execution.Observers[0].interval": 50,
+        "Execution.Threads": 1,
+        "Physics.Dynamics": "BGK",
+        "Physics.Lattice": "D3Q19"
+      },
+      "runs": {
+        "rank1": {
+          "blocks": [
+            1,
+            1,
+            1
+          ],
+          "dims": [
+            17,
+            17,
+            17
+          ],
+          "field_sha256": {
+            "Velocity_0": "dde5760c8d9419ad5a009f2ff71661436b564b977848ea75f024105c4d38c856",
+            "Velocity_1": "5448bb628e421fb73d0f010346a7ef5f89a78b78f04c0aa5c5ba8bfb5a41b339",
+            "Velocity_2": "5d5a0a9d612e7af4b8f3daa1f0fbf9a7c4d6a61b79d77f01295a577c1c524955",
+            "rho": "7019646f8cfd59a8ad435169cf4d8257ff5fa68632659b0e42d1d4e8aa7b11b0"
+          },
+          "halo": [
+            0,
+            0,
+            0
+          ],
+          "ranks": 1,
+          "sha256": "8ac2df619e04dce1dd0cba5d2fd7ce48f9a3c0f8a66048001497b67ab2ee9a3a",
+          "step": 50
+        },
+        "rank4": {
+          "blocks": [
+            2,
+            2,
+            1
+          ],
+          "dims": [
+            17,
+            17,
+            17
+          ],
+          "field_sha256": {
+            "Velocity_0": "dde5760c8d9419ad5a009f2ff71661436b564b977848ea75f024105c4d38c856",
+            "Velocity_1": "5448bb628e421fb73d0f010346a7ef5f89a78b78f04c0aa5c5ba8bfb5a41b339",
+            "Velocity_2": "5d5a0a9d612e7af4b8f3daa1f0fbf9a7c4d6a61b79d77f01295a577c1c524955",
+            "rho": "7019646f8cfd59a8ad435169cf4d8257ff5fa68632659b0e42d1d4e8aa7b11b0"
+          },
+          "halo": [
+            1,
+            1,
+            0
+          ],
+          "ranks": 4,
+          "sha256": "8ac2df619e04dce1dd0cba5d2fd7ce48f9a3c0f8a66048001497b67ab2ee9a3a",
+          "step": 50
+        }
+      },
+      "steps": 50
+    },
+    "thermal_convection_2d": {
+      "config": "examples/thermal/rayleigh_benard_2d_ra1e5.yaml",
+      "enforce_rank_parity": true,
+      "fields": [
+        "Velocity_0",
+        "Velocity_1",
+        "Velocity_2",
+        "rho",
+        "value"
+      ],
+      "overrides": {
+        "Domain.Resolution": 8,
+        "Execution.Backend": "CpuOmp",
+        "Execution.Convergence.Enabled": false,
+        "Execution.MaxSteps": 50,
+        "Execution.Observers[0].interval": 50,
+        "Execution.Observers[1].interval": 1000000,
+        "Execution.Observers[2].interval": 1000000,
+        "Execution.Threads": 1
+      },
+      "runs": {
+        "rank1": {
+          "blocks": [
+            1,
+            1,
+            1
+          ],
+          "dims": [
+            33,
+            10,
+            1
+          ],
+          "field_sha256": {
+            "Velocity_0": "151c8a66b9bde33fdc95fdecb31ca9633642087b44d6d34c4dca4810dbcf3874",
+            "Velocity_1": "df1119f0527bf0f96e305906ab65ad86f23ca67a80650a682b207fa316410aa5",
+            "Velocity_2": "855745003e7c964f375554a7448241e5e6235fe78dac1d20fa85956421bdf0a1",
+            "rho": "597744fefbd44ff4f31e71710b8484ba797e91ac733cebc90a9bb176c5f566bf",
+            "value": "c166d60c03d4bf7651280e7965075fc8c074a9dbab9a5834a17581bfe9645784"
+          },
+          "halo": [
+            0,
+            0,
+            0
+          ],
+          "ranks": 1,
+          "sha256": "57b3c75a8d429c38a336741756a5e6c188241a329c7575f6d017edde569a061a",
+          "step": 50
+        },
+        "rank4": {
+          "blocks": [
+            2,
+            2,
+            1
+          ],
+          "dims": [
+            33,
+            10,
+            1
+          ],
+          "field_sha256": {
+            "Velocity_0": "151c8a66b9bde33fdc95fdecb31ca9633642087b44d6d34c4dca4810dbcf3874",
+            "Velocity_1": "df1119f0527bf0f96e305906ab65ad86f23ca67a80650a682b207fa316410aa5",
+            "Velocity_2": "855745003e7c964f375554a7448241e5e6235fe78dac1d20fa85956421bdf0a1",
+            "rho": "597744fefbd44ff4f31e71710b8484ba797e91ac733cebc90a9bb176c5f566bf",
+            "value": "c166d60c03d4bf7651280e7965075fc8c074a9dbab9a5834a17581bfe9645784"
+          },
+          "halo": [
+            1,
+            1,
+            0
+          ],
+          "ranks": 4,
+          "sha256": "57b3c75a8d429c38a336741756a5e6c188241a329c7575f6d017edde569a061a",
+          "step": 50
+        }
+      },
+      "steps": 50
+    }
+  },
+  "format": "opencal-refactor-baseline-v1"
+}

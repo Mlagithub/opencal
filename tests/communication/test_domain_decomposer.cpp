@@ -207,17 +207,138 @@ TEST(MortonBalancer, Assign4Blocks2Ranks_SpatialLocality)
 }
 
 // ============================================================================
-//  MetisBalancer (stub)
+//  MetisBalancer
 // ============================================================================
 
-TEST(MetisBalancer, ThrowsAsStub)
+namespace
 {
-    domain::BlockForest forest;
-    forest.add_block(0, 10, 10, 10, 1);
+    void expect_valid_assignment(const domain::BlockForest &forest,
+                                 const std::vector<std::vector<core::Index>> &rank_to_blocks,
+                                 int rank_count)
+    {
+        ASSERT_EQ(rank_to_blocks.size(), static_cast<std::size_t>(rank_count));
+        std::vector<int> owner(forest.num_blocks(), -1);
+        for (std::size_t rank = 0; rank < rank_to_blocks.size(); ++rank)
+        {
+            for (core::Index block_id : rank_to_blocks[rank])
+            {
+                ASSERT_LT(block_id, forest.num_blocks());
+                EXPECT_EQ(owner[block_id], -1) << "block " << block_id << " assigned twice";
+                owner[block_id] = static_cast<int>(rank);
+            }
+        }
+        for (std::size_t block_id = 0; block_id < forest.num_blocks(); ++block_id)
+        {
+            EXPECT_NE(owner[block_id], -1) << "block " << block_id << " was not assigned";
+        }
+    }
+} // namespace
+
+TEST(MetisBalancer, AssignsSyntheticGridAndIsDeterministic)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 4, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(8, 8, 1, spec);
 
     decomposition::MetisBalancer balancer;
-    EXPECT_THROW(balancer.assign(forest, 2, {}), std::exception);
+    const auto first = balancer.assign(forest, 4, {});
+    const auto second = balancer.assign(forest, 4, {});
+
+    expect_valid_assignment(forest, first, 4);
+    EXPECT_EQ(first, second);
+
+    const auto quality = balancer.measure_quality(forest, first, {});
+    EXPECT_EQ(quality.block_count, 16u);
+    EXPECT_EQ(quality.rank_count, 4);
+    EXPECT_EQ(quality.total_weight, 16u);
+    EXPECT_EQ(quality.min_rank_block_count, 4u);
+    EXPECT_EQ(quality.max_rank_block_count, 4u);
+    EXPECT_EQ(quality.min_rank_weight, 4u);
+    EXPECT_EQ(quality.max_rank_weight, 4u);
+    EXPECT_DOUBLE_EQ(quality.weight_imbalance, 0.0);
 }
+
+TEST(MetisBalancer, BalancesWeightedBlocks)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 2, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(8, 4, 1, spec);
+
+    decomposition::BlockWeights weights = {1, 1, 1, 1, 2, 2, 2, 2};
+    decomposition::MetisBalancer balancer;
+    const auto first = balancer.assign(forest, 2, weights);
+    const auto second = balancer.assign(forest, 2, weights);
+
+    expect_valid_assignment(forest, first, 2);
+    EXPECT_EQ(first, second);
+
+    const auto quality = balancer.measure_quality(forest, first, weights);
+    EXPECT_EQ(quality.total_weight, 12u);
+    EXPECT_EQ(quality.min_rank_weight, 6u);
+    EXPECT_EQ(quality.max_rank_weight, 6u);
+    EXPECT_DOUBLE_EQ(quality.weight_imbalance, 0.0);
+}
+
+TEST(MetisBalancer, CountsFaceEdgeAndCornerCommunication)
+{
+    decomposition::MetisBalancer balancer;
+
+    domain::BlockDecompositionSpec spec_2d;
+    spec_2d.blocks = {2, 2, 1};
+    spec_2d.halo_radius = 1;
+    auto forest_2d = domain::DomainDecomposer::generate_uniform(4, 4, 1, spec_2d);
+    const std::vector<std::vector<core::Index>> split_rows = {{0, 1}, {2, 3}};
+    const auto quality_2d = balancer.measure_quality(forest_2d, split_rows, {});
+    EXPECT_EQ(quality_2d.cut_edge_count, 4u);
+    EXPECT_EQ(quality_2d.cut_edge_weight, 6u);
+
+    domain::BlockDecompositionSpec spec_3d;
+    spec_3d.blocks = {2, 2, 2};
+    spec_3d.halo_radius = 1;
+    auto forest_3d = domain::DomainDecomposer::generate_uniform(4, 4, 4, spec_3d);
+    const std::vector<std::vector<core::Index>> split_z = {{0, 1, 2, 3}, {4, 5, 6, 7}};
+    const auto quality_3d = balancer.measure_quality(forest_3d, split_z, {});
+    EXPECT_EQ(quality_3d.cut_edge_count, 16u);
+    EXPECT_EQ(quality_3d.cut_edge_weight, 36u);
+}
+
+TEST(MetisBalancer, UsesHeuristicFallbackWhenMetisIsDisabled)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {4, 4, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(8, 8, 1, spec);
+
+    decomposition::MetisBalancer balancer;
+#ifndef OPENCAL_USE_METIS
+    EXPECT_FALSE(decomposition::MetisBalancer::metis_compiled());
+    EXPECT_EQ(balancer.assign(forest, 4, {}), balancer.assign_heuristic(forest, 4, {}));
+#else
+    EXPECT_TRUE(decomposition::MetisBalancer::metis_compiled());
+#endif
+}
+
+#ifdef OPENCAL_USE_METIS
+TEST(MetisBalancer, MetisCutWeightIsNotWorseThanHeuristic)
+{
+    domain::BlockDecompositionSpec spec;
+    spec.blocks = {8, 8, 1};
+    spec.halo_radius = 1;
+    auto forest = domain::DomainDecomposer::generate_uniform(16, 16, 1, spec);
+
+    decomposition::MetisBalancer balancer;
+    const auto metis_mapping = balancer.assign(forest, 4, {});
+    const auto heuristic_mapping = balancer.assign_heuristic(forest, 4, {});
+    const auto metis_quality = balancer.measure_quality(forest, metis_mapping, {});
+    const auto heuristic_quality = balancer.measure_quality(forest, heuristic_mapping, {});
+
+    expect_valid_assignment(forest, metis_mapping, 4);
+    EXPECT_LE(metis_quality.cut_edge_weight, heuristic_quality.cut_edge_weight);
+    EXPECT_LE(metis_quality.weight_imbalance, heuristic_quality.weight_imbalance + 1e-12);
+}
+#endif
 
 // ============================================================================
 //  HaloTopologyBuilder

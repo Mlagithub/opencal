@@ -12,6 +12,7 @@
 //  The driver never looks at a representation, a sweep or a collision operator.
 
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
@@ -30,6 +31,15 @@ struct StepOutcome
     /// The scheme committed a step (and observers were notified).
     bool advanced = false;
     StopReason reason = StopReason::None;
+};
+
+/// One level of a static refinement hierarchy and the scheme that advances it.
+/// Each level owns an independent scheme instance, so its step counter and
+/// parity evolve separately from the coarse level.
+struct LevelSchemeBinding
+{
+    int level = 0;
+    core::IStepScheme *scheme = nullptr;
 };
 
 class Driver {
@@ -109,7 +119,39 @@ public:
 
     /// Executes one step of `scheme`, publishes the committed result and
     /// evaluates the termination decision.
+    ///
+    /// When a level hierarchy is configured the call advances the whole
+    /// hierarchy instead: level zero runs once and level L runs 2^L steps, so
+    /// every level reaches the same physical time before the interface is
+    /// synchronised and observers are notified.
     StepOutcome execute_step(core::IStepScheme& scheme);
+
+    /// Configure a static level hierarchy derived from `forest`.  Every level
+    /// present in the forest must have exactly one non-null scheme binding and
+    /// the levels must be contiguous starting at zero.  `synchronize` runs at
+    /// each coarse sync point before observers see the new state; it is where
+    /// a level-transfer operator exchanges interface data.
+    void configure_levels(const domain::BlockForest &forest, std::vector<LevelSchemeBinding> levels,
+                          std::function<void()> synchronize = {});
+
+    bool has_level_hierarchy() const
+    {
+        return !levels_.empty();
+    }
+
+    /// Recorded clock of every configured level, sorted by level.
+    const std::vector<core::LevelClock> &level_clocks() const
+    {
+        return level_clocks_;
+    }
+
+    /// Publish restored clocks without touching scheme state.  Every clock
+    /// must match a configured level.
+    void set_level_clocks(const std::vector<core::LevelClock> &clocks);
+
+    /// Publish restored clocks and notify every level scheme that its host
+    /// state was rewritten.  Used by checkpoint restore for a hierarchy.
+    void restore_level_clocks(const std::vector<core::LevelClock> &clocks);
 
     PerformanceRegistry& perf_registry() { return perf_registry_; }
     const PerformanceRegistry& perf_registry() const { return perf_registry_; }
@@ -122,7 +164,15 @@ public:
     bool has_diverged() const { return diverged(); }
 
 private:
+  struct LevelPlan
+  {
+      int level = 0;
+      core::IStepScheme *scheme = nullptr;
+  };
+
     void notify_observers(core::Index step, int parity);
+    bool run_scheme_step(core::IStepScheme &scheme);
+    StepOutcome execute_hierarchy_step();
 
     /// The single converged/diverged decision.  A representation without a
     /// convergence monitor installs a plain divergence probe.
@@ -151,6 +201,10 @@ private:
     std::function<void()> pre_observer_cb_;
     std::function<void()> pdf_fetch_cb_;
     bool pdf_fetch_enabled_ = false;
+    std::vector<LevelPlan> levels_;
+    std::function<void()> level_sync_;
+    std::vector<core::LevelClock> level_clocks_;
+    bool level_sync_pending_ = true;
     core::Index step_ = 0;
     int parity_ = 0;
 };

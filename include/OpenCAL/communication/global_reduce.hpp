@@ -34,6 +34,19 @@ void global_sum_array(core::span<core::real_t> values);
 /// 就地取全局最大值：每个元素独立取全局最大，一次集合通信。
 void global_max_array(core::span<core::real_t> values);
 
+/// 把各 rank 的字节载荷汇总到 rank 0；非 0 rank 返回空。每个 rank 的
+/// 载荷可以不等长，接收端按各段前缀长度顺序解析。
+std::vector<char> global_gather_bytes_to_root(std::vector<char> local);
+
+/// 把所有 rank 的变长字节载荷拼成一段连续缓冲，每段前带 64 位长度前缀，
+/// 顺序为 rank 升序。只用于冷路径的元数据同步，不进入逐步热循环。
+std::vector<char> global_allgather_framed_bytes(const std::vector<char> &local);
+
+/// 定长布局的字节 allgatherv：各 rank 的发送长度与接收偏移由调用方预先
+/// 算好且在所有 rank 上一致，接收缓冲由调用方持有并可跨步复用。
+void global_allgatherv_bytes(const void *send_buffer, int send_bytes, void *recv_buffer,
+                             const std::vector<int> &counts, const std::vector<int> &displacements);
+
 /// Global sum reduction for 3D vectors — one allreduce over the three
 /// components instead of one call per component.
 core::Vector<core::real_t, 3> global_sum_vec(

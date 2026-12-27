@@ -45,9 +45,9 @@ struct ChemicalPotentialSource {
     /// Apply Allen-Cahn sharpening flux source.
     ///
     /// @param force[]  Pre-computed λ n vector (λ times interface normal).
-    ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|
-    ///                 In the new architecture, λ n is read from ChannelStorage
-    ///                 via extra->scalar_in_ptr(H_LAMBDA_N + d)[idx].
+    ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|.
+    ///                 When the channel is bound, λ n is read from
+    ///                 ChannelStorage instead.
     /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
     /// @param idx      Flat node index.
     /// @param channels ChannelStorage for reading λ n (may be nullptr).
@@ -66,8 +66,9 @@ struct ChemicalPotentialSource {
         core::real_t cs2 = Lattice::cs_sq;
         core::real_t prefactor = -M * omega / cs2;
 
-        // Resolve λn from channels (each component d in slots base_slot+d),
-        // falling back to force[] if channel not bound.
+        // Resolve λn from channels (each component d occupies its own slot
+        // allocated by the channel registry), falling back to force[] if the
+        // channel is not bound.
         core::real_t lambda_n[D];
         if (channels) {
             for (int d = 0; d < D; ++d) {
