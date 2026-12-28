@@ -14,7 +14,7 @@
 //    * CurvedWall nodes               → sub-grid links (q from the fluid node,
 //                                       resolved against the zone indicator)
 //  The sub-grid links carry the real surface position, which is what makes the
-//  O(dx) stair-step error of a curved obstacle disappear.
+// O(dx) stair-step error of a curved obstacle disappear.
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
@@ -48,13 +48,210 @@ namespace opencal::preprocessing
         }
     };
 
+    namespace cut_link_detail
+    {
+        struct OrderedLink
+        {
+            core::Index wall_global = 0;
+            int direction = 0;
+            core::SurfaceData link;
+        };
+
+        inline bool link_before(const OrderedLink &lhs, const OrderedLink &rhs)
+        {
+            if (lhs.wall_global != rhs.wall_global)
+                return lhs.wall_global < rhs.wall_global;
+            return lhs.direction < rhs.direction;
+        }
+
+        /// Inner memory ranges and topology of one block, resolved once per plan.
+        struct BlockScan
+        {
+            int nx = 0;
+            int ny = 0;
+            int nz = 0;
+            int inner_begin[3] = {0, 0, 0};
+            int inner_end[3] = {0, 0, 0};
+            std::array<bool, 3> periodic{false, false, false};
+            std::array<int, 3> extent{0, 0, 0};
+        };
+
+        /// Memory neighbour of `cell` on the -c(direction) side.
+        ///
+        /// A decomposed periodic axis carries its neighbour in the halo.  When
+        /// the block memory is exactly one period wide (single block along that
+        /// axis, no halo) the neighbour wraps inside the memory array instead.
+        /// Returns false when the neighbour falls outside the block memory.
+        template <class Lattice>
+        inline bool memory_neighbor(const BlockScan &scan, const core::LatticeIndex &cell,
+                                    int direction, core::LatticeIndex &out)
+        {
+            int p[3] = {cell.x, cell.y, cell.z};
+            const int counts[3] = {scan.nx, scan.ny, scan.nz};
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const int step = axis < Lattice::D ? Lattice::c_at(direction, axis) : 0;
+                p[axis] -= step;
+                if (p[axis] < 0 || p[axis] >= counts[axis])
+                {
+                    if (scan.periodic[axis] && counts[axis] == scan.extent[axis])
+                    {
+                        p[axis] = ((p[axis] % counts[axis]) + counts[axis]) % counts[axis];
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+            }
+            out = core::LatticeIndex{p[0], p[1], p[2]};
+            return true;
+        }
+
+        template <class Lattice>
+        inline bool on_non_periodic_face(const BlockScan &scan, const core::LatticeIndex &coords)
+        {
+            for (int axis = 0; axis < Lattice::D; ++axis)
+            {
+                const int coordinate = axis == 0 ? coords.x : (axis == 1 ? coords.y : coords.z);
+                if (!scan.periodic[axis] &&
+                    (coordinate == 0 || coordinate == scan.extent[axis] - 1))
+                    return true;
+            }
+            return false;
+        }
+
+        /// Append the curved-wall links of one zone, ordered by wall global
+        /// index then direction.  The fluid cell owns the link, and the wall is
+        /// its memory neighbour on the -c(direction) side.
+        template <class Lattice>
+        inline void append_curved_links(std::vector<core::SurfaceData> &out,
+                                        const IGeometryIndicator &indicator,
+                                        const core::Vector<core::real_t, 3> &domain_min,
+                                        const core::Vector<core::real_t, 3> &spacing,
+                                        const domain::FlagField &local_flags,
+                                        const domain::BlockGeometry &block_geometry,
+                                        const domain::GridGeometry &global_geometry,
+                                        const BlockScan &scan)
+        {
+            std::vector<OrderedLink> zone_links;
+            for (int lz = scan.inner_begin[2]; lz < scan.inner_end[2]; ++lz)
+            {
+                for (int ly = scan.inner_begin[1]; ly < scan.inner_end[1]; ++ly)
+                {
+                    for (int lx = scan.inner_begin[0]; lx < scan.inner_end[0]; ++lx)
+                    {
+                        const core::Index fluid_index = core::lattice_flat_index(
+                            core::LatticeIndex{lx, ly, lz}, scan.nx, scan.ny);
+                        if (local_flags.get_flag(fluid_index) != NodeFlag::FLUID)
+                            continue;
+                        const core::LatticeIndex fluid_global =
+                            block_geometry.to_global(core::LatticeIndex{lx, ly, lz});
+                        if (on_non_periodic_face<Lattice>(scan, fluid_global))
+                            continue;
+
+                        for (int direction = 0; direction < Lattice::Q; ++direction)
+                        {
+                            bool is_rest = true;
+                            for (int axis = 0; axis < Lattice::D; ++axis)
+                                is_rest = is_rest && (Lattice::c_at(direction, axis) == 0);
+                            if (is_rest)
+                                continue;
+                            core::LatticeIndex wall_cell;
+                            if (!memory_neighbor<Lattice>(scan, core::LatticeIndex{lx, ly, lz},
+                                                          direction, wall_cell))
+                                continue;
+                            const core::Index wall_index =
+                                core::lattice_flat_index(wall_cell, scan.nx, scan.ny);
+                            if (local_flags.get_flag(wall_index) != NodeFlag::SOLID_CURVED)
+                                continue;
+
+                            const core::LatticeIndex wall_global =
+                                block_geometry.to_global(wall_cell);
+                            core::SurfaceData link;
+                            link.wall_idx = wall_index;
+                            link.fluid_idx = fluid_index;
+                            link.direction = direction;
+                            LinkDetector<Lattice>::compute_surface_parameters(
+                                link, indicator, domain_min, spacing, wall_global, fluid_global);
+                            link.zone_id = 0;
+                            zone_links.push_back(
+                                {global_geometry.flat_index(wall_global), direction, link});
+                        }
+                    }
+                }
+            }
+            std::sort(zone_links.begin(), zone_links.end(), link_before);
+            out.reserve(out.size() + zone_links.size());
+            for (OrderedLink &entry : zone_links)
+                out.push_back(std::move(entry.link));
+        }
+
+        inline BlockScan make_scan(const domain::BlockDomain &block, const GridSpec &global_grid)
+        {
+            const domain::GridGeometry global_geometry(global_grid);
+            BlockScan scan;
+            scan.nx = static_cast<int>(block.nx());
+            scan.ny = static_cast<int>(block.ny());
+            scan.nz = static_cast<int>(block.nz());
+            scan.inner_begin[0] = static_cast<int>(block.inner_x_begin());
+            scan.inner_begin[1] = static_cast<int>(block.inner_y_begin());
+            scan.inner_begin[2] = static_cast<int>(block.inner_z_begin());
+            scan.inner_end[0] = static_cast<int>(block.inner_x_end());
+            scan.inner_end[1] = static_cast<int>(block.inner_y_end());
+            scan.inner_end[2] = static_cast<int>(block.inner_z_end());
+            scan.periodic = {global_geometry.periodic(0), global_geometry.periodic(1),
+                             global_geometry.periodic(2)};
+            scan.extent = {global_geometry.dims().x, global_geometry.dims().y,
+                           global_geometry.dims().z};
+            return scan;
+        }
+    } // namespace cut_link_detail
+
+    /// Curved-wall links of one zone on one block.
+    ///
+    /// The distribution representation's curved wall owns a single zone
+    /// indicator rather than the whole zone list, so it asks for exactly the
+    /// links that zone produces.  The scan, ordering and surface parameters
+    /// are the same as in build_block_cut_link_plan.
+    template <class Lattice>
+    BlockCutLinkPlan build_block_curved_links(const IGeometryIndicator &indicator,
+                                              const core::Vector<core::real_t, 3> &domain_min,
+                                              const core::Vector<core::real_t, 3> &spacing,
+                                              const domain::FlagField &local_flags,
+                                              const domain::BlockDomain &block,
+                                              const GridSpec &global_grid)
+    {
+        BlockCutLinkPlan result;
+        if (local_flags.num_nodes() != block.total_nodes())
+        {
+            result.error = "block " + std::to_string(block.block_id()) +
+                           " curved-wall inputs do not match its memory size";
+            return result;
+        }
+        const domain::GridGeometry global_geometry(global_grid);
+        const domain::BlockGeometry block_geometry(block, global_geometry);
+        const cut_link_detail::BlockScan scan = cut_link_detail::make_scan(block, global_grid);
+        cut_link_detail::append_curved_links<Lattice>(result.links, indicator, domain_min, spacing,
+                                                      local_flags, block_geometry, global_geometry,
+                                                      scan);
+        return result;
+    }
+
     /// Build the cut-link plan for one local block.
     ///
-    /// A link belongs to the block that owns its fluid node; the wall node is
-    /// resolved through the block memory (its halo or a wrapped periodic image)
-    /// while surface parameters use global lattice coordinates.  Link order
-    /// matches a global scan filtered to this block: half-way links ordered by
-    /// wall global index then direction, followed by curved links in zone order
+    /// A link belongs to the block that owns its fluid node.  The scan walks
+    /// the block's inner fluid cells and takes the wall as the memory
+    /// neighbour on the opposite side of each lattice direction, so a link
+    /// always joins two memory cells of this block that are actually adjacent
+    /// in the stored array — including the halo image at a periodic seam and
+    /// blocks whose memory spans more than one periodic image (halo thicker
+    /// than one cell).  Resolving the wall through a single global coordinate
+    /// cannot tell those images apart.
+    ///
+    /// Surface parameters use global lattice coordinates.  Link order matches
+    /// a global scan filtered to this block: half-way links ordered by wall
+    /// global index then direction, followed by curved links in zone order
     /// with the same per-zone ordering.
     template <class Lattice>
     BlockCutLinkPlan build_block_cut_link_plan(const std::vector<ZoneDescriptor> &zones,
@@ -103,148 +300,63 @@ namespace opencal::preprocessing
         const bool has_curved =
             std::any_of(zones.begin(), zones.end(), [](const ZoneDescriptor &zone)
                         { return zone.flag_type == NodeFlag::SOLID_CURVED && zone.indicator; });
-        const bool needs_periodic_image_check =
-            (periodic[0] && static_cast<int>(block.nx()) > extent[0]) ||
-            (periodic[1] && static_cast<int>(block.ny()) > extent[1]) ||
-            (periodic[2] && static_cast<int>(block.nz()) > extent[2]);
 
-        struct OrderedLink
-        {
-            core::Index wall_global = 0;
-            int direction = 0;
-            core::SurfaceData link;
-        };
-        const auto link_order = [](const OrderedLink &lhs, const OrderedLink &rhs)
-        {
-            if (lhs.wall_global != rhs.wall_global)
-                return lhs.wall_global < rhs.wall_global;
-            return lhs.direction < rhs.direction;
-        };
+        const cut_link_detail::BlockScan scan = cut_link_detail::make_scan(block, global_grid);
+        const int nx = scan.nx;
+        const int ny = scan.ny;
+        const int nz = scan.nz;
 
-        const auto format_cell = [](const core::LatticeIndex &cell)
+        std::vector<cut_link_detail::OrderedLink> half_way_links;
+        for (int lz = scan.inner_begin[2]; lz < scan.inner_end[2]; ++lz)
         {
-            return "(" + std::to_string(cell.x) + ", " + std::to_string(cell.y) + ", " +
-                   std::to_string(cell.z) + ")";
-        };
-        const auto on_non_periodic_face = [&](const std::array<int, 3> &coords)
-        {
-            for (int axis = 0; axis < Lattice::D; ++axis)
-                if (!periodic[axis] && (coords[axis] == 0 || coords[axis] == extent[axis] - 1))
-                    return true;
-            return false;
-        };
-        const auto canonical_wall_index = [&](const core::LatticeIndex &global_cell,
-                                              core::Index local_index,
-                                              core::Index &wall_index) -> bool
-        {
-            const domain::MemoryLookup lookup = block_geometry.to_memory(global_cell);
-            if (!lookup.ok())
+            for (int ly = scan.inner_begin[1]; ly < scan.inner_end[1]; ++ly)
             {
-                result.error = "cut link wall node " +
-                               std::to_string(global_geometry.flat_index(global_cell)) +
-                               " at global coordinate " + format_cell(global_cell) + " ";
-                if (lookup.status == domain::MemoryLookupStatus::Ambiguous)
-                    result.error += "has more than one periodic image in the memory of block " +
-                                    std::to_string(block.block_id());
-                else
-                    result.error +=
-                        "lies outside the memory of block " + std::to_string(block.block_id());
-                return false;
-            }
-            if (lookup.index != local_index)
-                return false;
-            wall_index = local_index;
-            return true;
-        };
-
-        std::vector<OrderedLink> half_way_links;
-        block_geometry.for_each_memory_cell(
-            [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
-                core::Index local_index)
-            {
-                if (!result.error.empty())
-                    return;
-                if (!global_geometry.box().contains(global_cell))
-                    return;
-                if (local_solid[static_cast<std::size_t>(local_index)] == 0)
-                    return;
-                core::Index wall_index = local_index;
-                if (needs_periodic_image_check &&
-                    !canonical_wall_index(global_cell, local_index, wall_index))
-                    return;
-
-                const std::array<int, 3> wall_coords{global_cell.x, global_cell.y, global_cell.z};
-                for (int direction = 0; direction < Lattice::Q; ++direction)
+                for (int lx = scan.inner_begin[0]; lx < scan.inner_end[0]; ++lx)
                 {
-                    bool is_rest = true;
-                    for (int axis = 0; axis < Lattice::D; ++axis)
-                        is_rest = is_rest && (Lattice::c_at(direction, axis) == 0);
-                    if (is_rest)
+                    const core::Index fluid_index =
+                        core::lattice_flat_index(core::LatticeIndex{lx, ly, lz}, nx, ny);
+                    if (local_solid[static_cast<std::size_t>(fluid_index)] != 0)
+                        continue;
+                    const core::LatticeIndex fluid_global =
+                        block_geometry.to_global(core::LatticeIndex{lx, ly, lz});
+                    if (cut_link_detail::on_non_periodic_face<Lattice>(scan, fluid_global))
                         continue;
 
-                    std::array<int, 3> fluid_coords = wall_coords;
-                    bool outside = false;
-                    for (int axis = 0; axis < Lattice::D; ++axis)
+                    for (int direction = 0; direction < Lattice::Q; ++direction)
                     {
-                        fluid_coords[axis] += Lattice::c_at(direction, axis);
-                        if (fluid_coords[axis] < 0)
-                        {
-                            if (!periodic[axis])
-                            {
-                                outside = true;
-                                break;
-                            }
-                            fluid_coords[axis] += extent[axis];
-                        }
-                        else if (fluid_coords[axis] >= extent[axis])
-                        {
-                            if (!periodic[axis])
-                            {
-                                outside = true;
-                                break;
-                            }
-                            fluid_coords[axis] -= extent[axis];
-                        }
-                    }
-                    if (outside || on_non_periodic_face(fluid_coords))
-                        continue;
+                        bool is_rest = true;
+                        for (int axis = 0; axis < Lattice::D; ++axis)
+                            is_rest = is_rest && (Lattice::c_at(direction, axis) == 0);
+                        if (is_rest)
+                            continue;
+                        core::LatticeIndex wall_cell;
+                        if (!cut_link_detail::memory_neighbor<Lattice>(
+                                scan, core::LatticeIndex{lx, ly, lz}, direction, wall_cell))
+                            continue;
+                        const core::Index wall_index = core::lattice_flat_index(wall_cell, nx, ny);
+                        if (local_solid[static_cast<std::size_t>(wall_index)] == 0)
+                            continue;
+                        if (has_curved &&
+                            local_flags.get_flag(wall_index) == NodeFlag::SOLID_CURVED)
+                            continue;
 
-                    const core::LatticeIndex fluid_global{fluid_coords[0], fluid_coords[1],
-                                                          fluid_coords[2]};
-                    if (!block_geometry.owns_inner(fluid_global))
-                        continue;
-                    const domain::MemoryLookup fluid_lookup =
-                        block_geometry.to_memory_unwrapped(fluid_global);
-                    if (!fluid_lookup.ok())
-                    {
-                        result.error = "cut link fluid node " +
-                                       std::to_string(global_geometry.flat_index(fluid_global)) +
-                                       " at global coordinate " + format_cell(fluid_global) +
-                                       " cannot be addressed in block " +
-                                       std::to_string(block.block_id());
-                        return;
+                        const core::LatticeIndex wall_global = block_geometry.to_global(wall_cell);
+                        core::SurfaceData link;
+                        link.wall_idx = wall_index;
+                        link.fluid_idx = fluid_index;
+                        link.direction = direction;
+                        link.q = core::real_t(0.5);
+                        link.zone_id = 0;
+                        half_way_links.push_back(
+                            {global_geometry.flat_index(wall_global), direction, link});
                     }
-                    if (local_solid[static_cast<std::size_t>(fluid_lookup.index)] != 0)
-                        continue;
-                    if (has_curved && local_flags.get_flag(wall_index) == NodeFlag::SOLID_CURVED)
-                        continue;
-
-                    core::SurfaceData link;
-                    link.wall_idx = wall_index;
-                    link.fluid_idx = fluid_lookup.index;
-                    link.direction = direction;
-                    link.q = core::real_t(0.5);
-                    link.zone_id = 0;
-                    half_way_links.push_back(
-                        {global_geometry.flat_index(global_cell), direction, link});
                 }
-            });
-        if (!result.error.empty())
-            return result;
+            }
+        }
 
-        std::sort(half_way_links.begin(), half_way_links.end(), link_order);
+        std::sort(half_way_links.begin(), half_way_links.end(), cut_link_detail::link_before);
         result.links.reserve(half_way_links.size());
-        for (OrderedLink &entry : half_way_links)
+        for (cut_link_detail::OrderedLink &entry : half_way_links)
             result.links.push_back(std::move(entry.link));
 
         if (!has_curved)
@@ -254,95 +366,9 @@ namespace opencal::preprocessing
         {
             if (zone.flag_type != NodeFlag::SOLID_CURVED || !zone.indicator)
                 continue;
-
-            std::vector<OrderedLink> zone_links;
-            block_geometry.for_each_memory_cell(
-                [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
-                    core::Index local_index)
-                {
-                    if (!result.error.empty())
-                        return;
-                    if (!global_geometry.box().contains(global_cell))
-                        return;
-                    if (local_flags.get_flag(local_index) != NodeFlag::SOLID_CURVED)
-                        return;
-                    core::Index wall_index = local_index;
-                    if (needs_periodic_image_check &&
-                        !canonical_wall_index(global_cell, local_index, wall_index))
-                        return;
-
-                    const std::array<int, 3> wall_coords{global_cell.x, global_cell.y,
-                                                         global_cell.z};
-                    for (int direction = 0; direction < Lattice::Q; ++direction)
-                    {
-                        bool is_rest = true;
-                        for (int axis = 0; axis < Lattice::D; ++axis)
-                            is_rest = is_rest && (Lattice::c_at(direction, axis) == 0);
-                        if (is_rest)
-                            continue;
-
-                        std::array<int, 3> fluid_coords = wall_coords;
-                        bool usable = true;
-                        for (int axis = 0; axis < Lattice::D; ++axis)
-                        {
-                            fluid_coords[axis] += Lattice::c_at(direction, axis);
-                            if (fluid_coords[axis] < 0 || fluid_coords[axis] >= extent[axis])
-                            {
-                                if (!periodic[axis])
-                                {
-                                    usable = false;
-                                    break;
-                                }
-                                fluid_coords[axis] =
-                                    (fluid_coords[axis] + extent[axis]) % extent[axis];
-                            }
-                            if (!periodic[axis] &&
-                                (fluid_coords[axis] == 0 || fluid_coords[axis] == extent[axis] - 1))
-                            {
-                                usable = false;
-                                break;
-                            }
-                        }
-                        if (!usable)
-                            continue;
-
-                        const core::LatticeIndex fluid_global{fluid_coords[0], fluid_coords[1],
-                                                              fluid_coords[2]};
-                        if (!block_geometry.owns_inner(fluid_global))
-                            continue;
-                        const domain::MemoryLookup fluid_lookup =
-                            block_geometry.to_memory_unwrapped(fluid_global);
-                        if (!fluid_lookup.ok())
-                        {
-                            result.error =
-                                "cut link fluid node " +
-                                std::to_string(global_geometry.flat_index(fluid_global)) +
-                                " at global coordinate " + format_cell(fluid_global) +
-                                " cannot be addressed in block " + std::to_string(block.block_id());
-                            return;
-                        }
-                        if (local_flags.get_flag(fluid_lookup.index) != NodeFlag::FLUID)
-                            continue;
-
-                        core::SurfaceData link;
-                        link.wall_idx = wall_index;
-                        link.fluid_idx = fluid_lookup.index;
-                        link.direction = direction;
-                        LinkDetector<Lattice>::compute_surface_parameters(
-                            link, *zone.indicator, zone.domain_min, zone.dx, global_cell,
-                            fluid_global);
-                        link.zone_id = 0;
-                        zone_links.push_back(
-                            {global_geometry.flat_index(global_cell), direction, link});
-                    }
-                });
-            if (!result.error.empty())
-                return result;
-
-            std::sort(zone_links.begin(), zone_links.end(), link_order);
-            result.links.reserve(result.links.size() + zone_links.size());
-            for (OrderedLink &entry : zone_links)
-                result.links.push_back(std::move(entry.link));
+            cut_link_detail::append_curved_links<Lattice>(result.links, *zone.indicator,
+                                                          zone.domain_min, zone.dx, local_flags,
+                                                          block_geometry, global_geometry, scan);
         }
 
         return result;

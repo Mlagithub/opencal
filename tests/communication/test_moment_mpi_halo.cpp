@@ -1167,7 +1167,7 @@ TEST(MomentMpiHalo, RejectsMalformedHaloTopology)
     EXPECT_THROW(halo.init(ptrs, infos, nullptr), ::opencal::ConfigValidationFailed);
 }
 
-TEST(MomentMpiHalo, InitRejectsNonUniformAmrResolutionRatio)
+TEST(MomentMpiHalo, InitRejectsNonPowerOfTwoAmrResolutionRatio)
 {
     using Lattice = core::lattice::D3Q27;
     domain::BlockDecompositionSpec spec;
@@ -1177,7 +1177,7 @@ TEST(MomentMpiHalo, InitRejectsNonUniformAmrResolutionRatio)
     std::vector<std::vector<Index>> ranks{{0, 1}};
     auto infos = communication::HaloTopologyBuilder::build(forest, ranks, LatticeTag::D3Q27);
     ASSERT_FALSE(infos[0].local_halos.empty());
-    infos[0].local_halos.begin()->second.resolution_ratio = 2;
+    infos[0].local_halos.begin()->second.resolution_ratio = 3;
 
     auto blocks0 = make_d3_block(infos[0].block);
     auto blocks1 = make_d3_block(infos[1].block);
@@ -1906,7 +1906,7 @@ TEST(MpiHaloExchange, DevicePathBatchesSynchronizationPerPhase)
     EXPECT_EQ(sync_calls, 2);
 }
 
-TEST(MpiHaloExchange, InitRejectsNonUniformAmrResolutionRatio)
+TEST(MpiHaloExchange, InitRejectsNonPowerOfTwoAmrResolutionRatio)
 {
     domain::BlockDecompositionSpec spec;
     spec.blocks = {2, 1, 1};
@@ -1916,7 +1916,7 @@ TEST(MpiHaloExchange, InitRejectsNonUniformAmrResolutionRatio)
     auto infos = communication::HaloTopologyBuilder::build(forest, ranks, LatticeTag::D3Q27);
     ASSERT_EQ(infos.size(), 2u);
     ASSERT_FALSE(infos[0].communication_halos.empty());
-    infos[0].communication_halos.begin()->second.resolution_ratio = 2;
+    infos[0].communication_halos.begin()->second.resolution_ratio = 3;
 
     opencal::pipeline::LocalDomain local_domain;
     local_domain.blocks.push_back(infos[0]);

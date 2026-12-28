@@ -28,7 +28,8 @@ namespace opencal::domain
         static DecompositionTopology build(
             std::vector<BlockDomain> global_blocks, std::vector<BlockDomain> local_blocks,
             std::vector<int> owner_ranks, const GridGeometry &grid,
-            const std::vector<core::Index> *local_storage_nodes = nullptr, int local_rank = -1)
+            const std::vector<core::Index> *local_storage_nodes = nullptr, int local_rank = -1,
+            bool allow_partial_coverage = false)
         {
             ASSERT_ENSURE(!global_blocks.empty(), ConfigValidationFailed, "DecompositionTopology",
                           "block layout has no global block");
@@ -142,11 +143,13 @@ namespace opencal::domain
                         std::to_string(storage->global_blocks[*previous].block_id()) + " and " +
                         std::to_string(storage->global_blocks[index].block_id()) + " overlap");
             }
-            ASSERT_ENSURE(covered_volume == static_cast<core::Index>(storage->grid.box().volume()),
-                          ConfigValidationFailed, "DecompositionTopology",
-                          "global block interiors do not cover the global domain (covered " +
-                              std::to_string(covered_volume) + " of " +
-                              std::to_string(storage->grid.box().volume()) + " cells)");
+            if (!allow_partial_coverage)
+                ASSERT_ENSURE(covered_volume ==
+                                  static_cast<core::Index>(storage->grid.box().volume()),
+                              ConfigValidationFailed, "DecompositionTopology",
+                              "global block interiors do not cover the global domain (covered " +
+                                  std::to_string(covered_volume) + " of " +
+                                  std::to_string(storage->grid.box().volume()) + " cells)");
 
             if (local_rank >= 0)
             {

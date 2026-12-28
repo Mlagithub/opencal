@@ -1,0 +1,34 @@
+# 2D Taylor-Green Vortex with static two-level refinement
+# The box [0.25, 0.75]^2 is refined at twice the base resolution.  The
+# refinement region is coupled to the background grid at the interface and
+# the coarse/fine mass and momentum stay conserved across the interface.
+Domain:
+  Resolution: 16
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+  Refinement:
+    Min: [0.25, 0.25, 0.0]
+    Max: [0.75, 0.75, 0.0]
+    Ratio: 2
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+  Representation: "Moment"
+
+InitialCondition:
+  type: "TaylorGreenVortex"
+  u0: 0.05
+
+Execution:
+  MaxSteps: 20
+  Backend: "CpuSerial"
+  Convergence:
+    Enabled: false
+  Observers:
+    - type: "FieldSnapshot"
+      interval: 20
+
+Zones: []

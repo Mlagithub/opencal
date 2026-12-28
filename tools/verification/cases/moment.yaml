@@ -938,3 +938,53 @@ cases:
       - { field: split_a_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱与单块数值一致" }
       - { field: split_b_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱重复运行 a/b 一致" }
       - { field: split_c_max_abs, op: "abs<=", limit: 1.0e-12, what: "多 rank 能谱重复运行 a/c 一致" }
+
+  - name: thermal_convection_moment_decomposition
+    tier: B
+    config: examples/thermal/rayleigh_benard_2d_ra1e5.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Domain.Resolution: 8
+      Physics.Representation: "Moment"
+      Execution.MaxSteps: 5
+      Execution.Backend: CpuOmp
+      Execution.Threads: 1
+      Execution.Convergence.Enabled: false
+      "Execution.Observers[0].interval": 5
+      "Execution.Observers[1].interval": 1000
+      "Execution.Observers[2].interval": 1000
+    runs:
+      - name: single
+        ranks: 1
+      - name: split4
+        ranks: 4
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 2
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: split4_max_abs, op: "abs<=", limit: 0.0, what: "Moment 热对流单块与 4 块内区逐位一致" }
+      - { field: split4_bit_diff, op: "abs<=", limit: 0.0, what: "Moment 热对流单块与 4 块内区逐值相同" }
+
+  - name: refinement_tgv_2d_decomposition
+    tier: B
+    config: examples/flow/tgv_2d_refinement.yaml
+    timeout: 300
+    omp_threads: 1
+    overrides:
+      Execution.MaxSteps: 5
+      "Execution.Observers[0].interval": 5
+    runs:
+      - name: single
+        ranks: 1
+      - name: split2
+        ranks: 2
+        overrides:
+          "Domain.Decomposition.Blocks[0]": 2
+          "Domain.Decomposition.Blocks[1]": 1
+          "Domain.Decomposition.Blocks[2]": 1
+    metric: field_snapshot_parity
+    checks:
+      - { field: split2_max_abs, op: "abs<=", limit: 1e-12, what: "加密算例单块与 2 rank 粗层快照一致（通量修正全局归约的舍入差）" }

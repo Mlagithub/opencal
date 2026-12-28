@@ -34,12 +34,14 @@ add_executable(opencal_tests
     test_force_accumulator.cpp
     test_moment_kernel.cpp
     test_grid_transfer_operator.cpp
+    test_refinement_config.cpp
     test_level_hierarchy.cpp
     test_moment_boundaries.cpp
     test_moment_pressure_outlet.cpp
     test_moment_block_assembly.cpp
     test_domain_geometry.cpp
     test_preprocessing_blocks.cpp
+    test_mpi_failure_propagation.cpp
     test_cut_link_plan.cpp
     test_domain_scalability.cpp
     test_face_direction.cpp
@@ -196,6 +198,14 @@ if(Python3_Interpreter_FOUND)
                     ${MPIEXEC_EXECUTABLE})
         set_tests_properties(CutLinkGeometryParity
             PROPERTIES TIMEOUT 300)
+        add_test(
+            NAME MpiFailurePropagation
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/tests/verify_mpi_failure_propagation.py
+                    $<TARGET_FILE:opencal_tests>
+                    ${MPIEXEC_EXECUTABLE})
+        set_tests_properties(MpiFailurePropagation
+            PROPERTIES TIMEOUT 120)
     endif()
 else()
     message(STATUS "Python 3 not found; skipping the optional geometry layer dependency gate")

@@ -628,7 +628,7 @@ LesDecomposedFixture<Lattice, SgsModel> make_les_decomposed(
             block->kernel->set_collision(std::move(op), collision);
         }
         block->kernel->set_owned_mask(std::move(owned));
-        block->update_nodes = block->kernel->interior_nodes();
+        block->refresh_update_nodes();
         blocks.push_back(std::move(block));
     }
 

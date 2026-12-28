@@ -807,3 +807,120 @@ TEST(GridTransfer, PdfTransferMatchesMomentTransfer)
                         direct_field.pi_component(node, component), kPdfTol);
     }
 }
+
+TEST(GridTransfer, NodeListVariantsMatchWholeBlockAndLeaveOtherNodesUntouched)
+{
+    using Lattice = core::lattice::D2Q9;
+    constexpr int D = Lattice::D;
+    constexpr int n_pi = moment::MomentLayout<D>::n_pi;
+    using Storage = moment::MomentStorage<D, real_t, real_t>;
+    using View = moment::MomentView<D, real_t, real_t>;
+
+    const domain::BlockDomain coarse_domain =
+        make_domain(0, 8, 8, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+    const domain::BlockDomain fine_domain =
+        make_domain(1, 16, 16, 1, 0, 0, 0, 0, 0, 0, 1, false, false, false);
+    Storage coarse_storage(coarse_domain.total_nodes());
+    Storage fine_full_storage(fine_domain.total_nodes());
+    Storage fine_nodes_storage(fine_domain.total_nodes());
+    View coarse_view(coarse_storage.current());
+    View fine_full_view(fine_full_storage.current());
+    View fine_nodes_view(fine_nodes_storage.current());
+
+    for (Index node = 0; node < coarse_view.num_nodes(); ++node)
+    {
+        const int lx = static_cast<int>(node % 8);
+        const int ly = static_cast<int>(node / 8);
+        const real_t x = static_cast<real_t>(lx) + real_t(0.5);
+        const real_t y = static_cast<real_t>(ly) + real_t(0.5);
+        coarse_view.set_rho(node, SineField::rho(x / real_t(8), y / real_t(8)));
+        coarse_view.set_u(node, 0, SineField::ux(x / real_t(8), y / real_t(8)));
+        coarse_view.set_u(node, 1, SineField::uy(x / real_t(8), y / real_t(8)));
+        for (int component = 0; component < n_pi; ++component)
+            coarse_view.set_pi(node, component, real_t(0));
+    }
+    fill_uniform<D>(fine_full_view, real_t(5), std::array<real_t, D>{}, real_t(3));
+    fill_uniform<D>(fine_nodes_view, real_t(5), std::array<real_t, D>{}, real_t(3));
+
+    const std::vector<std::uint8_t> no_solid;
+    const auto coarse_grid = make_transfer_grid(coarse_domain, no_solid);
+    const auto fine_grid = make_transfer_grid(fine_domain, no_solid);
+    auto coarse_field = make_transfer_field(coarse_view);
+    auto fine_full_field = make_transfer_field(fine_full_view);
+    auto fine_nodes_field = make_transfer_field(fine_nodes_view);
+    communication::ConservativeGridTransferOperator transfer(real_t(0.8), real_t(0.7));
+
+    std::vector<Index> fine_nodes;
+    for (Index node = 0; node < fine_full_view.num_nodes(); ++node)
+        if (node % 3 == 0)
+            fine_nodes.push_back(node);
+    transfer.prolongate(coarse_grid, coarse_field, fine_grid, fine_full_field);
+    transfer.prolongate_nodes(coarse_grid, coarse_field, fine_grid, fine_nodes_field, fine_nodes);
+
+    std::vector<std::uint8_t> updated(static_cast<std::size_t>(fine_full_view.num_nodes()), 0);
+    for (const Index node : fine_nodes)
+        updated[static_cast<std::size_t>(node)] = 1;
+    for (Index node = 0; node < fine_full_view.num_nodes(); ++node)
+    {
+        if (updated[static_cast<std::size_t>(node)])
+        {
+            EXPECT_EQ(fine_nodes_view.rho(node), fine_full_view.rho(node));
+            EXPECT_EQ(fine_nodes_view.u(node, 0), fine_full_view.u(node, 0));
+            EXPECT_EQ(fine_nodes_view.u(node, 1), fine_full_view.u(node, 1));
+        }
+        else
+        {
+            EXPECT_EQ(fine_nodes_view.rho(node), real_t(5));
+            EXPECT_EQ(fine_nodes_view.u(node, 0), real_t(0));
+            EXPECT_EQ(fine_nodes_view.pi(node, 0), real_t(3));
+        }
+    }
+
+    // Restriction over a coarse node subset matches the whole-block result.
+    Storage fine_source_storage(fine_domain.total_nodes());
+    View fine_source(fine_source_storage.current());
+    for (Index node = 0; node < fine_source.num_nodes(); ++node)
+    {
+        const int lx = static_cast<int>(node % 16);
+        const int ly = static_cast<int>(node / 16);
+        const real_t x = (static_cast<real_t>(lx) + real_t(0.5)) / real_t(16);
+        const real_t y = (static_cast<real_t>(ly) + real_t(0.5)) / real_t(16);
+        fine_source.set_rho(node, SineField::rho(x, y));
+        fine_source.set_u(node, 0, SineField::ux(x, y));
+        fine_source.set_u(node, 1, SineField::uy(x, y));
+        for (int component = 0; component < n_pi; ++component)
+            fine_source.set_pi(node, component, real_t(0));
+    }
+    auto fine_source_field = make_transfer_field(fine_source);
+    Storage coarse_full_storage(coarse_domain.total_nodes());
+    Storage coarse_nodes_storage(coarse_domain.total_nodes());
+    View coarse_full(coarse_full_storage.current());
+    View coarse_nodes(coarse_nodes_storage.current());
+    fill_uniform<D>(coarse_full, real_t(2), std::array<real_t, D>{}, real_t(0));
+    fill_uniform<D>(coarse_nodes, real_t(2), std::array<real_t, D>{}, real_t(0));
+    auto coarse_full_field = make_transfer_field(coarse_full);
+    auto coarse_nodes_field = make_transfer_field(coarse_nodes);
+    std::vector<Index> coarse_nodes_list;
+    for (Index node = 0; node < coarse_full.num_nodes(); ++node)
+        if (node % 2 == 0)
+            coarse_nodes_list.push_back(node);
+    transfer.restrict(fine_grid, fine_source_field, coarse_grid, coarse_full_field);
+    transfer.restrict_nodes(fine_grid, fine_source_field, coarse_grid, coarse_nodes_field,
+                            coarse_nodes_list);
+    std::vector<std::uint8_t> updated_coarse(static_cast<std::size_t>(coarse_full.num_nodes()), 0);
+    for (const Index node : coarse_nodes_list)
+        updated_coarse[static_cast<std::size_t>(node)] = 1;
+    for (Index node = 0; node < coarse_full.num_nodes(); ++node)
+    {
+        if (updated_coarse[static_cast<std::size_t>(node)])
+        {
+            EXPECT_EQ(coarse_nodes.rho(node), coarse_full.rho(node));
+            EXPECT_EQ(coarse_nodes.u(node, 0), coarse_full.u(node, 0));
+            EXPECT_EQ(coarse_nodes.u(node, 1), coarse_full.u(node, 1));
+        }
+        else
+        {
+            EXPECT_EQ(coarse_nodes.rho(node), real_t(2));
+        }
+    }
+}

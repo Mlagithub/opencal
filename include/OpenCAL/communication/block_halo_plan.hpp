@@ -56,6 +56,16 @@ namespace opencal::communication
                                 int direction, std::vector<core::Index> &send_nodes,
                                 std::vector<core::Index> &recv_nodes);
 
+    /// Variant with the axes that actually cross into the neighbour block.
+    /// A block can carry a halo on an axis without having a same-level
+    /// neighbour on that axis (coarse/fine interface); diagonal directions
+    /// must then keep the full extent on that axis instead of shrinking to a
+    /// corner.
+    void append_halo_face_nodes(const domain::BlockDomain &block, LatticeTag lattice_tag,
+                                int direction, std::vector<core::Index> &send_nodes,
+                                std::vector<core::Index> &recv_nodes,
+                                const core::LatticeIndex &active_delta);
+
     class BlockHaloPlan
     {
       public:

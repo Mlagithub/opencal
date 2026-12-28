@@ -45,7 +45,7 @@ BASELINE_FORMAT = "opencal-refactor-baseline-v1"
 REFERENCE_FORMAT = "opencal-refactor-reference-v1"
 REFERENCE_MAGIC = b"OCALREF1"
 DEFAULT_BUILD_DIR = ROOT / "build" / "cpu-release"
-DEFAULT_MPIEXEC = Path("C:/Program Files/Microsoft MPI/Bin/mpiexec.exe")
+MPIEXEC_ENV = "OPENCAL_MPIEXEC"
 PHYSICS_PATHS = [
     "include",
     "src",
@@ -531,16 +531,23 @@ def _atomic_write_files(entries: list[tuple[Path, bytes]]) -> None:
 
 
 def _resolve_mpiexec(explicit: str | None) -> str:
+    """定位 MPI 启动器：命令行参数 > 环境变量 OPENCAL_MPIEXEC > PATH 查找。"""
     if explicit:
         path = Path(explicit)
         if not path.exists():
             raise BaselineError(f"找不到 MPI 启动器 {path}")
         return str(path)
-    if DEFAULT_MPIEXEC.exists():
-        return str(DEFAULT_MPIEXEC)
+    from_env = os.environ.get(MPIEXEC_ENV)
+    if from_env:
+        path = Path(from_env)
+        if not path.exists():
+            raise BaselineError(f"{MPIEXEC_ENV} 指向的 MPI 启动器不存在：{path}")
+        return str(path)
     found = shutil.which("mpiexec") or shutil.which("mpirun")
     if found is None:
-        raise BaselineError("找不到 mpiexec/mpirun，无法运行多 rank 基线")
+        raise BaselineError(
+            "找不到 mpiexec/mpirun，无法运行多 rank 基线；用 --mpiexec 或环境变量 "
+            f"{MPIEXEC_ENV} 指定路径")
     return found
 
 
@@ -866,7 +873,7 @@ def main() -> int:
     parser.add_argument(
         "--mpiexec",
         default=None,
-        help="MPI 启动器路径（默认使用本机 Microsoft MPI 路径）",
+        help="MPI 启动器路径（默认取环境变量 OPENCAL_MPIEXEC，再退回 PATH 里的 mpiexec/mpirun）",
     )
     parser.add_argument(
         "--case",

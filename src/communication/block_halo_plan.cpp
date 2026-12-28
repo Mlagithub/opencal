@@ -45,20 +45,31 @@ namespace opencal::communication
             return flow;
         }
 
-        void validate_uniform_resolution(const std::vector<MpiBlockInfo> &infos)
+        bool is_power_of_two(core::Index value)
+        {
+            return value > 0 && (value & (value - 1)) == 0;
+        }
+
+        /// Refinement ratios are accepted when each side is a power of two and
+        /// at least one side is one, i.e. the resolution ratio is 2^k, 2^-k or
+        /// 1.  The uniform 1:1 exchange remains the common case.
+        void validate_refinement_ratios(const std::vector<MpiBlockInfo> &infos)
         {
             for (const auto &info : infos)
             {
                 auto validate_ratio = [&](const auto &entry)
                 {
                     const auto &halo = entry.second;
-                    ASSERT_ENSURE(halo.resolution_ratio == 1 && halo.resolution_denom == 1,
-                                  ConfigValidationFailed, "BlockHaloPlan",
+                    const bool ratio_ok =
+                        is_power_of_two(halo.resolution_ratio) &&
+                        is_power_of_two(halo.resolution_denom) &&
+                        (halo.resolution_ratio == 1 || halo.resolution_denom == 1);
+                    ASSERT_ENSURE(ratio_ok, ConfigValidationFailed, "BlockHaloPlan",
                                   "block " + std::to_string(info.block.block_id()) + " direction " +
                                       std::to_string(entry.first) + " declares resolution ratio " +
                                       std::to_string(halo.resolution_ratio) + ":" +
                                       std::to_string(halo.resolution_denom) +
-                                      "; only 1:1 uniform refinement is supported");
+                                      "; only power-of-two refinement ratios are supported");
                 };
                 for (const auto &entry : info.communication_halos)
                     validate_ratio(entry);
@@ -153,7 +164,18 @@ namespace opencal::communication
                                 int direction, std::vector<core::Index> &send_nodes,
                                 std::vector<core::Index> &recv_nodes)
     {
-        const core::LatticeIndex delta = lattice_offset(lattice_tag, direction);
+        append_halo_face_nodes(block, lattice_tag, direction, send_nodes, recv_nodes,
+                               lattice_offset(lattice_tag, direction));
+    }
+
+    void append_halo_face_nodes(const domain::BlockDomain &block, LatticeTag lattice_tag,
+                                int direction, std::vector<core::Index> &send_nodes,
+                                std::vector<core::Index> &recv_nodes,
+                                const core::LatticeIndex &active_delta)
+    {
+        (void)lattice_tag;
+        (void)direction;
+        const core::LatticeIndex delta = active_delta;
         if (delta.x == 0 && delta.y == 0 && delta.z == 0)
             return;
 
@@ -179,7 +201,7 @@ namespace opencal::communication
 
     BlockHaloPlan BlockHaloPlan::from_block_infos(const std::vector<MpiBlockInfo> &infos)
     {
-        validate_uniform_resolution(infos);
+        validate_refinement_ratios(infos);
 
         BlockHaloPlan plan;
         std::vector<domain::BlockId> local_ids;
@@ -401,12 +423,14 @@ namespace opencal::communication
                                   " is missing from the global block set");
                 const domain::BlockDomain &neighbor_domain =
                     topology.global_block(*neighbor_global);
-                ASSERT_ENSURE(neighbor_domain.level() == block.level(), ConfigValidationFailed,
+                const int level_gap = neighbor_domain.level() - block.level();
+                ASSERT_ENSURE(level_gap >= -30 && level_gap <= 30, ConfigValidationFailed,
                               "BlockHaloPlan",
                               "block " + std::to_string(local_id.value()) +
-                                  " declares a different refinement level from neighbour block " +
+                                  " declares an unsupported refinement level gap of " +
+                                  std::to_string(level_gap) + " from neighbour block " +
                                   std::to_string(neighbor_id->value()) +
-                                  "; only 1:1 uniform refinement is supported");
+                                  "; refinement ratios must be powers of two");
 
                 std::vector<core::Index> send_nodes;
                 std::vector<core::Index> recv_nodes;

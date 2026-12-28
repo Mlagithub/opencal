@@ -53,7 +53,9 @@ StepOutcome Driver::execute_step(core::IStepScheme& scheme)
 
 void Driver::configure_levels(const domain::BlockForest &forest,
                               std::vector<LevelSchemeBinding> levels,
-                              std::function<void()> synchronize)
+                              std::function<void()> synchronize,
+                              std::function<void()> before_coarse_step,
+                              std::function<void(int, int, int)> before_substep)
 {
     ASSERT_ENSURE(!forest.blocks().empty(), ConfigValidationFailed, "Driver",
                   "a level hierarchy needs at least one block in the forest");
@@ -100,6 +102,8 @@ void Driver::configure_levels(const domain::BlockForest &forest,
                                                  binding.scheme->current_parity()});
     }
     level_sync_ = std::move(synchronize);
+    level_before_coarse_ = std::move(before_coarse_step);
+    level_before_substep_ = std::move(before_substep);
     level_sync_pending_ = true;
     step_ = level_clocks_.front().step;
     parity_ = level_clocks_.front().parity;
@@ -158,11 +162,19 @@ StepOutcome Driver::execute_hierarchy_step()
                 level_sync_();
             level_sync_pending_ = false;
         }
+        if (level_before_coarse_)
+            level_before_coarse_();
         for (const LevelPlan &plan : levels_)
         {
             const core::Index substeps = core::Index(1) << static_cast<unsigned>(plan.level);
             for (core::Index substep = 0; substep < substeps; ++substep)
             {
+                // Fine substeps see the coarse state interpolated to their own
+                // physical time: substep k starts at (k+1)/substeps of the
+                // coarse step.
+                if (plan.level > 0 && level_before_substep_)
+                    level_before_substep_(plan.level, static_cast<int>(substep + 1),
+                                          static_cast<int>(substeps));
                 if (!run_scheme_step(*plan.scheme))
                 {
                     completed = false;

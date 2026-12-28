@@ -53,17 +53,18 @@ TEST(MomentScheme, Schedule) {
     scheme::MomentScheme<Lattice> scheme(std::move(simulation), perf);
 
     const auto stages = scheme.schedule().stages();
-    EXPECT_EQ(stages.size(), 8u);
-    if (stages.size() == 8u)
+    EXPECT_EQ(stages.size(), 9u);
+    if (stages.size() == 9u)
     {
         EXPECT_EQ(stages[0], StepStage::Reconstruct);
         EXPECT_EQ(stages[1], StepStage::Collide);
         EXPECT_EQ(stages[2], StepStage::BeginHalo);
-        EXPECT_EQ(stages[3], StepStage::EndHalo);
-        EXPECT_EQ(stages[4], StepStage::Stream);
-        EXPECT_EQ(stages[5], StepStage::ApplyBoundary);
-        EXPECT_EQ(stages[6], StepStage::EvaluateMoments);
-        EXPECT_EQ(stages[7], StepStage::Swap);
+        EXPECT_EQ(stages[3], StepStage::StreamInterior);
+        EXPECT_EQ(stages[4], StepStage::EndHalo);
+        EXPECT_EQ(stages[5], StepStage::Stream);
+        EXPECT_EQ(stages[6], StepStage::ApplyBoundary);
+        EXPECT_EQ(stages[7], StepStage::EvaluateMoments);
+        EXPECT_EQ(stages[8], StepStage::Swap);
     }
 }
 
@@ -167,6 +168,7 @@ TEST(MomentScheme, SweepHostMapsWrappedPhasesInOrder) {
         return false;
     };
     EXPECT_TRUE(has_label(scheme.sweeps_for(SweepPhase::InnerCollision), "moment:collide"));
+    EXPECT_TRUE(has_label(scheme.sweeps_for(SweepPhase::InteriorStream), "moment:gather_interior"));
     EXPECT_TRUE(has_label(scheme.sweeps_for(SweepPhase::OuterCollision), "moment:gather"));
     EXPECT_TRUE(has_label(scheme.sweeps_for(SweepPhase::Boundary), "moment:cut_link_wall"));
     EXPECT_TRUE(has_label(scheme.sweeps_for(SweepPhase::PostCollision), "moment:state_finite"));

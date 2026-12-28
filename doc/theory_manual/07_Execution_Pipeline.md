@@ -21,7 +21,7 @@ $$ \text{Phase A (Pre-collision)} \rightarrow \text{Halo Exchange} \rightarrow \
 
 > **核心文件**：
 > - [simulation.cpp](../../src/pipeline/simulation.cpp) — `init()` / `step()` / `run_to()` / `run()`
-> - [scheduler.cpp](../../src/pipeline/scheduler.cpp) — `execute_step()` 三阶段调度
+> - [driver.cpp](../../src/pipeline/driver.cpp) / [sweep_scheduler.cpp](../../include/OpenCAL/pipeline/sweep_scheduler.hpp) — `execute_step()` 阶段调度与 sweep 分桶
 > - [sweeps.hpp](../../include/OpenCAL/pipeline/sweeps.hpp) — 5 种 Sweep 适配器
 > - [relaxation_kernel.hpp](../../include/OpenCAL/dynamics/relaxation/relaxation_kernel.hpp) — Gather-then-Collapse 内核
 
@@ -146,91 +146,37 @@ sequenceDiagram
 
 ---
 
-### 7.3 单个时间步：三阶段调度
+### 7.3 单个时间步：阶段调度
+
+`Driver::execute_step()` 按 `IStepScheme::schedule()` 声明的顺序逐个调用 `scheme.execute(stage, …)`；PDF 的 `PdfScheme` 默认顺序是：
+
+`Reconstruct → BeginHalo → InnerCollision → EndHalo → ApplyBoundary → OuterCollision → EvaluateMoments → Swap`
 
 ```mermaid
 flowchart TD
-    START["execute_step() 入口<br/>parity = time_step_.parity()"]
-
-    START --> CLEAR["🧹 Step 0: 清空所有 ForceView<br/>for ff in force_fields_: fill(0.0)"]
-
-    CLEAR --> PHASE_A["🔵 Phase A: PRE-COLLISION"]
-    PHASE_A --> A_DETAIL["for sweep in pre_collision_sweeps_:<br/>sweep->execute(parity, step)"]
-    A_DETAIL --> A_SC["┌─ Shan-Chen: ShanChenForceSweep (ISweep)<br/>│  execute(parity, step)<br/>│  ① 计算所有节点的 ψ(ρ) = eos.psi(rho)<br/>│  ② F = -G·ψ(x)·Σwᵢ·ψ(x+cᵢ)·cᵢ<br/>│  ③ F += gravity<br/>│  ④ force_field->set_force(idx, F)<br/>└─ Boussinesq: F = gβ(T-Tref)·ĝ → ForceView"]
-
-    A_SC --> HALO_START["📡 beginHaloExchange(parity)<br/>非阻塞 MPI: 发送边界层 PDF"]
-    HALO_START --> HALO_END["📡 endHaloExchange()<br/>等待 MPI 通信完成并将数据解包"]
-
-    HALO_END --> PHASE_B1["🟢 Phase B1: BOUNDARIES<br/>⚠️ Pull 硬约束：必须在碰撞前"]
-    PHASE_B1 --> B1_DETAIL["for sweep in boundary_sweeps_:<br/>sweep->execute(parity, step)"]
-    B1_DETAIL --> B1_BC["┌─ BounceBack<L>::apply(parity)<br/>│  for wall_idx: for dir i:<br/>│    若邻居是 FLUID: fᵢ(wall) = f_opp[i](fluid)<br/>├─ ZouHeVelocityInlet<L>::apply(parity)<br/>│  给定 u_inlet, ρ: 重填未知方向 PDF<br/>└─ Periodic<L>::apply(parity)<br/>   f(边界) = f(对侧边界)"]
-
-    B1_BC --> PHASE_B2["🟡 Phase B2: INNER COLLISION<br/>(>90% 节点，纯加法，零分支)"]
-    PHASE_B2 --> B2_DETAIL["for sweep in inner_collision_sweeps_:<br/>DynamicsSweep::execute() → IStepScheme::execute(Update)"]
-    B2_DETAIL --> B2_KERNEL["┌─ CpuOmp::execute(indices, lambda)<br/>│  #pragma omp parallel for<br/>│  for idx in inner_nodes:<br/>│    PullEngine::collide_and_stream_batch(indices, parity)<br/>│      └─ collision_op->relax(pdfs, indices, ctx)<br/>│         └─ gather_then_collapse<L>(<br/>│           pdfs, macro, idx, parity,<br/>│           offsets, relax_op, err_mask, F)<br/>│         ├─ GATHER: nei=idx+offset[i] → f_in[i]<br/>│         └─ COLLAPSE: rho,u → feq → f_out → write<br/>└─ 使用 NeighborOffsets 快速偏移访问"]
-
-    B2_KERNEL --> PHASE_B3["🟠 Phase B3: OUTER COLLISION<br/>(<10% 节点，坐标运算 + bounds check)"]
-    PHASE_B3 --> B3_DETAIL["for sweep in outer_collision_sweeps_:<br/>同 B2，但使用 outer_nodes span"]
-    B3_DETAIL --> B3_KERNEL["gather_then_collapse<L>(安全路径)<br/>nei = neighbor_index(idx, opp[i])<br/>if nei: f_in[i] = f(nei)<br/>else:   f_in[i] = f(idx, opp[i])  ← BB 回退"]
-
-    B3_KERNEL --> PHASE_C["🔴 Phase C: POST-COLLISION"]
-    PHASE_C --> C_DETAIL["for sweep in post_collision_sweeps_:<br/>sweep->execute(parity, step)"]
-    C_DETAIL --> C_EX["┌─ IBM 体力修正<br/>└─ 温度壁面: T_wall → geq 赋值"]
-
-    C_EX --> STABILITY{"🛡️ 稳定性归约<br/>global_err_mask = Σ last_error_mask()"}
-    STABILITY -->|"err_mask != 0"| CRASH["💥 CrashDump + rollback/abort<br/>返回 false"]
-    STABILITY -->|"err_mask == 0"| ADVANCE["⏭️ time_step_.advance()<br/>parity 翻转 (0↔1) + step++"]
-
-    ADVANCE --> OBS["📊 周期性 Observer<br/>for (obs, interval) in periodic_observers_:<br/>  if step % interval == 0:<br/>    obs->process(step, parity)"]
-    OBS --> OBS_DETAIL["ConvergenceMonitor: |uⁿ-uⁿ⁻¹| < tol?<br/>StatisticsConvergenceMonitor: σ/Ē < tol?<br/>ForceCoefficients: Cd, Cl 输出<br/>Exporter: VTI 快照写入<br/>CheckpointManager: 断点保存"]
-
-    OBS_DETAIL --> END["返回 true ✅"]
-
+    START["execute_step() 入口"] --> RECON["Reconstruct：清空 ForceView + 预碰撞 sweep（Shan-Chen / Boussinesq）"]
+    RECON --> BH["BeginHalo：打包发送层并投递非阻塞 MPI"]
+    BH --> INNER["InnerCollision：内点边原地流式 + 深内点碰撞<br/>（与传输重叠）"]
+    INNER --> EH["EndHalo：等待通信完成并解包到 ghost 层"]
+    EH --> BC["ApplyBoundary：反弹 / 入口 / 出口 / 周期"]
+    BC --> OUTER["OuterCollision：其余边流式 + 外点碰撞"]
+    OUTER --> MOM["EvaluateMoments：后碰撞 sweep（IBM 体力、温度壁面）"]
+    MOM --> SWAP{"Swap：稳定性判定<br/>通过才提交"}
+    SWAP -->|"err_mask != 0"| CRASH["CrashDump + 回滚，返回未提交"]
+    SWAP -->|"err_mask == 0"| ADV["time_step_.advance()：parity 翻转 + step++"]
+    ADV --> OBS["周期性 Observer（收敛 / 力 / 快照 / 断点）"]
 ```
 
-**性能关键**：Phase B2 (inner collision) 与 Halo 通信重叠是强扩展性的核心。B2 使用预计算的 `NeighborOffsets::gather_offset[i]`——单次整数加法 `nei = idx + offset[i]`，无坐标转换，无边界检查，编译器可将其向量化为 SIMD。
+- `BeginHalo` 与 `EndHalo` 之间只执行不读 halo 的计算：单缓冲布局把流式拆成两段，两端都在内点表里的边先在 `InnerCollision` 交换槽位，随后“深内点”（所有邻居都在内点表里的节点）完成碰撞；边界阶段读取的外点旧状态因此保持不变。
+- 稳定性判定是集合决策：本地错误掩码先累计，每步（或按 `StabilityCheckInterval` 在检查步）做一次 `Allreduce(BOR)`，所有 rank 用同一结论决定是否提交。
 
 ---
 
-### 7.4 碰撞内核展开：Gather-then-Collapse
+### 7.4 单缓冲流式与碰撞
 
-这是热路径的最内层——每个节点、每个时间步执行一次。以下流程图展开 `collision_op->relax()` → `gather_then_collapse()` 的完整数据路径：
+PDF 每个节点只分配 `Q` 个槽位：逻辑方向 `q` 在偶 parity 位于槽 `q`、奇 parity 位于槽 `opp[q]`。流式阶段（`stream_pdf_in_place`）对每一对相反方向 `(q, r)` 交换 `y` 的槽 `s(q, parity)` 与 `x = y + c_q` 的槽 `s(r, parity)`；每个物理槽只属于一条边，任务互不相交，可按内点边分块、其余边按行并行。越界或物理面包络的邻居不交换，槽位保留反向分布，等价于半程反弹。
 
-```mermaid
-flowchart LR
-    subgraph Inputs["输入"]
-        direction TB
-        I1["parity<br/>(当前读取缓冲 0|1)"]
-        I2["idx<br/>(节点 flat index)"]
-        I3["F<br/>(每节点体力)"]
-    end
-
-    subgraph Gather["📥 Phase 1: GATHER"]
-        direction TB
-        G1["快速路径 (inner 节点):<br/>nei = idx + offsets.gather_offset[i]<br/>f_in[i] = pdfs.f(nei, i, parity)"]
-        G2["安全路径 (outer 节点):<br/>nei = neighbor_index(idx, opp[i])<br/>if nei: f_in[i] = pdfs.f(nei, i, parity)<br/>else: f_in[i] = pdfs.f(idx, opp[i], parity)"]
-    end
-
-    subgraph Collapse["📤 Phase 2: COLLAPSE"]
-        direction TB
-        C1["rho = Σ_i f_in[i]"]
-        C2["u = (Σ_i f_in[i]·c[i]) / rho"]
-        C3["🛡️ err_mask |= (rho≤0) | isnan(rho) | (|u|²≥cs²)"]
-        C4["macro.rho(idx) = rho<br/>macro.ux(idx) = u_x + F_x/(2ρ)"]
-        C5["u_eq = u + τ·F/ρ  (Guo 力偏移)"]
-        C6["f_out[i] = f_in[i] - ω·(f_in[i] - feq(rho, u_eq))"]
-    end
-
-    subgraph Write["💾 写出"]
-        direction TB
-        W1["next_parity = 1 - parity"]
-        W2["pdfs.f(idx, i, next_parity) = f_out[i]<br/>(SoA 连续写，Cache 友好)"]
-    end
-
-    Inputs --> Gather
-    Gather --> Collapse
-    Collapse --> Write
-```
+碰撞阶段（`PdfCollisionOperator::relax` → `gather_then_collapse`）直接读取本节点在 `1 - parity` 映射下的 `Q` 个槽（流式结果已写回），做宏量计算、稳定性掩码与松弛后原位写回同一槽位；不再按邻居偏移拉取，`NeighborOffsets` 仅保留为兼容签名。
 
 **分支无关的稳定性守卫**（约束 D）：
 
@@ -243,7 +189,7 @@ inline constexpr uint64_t ERR_MACH_EXCEEDED     = 1ULL << 2;  // |u|² ≥ cs²
 err_mask |= ASSERT_LBM_STABLE_MASK(rho, u.norm_sq(), Lattice::cs_sq);
 ```
 
-每个碰撞 Sweep 的 `err_mask` 在 `execute_step()` 末尾汇总——若任何节点触发违规，触发 CrashDump 并回滚/中止。
+每个碰撞 Sweep 的 `err_mask` 在 `Swap` 阶段汇总——若任何节点触发违规，触发 CrashDump 并回滚/中止。
 
 ---
 
@@ -260,7 +206,6 @@ graph LR
         SPEC["DistributionSpec<br/>{name:'fluid', lattice:D2Q9,<br/> has_macro:true, collision:'BGK'}"]
         FLAG["FlagField<br/>uint8_t[N]<br/>FLUID | SOLID_BB | INLET | …"]
         IDXL["IndexLists<br/>inner_nodes: [0..M]<br/>outer_nodes: [M+1..N-1]"]
-        OFFS["NeighborOffsets<D2Q9><br/>gather_offset[9]<br/>(预计算，纯查表)"]
         MAT["MaterialTable<br/>[{name:'water', density:1.0}, …]"]
     end
 
@@ -268,17 +213,11 @@ graph LR
         direction TB
         FLAG2["FlagField<br/>(查询邻居类型)"]
         IDXL2["IndexLists<br/>(遍历序)"]
-        OFFS2["NeighborOffsets<br/>(inner 节点快速路径)"]
     end
 
     subgraph HotRW["4️⃣ 热路径读写（每时间步）"]
         direction LR
-        subgraph Parity0["parity=0"]
-            PDF0["PdfView<D2Q9><br/>SoA: 9×N 个 real_t"]
-        end
-        subgraph Parity1["parity=1"]
-            PDF1["PdfView<D2Q9><br/>SoA: 9×N 个 real_t"]
-        end
+        PDF0["PdfView<D2Q9><br/>单缓冲 SoA: 9×N 个 real_t<br/>parity 决定方向↔槽位映射"]
         MACRO["MacroView<br/>SoA: 4×N 个 real_t<br/>ρ, ux, uy, uz"]
         FORCE["ForceView<br/>SoA: 3×N 个 real_t<br/>Fx, Fy, Fz"]
     end
@@ -292,35 +231,29 @@ graph LR
     YAML --> SPEC
     YAML -->|"PreprocessingPipeline"| FLAG
     FLAG --> IDXL
-    IDXL -->|"build_inner_outer_lattice()"| OFFS
     YAML -->|"Materials section"| MAT
 
     SPEC -->|"LatticeFactory"| PDF0
-    PDF0 <-->|"gather_then_collapse<br/>parity 翻转"| PDF1
+    PDF0 -->|"stream_pdf_in_place + gather_then_collapse（原位）"| PDF0
     PDF0 -->|"compute_rho + compute_velocity"| MACRO
     MAT -->|"initialize_fields 密度赋值"| MACRO
 
     FLAG --> FLAG2
     IDXL --> IDXL2
-    OFFS --> OFFS2
 
     IDXL2 -->|"遍历控制"| PDF0
-    OFFS2 -->|"快速路径偏移"| PDF0
     FLAG2 -->|"邻居 FLUID 判定"| PDF0
     MAT -->|"温度壁面 / 局部粘度"| FORCE
 
-    FORCE -->|"Guo 力偏移 (Phase B)"| PDF0
+    FORCE -->|"Guo 力偏移（碰撞阶段）"| PDF0
     MACRO -->|"Observer::process()"| CSV
     MACRO -->|"Exporter::write()"| VTI
     PDF0 -->|"CheckpointManager::save()"| CHKPT
-    PDF1 -->|"CheckpointManager::save()"| CHKPT
-
-    PDF0 -.->|"下一时间步"| PDF1
 ```
 
 **内存布局要点**：
 
-- `PdfView<L>` 的 SoA 布局意味着分量 `q` 的所有 `N` 个节点是连续存储的。当 GPU warp 处理相邻节点时，对同一分量 `f[q]` 的访问是**合并访问（coalesced access）**。
+- `PdfView<L>` 的 SoA 布局意味着分量 `q` 的所有 `N` 个节点是连续存储的。当 GPU warp 处理相邻节点时，对同一分量 `f[q]` 的访问是**合并访问（coalesced access）**。单缓冲布局下只分配 `Q×N` 个槽位（`slot_for(q, parity)` 给出物理槽），内存是双缓冲的一半。
 - `MacroView`、`ForceView`、`ScalarView` 不依赖格子模板参数——直接存储，无需 `std::any` 类型擦除。
 - `PdfView<L>` 是**唯一**需要通过 `std::any` + `LatticeTag` 守卫进行类型擦除的场类型，且擦除仅在冷路径（`initialize_fields`、`apply_interactions`）中发生。
 
@@ -374,10 +307,10 @@ graph TB
 
 ### 7.8 GPU 异构执行与 GpuCompiler
 
-OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输）。为此，框架引入了 `GpuCompiler` 模块和组件注册表，用于在初始化冷路径期间编译并上传设备资源。
+OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输）。设备存储的分配与上传在冷路径的 `compile_gpu_setup`（`src/pipeline/pdf/pdf_builder.cpp`）中完成。
 
 > **核心文件**：
-> - [gpu_compiler.hpp](../../include/OpenCAL/backend/gpu_compiler.hpp) — 设备编译装配器
+> - [gpu_assembly.hpp](../../include/OpenCAL/backend/gpu_assembly.hpp) — 每块的设备侧存储
 > - [gpu_sweep.hpp](../../include/OpenCAL/backend/gpu_sweep.hpp) — GPU 碰撞 Sweep 封装
 > - [gpu_collision_registry.hpp](../../include/OpenCAL/backend/gpu_collision_registry.hpp) — GPU 碰撞核函数注册表
 
@@ -390,7 +323,7 @@ OpenCAL++ 实现了完全在 GPU 设备侧运行的热路径（无 PCIe 传输�
 #### B. 碰撞核函数动态分发
 由于采用了组合子设计，GPU 端需要根据编译期的 `CollisionOp` 嵌套类型生成对应的 CUDA 核函数，并通过 Registry 机制动态路由：
 * 在 `gpu_collision_register.cu` 中使用宏进行单态核函数实例化并注册。
-* `GpuCompiler::build_collision_sweep` 根据配置中的碰撞模型名称（如 "BGK", "MRT"）从 `GpuCollisionRegistry` 中提取出对应的 GPU 启动句柄（`GpuCollisionLauncher`），避免在运行时进行类型擦除或多态开销。
+* `launch_gpu_collision` 按碰撞模型名称（如 "BGK", "MRT"）与格子类型从 `GpuCollisionRegistry` 取出启动句柄（`GpuCollisionLauncher`）；查不到实现时直接报错，不再静默回退到 BGK。
 
 ---
 

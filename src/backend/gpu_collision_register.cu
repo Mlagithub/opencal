@@ -14,7 +14,7 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/backend/gpu_collision_registry.hpp>
+#include <OpenCAL/backend/gpu_collision_launcher.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
 #include <OpenCAL/dynamics/transform/cumulant_transform.hpp>

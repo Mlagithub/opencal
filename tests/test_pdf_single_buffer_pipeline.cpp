@@ -396,7 +396,9 @@ Zones: []
                 if (sweep.label.find("gpu_collision") != std::string::npos)
                     has_inner_collision = true;
             }
-            EXPECT_TRUE(has_stream_inner);
+            // 融合内核把拉取与碰撞合成一趟，内点扫部只保留碰撞，不再有独立
+            // 的流式扫部；内点碰撞仍排在 EndHalo 之前。
+            EXPECT_FALSE(has_stream_inner);
             EXPECT_TRUE(has_inner_collision);
 
             ASSERT_FALSE(assembly.blocks.empty());

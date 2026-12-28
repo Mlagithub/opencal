@@ -41,11 +41,14 @@ namespace opencal::pipeline
         void build_local_cut_link_plans(BuildState &state);
         void build_topology_and_projector(BuildState &state);
         void build_blocks(BuildState &state);
+        void build_classification(BuildState &state);
         void configure_forcing_and_collision(BuildState &state);
         void attach_gpu(BuildState &state);
+        void build_scalar_transport(BuildState &state);
         void validate_couplings(BuildState &state);
         void apply_couplings(BuildState &state);
         void project_boundaries(BuildState &state);
+        void build_scalar_boundaries(BuildState &state);
         void setup_observers(BuildState &state);
 
         const Config &spec;

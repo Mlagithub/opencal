@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <map>
@@ -225,6 +226,19 @@ void global_barrier() {
                            "MPI_Barrier failed");
     }
 #endif
+}
+
+void global_abort(int code)
+{
+#ifdef OPENCAL_ENABLE_MPI
+    auto &guard = MpiGuard::instance();
+    if (guard.enabled() && guard.size() > 1)
+    {
+        auto &ctx = mpi_ctx();
+        MPI_Abort(ctx.comm(), code);
+    }
+#endif
+    std::abort();
 }
 
 void verify_halo_key_symmetry(const std::vector<HaloKeySetDigest> &local_digests)

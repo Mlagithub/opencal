@@ -6,6 +6,7 @@
 //  preprocessing, MPI, storage or scheme-building code.
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -285,6 +286,21 @@ namespace opencal
         OPENCAL_INFO("=== Simulation finished: ", oss.str(), " ===");
     }
 
+    namespace
+    {
+        /// 步进中的本地异常在多 rank 作业里必须让整个作业以非零码退出：其余
+        /// rank 会停在下一个集合通信（观测归约、halo 交换、稳定性判定）上直到
+        /// 超时。单 rank 时不动，交回调用方按普通异常处理。
+        void abort_parallel_job(const std::string &case_name, const char *what)
+        {
+            if (communication::MpiGuard::instance().size() <= 1)
+                return;
+            OPENCAL_ERROR("Simulation '", case_name, "': ", what,
+                          "; aborting the job so the other ranks do not block in a collective");
+            communication::global_abort(1);
+        }
+    } // namespace
+
     bool Simulation::step()
     {
         if (!assembly_ || !assembly_->scheme)
@@ -292,8 +308,21 @@ namespace opencal
 
         auto &sim = *assembly_;
         const core::Index before = sim.driver->current_step();
-        const pipeline::StepOutcome outcome =
-            sim.driver->execute_step(*sim.scheme);
+        pipeline::StepOutcome outcome{};
+        try
+        {
+            outcome = sim.driver->execute_step(*sim.scheme);
+        }
+        catch (const std::exception &error)
+        {
+            abort_parallel_job(config_.name, error.what());
+            throw;
+        }
+        catch (...)
+        {
+            abort_parallel_job(config_.name, "unknown exception while stepping");
+            throw;
+        }
 
         // A stop reason is reported by the driver; no progress also ends the
         // staged run instead of spinning on a rejected step.

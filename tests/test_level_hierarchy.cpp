@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -278,7 +279,7 @@ namespace opencal
             auto block = std::make_unique<Block>(block_domain, grid, std::move(solid),
                                                  std::move(links), std::move(storage), omega);
             block->kernel->set_owned_mask(owned_mask_for(block_domain, global_grid));
-            block->update_nodes = block->kernel->interior_nodes();
+            block->refresh_update_nodes();
             return block;
         }
 
@@ -567,6 +568,303 @@ namespace opencal
             EXPECT_EQ(restored.driver().level_clocks()[1].step, 8u);
         }
 
+        // ── Static partial refinement (interface-only exchange) ──────────
+
+        struct PartialFixture
+        {
+            GridSpec coarse_grid;
+            GridSpec fine_grid;
+            int coarse_n = 8;
+            int lower = 2;
+            int upper = 6;
+            std::unique_ptr<Engine> coarse_engine;
+            std::unique_ptr<Engine> fine_engine;
+            std::unique_ptr<Scheme> coarse_scheme;
+            std::unique_ptr<Scheme> fine_scheme;
+            std::unique_ptr<Sync> sync;
+            pipeline::Driver driver;
+            domain::BlockForest forest;
+
+            PartialFixture(int n, int lower_in, int upper_in, int blocks_x, bool distributed,
+                           int rank, bool collective)
+                : coarse_n(n), lower(lower_in), upper(upper_in)
+            {
+                coarse_grid = make_grid(static_cast<Index>(n), static_cast<Index>(n));
+                fine_grid = make_grid(static_cast<Index>(2 * n), static_cast<Index>(2 * n));
+                domain::BlockDecompositionSpec spec;
+                spec.blocks = {blocks_x, 1, 1};
+                spec.halo_radius = 1;
+                spec.per_x = true;
+                spec.per_y = true;
+                spec.per_z = false;
+                domain::RefinementSpec refinement;
+                refinement.enabled = true;
+                refinement.coarse_min = {lower, lower, 0};
+                refinement.coarse_max = {upper, upper, 1};
+                refinement.ratio = 2;
+                forest = domain::DomainDecomposer::generate_hierarchical(
+                    static_cast<Index>(n), static_cast<Index>(n), 1, spec, refinement);
+
+                std::vector<core::Index> coarse_ids;
+                std::vector<core::Index> fine_ids;
+                for (const auto &block : forest.blocks())
+                {
+                    if (block->level() == 0)
+                        coarse_ids.push_back(block->block_id());
+                    else
+                        fine_ids.push_back(block->block_id());
+                }
+                std::vector<std::vector<Index>> rank_to_blocks;
+                if (distributed)
+                {
+                    rank_to_blocks.resize(2);
+                    for (std::size_t i = 0; i < coarse_ids.size(); ++i)
+                        rank_to_blocks[i % 2].push_back(coarse_ids[i]);
+                    for (std::size_t i = 0; i < fine_ids.size(); ++i)
+                        rank_to_blocks[i % 2].push_back(fine_ids[i]);
+                }
+                else
+                {
+                    rank_to_blocks.resize(1);
+                    for (core::Index id : coarse_ids)
+                        rank_to_blocks[0].push_back(id);
+                    for (core::Index id : fine_ids)
+                        rank_to_blocks[0].push_back(id);
+                }
+                const int local_rank = distributed ? rank : 0;
+                const auto all_infos = communication::HaloTopologyBuilder::build(
+                    forest, rank_to_blocks, LatticeTag::D2Q9, local_rank);
+                std::vector<communication::MpiBlockInfo> local_coarse;
+                std::vector<communication::MpiBlockInfo> local_fine;
+                for (const auto &info : all_infos)
+                {
+                    if (info.owner_rank != local_rank)
+                        continue;
+                    if (info.block.level() == 0)
+                        local_coarse.push_back(info);
+                    else
+                        local_fine.push_back(info);
+                }
+
+                const bool use_halo = blocks_x > 1 || distributed;
+                std::unique_ptr<communication::IHaloTransport> coarse_transport;
+                std::unique_ptr<communication::IHaloTransport> fine_transport;
+                if (use_halo)
+                {
+                    if (distributed)
+                    {
+                        coarse_transport = communication::create_transport(local_coarse);
+                        fine_transport = communication::create_transport(local_fine);
+                    }
+                    else
+                    {
+                        coarse_transport = std::make_unique<communication::IntraRankTransport>();
+                        fine_transport = std::make_unique<communication::IntraRankTransport>();
+                    }
+                }
+                coarse_engine = make_engine(coarse_grid, local_coarse, kOmegaCoarse,
+                                            std::move(coarse_transport), use_halo);
+                fine_engine = make_engine(fine_grid, local_fine, kOmegaFine,
+                                          std::move(fine_transport), use_halo);
+                coarse_scheme =
+                    std::make_unique<Scheme>(std::move(coarse_engine), driver.perf_registry());
+                fine_scheme =
+                    std::make_unique<Scheme>(std::move(fine_engine), driver.perf_registry());
+                const bool mpi_enabled =
+                    distributed && communication::MpiGuard::instance().enabled();
+                coarse_scheme->set_mpi_enabled(mpi_enabled);
+                fine_scheme->set_mpi_enabled(mpi_enabled);
+
+                sync = std::make_unique<Sync>(coarse_scheme->engine(), fine_scheme->engine(),
+                                              real_t(0.8), real_t(0.7), collective);
+                coarse_scheme->engine().initialize(
+                    [&](int x, int y, int, View view, Index node)
+                    {
+                        fill_smooth(static_cast<Index>(x), static_cast<Index>(y),
+                                    static_cast<Index>(coarse_n), static_cast<Index>(coarse_n),
+                                    view, node);
+                    });
+                fine_scheme->engine().initialize(
+                    [&](int x, int y, int, View view, Index node)
+                    {
+                        fill_smooth(static_cast<Index>(x), static_cast<Index>(y),
+                                    static_cast<Index>(2 * coarse_n),
+                                    static_cast<Index>(2 * coarse_n), view, node);
+                    });
+
+                driver.configure_levels(
+                    forest, {{0, coarse_scheme.get()}, {1, fine_scheme.get()}},
+                    [&] { sync->synchronize(); }, [&] { sync->begin_coarse_step(); },
+                    [&](int /*level*/, int substep, int substeps)
+                    { sync->interpolate_fine(substep, substeps); });
+            }
+        };
+
+        struct GlobalTotals
+        {
+            double mass = 0;
+            std::array<double, 3> momentum{0, 0, 0};
+        };
+
+        GlobalTotals global_totals(PartialFixture &fixture)
+        {
+            GlobalTotals totals;
+            const double fine_weight =
+                1.0 / static_cast<double>(2 * fixture.coarse_n * 2 * fixture.coarse_n);
+            const double coarse_weight = 4.0 * fine_weight;
+            const domain::GridGeometry coarse_geometry(fixture.coarse_grid);
+            for (std::size_t block_index = 0;
+                 block_index < fixture.coarse_scheme->engine().num_local_blocks(); ++block_index)
+            {
+                Block &block = fixture.coarse_scheme->engine().block(static_cast<int>(block_index));
+                View view = block.current_view();
+                const domain::BlockGeometry geometry(block.domain(), coarse_geometry);
+                geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                        core::Index node)
+                    {
+                        if (global_cell.x >= fixture.lower && global_cell.x < fixture.upper &&
+                            global_cell.y >= fixture.lower && global_cell.y < fixture.upper)
+                            return; // covered by the fine level
+                        const double rho = static_cast<double>(view.rho(node));
+                        totals.mass += rho * coarse_weight;
+                        for (int axis = 0; axis < 2; ++axis)
+                            totals.momentum[static_cast<std::size_t>(axis)] +=
+                                rho * static_cast<double>(view.u(node, axis)) * coarse_weight;
+                    });
+            }
+            const domain::GridGeometry fine_geometry(fixture.fine_grid);
+            for (std::size_t block_index = 0;
+                 block_index < fixture.fine_scheme->engine().num_local_blocks(); ++block_index)
+            {
+                Block &block = fixture.fine_scheme->engine().block(static_cast<int>(block_index));
+                View view = block.current_view();
+                const domain::BlockGeometry geometry(block.domain(), fine_geometry);
+                geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &, core::Index node)
+                    {
+                        const double rho = static_cast<double>(view.rho(node));
+                        totals.mass += rho * fine_weight;
+                        for (int axis = 0; axis < 2; ++axis)
+                            totals.momentum[static_cast<std::size_t>(axis)] +=
+                                rho * static_cast<double>(view.u(node, axis)) * fine_weight;
+                    });
+            }
+            return totals;
+        }
+
+        TEST(PartialRefinement, InterfaceSyncConservesMassAndMomentum)
+        {
+            PartialFixture fixture(8, 2, 6, 1, false, 0, false);
+            EXPECT_FALSE(fixture.sync->interface_empty());
+            EXPECT_GT(fixture.sync->interface_payload_bytes(), 0u);
+            const GlobalTotals before = global_totals(fixture);
+            for (int step = 0; step < 4; ++step)
+                ASSERT_TRUE(fixture.driver.execute_step(*fixture.coarse_scheme).advanced);
+            const GlobalTotals after = global_totals(fixture);
+            EXPECT_NEAR(after.mass, before.mass, 1e-11);
+            EXPECT_NEAR(after.momentum[0], before.momentum[0], 1e-11);
+            EXPECT_NEAR(after.momentum[1], before.momentum[1], 1e-11);
+            EXPECT_GT(std::abs(before.mass - 1.0), 0.0);
+        }
+
+        TEST(PartialRefinement, MidpointInterpolationBlendsCoarseStates)
+        {
+            PartialFixture fixture(8, 2, 6, 1, false, 0, false);
+            {
+                View coarse = fixture.coarse_scheme->engine().block(0).current_view();
+                fill_uniform(coarse, real_t(1), real_t(0), real_t(0));
+                View fine = fixture.fine_scheme->engine().block(0).current_view();
+                fill_uniform(fine, real_t(1), real_t(0), real_t(0));
+            }
+            fixture.sync->begin_coarse_step();
+
+            // Move the coarse state after the snapshot: the midpoint blend of
+            // 1 and 3 is 2, the final blend is 3.
+            {
+                View coarse = fixture.coarse_scheme->engine().block(0).current_view();
+                for (Index node = 0; node < coarse.num_nodes(); ++node)
+                    coarse.set_rho(node, real_t(3));
+            }
+            fixture.sync->interpolate_fine(1, 2);
+            Block &fine = fixture.fine_scheme->engine().block(0);
+            const Index halo_node = 0; // memory cell (0,0) is the fine ghost layer
+            const Index deep_node = 5 + 10 * 5;
+            View fine_view = fine.current_view();
+            EXPECT_NEAR(static_cast<double>(fine_view.rho(halo_node)), 2.0, 1e-12);
+            EXPECT_NEAR(static_cast<double>(fine_view.rho(deep_node)), 1.0, 1e-12);
+            fixture.sync->interpolate_fine(2, 2);
+            fine_view = fine.current_view();
+            EXPECT_NEAR(static_cast<double>(fine_view.rho(halo_node)), 3.0, 1e-12);
+        }
+
+        TEST(PartialRefinement, ProlongationOfSmoothFieldConvergesSecondOrder)
+        {
+            auto interface_error = [](int n)
+            {
+                const int lower = n / 4;
+                const int upper = 3 * n / 4;
+                PartialFixture fixture(n, lower, upper, 1, false, 0, false);
+                fixture.sync->begin_coarse_step();
+                fixture.sync->interpolate_fine(2, 2);
+
+                const double pi = 3.14159265358979323846;
+                double max_error = 0.0;
+                Block &fine = fixture.fine_scheme->engine().block(0);
+                View view = fine.current_view();
+                const domain::GridGeometry fine_geometry(fixture.fine_grid);
+                const domain::BlockGeometry geometry(fine.domain(), fine_geometry);
+                geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &global_cell,
+                        core::Index node)
+                    {
+                        if (!(global_cell.x == 2 * lower || global_cell.x == 2 * upper - 1 ||
+                              global_cell.y == 2 * lower || global_cell.y == 2 * upper - 1))
+                            return;
+                        const double x =
+                            (static_cast<double>(global_cell.x) + 0.5) / static_cast<double>(2 * n);
+                        const double y =
+                            (static_cast<double>(global_cell.y) + 0.5) / static_cast<double>(2 * n);
+                        const double rho = 1.0 +
+                                           0.1 * std::sin(2.0 * pi * x) * std::sin(2.0 * pi * y) +
+                                           0.05 * std::cos(2.0 * pi * x) * std::cos(2.0 * pi * x);
+                        const double ux = 0.05 * std::cos(2.0 * pi * x) * std::cos(2.0 * pi * y);
+                        max_error = std::max(max_error,
+                                             std::abs(static_cast<double>(view.rho(node)) - rho));
+                        max_error = std::max(max_error,
+                                             std::abs(static_cast<double>(view.u(node, 0)) - ux));
+                    });
+                return max_error;
+            };
+            const double e8 = interface_error(8);
+            const double e16 = interface_error(16);
+            const double e32 = interface_error(32);
+            ASSERT_GT(e8, 0.0);
+            ASSERT_GT(e16, 0.0);
+            ASSERT_GT(e32, 0.0);
+            const double order_first = std::log2(e8 / e16);
+            const double order_second = std::log2(e16 / e32);
+            EXPECT_GT(order_first, 1.5);
+            EXPECT_GT(order_second, 1.5);
+            EXPECT_LT(order_second, 2.8);
+        }
+
+        TEST(PartialRefinement, InterfaceBufferScalesWithInterfaceArea)
+        {
+            // Region 8x8 vs 16x16 in a 32x32 domain: the interface perimeter
+            // doubles while the refined area quadruples.  The per-rank sync
+            // buffer must follow the perimeter, not the volume.
+            PartialFixture small(32, 12, 20, 1, false, 0, false);
+            PartialFixture large(32, 8, 24, 1, false, 0, false);
+            const std::size_t small_bytes = small.sync->interface_payload_bytes();
+            const std::size_t large_bytes = large.sync->interface_payload_bytes();
+            ASSERT_GT(small_bytes, 0u);
+            const double ratio =
+                static_cast<double>(large_bytes) / static_cast<double>(small_bytes);
+            EXPECT_GT(ratio, 1.7);
+            EXPECT_LT(ratio, 2.8);
+        }
+
 #ifdef OPENCAL_ENABLE_MPI
 
         const communication::MpiGuard &ensure_mpi_environment()
@@ -727,6 +1025,150 @@ namespace opencal
             ASSERT_EQ(distributed.driver.level_clocks().size(), 2u);
             EXPECT_EQ(distributed.driver.level_clocks()[0].step, 4u);
             EXPECT_EQ(distributed.driver.level_clocks()[1].step, 8u);
+        }
+
+        TEST(MpiAmr, PartialRefinementMatchesLocalReference)
+        {
+            const auto &mpi = ensure_mpi_environment();
+            if (mpi.size() != 2)
+                GTEST_SKIP() << "run through mpiexec -n 2";
+
+            PartialFixture distributed(8, 2, 6, 2, true, mpi.rank(), true);
+            PartialFixture reference(8, 2, 6, 2, false, 0, false);
+            ASSERT_FALSE(distributed.sync->interface_empty());
+            ASSERT_FALSE(reference.sync->interface_empty());
+
+            for (int step = 0; step < 3; ++step)
+            {
+                ASSERT_TRUE(distributed.driver.execute_step(*distributed.coarse_scheme).advanced);
+                ASSERT_TRUE(reference.driver.execute_step(*reference.coarse_scheme).advanced);
+            }
+            auto compare_level =
+                [&](Engine &distributed_engine, Engine &reference_engine, const char *label)
+            {
+                for (std::size_t index = 0; index < distributed_engine.num_local_blocks(); ++index)
+                {
+                    Block &distributed_block = distributed_engine.block(static_cast<int>(index));
+                    const core::Index block_id = distributed_block.domain().block_id();
+                    bool found = false;
+                    for (std::size_t ref_index = 0; ref_index < reference_engine.num_local_blocks();
+                         ++ref_index)
+                    {
+                        Block &reference_block =
+                            reference_engine.block(static_cast<int>(ref_index));
+                        if (reference_block.domain().block_id() != block_id)
+                            continue;
+                        found = true;
+                        // The flux correction reduces a global sum across ranks,
+                        // so the distributed run may differ from the local
+                        // reference at roundoff level.
+                        View actual = distributed_block.current_view();
+                        View expected = reference_block.current_view();
+                        ASSERT_EQ(actual.num_nodes(), expected.num_nodes()) << label;
+                        for (Index node = 0; node < expected.num_nodes(); ++node)
+                        {
+                            EXPECT_NEAR(static_cast<double>(actual.rho(node)),
+                                        static_cast<double>(expected.rho(node)), 1e-12)
+                                << label << " node " << node;
+                            for (int axis = 0; axis < 2; ++axis)
+                                EXPECT_NEAR(static_cast<double>(actual.u(node, axis)),
+                                            static_cast<double>(expected.u(node, axis)), 1e-12)
+                                    << label << " node " << node << " axis " << axis;
+                            for (int component = 0; component < kNp; ++component)
+                                EXPECT_NEAR(static_cast<double>(actual.pi(node, component)),
+                                            static_cast<double>(expected.pi(node, component)),
+                                            1e-12)
+                                    << label << " node " << node << " component " << component;
+                        }
+                    }
+                    EXPECT_TRUE(found) << label << " block " << block_id;
+                }
+            };
+            compare_level(distributed.coarse_scheme->engine(), reference.coarse_scheme->engine(),
+                          "coarse");
+            compare_level(distributed.fine_scheme->engine(), reference.fine_scheme->engine(),
+                          "fine");
+        }
+
+        TEST(MpiAmr, PartialRefinementMatchesSingleBlock)
+        {
+            const auto &mpi = ensure_mpi_environment();
+            if (mpi.size() != 2)
+                GTEST_SKIP() << "run through mpiexec -n 2";
+
+            PartialFixture distributed(16, 4, 12, 2, true, mpi.rank(), true);
+            PartialFixture single(16, 4, 12, 1, false, 0, false);
+            for (int step = 0; step < 2; ++step)
+            {
+                ASSERT_TRUE(distributed.driver.execute_step(*distributed.coarse_scheme).advanced);
+                ASSERT_TRUE(single.driver.execute_step(*single.coarse_scheme).advanced);
+            }
+
+            auto fine_value = [](PartialFixture &fixture, int global_x, int global_y,
+                                 int component) -> double
+            {
+                const domain::GridGeometry geometry(fixture.fine_grid);
+                for (std::size_t block_index = 0;
+                     block_index < fixture.fine_scheme->engine().num_local_blocks(); ++block_index)
+                {
+                    Block &block =
+                        fixture.fine_scheme->engine().block(static_cast<int>(block_index));
+                    const domain::BlockDomain block_domain = block.domain();
+                    const domain::BlockGeometry block_geometry(block_domain, geometry);
+                    const core::LatticeIndex cell{global_x, global_y, 0};
+                    if (!block_geometry.owns_inner(cell))
+                        continue;
+                    const int local_x = static_cast<int>(block_domain.halo_x()) + global_x -
+                                        static_cast<int>(block_domain.off_x());
+                    const int local_y = static_cast<int>(block_domain.halo_y()) + global_y -
+                                        static_cast<int>(block_domain.off_y());
+                    const core::Index node =
+                        core::lattice_flat_index(core::LatticeIndex{local_x, local_y, 0},
+                                                 block_domain.nx(), block_domain.ny());
+                    View view = block.current_view();
+                    return component < 0 ? static_cast<double>(view.rho(node))
+                                         : static_cast<double>(view.u(node, component));
+                }
+                return std::numeric_limits<double>::quiet_NaN();
+            };
+            double max_diff = 0.0;
+            for (int global_y = 8; global_y < 24; ++global_y)
+            {
+                for (int global_x = 8; global_x < 24; ++global_x)
+                {
+                    const double distributed_rho = fine_value(distributed, global_x, global_y, -1);
+                    const double single_rho = fine_value(single, global_x, global_y, -1);
+                    if (std::isnan(distributed_rho))
+                        continue; // owned by the other rank
+                    ASSERT_FALSE(std::isnan(single_rho));
+                    max_diff = std::max(max_diff, std::abs(distributed_rho - single_rho));
+                    for (int axis = 0; axis < 2; ++axis)
+                        max_diff = std::max(
+                            max_diff, std::abs(fine_value(distributed, global_x, global_y, axis) -
+                                               fine_value(single, global_x, global_y, axis)));
+                }
+            }
+            EXPECT_LT(max_diff, 1e-12);
+        }
+
+        TEST(MpiAmr, InterfaceBufferScalesWithInterfaceArea)
+        {
+            const auto &mpi = ensure_mpi_environment();
+            if (mpi.size() != 2)
+                GTEST_SKIP() << "run through mpiexec -n 2";
+
+            PartialFixture small(32, 12, 20, 2, true, mpi.rank(), true);
+            PartialFixture large(32, 8, 24, 2, true, mpi.rank(), true);
+            const double small_total = communication::global_sum(
+                static_cast<double>(small.sync->interface_payload_bytes()));
+            const double large_total = communication::global_sum(
+                static_cast<double>(large.sync->interface_payload_bytes()));
+            ASSERT_GT(small_total, 0.0);
+            const double ratio = large_total / small_total;
+            EXPECT_GT(ratio, 1.7);
+            EXPECT_LT(ratio, 2.8);
+            // Each rank's own buffer is a fraction of the global total.
+            EXPECT_LT(static_cast<double>(small.sync->interface_payload_bytes()), small_total);
         }
 
 #endif

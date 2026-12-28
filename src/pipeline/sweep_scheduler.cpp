@@ -160,6 +160,10 @@ namespace opencal::pipeline
             run_sweeps(sweeps_for(SweepPhase::InnerCollision), SweepPhase::InnerCollision, parity,
                        step);
             break;
+        case StepStage::StreamInterior:
+            run_sweeps(sweeps_for(SweepPhase::InteriorStream), SweepPhase::InteriorStream, parity,
+                       step);
+            break;
         case StepStage::EndHalo:
             if (halo_end_)
                 halo_end_();

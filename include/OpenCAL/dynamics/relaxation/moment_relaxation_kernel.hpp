@@ -333,7 +333,7 @@ namespace opencal::dynamics::relaxation
                             static_cast<core::Index>(padded_nz_)),
               pidx_of_(grid_.num_nodes(), 0),
               solid_pad_(static_cast<std::size_t>(padded_nodes_), 0), bulk_(grid_.num_nodes(), 0),
-              target_mask_(grid_.num_nodes(), 0), collision_name_("BGK")
+              target_bits_((grid_.num_nodes() + 63) / 64, 0), collision_name_("BGK")
         {
             if (grid_.transform.nx <= 0 || grid_.transform.ny <= 0 || grid_.transform.nz <= 0)
                 throw std::invalid_argument(
@@ -497,14 +497,19 @@ namespace opencal::dynamics::relaxation
         /// then immediately pulls its target nodes into the next state; the
         /// post values of a node are never stored for the whole grid, and the
         /// scratch stays cache resident independently of the grid size.
+        /// `brick_phase` selects which bricks participate: 0 all (default),
+        /// 1 bricks whose source stencil stays inside the block interior (no
+        /// halo cells, safe before EndHalo), 2 the remaining boundary bricks.
+        /// Splitting by brick rather than by node keeps every brick rebuilt at
+        /// most once, so the overlap does not duplicate tile work.
         void stage_ii_gather(const view_t &cur, view_t &nxt, core::span<const core::Index> nodes,
-                             BackendKind backend = BackendKind::CpuSerial)
+                             BackendKind backend = BackendKind::CpuSerial, int brick_phase = 0)
         {
             if (nodes.empty())
                 return;
 
             for (const core::Index idx : nodes)
-                target_mask_[idx] = 1;
+                set_target_bit(idx);
 
             static thread_local std::array<real_t, tile_values> tile;
 
@@ -529,6 +534,27 @@ namespace opencal::dynamics::relaxation
                 const int y1 = std::min(y0 + brick_y, ny);
                 const int z1 = std::min(z0 + brick_z, nz);
 
+                if (brick_phase != 0)
+                {
+                    const int brick_begin[3] = {x0, y0, z0};
+                    const int brick_end[3] = {x1, y1, z1};
+                    bool local_brick = true;
+                    for (int axis = 0; axis < dim; ++axis)
+                    {
+                        const int halo = grid_.transform.halo(axis);
+                        if (halo == 0)
+                            continue;
+                        const int extent = grid_.transform.extent(axis);
+                        if (brick_begin[axis] - 1 < halo || brick_end[axis] + 1 > extent - halo)
+                        {
+                            local_brick = false;
+                            break;
+                        }
+                    }
+                    if ((brick_phase == 1) != local_brick)
+                        return;
+                }
+
                 bool has_target = false;
                 for (int z = z0; z < z1 && !has_target; ++z)
                 {
@@ -540,7 +566,7 @@ namespace opencal::dynamics::relaxation
                              static_cast<core::Index>(ny) * static_cast<core::Index>(z));
                         for (int x = x0; x < x1; ++x)
                         {
-                            if (target_mask_[row + static_cast<core::Index>(x)] != 0)
+                            if (target_bit(row + static_cast<core::Index>(x)))
                             {
                                 has_target = true;
                                 break;
@@ -552,13 +578,13 @@ namespace opencal::dynamics::relaxation
                     return;
 
                 rebuild_brick(cur, tile.data(), x0, y0, z0, x1, y1, z1);
-                gather_brick(nxt, tile.data(), x0, y0, z0, x1, y1, z1);
+                gather_brick(nxt, cur, tile.data(), x0, y0, z0, x1, y1, z1);
             };
 
             backend::run_range(backend, 0, brick_count, body);
 
             for (const core::Index idx : nodes)
-                target_mask_[idx] = 0;
+                clear_target_bit(idx);
         }
 
         // ── queries ─────────────────────────────────────────────────────────
@@ -587,6 +613,31 @@ namespace opencal::dynamics::relaxation
         void set_effective_omega(core::Index n, real_t value)
         {
             omega_eff_[n] = value;
+        }
+
+        /// Velocity written into the halo payload for one node.  With a
+        /// per-node force field the receiver has no force value at ghost cells
+        /// (only owned fluid cells carry it), so the post-collision velocity is
+        /// sent and the receiver reconstructs with a zero ghost force; without
+        /// a per-node force field the pre-collision velocity is already the
+        /// input the receiver needs.
+        real_t halo_velocity(const view_t &cur, core::Index n, int d) const
+        {
+            if (!has_force_ || force_field_[0] == nullptr)
+                return cur.u(n, d);
+            const real_t rho = cur.rho(n);
+            if (!(rho > real_t(0)))
+                return cur.u(n, d);
+            real_t u[dim];
+            real_t force[dim];
+            real_t u_post[dim];
+            for (int k = 0; k < dim; ++k)
+            {
+                u[k] = cur.u(n, k);
+                force[k] = force_field_[k][n];
+            }
+            rules::post_velocity<Lattice>(rho, u, force, u_post);
+            return u_post[d];
         }
 
         /// Uniform body force per node.  It enters the equilibrium as the
@@ -656,6 +707,32 @@ namespace opencal::dynamics::relaxation
             return true;
         }
 
+        /// True when a memory node sits on a non-periodic global face.  Its
+        /// cut links are omitted by the plan (the face is a prescribed
+        /// boundary), so the gather closes missing and solid neighbours with
+        /// half-way bounce-back instead of the wall pass.
+        bool on_non_periodic_global_face(core::Index idx) const
+        {
+            const int nx = grid_.transform.nx;
+            const int ny = grid_.transform.ny;
+            const int pos[3] = {static_cast<int>(idx % static_cast<core::Index>(nx)),
+                                static_cast<int>((idx / static_cast<core::Index>(nx)) %
+                                                 static_cast<core::Index>(ny)),
+                                static_cast<int>(idx / (static_cast<core::Index>(nx) *
+                                                        static_cast<core::Index>(ny)))};
+            const int origin[3] = {grid_.transform.origin_x, grid_.transform.origin_y,
+                                   grid_.transform.origin_z};
+            for (int axis = 0; axis < dim; ++axis)
+            {
+                if (grid_.transform.periodic(axis))
+                    continue;
+                const int global = origin[axis] + pos[axis] - grid_.transform.halo(axis);
+                if (global == 0 || global == grid_.transform.global_extent(axis) - 1)
+                    return true;
+            }
+            return false;
+        }
+
         /// Explicit owned mask supplied by the builder; empty means the
         /// single-block rule in owns_node() applies.  Device backends read the
         /// same mask so their gather and wall kernels write the same node set
@@ -672,6 +749,50 @@ namespace opencal::dynamics::relaxation
             for (core::Index n = 0; n < grid_.num_nodes(); ++n)
                 if (!solid_[n] && owns_node(n))
                     nodes.push_back(n);
+            return nodes;
+        }
+
+        /// Owned fluid nodes whose gather source stencil touches no ghost
+        /// (halo) cell, so their gather may run while halo transfers are in
+        /// flight.  An axis with halo == 0 has no ghost cells: sources either
+        /// wrap inside the block or land on an unavailable face that
+        /// contributes nothing.
+        std::vector<core::Index> local_stencil_nodes() const
+        {
+            std::vector<core::Index> nodes;
+            const int nx = grid_.transform.nx;
+            const int ny = grid_.transform.ny;
+            const int nz = grid_.transform.nz;
+            const int extent[3] = {nx, ny, nz};
+            const int halo[3] = {grid_.transform.halo_x, grid_.transform.halo_y,
+                                 grid_.transform.halo_z};
+            const core::Index nx_index = static_cast<core::Index>(nx);
+            const core::Index ny_index = static_cast<core::Index>(ny);
+            for (core::Index n = 0; n < grid_.num_nodes(); ++n)
+            {
+                if (solid_[n] || !owns_node(n))
+                    continue;
+                const int pos[3] = {static_cast<int>(n % nx_index),
+                                    static_cast<int>((n / nx_index) % ny_index),
+                                    static_cast<int>(n / (nx_index * ny_index))};
+                bool local = true;
+                for (int k = 0; k < Q && local; ++k)
+                {
+                    for (int axis = 0; axis < dim; ++axis)
+                    {
+                        if (halo[axis] == 0)
+                            continue;
+                        const int source = pos[axis] - Lattice::c_at(k, axis);
+                        if (source < halo[axis] || source >= extent[axis] - halo[axis])
+                        {
+                            local = false;
+                            break;
+                        }
+                    }
+                }
+                if (local)
+                    nodes.push_back(n);
+            }
             return nodes;
         }
 
@@ -986,7 +1107,11 @@ namespace opencal::dynamics::relaxation
                         }
                         if (!available)
                         {
-                            solid_pad_[p] = 1;
+                            // 2 marks a missing physical-face neighbour: the
+                            // gather closes it with half-way bounce-back
+                            // instead of a cut link (there is no wall cell in
+                            // memory on a single-block non-periodic face).
+                            solid_pad_[p] = 2;
                             continue;
                         }
 
@@ -1039,7 +1164,7 @@ namespace opencal::dynamics::relaxation
         /// Pull one node from the brick scratch.  This is both the reference
         /// the lanes are checked against and the path for every node that is
         /// not inside a bulk run.
-        void gather_node_tile(view_t &nxt, core::Index idx, const real_t *tile,
+        void gather_node_tile(view_t &nxt, const view_t &cur, core::Index idx, const real_t *tile,
                               std::size_t center_local) const
         {
             if (solid_[idx])
@@ -1071,17 +1196,44 @@ namespace opencal::dynamics::relaxation
                 }
             };
 
+            bool have_terms = false;
+            const bool face_node = !bulk_[idx] && on_non_periodic_global_face(idx);
+            Terms<real_t> bounce_terms{};
             core::static_for<static_cast<std::size_t>(Q)>(
                 [&](auto ic)
                 {
                     constexpr int I = static_cast<int>(decltype(ic)::value);
                     const std::size_t source_index = p + static_cast<std::size_t>(dir_offset<I>());
-                    // A solid cell and a face that does not wrap both mean "this
-                    // direction contributes nothing", so one mask covers both
-                    // cases; a bulk node proves the mask is clear without reading
-                    // it.
-                    if (!bulk_[idx] && solid_pad_[source_index])
-                        return;
+                    if (!bulk_[idx])
+                    {
+                        const std::uint8_t mask = solid_pad_[source_index];
+                        if (mask == 1 && !face_node)
+                            return; // solid wall: the cut-link pass adds it
+                        if (mask != 0)
+                        {
+                            // Missing physical-face neighbour: half-way
+                            // bounce-back, the same closure the PDF streaming
+                            // pass and the cut-link q=0.5 wall use.
+                            if (!have_terms)
+                            {
+                                bounce_terms = node_terms(cur, idx);
+                                have_terms = true;
+                            }
+                            const int opposite = Lattice::opp_at(I);
+                            real_t feq = real_t(0);
+                            real_t neq = real_t(0);
+                            moment_math::post_value_parts<Lattice>(
+                                bounce_terms, opposite,
+                                static_cast<real_t>(Lattice::c_at(opposite, 0)),
+                                static_cast<real_t>(dim >= 2 ? Lattice::c_at(opposite, 1) : 0),
+                                static_cast<real_t>(dim >= 3 ? Lattice::c_at(opposite, 2) : 0),
+                                static_cast<real_t>(Lattice::w_at(opposite)), feq, neq);
+                            add(feq + neq, static_cast<real_t>(Lattice::c_at(I, 0)),
+                                static_cast<real_t>(dim >= 2 ? Lattice::c_at(I, 1) : 0),
+                                static_cast<real_t>(dim >= 3 ? Lattice::c_at(I, 2) : 0));
+                            return;
+                        }
+                    }
                     const std::size_t source_local = static_cast<std::size_t>(
                         static_cast<std::ptrdiff_t>(center_local) + tile_dir_offset<I>());
                     const real_t f = tile[static_cast<std::size_t>(I) * tile_nodes + source_local];
@@ -1110,8 +1262,8 @@ namespace opencal::dynamics::relaxation
         /// Gather `len` cells starting at node `first`, all of them bulk and
         /// consecutive along x, reading the post-collision values from the
         /// brick scratch.
-        void gather_run_tile(view_t &nxt, core::Index first, std::size_t len, const real_t *tile,
-                             std::size_t center_local) const
+        void gather_run_tile(view_t &nxt, const view_t &cur, core::Index first, std::size_t len,
+                             const real_t *tile, std::size_t center_local) const
         {
             constexpr real_t cs2 = static_cast<real_t>(Lattice::cs_sq);
             std::size_t t = 0;
@@ -1225,14 +1377,15 @@ namespace opencal::dynamics::relaxation
             }
 #endif
             for (; t < len; ++t)
-                gather_node_tile(nxt, first + static_cast<core::Index>(t), tile, center_local + t);
+                gather_node_tile(nxt, cur, first + static_cast<core::Index>(t), tile,
+                                 center_local + t);
         }
 
         /// Pull every target node of one brick from its scratch.  Targets are
         /// marked by stage_ii_gather; maximal ascending bulk runs take the wide
         /// path, the rest fall back to the scalar node body.
-        void gather_brick(view_t &nxt, const real_t *tile, int x0, int y0, int z0, int x1, int y1,
-                          int z1) const
+        void gather_brick(view_t &nxt, const view_t &cur, const real_t *tile, int x0, int y0,
+                          int z0, int x1, int y1, int z1) const
         {
             const int nx = grid_.transform.nx;
             const int ny = grid_.transform.ny;
@@ -1252,23 +1405,23 @@ namespace opencal::dynamics::relaxation
                     while (x < x1)
                     {
                         const core::Index idx = row + static_cast<core::Index>(x);
-                        if (target_mask_[idx] == 0 || solid_[idx])
+                        if (!target_bit(idx) || solid_[idx])
                         {
                             ++x;
                             continue;
                         }
                         if (!bulk_[idx])
                         {
-                            gather_node_tile(nxt, idx, tile,
+                            gather_node_tile(nxt, cur, idx, tile,
                                              row_local + static_cast<std::size_t>(x - x0 + 1));
                             ++x;
                             continue;
                         }
                         int j = x + 1;
-                        while (j < x1 && target_mask_[row + static_cast<core::Index>(j)] != 0 &&
+                        while (j < x1 && target_bit(row + static_cast<core::Index>(j)) &&
                                bulk_[row + static_cast<core::Index>(j)])
                             ++j;
-                        gather_run_tile(nxt, row + static_cast<core::Index>(x),
+                        gather_run_tile(nxt, cur, row + static_cast<core::Index>(x),
                                         static_cast<std::size_t>(j - x), tile,
                                         row_local + static_cast<std::size_t>(x - x0 + 1));
                         x = j;
@@ -1537,9 +1690,21 @@ namespace opencal::dynamics::relaxation
         /// 1 when all Q padded neighbours of the node are available fluid
         /// cells, so the gather needs no per-direction test.
         std::vector<std::uint8_t> bulk_;
-        /// Marks the update list for the current brick sweep so a brick can
-        /// skip empty regions and test membership without an extra scan.
-        std::vector<std::uint8_t> target_mask_;
+        /// 当前 gather 的更新列表（位压缩，每节点 1 bit）：brick 据此跳过空区域、
+        /// 判断格点是否在列表内。按位存把常驻开销从每节点 1 字节降到 1/8 字节。
+        std::vector<std::uint64_t> target_bits_;
+        bool target_bit(core::Index idx) const
+        {
+            return ((target_bits_[idx >> 6] >> (idx & 63)) & 1ULL) != 0;
+        }
+        void set_target_bit(core::Index idx)
+        {
+            target_bits_[idx >> 6] |= 1ULL << (idx & 63);
+        }
+        void clear_target_bit(core::Index idx)
+        {
+            target_bits_[idx >> 6] &= ~(1ULL << (idx & 63));
+        }
         void refresh_force_flag()
         {
             has_force_ = force_field_[0] != nullptr;

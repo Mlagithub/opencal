@@ -2275,6 +2275,32 @@ def scalar_series_parity(ctx: Ctx) -> dict[str, float]:
     return values
 
 
+def solver_throughput(ctx: Ctx) -> dict[str, float]:
+    """求解吞吐：取每次运行日志里的 MLUPS，并用最后一次相对第一次的比值衡量线程扩展性。
+
+    MLUPS 来自运行器自己打印的 `=== Simulation finished: Xs, MLUPS: Y, steps: Z ===`，
+    只覆盖时间步循环，不含编译与写盘。同一算例的两次运行共享全部配置，差别只在
+    线程数，所以比值反映的是并行扩展性，不随机器绝对速度漂移；绝对吞吐下限则用
+    4 线程那次的值。逻辑核少于 4 的机器无法区分串行与并行，跳过本门禁。
+    """
+    if (os.cpu_count() or 1) < 4:
+        raise GateSkip("CPU 吞吐门禁需要至少 4 个逻辑核")
+    pattern = re.compile(
+        r"Simulation finished:\s*([0-9.]+)s, MLUPS:\s*([0-9.]+), steps:\s*([0-9]+)")
+    mlups: list[float] = []
+    for run in ctx.runs:
+        found = pattern.findall(run.output)
+        if not found:
+            raise GateError(f"{run.name}: 输出里没有 Simulation finished 行，无法计算吞吐")
+        mlups.append(float(found[-1][1]))
+    single, multi = mlups[0], mlups[-1]
+    return {
+        "mlups_single": single,
+        "mlups_multi": multi,
+        "speedup": multi / single if single > 0 else 0.0,
+    }
+
+
 METRICS = {
     "tgv_decay": tgv_decay,
     "tgv_stability": tgv_stability,
@@ -2298,6 +2324,7 @@ METRICS = {
     "bytewise_restart_consistency": bytewise_restart_consistency,
     "config_rejections": config_rejections,
     "scalar_series_parity": scalar_series_parity,
+    "solver_throughput": solver_throughput,
 }
 
 OPS = {

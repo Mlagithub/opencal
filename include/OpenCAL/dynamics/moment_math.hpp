@@ -10,7 +10,9 @@
 //  order below therefore must not be rearranged.
 
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
+#include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/dynamics/noneq_stress.hpp>
 #include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 
@@ -192,6 +194,45 @@ namespace opencal::dynamics::moment_math
         if (t.third_order)
             compute_third_order<D>(t.rho, t.u, t.pi, t.t3);
         return t;
+    }
+
+    /// Effective relaxation rate of one node under a subgrid model.
+    ///
+    /// `SgsModel` is a policy with `compute_nu_t(S)`; `HasSgs == false` makes
+    /// the subgrid branch disappear and returns the molecular rate verbatim.
+    /// A node whose density is not positive keeps the molecular rate, and a
+    /// zero eddy viscosity also returns it bit for bit instead of going
+    /// through 1 / tau0.  The host relaxation-rate pass and the device
+    /// collision kernel both call this, so the strain-rate estimate, the
+    /// eddy-viscosity clamp and the evaluation order have one definition.
+    template <class Lattice, class SgsModel, bool HasSgs>
+    OPENCAL_HD_FORCEINLINE core::real_t effective_omega(
+        core::real_t rho, const core::Tensor2<Lattice::D, core::real_t> &pi, core::real_t omega,
+        const SgsModel &sgs)
+    {
+        if constexpr (!HasSgs)
+        {
+            (void)rho;
+            (void)pi;
+            (void)sgs;
+            return omega;
+        }
+        else
+        {
+            if (!(rho > core::real_t(0)))
+                return omega;
+            const core::real_t tau0 = core::real_t(1) / omega;
+            const core::Tensor2<Lattice::D, core::real_t> strain =
+                strain_rate_from_stress<Lattice::D>(pi, rho, Lattice::cs_sq, tau0);
+            const core::real_t nu_t = sgs.compute_nu_t(strain);
+            if (nu_t == core::real_t(0))
+                return omega;
+            core::real_t tau_eff = tau0 + core::real_t(3) * nu_t;
+            tau_eff = tau_eff < core::real_t(0.5001)
+                          ? core::real_t(0.5001)
+                          : (core::real_t(100) < tau_eff ? core::real_t(100) : tau_eff);
+            return core::real_t(1) / tau_eff;
+        }
     }
 
 } // namespace opencal::dynamics::moment_math

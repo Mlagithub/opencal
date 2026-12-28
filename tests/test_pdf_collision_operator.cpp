@@ -2,6 +2,8 @@
 
 #include <OpenCAL/interfaces/ICollisionOperator.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/backend/pdf_streaming.hpp>
+#include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
@@ -348,6 +350,70 @@ TEST(PdfStreaming, TwoPhasePartitionMatchesFullPassAndPreservesOuterState)
 
     const std::size_t bytes = static_cast<std::size_t>(total) * L::Q * sizeof(core::real_t);
     EXPECT_EQ(std::memcmp(full_storage.data(), split_storage.data(), bytes), 0);
+}
+
+template <typename L>
+void check_parallel_stream_matches_serial(core::Index nx, core::Index ny, core::Index nz,
+                                          bool per_x, bool per_y, bool per_z)
+{
+    const domain::BlockDomain block(0, nx, ny, nz, 0, 0, 0, 0, 0, 0, 0, per_x, per_y, per_z);
+    const core::Index total = block.total_nodes();
+    const domain::GridGeometry grid(nx, ny, nz);
+    domain::FlagField flags(total);
+    for (core::Index node = 0; node < total; ++node)
+    {
+        const core::LatticeIndex cell = grid.coords(node);
+        const bool solid = cell.x == nx / 2 && cell.y == ny / 2;
+        flags.set_flag(node, solid ? NodeFlag::SOLID_BOUNCE_BACK : NodeFlag::FLUID);
+    }
+
+    opencal::GridSpec spec;
+    spec.Nx = nx;
+    spec.Ny = ny;
+    spec.Nz = nz;
+    domain::GridClassifier::Result classified =
+        domain::GridClassifier::classify_points(block, flags, spec);
+    domain::GridClassifier::build_inner_outer<L>(classified, nx, ny, nz);
+    const auto partition =
+        opencal::representation::pdf::make_stream_partition<L>(classified.index_lists, nx, ny, nz);
+
+    const std::size_t bytes = static_cast<std::size_t>(total) * L::Q * sizeof(core::real_t);
+    for (int parity = 0; parity < 2; ++parity)
+    {
+        domain::FieldStorage reference(total, L::Q);
+        domain::FieldStorage parallel(total, L::Q);
+        opencal::representation::pdf::PdfView<L> reference_view(reference, nx, ny, nz, per_x, per_y,
+                                                                per_z);
+        opencal::representation::pdf::PdfView<L> parallel_view(parallel, nx, ny, nz, per_x, per_y,
+                                                               per_z);
+        for (core::Index node = 0; node < total; ++node)
+            for (int q = 0; q < L::Q; ++q)
+            {
+                const core::real_t value = 1000.0 * q + node + 0.25;
+                reference_view.write(node, q, parity) = value;
+                parallel_view.write(node, q, parity) = value;
+            }
+
+        opencal::representation::pdf::stream_pdf_in_place<L>(reference_view, parity,
+                                                             &classified.flag_field);
+        backend::stream_pdf_in_place<L>(parallel_view, parity, &classified.flag_field, &partition,
+                                        PdfStreamPhase::InnerEdges, BackendKind::CpuOmp);
+        backend::stream_pdf_in_place<L>(parallel_view, parity, &classified.flag_field, &partition,
+                                        PdfStreamPhase::RemainingEdges, BackendKind::CpuOmp);
+
+        ASSERT_EQ(std::memcmp(reference.data(), parallel.data(), bytes), 0)
+            << "parallel streaming differs from the serial full pass (nx=" << nx << " ny=" << ny
+            << " nz=" << nz << " parity=" << parity << ")";
+    }
+}
+
+TEST(PdfStreaming, ParallelPhasesMatchSerialFullPass)
+{
+    check_parallel_stream_matches_serial<core::lattice::D2Q9>(6, 5, 1, true, true, false);
+    check_parallel_stream_matches_serial<core::lattice::D2Q9>(6, 5, 1, true, false, false);
+    check_parallel_stream_matches_serial<core::lattice::D3Q19>(5, 5, 5, true, true, true);
+    check_parallel_stream_matches_serial<core::lattice::D3Q19>(5, 5, 5, false, true, false);
+    check_parallel_stream_matches_serial<core::lattice::D3Q27>(4, 4, 4, true, true, true);
 }
 
 } // namespace

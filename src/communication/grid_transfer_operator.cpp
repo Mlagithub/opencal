@@ -198,6 +198,151 @@ namespace opencal::communication
                (resolution_ratio == refinement_ratio && resolution_denom == 1);
     }
 
+    namespace
+    {
+        void prolongate_one_node(const BoxInfo &coarse_info, const GridTransferGrid &coarse_grid,
+                                 const GridTransferMomentField &coarse, const BoxInfo &fine_info,
+                                 const GridTransferGrid &fine_grid, GridTransferMomentField &fine,
+                                 Index fine_node, real_t pi_scale)
+        {
+            const int dim = coarse.dim;
+            const int components = node_component_count(coarse);
+            if (is_solid(fine_grid, fine_node))
+                return;
+            const int local_x =
+                static_cast<int>(fine_node % static_cast<Index>(fine_info.memory[0]));
+            const int local_y =
+                static_cast<int>((fine_node / static_cast<Index>(fine_info.memory[0])) %
+                                 static_cast<Index>(fine_info.memory[1]));
+            const int local_z =
+                static_cast<int>(fine_node / (static_cast<Index>(fine_info.memory[0]) *
+                                              static_cast<Index>(fine_info.memory[1])));
+            const std::array<int, 3> fine_global{fine_info.origin[0] + local_x,
+                                                 fine_info.origin[1] + local_y,
+                                                 fine_info.origin[2] + local_z};
+            std::array<int, 3> parent_global{0, 0, 0};
+            for (int axis = 0; axis < 3; ++axis)
+                parent_global[axis] =
+                    axis < dim ? floor_div2(fine_global[axis]) : fine_global[axis];
+
+            Index center_local = 0;
+            if (!locate_local(coarse_info, parent_global, center_local))
+                return;
+            if (is_solid(coarse_grid, center_local))
+                return;
+
+            std::array<int, 3> side{0, 0, 0};
+            for (int axis = 0; axis < dim; ++axis)
+                side[axis] = fine_global[axis] - 2 * parent_global[axis];
+
+            int stencil_count = 1;
+            for (int axis = 0; axis < dim; ++axis)
+                stencil_count *= 3;
+
+            std::array<real_t, kMaxNodeComponents> center_values{};
+            load_quantities(coarse, center_local, center_values);
+            std::array<real_t, kMaxNodeComponents> result = center_values;
+
+            for (int code = 0; code < stencil_count; ++code)
+            {
+                int remaining = code;
+                std::array<int, 3> offset{0, 0, 0};
+                real_t weight = real_t(1);
+                bool all_zero = true;
+                for (int axis = 0; axis < dim; ++axis)
+                {
+                    const int step = remaining % 3 - 1;
+                    remaining /= 3;
+                    offset[axis] = step;
+                    if (step != 0)
+                        all_zero = false;
+                    weight *= axis_offset_weight(side[axis], step);
+                }
+                if (all_zero)
+                    continue;
+
+                std::array<int, 3> neighbor_global = parent_global;
+                for (int axis = 0; axis < dim; ++axis)
+                    neighbor_global[axis] += offset[axis];
+
+                Index neighbor_local = 0;
+                if (!locate_local(coarse_info, neighbor_global, neighbor_local))
+                    continue;
+                if (is_solid(coarse_grid, neighbor_local))
+                    continue;
+
+                std::array<real_t, kMaxNodeComponents> neighbor_values{};
+                load_quantities(coarse, neighbor_local, neighbor_values);
+                for (int component = 0; component < components; ++component)
+                {
+                    result[component] +=
+                        weight * (neighbor_values[component] - center_values[component]);
+                }
+            }
+
+            store_quantities(fine, fine_node, result, pi_scale);
+        }
+
+        void restrict_one_node(const BoxInfo &coarse_info, const GridTransferGrid &coarse_grid,
+                               GridTransferMomentField &coarse, const BoxInfo &fine_info,
+                               const GridTransferGrid &fine_grid,
+                               const GridTransferMomentField &fine, Index coarse_node,
+                               real_t pi_scale)
+        {
+            const int dim = coarse.dim;
+            const int components = node_component_count(coarse);
+            if (is_solid(coarse_grid, coarse_node))
+                return;
+            const int local_x =
+                static_cast<int>(coarse_node % static_cast<Index>(coarse_info.memory[0]));
+            const int local_y =
+                static_cast<int>((coarse_node / static_cast<Index>(coarse_info.memory[0])) %
+                                 static_cast<Index>(coarse_info.memory[1]));
+            const int local_z =
+                static_cast<int>(coarse_node / (static_cast<Index>(coarse_info.memory[0]) *
+                                                static_cast<Index>(coarse_info.memory[1])));
+            const std::array<int, 3> coarse_global{coarse_info.origin[0] + local_x,
+                                                   coarse_info.origin[1] + local_y,
+                                                   coarse_info.origin[2] + local_z};
+
+            int child_count = 1;
+            for (int axis = 0; axis < dim; ++axis)
+                child_count *= 2;
+
+            int present_count = 0;
+            int fluid_count = 0;
+            std::array<real_t, kMaxNodeComponents> sum{};
+            for (int code = 0; code < child_count; ++code)
+            {
+                int remaining = code;
+                std::array<int, 3> child_global = coarse_global;
+                for (int axis = 0; axis < dim; ++axis)
+                {
+                    const int child_side = remaining % 2;
+                    remaining /= 2;
+                    child_global[axis] = 2 * coarse_global[axis] + child_side;
+                }
+                Index child_local = 0;
+                if (!locate_local(fine_info, child_global, child_local))
+                    continue;
+                ++present_count;
+                if (is_solid(fine_grid, child_local))
+                    continue;
+                std::array<real_t, kMaxNodeComponents> values{};
+                load_quantities(fine, child_local, values);
+                for (int component = 0; component < components; ++component)
+                    sum[component] += values[component];
+                ++fluid_count;
+            }
+            if (present_count != child_count || fluid_count == 0)
+                return;
+            const real_t inv_count = real_t(1) / static_cast<real_t>(fluid_count);
+            for (int component = 0; component < components; ++component)
+                sum[component] *= inv_count;
+            store_quantities(coarse, coarse_node, sum, pi_scale);
+        }
+    } // namespace
+
     void ConservativeGridTransferOperator::prolongate(const GridTransferGrid &coarse_grid,
                                                       const GridTransferMomentField &coarse,
                                                       const GridTransferGrid &fine_grid,
@@ -206,90 +351,16 @@ namespace opencal::communication
         validate_pair(coarse_grid, coarse, fine_grid, fine);
         const BoxInfo coarse_info = make_box_info(*coarse_grid.domain);
         const BoxInfo fine_info = make_box_info(*fine_grid.domain);
-        const int dim = coarse.dim;
-        const int components = node_component_count(coarse);
-
-        int stencil_count = 1;
-        for (int axis = 0; axis < dim; ++axis)
-            stencil_count *= 3;
-
         for (int local_z = 0; local_z < fine_info.memory[2]; ++local_z)
-        {
             for (int local_y = 0; local_y < fine_info.memory[1]; ++local_y)
-            {
                 for (int local_x = 0; local_x < fine_info.memory[0]; ++local_x)
                 {
                     const Index fine_node =
                         core::lattice_flat_index(core::LatticeIndex{local_x, local_y, local_z},
                                                  fine_info.memory[0], fine_info.memory[1]);
-                    if (is_solid(fine_grid, fine_node))
-                        continue;
-
-                    const std::array<int, 3> fine_global{fine_info.origin[0] + local_x,
-                                                         fine_info.origin[1] + local_y,
-                                                         fine_info.origin[2] + local_z};
-                    std::array<int, 3> parent_global{0, 0, 0};
-                    for (int axis = 0; axis < 3; ++axis)
-                    {
-                        parent_global[axis] =
-                            axis < dim ? floor_div2(fine_global[axis]) : fine_global[axis];
-                    }
-
-                    Index center_local = 0;
-                    if (!locate_local(coarse_info, parent_global, center_local))
-                        continue;
-                    if (is_solid(coarse_grid, center_local))
-                        continue;
-
-                    std::array<int, 3> side{0, 0, 0};
-                    for (int axis = 0; axis < dim; ++axis)
-                        side[axis] = fine_global[axis] - 2 * parent_global[axis];
-
-                    std::array<real_t, kMaxNodeComponents> center_values{};
-                    load_quantities(coarse, center_local, center_values);
-                    std::array<real_t, kMaxNodeComponents> result = center_values;
-
-                    for (int code = 0; code < stencil_count; ++code)
-                    {
-                        int remaining = code;
-                        std::array<int, 3> offset{0, 0, 0};
-                        real_t weight = real_t(1);
-                        bool all_zero = true;
-                        for (int axis = 0; axis < dim; ++axis)
-                        {
-                            const int step = remaining % 3 - 1;
-                            remaining /= 3;
-                            offset[axis] = step;
-                            if (step != 0)
-                                all_zero = false;
-                            weight *= axis_offset_weight(side[axis], step);
-                        }
-                        if (all_zero)
-                            continue;
-
-                        std::array<int, 3> neighbor_global = parent_global;
-                        for (int axis = 0; axis < dim; ++axis)
-                            neighbor_global[axis] += offset[axis];
-
-                        Index neighbor_local = 0;
-                        if (!locate_local(coarse_info, neighbor_global, neighbor_local))
-                            continue;
-                        if (is_solid(coarse_grid, neighbor_local))
-                            continue;
-
-                        std::array<real_t, kMaxNodeComponents> neighbor_values{};
-                        load_quantities(coarse, neighbor_local, neighbor_values);
-                        for (int component = 0; component < components; ++component)
-                        {
-                            result[component] +=
-                                weight * (neighbor_values[component] - center_values[component]);
-                        }
-                    }
-
-                    store_quantities(fine, fine_node, result, prolongation_pi_scale_);
+                    prolongate_one_node(coarse_info, coarse_grid, coarse, fine_info, fine_grid,
+                                        fine, fine_node, prolongation_pi_scale_);
                 }
-            }
-        }
     }
 
     void ConservativeGridTransferOperator::restrict(const GridTransferGrid &fine_grid,
@@ -300,73 +371,51 @@ namespace opencal::communication
         validate_pair(coarse_grid, coarse, fine_grid, fine);
         const BoxInfo coarse_info = make_box_info(*coarse_grid.domain);
         const BoxInfo fine_info = make_box_info(*fine_grid.domain);
-        const int dim = coarse.dim;
-        const int components = node_component_count(coarse);
-
-        int child_count = 1;
-        for (int axis = 0; axis < dim; ++axis)
-            child_count *= 2;
-
         for (int local_z = 0; local_z < coarse_info.memory[2]; ++local_z)
-        {
             for (int local_y = 0; local_y < coarse_info.memory[1]; ++local_y)
-            {
                 for (int local_x = 0; local_x < coarse_info.memory[0]; ++local_x)
                 {
                     const Index coarse_node =
                         core::lattice_flat_index(core::LatticeIndex{local_x, local_y, local_z},
                                                  coarse_info.memory[0], coarse_info.memory[1]);
-                    if (is_solid(coarse_grid, coarse_node))
-                        continue;
-
-                    const std::array<int, 3> coarse_global{coarse_info.origin[0] + local_x,
-                                                           coarse_info.origin[1] + local_y,
-                                                           coarse_info.origin[2] + local_z};
-
-                    int present_count = 0;
-                    int fluid_count = 0;
-                    std::array<real_t, kMaxNodeComponents> sum{};
-
-                    for (int code = 0; code < child_count; ++code)
-                    {
-                        int remaining = code;
-                        std::array<int, 3> child_global = coarse_global;
-                        for (int axis = 0; axis < dim; ++axis)
-                        {
-                            const int child_side = remaining % 2;
-                            remaining /= 2;
-                            child_global[axis] = 2 * coarse_global[axis] + child_side;
-                        }
-
-                        Index child_local = 0;
-                        if (!locate_local(fine_info, child_global, child_local))
-                            continue;
-                        ++present_count;
-                        if (is_solid(fine_grid, child_local))
-                            continue;
-
-                        std::array<real_t, kMaxNodeComponents> values{};
-                        load_quantities(fine, child_local, values);
-                        for (int component = 0; component < components; ++component)
-                            sum[component] += values[component];
-                        ++fluid_count;
-                    }
-
-                    // A coarse cell is only rewritten when every fine child is
-                    // present in the fine memory box; a halo cell at the edge of
-                    // a smaller fine block keeps its previous value instead of
-                    // averaging an incomplete stencil.  Solid children are
-                    // excluded from the average so wall values do not dilute a
-                    // fluid cell.
-                    if (present_count != child_count || fluid_count == 0)
-                        continue;
-
-                    const real_t inv_count = real_t(1) / static_cast<real_t>(fluid_count);
-                    for (int component = 0; component < components; ++component)
-                        sum[component] *= inv_count;
-                    store_quantities(coarse, coarse_node, sum, restriction_pi_scale_);
+                    restrict_one_node(coarse_info, coarse_grid, coarse, fine_info, fine_grid, fine,
+                                      coarse_node, restriction_pi_scale_);
                 }
-            }
+    }
+
+    void ConservativeGridTransferOperator::prolongate_nodes(
+        const GridTransferGrid &coarse_grid, const GridTransferMomentField &coarse,
+        const GridTransferGrid &fine_grid, GridTransferMomentField &fine,
+        core::span<const core::Index> fine_nodes) const
+    {
+        validate_pair(coarse_grid, coarse, fine_grid, fine);
+        const BoxInfo coarse_info = make_box_info(*coarse_grid.domain);
+        const BoxInfo fine_info = make_box_info(*fine_grid.domain);
+        for (const Index fine_node : fine_nodes)
+        {
+            if (fine_node >= fine.num_nodes)
+                throw std::invalid_argument(
+                    "ConservativeGridTransferOperator: fine node index is out of range");
+            prolongate_one_node(coarse_info, coarse_grid, coarse, fine_info, fine_grid, fine,
+                                fine_node, prolongation_pi_scale_);
+        }
+    }
+
+    void ConservativeGridTransferOperator::restrict_nodes(
+        const GridTransferGrid &fine_grid, const GridTransferMomentField &fine,
+        const GridTransferGrid &coarse_grid, GridTransferMomentField &coarse,
+        core::span<const core::Index> coarse_nodes) const
+    {
+        validate_pair(coarse_grid, coarse, fine_grid, fine);
+        const BoxInfo coarse_info = make_box_info(*coarse_grid.domain);
+        const BoxInfo fine_info = make_box_info(*fine_grid.domain);
+        for (const Index coarse_node : coarse_nodes)
+        {
+            if (coarse_node >= coarse.num_nodes)
+                throw std::invalid_argument(
+                    "ConservativeGridTransferOperator: coarse node index is out of range");
+            restrict_one_node(coarse_info, coarse_grid, coarse, fine_info, fine_grid, fine,
+                              coarse_node, restriction_pi_scale_);
         }
     }
 } // namespace opencal::communication

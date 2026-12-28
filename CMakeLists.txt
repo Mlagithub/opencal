@@ -96,10 +96,11 @@ option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with d
 option(OPENCAL_COMPUTE_FLOAT "Use float as core::real_t (compute precision)" OFF)
 # CPU sanitizer build (MSVC: AddressSanitizer; GCC/Clang: ASan + UBSan)
 option(OPENCAL_ENABLE_SANITIZERS "Enable CPU Address/UndefinedBehavior sanitizers" OFF)
-# Optional graph partitioning through an installed METIS library (Apache-2.0).
-# Source is not vendored; OFF keeps the deterministic built-in heuristic.
-option(OPENCAL_USE_METIS "Link against an installed METIS library for graph partitioning" OFF)
-set(OPENCAL_METIS_ROOT "" CACHE PATH "Root directory of an installed METIS library")
+# Optional METIS graph partitioning, built from the contrib submodules.  The
+# option defaults to OFF so a plain checkout keeps using the deterministic
+# built-in heuristic; turning it on requires the submodules to be initialised
+# and fails configuration otherwise instead of silently falling back.
+option(OPENCAL_USE_METIS "Build METIS from contrib submodules for graph partitioning" OFF)
 
 if(OPENCAL_ENABLE_SANITIZERS)
     if(OPENCAL_ENABLE_CUDA)
@@ -188,7 +189,15 @@ add_library(OpenCAL++ STATIC
     src/decomposition/greedy_balancer.cpp
     src/decomposition/morton_balancer.cpp
     src/decomposition/metis_balancer.cpp
+    src/decomposition/register_balancers.cpp
 )
+
+# The moment assembler instantiates the full scheme template family and its
+# object file exceeds the default MSVC section count; /bigobj is needed.
+if(MSVC)
+    set_source_files_properties(src/pipeline/moment/moment_builder.cpp
+        PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 
 # MPI sources — always compiled (stub implementations when MPI=OFF).
 target_sources(OpenCAL++ PRIVATE
@@ -217,47 +226,15 @@ if(OpenMP_CXX_FOUND)
     endif()
 endif()
 
-# Optional METIS graph partitioning.  The probe accepts an explicit root or
-# standard CMake include/library hints; a missing library fails configuration
-# instead of silently falling back, because OPENCAL_USE_METIS=ON is an explicit
-# request for the real partitioner.  Source is never downloaded or vendored.
+# Optional METIS graph partitioning (see cmake/opencal_metis.cmake).  METIS and
+# GKlib are compiled from the contrib submodules; the index and real widths are
+# defined once on the metis target and reach the framework through its link
+# interface, so the library and metis.h cannot disagree about idx_t.
 if(OPENCAL_USE_METIS)
-    find_path(OPENCAL_METIS_INCLUDE_DIR
-        NAMES metis.h
-        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}"
-        PATH_SUFFIXES include)
-    find_library(OPENCAL_METIS_LIBRARY
-        NAMES metis
-        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}"
-        PATH_SUFFIXES lib lib64)
-    find_path(OPENCAL_GKLIB_INCLUDE_DIR
-        NAMES GKlib.h
-        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}" "$ENV{GKLIB_ROOT}"
-        PATH_SUFFIXES include)
-    find_library(OPENCAL_GKLIB_LIBRARY
-        NAMES gklib GKlib
-        HINTS "${OPENCAL_METIS_ROOT}" "$ENV{METIS_ROOT}" "$ENV{GKLIB_ROOT}"
-        PATH_SUFFIXES lib lib64)
-    if(NOT OPENCAL_METIS_INCLUDE_DIR OR NOT OPENCAL_METIS_LIBRARY)
-        message(FATAL_ERROR
-            "OPENCAL_USE_METIS=ON but METIS was not found.\n"
-            "Set OPENCAL_METIS_ROOT (or OPENCAL_METIS_INCLUDE_DIR and "
-            "OPENCAL_METIS_LIBRARY) to an installed METIS 5.x build, or "
-            "configure with -DOPENCAL_USE_METIS=OFF to use the built-in heuristic.")
-    endif()
-    if(NOT OPENCAL_GKLIB_LIBRARY OR NOT OPENCAL_GKLIB_INCLUDE_DIR)
-        message(FATAL_ERROR
-            "OPENCAL_USE_METIS=ON requires GKlib (METIS depends on it).\n"
-            "Set OPENCAL_GKLIB_LIBRARY and OPENCAL_GKLIB_INCLUDE_DIR, or point "
-            "OPENCAL_METIS_ROOT at an install prefix that contains both METIS and GKlib.")
-    endif()
-    target_include_directories(OpenCAL++ PRIVATE
-        "${OPENCAL_METIS_INCLUDE_DIR}" "${OPENCAL_GKLIB_INCLUDE_DIR}")
-    target_link_libraries(OpenCAL++ PRIVATE
-        "${OPENCAL_METIS_LIBRARY}" "${OPENCAL_GKLIB_LIBRARY}")
+    include(cmake/opencal_metis.cmake)
+    target_link_libraries(OpenCAL++ PRIVATE opencal_metis)
     target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_USE_METIS=1)
-    target_compile_definitions(OpenCAL++ PRIVATE IDXTYPEWIDTH=32 REALTYPEWIDTH=32)
-    message(STATUS "METIS graph partitioning: ENABLED (${OPENCAL_METIS_LIBRARY}, ${OPENCAL_GKLIB_LIBRARY})")
+    message(STATUS "METIS graph partitioning: ENABLED (contrib/metis, idx_t=${OPENCAL_METIS_IDXTYPEWIDTH} bits)")
 else()
     message(STATUS "METIS graph partitioning: DISABLED (built-in heuristic fallback)")
 endif()

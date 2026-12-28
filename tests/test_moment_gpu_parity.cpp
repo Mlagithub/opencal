@@ -771,7 +771,7 @@ DecomposedFixture<Lattice> make_decomposed_fixture(
         block->kernel->set_reconstruction_order(order);
         block->kernel->set_use_simd(use_simd);
         block->kernel->set_owned_mask(std::move(owned));
-        block->update_nodes = block->kernel->interior_nodes();
+        block->refresh_update_nodes();
         blocks.push_back(std::move(block));
     }
 

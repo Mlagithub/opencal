@@ -16,9 +16,12 @@
 //  place that can interpret the field data against the block geometry; the
 //  balancers themselves only do assignment arithmetic.
 
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace opencal::decomposition {
@@ -45,5 +48,16 @@ public:
         int mpi_size,
         const BlockWeights& weights) const = 0;
 };
+
+/// Canonical registry instance type for the block-to-rank strategies.
+using LoadBalancerRegistry = core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
+
+/// Keeps the translation unit that registers every built-in balancer in the
+/// link of an executable.  Each strategy registers itself from its own source
+/// file, and a static initialiser in a library object is dropped unless the
+/// executable references something from that object; an executable that only
+/// looks balancers up by name would otherwise see none of them and fall back
+/// to the default.
+void ensure_builtin_balancers_linked();
 
 } // namespace opencal::decomposition

@@ -236,3 +236,35 @@ TEST(BlockHaloPlan, TopologyMatchesMetadataPlanAcrossDecompositions)
     blocks_2d.halo_radius = 1;
     expect_topology_matches_metadata(blocks_2d, 4, 2, 1, {{0}, {1}}, 1, LatticeTag::D2Q9);
 }
+
+TEST(BlockHaloPlan, AcceptsPowerOfTwoRefinementRatiosAndRejectsOthers)
+{
+    MpiBlockInfo fine_side;
+    fine_side.block = BlockDomain(0, 6, 4, 1, 1, 1, 0, 0, 0, 0, 1, false, false, false);
+    fine_side.owner_rank = 0;
+    MpiBlockInfo::DirectionalHalo coarse_neighbor;
+    coarse_neighbor.direction = 1;
+    coarse_neighbor.neighbor_block = BlockId::from_index(1);
+    coarse_neighbor.neighbor_rank = 1;
+    coarse_neighbor.resolution_ratio = 1;
+    coarse_neighbor.resolution_denom = 2;
+    fine_side.communication_halos[1] = coarse_neighbor;
+
+    MpiBlockInfo coarse_side;
+    coarse_side.block = BlockDomain(1, 6, 4, 1, 1, 1, 0, 0, 4, 0, 0, false, false, false);
+    coarse_side.owner_rank = 1;
+    MpiBlockInfo::DirectionalHalo fine_neighbor;
+    fine_neighbor.direction = 4;
+    fine_neighbor.neighbor_block = BlockId::from_index(0);
+    fine_neighbor.neighbor_rank = 0;
+    fine_neighbor.resolution_ratio = 2;
+    fine_neighbor.resolution_denom = 1;
+    coarse_side.communication_halos[4] = fine_neighbor;
+
+    EXPECT_NO_THROW(BlockHaloPlan::from_block_infos({fine_side, coarse_side}));
+
+    MpiBlockInfo bad = fine_side;
+    bad.communication_halos[1].resolution_ratio = 3;
+    bad.communication_halos[1].resolution_denom = 1;
+    EXPECT_THROW(BlockHaloPlan::from_block_infos({bad}), opencal::ConfigValidationFailed);
+}

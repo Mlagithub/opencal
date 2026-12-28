@@ -58,9 +58,10 @@ namespace opencal::pipeline::moment
         /// mismatched decomposition fails during assembly instead of corrupting
         /// memory in the step loop.  Same-rank halos are copied inside the
         /// shared engine and never touch the transport.
-        void init(std::vector<block_t *> blocks,
-                  const std::vector<communication::MpiBlockInfo> &infos,
-                  std::unique_ptr<communication::IHaloTransport> transport)
+        void init(
+            std::vector<block_t *> blocks, const std::vector<communication::MpiBlockInfo> &infos,
+            std::unique_ptr<communication::IHaloTransport> transport,
+            std::vector<std::vector<std::unique_ptr<communication::IHaloCodec>>> extra_codecs = {})
         {
             initialized_ = false;
             prepared_device_ = nullptr;
@@ -83,6 +84,10 @@ namespace opencal::pipeline::moment
                 communication::BlockHaloPlan plan = plan_cross_rank_messages(infos);
                 plan_local_copies(plan, infos, id_to_local);
 
+                if (!extra_codecs.empty())
+                    ASSERT_ENSURE(extra_codecs.size() == blocks_.size(), ConfigValidationFailed,
+                                  "MomentMpiHalo",
+                                  "extra halo codec lists must match the local block count");
                 std::vector<std::vector<std::unique_ptr<communication::IHaloCodec>>> codecs;
                 codecs.reserve(blocks_.size());
                 codec_ptrs_.reserve(blocks_.size());
@@ -93,6 +98,9 @@ namespace opencal::pipeline::moment
                     codec_ptrs_.push_back(codec.get());
                     std::vector<std::unique_ptr<communication::IHaloCodec>> block_codecs;
                     block_codecs.push_back(std::move(codec));
+                    if (!extra_codecs.empty())
+                        for (auto &extra : extra_codecs[local_index])
+                            block_codecs.push_back(std::move(extra));
                     codecs.push_back(std::move(block_codecs));
                 }
                 engine_.init(std::move(plan), std::move(transport), std::move(codecs),
@@ -142,13 +150,13 @@ namespace opencal::pipeline::moment
         }
 
         void begin(std::vector<std::unique_ptr<block_t>> &blocks,
-                   scheme::IMomentDeviceHalo *device = nullptr) override
+                   scheme::IMomentDeviceHalo *device = nullptr, int parity = 0) override
         {
             validate_exchange_blocks(blocks);
             for (auto *codec : codec_ptrs_)
                 codec->set_device(device);
             const bool allow_device_transfer = device != nullptr && device == prepared_device_;
-            engine_.begin(0, allow_device_transfer);
+            engine_.begin(parity, allow_device_transfer);
         }
 
         void end(std::vector<std::unique_ptr<block_t>> &blocks,

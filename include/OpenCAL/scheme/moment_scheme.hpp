@@ -108,7 +108,7 @@ namespace opencal::scheme {
         /// `device` 非空时所有打包/解包都经它路由到设备状态；为空时按宿主
         /// 层交换。begin 只打包并投递异步收发，不等待完成。
         virtual void begin(std::vector<std::unique_ptr<block_t>> &blocks,
-                           IMomentDeviceHalo *device = nullptr) = 0;
+                           IMomentDeviceHalo *device = nullptr, int parity = 0) = 0;
 
         /// 等待 begin 投递的收发完成并解包 ghost 节点，随后同步同 rank 拷贝。
         virtual void end(std::vector<std::unique_ptr<block_t>> &blocks,
@@ -260,13 +260,30 @@ namespace opencal::scheme {
         /// post-stream boundaries are sweeps run by the scheme afterwards.
         void stream_commit_pass()
         {
-            gather_pass();
+            gather_full_pass();
             cut_link_wall_pass();
         }
 
-        /// Gather pass alone.  On the device the cut-link wall kernel is fused
-        /// into the gather launch, so the host wall pass below is a no-op.
-        void gather_pass()
+        /// Interior gather pass: pulls only nodes whose source stencil lies
+        /// inside the local block memory, so it may run between BeginHalo and
+        /// EndHalo while the ghost values are still in flight.  The device
+        /// gather is monolithic and runs in gather_pass after EndHalo.
+        void gather_interior_pass()
+        {
+            if (uses_gpu())
+                return;
+            for (auto &block : blocks_)
+            {
+                auto cur = block->current_view();
+                auto nxt = block->next_view();
+                block->kernel->stage_ii_gather(cur, nxt, block->interior_update_nodes, backend_,
+                                               /*brick_phase=*/1);
+            }
+        }
+
+        /// Full gather over every owned node.  Used by the fused
+        /// collide/stream entry and by the device gather launch.
+        void gather_full_pass()
         {
             if (uses_gpu())
             {
@@ -310,8 +327,31 @@ namespace opencal::scheme {
             {
                 auto cur = block->current_view();
                 auto nxt = block->next_view();
-                block->kernel->stage_ii_gather(cur, nxt, block->update_nodes,
-                                               backend_);
+                block->kernel->stage_ii_gather(cur, nxt, block->update_nodes, backend_);
+            }
+        }
+
+        /// Outer gather stage: runs after EndHalo and only visits nodes that
+        /// read ghost values.  The interior subset already ran in
+        /// gather_interior_pass.  The device gather is monolithic, so it runs
+        /// here in full.
+        void gather_pass()
+        {
+            if (uses_gpu())
+            {
+                gather_full_pass();
+                return;
+            }
+            for (auto &block : blocks_)
+            {
+                auto cur = block->current_view();
+                auto nxt = block->next_view();
+                // Boundary bricks may hold local-stencil nodes as well as
+                // outer ones; the whole brick waits for EndHalo and gathers
+                // every owned node in it, so no node is missed and no brick is
+                // rebuilt twice.
+                block->kernel->stage_ii_gather(cur, nxt, block->update_nodes, backend_,
+                                               /*brick_phase=*/2);
             }
         }
 
@@ -339,10 +379,10 @@ namespace opencal::scheme {
 
         /// Starts packing post-collision moments and posting asynchronous
         /// transfers; a serial run has no strategy and skips the hook.
-        void exchange_begin()
+        void exchange_begin(int parity = 0)
         {
             if (halo_)
-                halo_->begin(blocks_, uses_gpu() ? this : nullptr);
+                halo_->begin(blocks_, uses_gpu() ? this : nullptr, parity);
         }
 
         /// Connect the engine's step hooks and halo callbacks to the shared
@@ -352,7 +392,7 @@ namespace opencal::scheme {
             scheduler.set_reconstruct_hook([this]() { begin_step(); });
             scheduler.set_boundary_done_hook([this]() { commit_force(); });
             scheduler.set_swap_hook([this]() { swap_stage(); });
-            scheduler.set_halo_exchange([this](int /*parity*/) { exchange_begin(); },
+            scheduler.set_halo_exchange([this](int parity) { exchange_begin(parity); },
                                         [this]() { exchange_end(); });
         }
 
@@ -1208,6 +1248,28 @@ class MomentGatherSweep final : public core::ISweep
     engine_t *engine_;
 };
 
+/// Interior gather sweep: runs between BeginHalo and EndHalo on the CPU path
+/// for nodes whose source stencil needs no ghost values.  On the device it is
+/// a no-op because the gather kernel is monolithic.
+template <typename Lattice, class MacroT, class PiT, class SgsModel>
+class MomentInteriorGatherSweep final : public core::ISweep
+{
+  public:
+    using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
+
+    explicit MomentInteriorGatherSweep(engine_t &engine) : engine_(&engine)
+    {
+    }
+
+    void execute(int /*parity*/, core::Index /*step*/) override
+    {
+        engine_->gather_interior_pass();
+    }
+
+  private:
+    engine_t *engine_;
+};
+
 /// Sparse cut-link wall correction sweep.  The device gather kernel already
 /// applies it, so this host sweep only runs on the CPU path.
 template <typename Lattice, class MacroT, class PiT, class SgsModel>
@@ -1317,6 +1379,10 @@ public:
             std::make_shared<MomentCollideSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
             "moment:collide");
         register_internal_sweep(
+            SweepPhase::InteriorStream,
+            std::make_shared<MomentInteriorGatherSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
+            "moment:gather_interior");
+        register_internal_sweep(
             SweepPhase::OuterCollision,
             std::make_shared<MomentGatherSweep<Lattice, MacroT, PiT, SgsModel>>(*engine_),
             "moment:gather");
@@ -1418,9 +1484,9 @@ public:
 
     static const core::StepSchedule &default_schedule() {
         static const core::StepSchedule schedule{
-            StepStage::Reconstruct,     StepStage::Collide, StepStage::BeginHalo,
-            StepStage::EndHalo,         StepStage::Stream,  StepStage::ApplyBoundary,
-            StepStage::EvaluateMoments, StepStage::Swap};
+            StepStage::Reconstruct,    StepStage::Collide,         StepStage::BeginHalo,
+            StepStage::StreamInterior, StepStage::EndHalo,         StepStage::Stream,
+            StepStage::ApplyBoundary,  StepStage::EvaluateMoments, StepStage::Swap};
         return schedule;
     }
 

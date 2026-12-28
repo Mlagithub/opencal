@@ -37,7 +37,8 @@ namespace opencal::communication
 
     std::vector<MpiBlockInfo> HaloTopologyBuilder::build(
         const domain::BlockForest &forest,
-        const std::vector<std::vector<core::Index>> &rank_to_blocks, LatticeTag lattice_tag)
+        const std::vector<std::vector<core::Index>> &rank_to_blocks, LatticeTag lattice_tag,
+        std::optional<int> local_rank)
     {
         int max_lattice_directions = lattice_q(lattice_tag);
 
@@ -57,8 +58,12 @@ namespace opencal::communication
             info.lattice_tag =
                 lattice_tag; // single source of truth for halo direction interpretation
 
+            // 远端块只保留几何与属主：节点表只对本地块生成，否则每 rank 的
+            // 拓扑内存随全局块数增长。
+            const bool enumerate_halos = !local_rank.has_value() || info.owner_rank == *local_rank;
+
             // Iterate over lattice directions up to the Q.
-            for (int dir = 0; dir < max_lattice_directions; ++dir)
+            for (int dir = 0; enumerate_halos && dir < max_lattice_directions; ++dir)
             {
                 // Map the lattice direction to D3Q27 index to query neighbor in forest
                 const core::LatticeIndex offset = lattice_offset(lattice_tag, dir);
@@ -84,8 +89,28 @@ namespace opencal::communication
                 halo.neighbor_block = domain::BlockId::from_index(neighbor);
                 halo.neighbor_rank = nbr_rank;
 
-                // Identify send/recv nodes for this direction
-                identify_face_nodes(*b, lattice_tag, dir, halo.send_nodes, halo.recv_nodes);
+                // Identify send/recv nodes for this direction.  Only axes
+                // where the neighbour block is actually displaced count as
+                // crossing axes: a fine block has a halo on the coarse/fine
+                // interface axes without a same-level neighbour there, and a
+                // diagonal direction must keep the full extent on those axes.
+                core::LatticeIndex active_delta = lattice_offset(lattice_tag, dir);
+                const domain::BlockDomain *neighbor_block = forest.get_block(neighbor);
+                if (neighbor_block != nullptr)
+                {
+                    if (active_delta.x != 0 &&
+                        (b->halo_x() <= 0 || neighbor_block->off_x() == b->off_x()))
+                        active_delta.x = 0;
+                    if (active_delta.y != 0 &&
+                        (b->halo_y() <= 0 || neighbor_block->off_y() == b->off_y()))
+                        active_delta.y = 0;
+                    if (active_delta.z != 0 &&
+                        (b->halo_z() <= 0 || neighbor_block->off_z() == b->off_z()))
+                        active_delta.z = 0;
+                }
+                if (active_delta.x != 0 || active_delta.y != 0 || active_delta.z != 0)
+                    append_halo_face_nodes(*b, lattice_tag, dir, halo.send_nodes, halo.recv_nodes,
+                                           active_delta);
 
                 // Check for AMR resolution ratio via octree.
                 // resolution_ratio = neighbor_resolution / my_resolution,

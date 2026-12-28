@@ -8,14 +8,17 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/backend/gpu_boundary.cuh
     include/OpenCAL/backend/gpu_boundary_registry.hpp
     include/OpenCAL/backend/gpu_collision.cuh
+    include/OpenCAL/backend/gpu_collision_launcher.hpp
     include/OpenCAL/backend/gpu_collision_registry.hpp
     include/OpenCAL/backend/gpu_cuda.hpp
     include/OpenCAL/backend/gpu_dynamics.hpp
     include/OpenCAL/backend/gpu_hip.hpp
     include/OpenCAL/backend/gpu_memory.hpp
+    include/OpenCAL/backend/gpu_pdf_mirror.hpp
     include/OpenCAL/backend/gpu_sweep.hpp
     include/OpenCAL/backend/gpu_sweep_boundary.hpp
     include/OpenCAL/backend/moment_gpu.hpp
+    include/OpenCAL/backend/pdf_streaming.hpp
     include/OpenCAL/backend/policy.hpp
     include/OpenCAL/boundaries/boundary_capabilities.hpp
     include/OpenCAL/boundaries/boundary_condition.hpp

@@ -516,6 +516,13 @@ static void compile_gpu_setup(CompileContext& ctx)
                 dd.force_storage = DeviceFieldStorage::from_host(*d.force_storage, dev.gpu_id);
             }
             dev.distributions.push_back(std::move(dd));
+            auto second_pdf = std::make_shared<DeviceFieldStorage>(
+                blk.num_nodes(), d.pdf_storage()->num_components(), dev.gpu_id);
+            auto pdf_mirror = std::make_shared<backend::GpuPdfMirror>();
+            pdf_mirror->buffers[0] = dev.distributions.back().pdf_storage.data();
+            pdf_mirror->buffers[1] = second_pdf->data();
+            pdf_mirror->second_owner = second_pdf;
+            d.gpu_pdf_mirror = pdf_mirror;
 
             // 观测与断点读宿主副本，页锁定内存让 D2H 直接写进去。
             dev.pinned_guards.push_back(
@@ -629,6 +636,7 @@ static void compile_gpu_setup(CompileContext& ctx)
                 GpuBoundaryDispatch boundary_dispatch;
                 boundary_dispatch.lattice_tag = lattice_tag;
                 boundary_dispatch.d_pdf = st.d_pdf;
+                boundary_dispatch.pdf_mirror = pdf_mirror;
                 boundary_dispatch.d_macro = st.d_macro;
                 boundary_dispatch.d_flags_ptr = st.d_flags;
                 boundary_dispatch.N_total = N_total;
@@ -649,9 +657,11 @@ static void compile_gpu_setup(CompileContext& ctx)
             // 与宿主无偏移路径同义。
             backend::GpuGatherConfig gather_cfg;
             gather_cfg.transform = block_transform;
-            gather_cfg.mode = backend::GpuGatherConfig::Offsets;
+            gather_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
+            gather_cfg.fused_stream = true;
             auto gather_outer_cfg = gather_cfg;
             gather_outer_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
+            gather_outer_cfg.fused_stream = true;
             // 物理面包络的设备标志：外侧点拉取它时必须按壁面闭合，和宿主路径
             // 用同一份判据。
             gather_outer_cfg.flags = d_flags;
@@ -667,36 +677,39 @@ static void compile_gpu_setup(CompileContext& ctx)
                 auto err_slot = sweep.error_slot();
                 auto idx_list = use_inner_list ? st.d_inner_idx : st.d_outer_idx;
 
-                auto launcher = [d_pdf   = st.d_pdf,
-                                 d_macro = st.d_macro,
-                                 d_force = st.d_force,
-                                 d_params = st.d_params,
-                                 d_err_mask = st.d_err_mask,
-                                 idx_list, count,
-                                 lattice_tag, collision, N_total,
-                                 force_bytes_gpu, gather,
-                                 reset_buffers, report, err_slot]
-                (int parity, void* st_void) {
+                auto launcher = [d_pdf = st.d_pdf, pdf_mirror, d_macro = st.d_macro,
+                                 d_force = st.d_force, d_params = st.d_params,
+                                 d_err_mask = st.d_err_mask, idx_list, count, lattice_tag,
+                                 collision, N_total, force_bytes_gpu, gather, reset_buffers, report,
+                                 err_slot](int parity, void *st_void)
+                {
                     cudaStream_t stream = static_cast<cudaStream_t>(st_void);
 
-                    if (reset_buffers) {
+                    if (reset_buffers)
+                    {
                         if (d_force && force_bytes_gpu > 0)
                             cudaMemsetAsync(d_force, 0, force_bytes_gpu, stream);
                         cudaMemsetAsync(d_err_mask.get(), 0, sizeof(uint64_t), stream);
                         *err_slot = 0;
                     }
 
+                    auto launch_gather = gather;
+                    const core::real_t *current_pdf =
+                        pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
+                    if (pdf_mirror)
+                        launch_gather.d_pdfs_out = pdf_mirror->other_ptr();
                     backend::launch_gpu_collision(
-                        lattice_tag, collision,
-                        d_pdf, d_macro, d_force,
-                        d_params.get(), d_err_mask.get(),
-                        idx_list.get(), count, N_total,
-                        parity, gather, stream);
-
-                    if (!report) return;
+                        lattice_tag, collision, const_cast<core::real_t *>(current_pdf), d_macro,
+                        d_force, d_params.get(), d_err_mask.get(), idx_list.get(), count, N_total,
+                        parity, launch_gather, stream);
+                    if (!report)
+                        return;
+                    if (pdf_mirror)
+                        pdf_mirror->swap();
 
                     cudaError_t sync_err = cudaStreamSynchronize(stream);
-                    if (sync_err != cudaSuccess) {
+                    if (sync_err != cudaSuccess)
+                    {
                         OPENCAL_ERROR("GPU stream sync failed: ", cudaGetErrorString(sync_err));
                         return;
                     }
@@ -705,7 +718,8 @@ static void compile_gpu_setup(CompileContext& ctx)
                     cudaMemcpy(&host_err, d_err_mask.get(), sizeof(uint64_t),
                                cudaMemcpyDeviceToHost);
                     *err_slot = host_err;
-                    if (host_err) {
+                    if (host_err)
+                    {
                         OPENCAL_ERROR("GPU stability violation at parity ", parity,
                                       ": mask=", host_err);
                     }
@@ -715,37 +729,12 @@ static void compile_gpu_setup(CompileContext& ctx)
                               static_cast<void*>(dev.compute_stream));
             };
 
-            backend::GpuStreamConfig stream_cfg;
-            stream_cfg.transform = block_transform;
-            stream_cfg.flags = st.d_flags;
-            stream_cfg.inner_mask = st.d_inner_mask;
-            auto d_pdf_stream = st.d_pdf;
-            auto make_stream_sweep = [&](PdfStreamPhase phase, const char *label)
-            {
-                auto stream_sweep = std::make_shared<backend::GpuStreamingSweep>();
-                stream_sweep->add_gpu(
-                    [d_pdf_stream, N_total, stream_cfg, lattice_tag, phase](int parity,
-                                                                            void *st_void)
-                    {
-                        backend::launch_gpu_pdf_stream(lattice_tag, d_pdf_stream, N_total,
-                                                       stream_cfg, parity, phase,
-                                                       static_cast<cudaStream_t>(st_void));
-                    },
-                    static_cast<void *>(dev.compute_stream));
-                register_sweep(ctx,
-                               phase == PdfStreamPhase::InnerEdges ? SweepPhase::InnerCollision
-                                                                   : SweepPhase::OuterCollision,
-                               stream_sweep, label);
-            };
-
-            make_stream_sweep(PdfStreamPhase::InnerEdges, "gpu_stream_inner");
             if (N_inner > 0)
             {
                 attach_launchers(*gpu_sweep, true, gather_cfg,
                                  /*reset_buffers=*/true, /*report=*/N_outer == 0);
                 register_sweep(ctx, SweepPhase::InnerCollision, gpu_sweep, "gpu_collision");
             }
-            make_stream_sweep(PdfStreamPhase::RemainingEdges, "gpu_stream_outer");
 
             // ── 外侧节点：同一个核的 bounds-checked 分支，独立的扫 ──
             if (N_outer > 0) {
@@ -800,10 +789,10 @@ static void compile_gpu_setup(CompileContext& ctx)
                     cudaStreamSynchronize(stream0);
                 };
 
-                fp.fetch_pdf = [d_pdf = st.d_pdf,
-                                h_pdf, sz_pdf, stream0]() {
-                    cudaMemcpyAsync(h_pdf->data(), d_pdf,
-                                    sz_pdf, cudaMemcpyDeviceToHost, stream0);
+                fp.fetch_pdf = [d_pdf = st.d_pdf, pdf_mirror, h_pdf, sz_pdf, stream0]()
+                {
+                    core::real_t *source = pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
+                    cudaMemcpyAsync(h_pdf->data(), source, sz_pdf, cudaMemcpyDeviceToHost, stream0);
                     cudaStreamSynchronize(stream0);
                 };
             }
@@ -816,6 +805,7 @@ static void compile_gpu_setup(CompileContext& ctx)
             binding.stream    = dev.compute_stream;
             binding.halo = dev.halo_stream;
             binding.d_pdf     = st.d_pdf;
+            binding.pdf_mirror = pdf_mirror;
             binding.d_macro   = st.d_macro;
             binding.num_nodes = blk.num_nodes();
             binding.q         = d.q();
@@ -1040,10 +1030,12 @@ static void compile_collision_sweeps(CompileContext& ctx)
                                std::make_shared<pipeline::PdfStreamingSweep>(
                                    *d.engine, PdfStreamPhase::RemainingEdges),
                                d.name + ":stream");
-                dispatch_by_lattice(d.lattice_tag, [&](auto lat)
-                                    { register_sweep(ctx, SweepPhase::OuterCollision,
-                                                     make_sweep(*d.engine, fluid_all),
-                                                     d.name); });
+                dispatch_by_lattice(d.lattice_tag,
+                                    [&](auto lat)
+                                    {
+                                        register_sweep(ctx, SweepPhase::OuterCollision,
+                                                       make_sweep(*d.engine, fluid_all), d.name);
+                                    });
             }
         }
         // Backend: Cuda 时外侧节点由 compile_gpu_setup 注册的设备扫部处理：
@@ -1096,6 +1088,11 @@ static void compile_boundaries(CompileContext& ctx)
                       capability_error);
 
         boundaries::BoundarySpec spec = base_specs[zi];
+        if (kind == BoundaryKind::CurvedWall)
+        {
+            spec.block = blk.domain();
+            spec.global_grid = ctx.global_domain;
+        }
         boundaries::attach_boundary_patch(spec, indices, blk.nx, blk.ny, blk.nz,
                                           blk.distributions[0].d());
         const std::vector<core::Index> vec = spec.node_indices();
@@ -1126,8 +1123,7 @@ static void compile_boundaries(CompileContext& ctx)
 
         if (use_gpu_boundaries) {
             auto lattice_tag = blk.distributions[0].lattice_tag;
-            auto* entry = backend::GpuBoundaryRegistry::instance().find(
-                backend::GpuBoundaryKey{kind, lattice_tag});
+            auto entry = backend::find_gpu_boundary(backend::GpuBoundaryKey{kind, lattice_tag});
 
             if (!ctx.gpu_boundary_sweeps.empty()) {
                 const std::string device_capability_error = boundaries::boundary_capability_error(
@@ -1136,10 +1132,8 @@ static void compile_boundaries(CompileContext& ctx)
                               "Zones.boundary", device_capability_error);
                 // 设备持有权威状态：宿主 sweep 改的是过期副本，等于这条边界被
                 // 静默丢弃。没有内核就立刻失败，让用户补内核或换 CPU 后端。
-                ASSERT_ENSURE(entry != nullptr, ConfigValidationFailed,
-                              "Zones.boundary",
-                              "boundary '" + zd.boundary_kind +
-                                  "' has no device kernel for " +
+                ASSERT_ENSURE(entry.has_value(), ConfigValidationFailed, "Zones.boundary",
+                              "boundary '" + zd.boundary_kind + "' has no device kernel for " +
                                   std::string(lattice_name(lattice_tag)) +
                                   "; run this case with CpuSerial or CpuOmp");
                 OPENCAL_TRACE("GPU boundary '", zd.boundary_kind, "' zone='", zd.name,
@@ -1243,9 +1237,10 @@ static void compile_boundaries(CompileContext& ctx)
 
                 for (std::size_t di = 0; di < ctx.gpu_boundary_sweeps.size(); ++di) {
                     auto& bs = ctx.gpu_boundary_sweeps[di];
-                    auto& bd = ctx.gpu_boundary_dispatches[di];
+                    auto &dispatch = ctx.gpu_boundary_dispatches[di];
                     // 索引是块的本地索引，只能挂到本块自己的设备数组上。
-                    if (bd.block != ctx.block_index) continue;
+                    if (dispatch.block != ctx.block_index)
+                        continue;
 
                     auto d_idx_ptr = std::shared_ptr<core::Index>(
                         d_indices, [](core::Index* p) { cudaFree(p); });
@@ -1257,19 +1252,15 @@ static void compile_boundaries(CompileContext& ctx)
                               d_boundary_params, [](void* p) { if (p) cudaFree(p); });
 
                     bs->add_boundary(
-                        [launcher = entry->launcher,
-                         d_pdf   = bd.d_pdf,
-                         d_macro = bd.d_macro,
-                         d_flags_ptr = bd.d_flags_ptr,
-                         N_total = bd.N_total,
-                         N_idx   = N_indices,
-                         d_idx   = d_idx_ptr,
-                         d_par   = d_param_ptr,
-                         Nx = blk.nx, Ny = blk.ny, Nz = blk.nz,
-                         PerX = blk.per_x, PerY = blk.per_y, PerZ = blk.per_z]
-                        (int parity, void* st_void) {
+                        [launcher = entry->launcher, d_pdf = dispatch.d_pdf,
+                         pdf_mirror = dispatch.pdf_mirror, d_macro = dispatch.d_macro,
+                         d_flags_ptr = dispatch.d_flags_ptr, N_total = dispatch.N_total,
+                         N_idx = N_indices, d_idx = d_idx_ptr, d_par = d_param_ptr, Nx = blk.nx,
+                         Ny = blk.ny, Nz = blk.nz, PerX = blk.per_x, PerY = blk.per_y,
+                         PerZ = blk.per_z](int parity, void *st_void)
+                        {
                             backend::GpuBoundaryLaunchArgs args{};
-                            args.d_pdfs    = d_pdf;
+                            args.d_pdfs = pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
                             args.d_macro   = d_macro;
                             args.d_flags   = d_flags_ptr;
                             args.d_indices = d_idx.get();
@@ -1286,8 +1277,9 @@ static void compile_boundaries(CompileContext& ctx)
                             args.per_z     = PerZ;
                             launcher(args, static_cast<cudaStream_t>(st_void));
                         },
-                        sim.device_assemblies.empty() ? nullptr
-                            : static_cast<void*>(sim.device_assemblies[0].compute_stream));
+                        sim.device_assemblies.empty()
+                            ? nullptr
+                            : static_cast<void *>(sim.device_assemblies[0].compute_stream));
                 }
             } else
             {

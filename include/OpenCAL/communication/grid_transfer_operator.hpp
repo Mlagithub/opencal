@@ -123,6 +123,18 @@ namespace opencal::communication
                       const GridTransferGrid &coarse_grid,
                       GridTransferMomentField &coarse) const override;
 
+        /// Cell-list variants used by the interface-only level exchange.
+        /// Only the listed fine (or coarse) target nodes are rewritten; the
+        /// stencil still reads the whole block memory as source.
+        void prolongate_nodes(const GridTransferGrid &coarse_grid,
+                              const GridTransferMomentField &coarse,
+                              const GridTransferGrid &fine_grid, GridTransferMomentField &fine,
+                              core::span<const core::Index> fine_nodes) const;
+
+        void restrict_nodes(const GridTransferGrid &fine_grid, const GridTransferMomentField &fine,
+                            const GridTransferGrid &coarse_grid, GridTransferMomentField &coarse,
+                            core::span<const core::Index> coarse_nodes) const;
+
         core::real_t tau_coarse() const
         {
             return tau_coarse_;
@@ -130,6 +142,17 @@ namespace opencal::communication
         core::real_t tau_fine() const
         {
             return tau_fine_;
+        }
+        /// Scale applied to the non-equilibrium second moment when it is
+        /// prolonged from the coarse to the fine level.
+        core::real_t prolongation_scale() const
+        {
+            return prolongation_pi_scale_;
+        }
+        /// Inverse scale applied when the fine state is restricted.
+        core::real_t restriction_scale() const
+        {
+            return restriction_pi_scale_;
         }
 
       private:

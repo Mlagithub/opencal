@@ -100,6 +100,10 @@ namespace opencal
         Collide,
         /// Posts asynchronous halo transfers without waiting for completion.
         BeginHalo,
+        /// Gather batch whose source stencil stays inside the local block memory
+        /// (no ghost cells), run between BeginHalo and EndHalo to overlap with
+        /// the in-flight halo transfers.
+        StreamInterior,
         /// Collision batch whose neighbour reads stay inside the local owned region.
         InnerCollision,
         /// Waits for posted halo transfers and unpacks the received ghost values.
@@ -248,6 +252,7 @@ namespace opencal
         PreCollision,
         Boundary,
         InnerCollision,
+        InteriorStream,
         OuterCollision,
         PostCollision,
         COUNT
@@ -264,6 +269,8 @@ namespace opencal
             return "Boundary";
         case SweepPhase::InnerCollision:
             return "InnerCollision";
+        case SweepPhase::InteriorStream:
+            return "InteriorStream";
         case SweepPhase::OuterCollision:
             return "OuterCollision";
         case SweepPhase::PostCollision:

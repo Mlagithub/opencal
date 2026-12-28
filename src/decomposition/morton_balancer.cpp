@@ -4,7 +4,6 @@
 
 #include <OpenCAL/decomposition/morton_balancer.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/core/registry.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -136,15 +135,5 @@ std::vector<std::vector<core::Index>> MortonBalancer::assign(
     OPENCAL_DEBUG("MortonBalancer: ", N, " blocks -> ", mpi_size, " ranks");
     return rank_blocks;
 }
-
-// ============================================================================
-//  Component registration
-// ============================================================================
-
-using LoadBalancerRegistry =
-    core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
-
-static const core::Registrar<LoadBalancerRegistry, MortonBalancer>
-    _reg_morton{LoadBalancerRegistry::instance(), "Morton"};
 
 } // namespace opencal::decomposition

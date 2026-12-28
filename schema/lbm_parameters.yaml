@@ -33,6 +33,30 @@ Domain:
       Explicit physical domain extent [Lx, Ly, Lz] (m).  Only used when no
       finite Zones are present (e.g. fully periodic cases).  Nx = round(Lx/Dx).
       Requires Physics.L0.
+  # ── Static two-level refinement (Moment representation, CPU backend) ──
+  Refinement:
+    type: view
+    required: false
+    description: >
+      Static two-level refinement.  The base grid is covered by level-0 blocks;
+      level-1 blocks cover the physical box [Min, Max] at twice the base
+      resolution and exchange interface data with the coarse level at every
+      coarse sync point.  Supported for single-distribution Moment cases on
+      CpuSerial/CpuOmp; the box must align with base grid lines.
+    Min:
+      type: vector_number
+      required: true
+      description: Lower corner [x, y, z] of the refinement box in physical units.
+    Max:
+      type: vector_number
+      required: true
+      description: Upper corner [x, y, z] of the refinement box in physical units.
+    Ratio:
+      type: int64
+      required: false
+      default: 2
+      enum: [2]
+      description: Refinement ratio between the two levels.
   # ── MPI domain decomposition ──
   Decomposition:
     type: view
@@ -107,9 +131,10 @@ Physics:
     default: "Pdf"
     enum: ["Pdf", "Moment"]
     description: >-
-      Per-node state representation. Moment supports periodic single-block
-      cases today. ThermalConvection requires Pdf because the Moment path does
-      not implement temperature scalar transport or thermal wall evolution.
+      Per-node state representation. Moment supports periodic and bounded
+      single- or multi-block cases, ThermalConvection (fluid in Moment, the
+      temperature scalar stays PDF) and static two-level refinement through
+      Domain.Refinement.
   ReconstructionOrder:
     type: int64
     required: false

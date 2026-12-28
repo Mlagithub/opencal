@@ -20,10 +20,9 @@
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <cuda_runtime.h>
 
-#include <map>
+#include <cstddef>
+#include <optional>
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace opencal::backend {
 
@@ -67,38 +66,22 @@ struct GpuBoundaryEntry {
 };
 
 // ============================================================================
-//  GpuBoundaryRegistry — Meyer's Singleton
+//  GpuBoundaryRegistry — shared core::Registry instance
 // ============================================================================
 
-class GpuBoundaryRegistry {
-public:
-    static GpuBoundaryRegistry& instance() {
-        static GpuBoundaryRegistry reg;
-        return reg;
-    }
+using GpuBoundaryRegistry = core::Registry<GpuBoundaryKey, std::optional<GpuBoundaryEntry>>;
 
-    /// Register a GPU boundary launcher for (kind, lattice).  Returns false on
-    /// a duplicate: two kernels claiming one key means one of them would be
-    /// shadowed without anyone noticing.
-    bool regist(const GpuBoundaryKey& key, GpuBoundaryLauncher launcher) {
-        return entries_
-            .emplace(key, GpuBoundaryEntry{key, launcher})
-            .second;
-    }
+/// Find a specific (kind, lattice) entry.  Empty when not registered.
+inline std::optional<GpuBoundaryEntry> find_gpu_boundary(const GpuBoundaryKey &key)
+{
+    return GpuBoundaryRegistry::instance().try_create(key);
+}
 
-    /// Find a specific (kind, lattice) entry.  Returns nullptr if not found.
-    const GpuBoundaryEntry* find(const GpuBoundaryKey& key) const {
-        const auto it = entries_.find(key);
-        return it == entries_.end() ? nullptr : &it->second;
-    }
-
-    /// Number of registered entries.
-    std::size_t size() const { return entries_.size(); }
-
-private:
-    GpuBoundaryRegistry() = default;
-    std::map<GpuBoundaryKey, GpuBoundaryEntry> entries_;
-};
+/// Number of registered entries.
+inline std::size_t gpu_boundary_count()
+{
+    return GpuBoundaryRegistry::instance().size();
+}
 
 } // namespace opencal::backend
 
@@ -111,15 +94,15 @@ private:
 /// @param LatTag      Lattice enum value (D2Q9, D3Q19, D3Q27, ...)
 /// @param Tag         Unique variable name tag (e.g., bb_d2q9)
 /// @param Launcher    Function pointer matching GpuBoundaryLauncher signature
-#define OPENCAL_REGISTER_GPU_BOUNDARY(Kind, LatTag, Tag, Launcher)             \
-    namespace {                                                                \
-        static const bool _gpu_bd_##Tag = [] {                                 \
-            return opencal::backend::GpuBoundaryRegistry::instance().regist(   \
-                opencal::backend::GpuBoundaryKey{                              \
-                    opencal::BoundaryKind::Kind,                               \
-                    opencal::LatticeTag::LatTag},                              \
-                Launcher);                                                     \
-        }();                                                                   \
-    }
+#define OPENCAL_REGISTER_GPU_BOUNDARY(Kind, LatTag, Tag, Launcher)                                 \
+    OPENCAL_REGISTER_VALUE(                                                                        \
+        opencal::backend::GpuBoundaryRegistry::instance(),                                         \
+        (opencal::backend::GpuBoundaryKey{opencal::BoundaryKind::Kind,                             \
+                                          opencal::LatticeTag::LatTag}),                           \
+        (std::optional<opencal::backend::GpuBoundaryEntry>{opencal::backend::GpuBoundaryEntry{     \
+            opencal::backend::GpuBoundaryKey{opencal::BoundaryKind::Kind,                          \
+                                             opencal::LatticeTag::LatTag},                         \
+            Launcher}}),                                                                           \
+        Tag)
 
 #endif // OPENCAL_ENABLE_CUDA

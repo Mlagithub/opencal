@@ -21,6 +21,7 @@
 #include <OpenCAL/representation/moment/state.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
@@ -184,6 +185,9 @@ namespace opencal
 
             // ── Extra data bus (per-node scalar/vector/macro for collision) ──
             dynamics::ChannelStorage channels;
+
+            /// GPU ping-pong buffer holder (null on CPU-only distributions).
+            std::shared_ptr<backend::GpuPdfMirror> gpu_pdf_mirror;
         };
 
         // =========================================================================
@@ -201,6 +205,10 @@ namespace opencal
 
             std::shared_ptr<domain::FlagField> flag_field;
             std::shared_ptr<domain::IndexLists> index_lists;
+            /// 供同块内 PDF 标量分布读取的流体宏观场镜像：每步按 PDF 口径
+            /// 写入（当前层原始速度 + 半步体力修正），由标量输运扫部同步。
+            std::shared_ptr<domain::FieldStorage> scalar_fluid_macro_storage;
+            std::shared_ptr<opencal::representation::pdf::MacroView> scalar_fluid_macro;
 
             std::vector<Distribution> distributions;
 
@@ -212,6 +220,10 @@ namespace opencal
             /// domain() 会按本地尺寸与全局周期标志合成一个无 halo 的块。
             communication::MpiBlockInfo info;
             bool distributed = false;
+            /// True when `info.block` carries an explicit block geometry even
+            /// in a serial run (hierarchical refinement); domain() then returns
+            /// info.block instead of synthesizing a level-0 block.
+            bool has_block_info = false;
 
             /// 本块的材质编号，与本地节点索引一一对应。
             std::vector<int16_t> material_ids;
@@ -230,12 +242,15 @@ namespace opencal
             /// 只能看到第一块的分布。
             std::unordered_map<std::string, Distribution *> model_blocks;
 
-            core::Index block_id() const { return info.block_id(); }
+            core::Index block_id() const
+            {
+                return has_block_info || distributed ? info.block_id() : 0;
+            }
 
             /// 分类与索引计算需要的块拓扑。
             domain::BlockDomain domain() const
             {
-                if (distributed)
+                if (has_block_info || distributed)
                     return info.block;
                 return domain::BlockDomain(0, nx, ny, nz, /*hx=*/0, /*hy=*/0, /*hz=*/0,
                                            /*off_x=*/0, /*off_y=*/0, /*off_z=*/0,
@@ -479,6 +494,23 @@ namespace opencal
         /// CompileContext::global_domain during compile_mpi_local_data.
         GridSpec global_domain{};
         std::vector<communication::MpiBlockInfo> mpi_blocks;
+
+        // ── Static two-level refinement ────────────────────────────────────
+        /// Fine-level assembly for a static hierarchy (null for uniform runs).
+        std::shared_ptr<SimulationAssembly> fine_level;
+        /// Fine-level scheme kept alive while the driver holds its raw pointer.
+        std::shared_ptr<core::IStepScheme> auxiliary_scheme;
+        /// Refinement level represented by this assembly (0 = base, 1 = fine).
+        int refinement_level = 0;
+        /// True for the fine-level assembly of a hierarchy: it initializes and
+        /// advances its own state but does not install observers or driver
+        /// callbacks (the coarse level owns the run's observation surface).
+        bool auxiliary = false;
+        /// Relaxation-rate override for a refined level: same physical
+        /// viscosity at half the spacing gives tau_f = 0.5 + 2*(tau_c - 0.5).
+        std::optional<core::real_t> omega_override;
+        /// Root forest of the configured hierarchy (null for uniform cases).
+        std::shared_ptr<domain::BlockForest> hierarchy_forest;
     };
 
 } // namespace opencal

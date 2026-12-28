@@ -145,6 +145,7 @@ token 顺序固定，全小写，下划线分隔：
 | GPU | RTX 2060 6 GB，`CMAKE_CUDA_ARCHITECTURES=75` |
 | MPI 运行 | `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` |
 | MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
+| METIS（可选） | `contrib/metis`（v5.2.1）与 `contrib/gklib` 子模块；`OPENCAL_USE_METIS=ON` 时由 `cmake/opencal_metis.cmake` 编译并链接，默认 OFF 用内置启发式。需要先 `git submodule update --init contrib/gklib contrib/metis` |
 
 已有构建目录：`build/cpu-release`（CPU + MPI，Release，含 `opencal_tests` 与 `opencal_examples`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI，Release，arch 75）、`build`（旧的 CUDA + MPI 目录，产物可能过期，不要作为验证基线）。`cpu-release-serial`、`cpu-release-f32`、`cuda-release-f32` 等预设按需配置到 `build/<preset 名>`。
 
@@ -169,6 +170,7 @@ ctest --test-dir build/cpu-release --output-on-failure
 cmake --preset cpu-release          # CPU + MPI（cl 19.51）→ build/cpu-release
 cmake --preset cpu-release-serial   # CPU 无 MPI → build/cpu-release-serial
 cmake --preset cpu-asan             # CPU + MPI + Sanitizers → build/cpu-asan（不计入默认发布预设）
+cmake --preset cpu-release-metis    # CPU + MPI + 真实 METIS（contrib 子模块）→ build/cpu-release-metis
 cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）→ build/cuda-release
 cmake --build --preset cuda-release
 ctest --preset cuda-release
@@ -210,6 +212,6 @@ GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
 - **同 rank 可以持有不同尺寸的块**：设备内核按块接收各自的 `BlockTransform`（原点、halo、局部/全局尺寸与周期掩码）作为值参数，邻居偏移由该块几何在核内推导；不存在 rank 级偏移表或尺寸一致限制，宿主与 CUDA 后端一致支持混合尺寸块。
 - **设备选择是 `rank % device_count`**，rank 数多于卡数时复用（正确但互相争用）。
 - **MPI 交换走设备**：`Execution.Backend=Cuda` 时 halo 由 `GpuHaloPackStrategy` 打包/解包（读设备上的分布函数），宿主缓冲只做传输载体，`Execution.Communication.PdfMode` 只能是 `FullPdf`。
-- 单机多 rank 都落在 device 0（`CMAKE_CUDA_ARCHITECTURES=75`），多卡真机与 GPU-aware MPI 都还没做。
+- 单机多 rank 都落在 device 0（`CMAKE_CUDA_ARCHITECTURES=75`），多卡真机尚未验证。GPU-aware MPI 由 `OPENCAL_GPU_AWARE_MPI=ON` 显式开启（默认 OFF，仅对 CUDA-aware 的 MPI 运行时有效），设备指针直传路径只在回环传输测试中验证过，没有在真实 GPU-aware MPI 环境运行。
 
 验证多 rank 是否一致：同一算例 `-n 1`（`Blocks=[1,1,1]`）与 `-n 2`（`Blocks=[2,1,1]`）各跑一次，比较 `FieldSnapshot` 的内区（去掉 halo 重叠层）应逐位相同。块数多于 rank 数时同样适用：`Blocks=[2,2,2]` 在 `-n 2`（每 rank 4 块）与 `-n 8`（每 rank 1 块）下也必须逐位相同，且 PVTI 的 piece 数等于各 rank 块数之和。

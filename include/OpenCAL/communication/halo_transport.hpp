@@ -61,9 +61,6 @@ public:
         throw std::logic_error("IHaloTransport: device buffers are not supported");
     }
 
-    /// Maximum number of in-flight requests this transport can handle.
-    virtual int max_inflight() const { return 64; }
-
     /// Largest valid positive message tag reported by this transport.
     virtual int tag_upper_bound() const
     {
@@ -90,9 +87,8 @@ public:
     void irecv(int source_rank, void* buf, std::size_t bytes,
                int tag) override;
     void wait_all() override;
-    int  max_inflight() const override { return 256; }
 
-private:
+  private:
     struct Transfer {
         const void* src;
         void*       dst;

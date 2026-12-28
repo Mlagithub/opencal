@@ -15,6 +15,7 @@
 //  an implementation detail of the distribution update.
 
 #include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/backend/pdf_streaming.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -113,12 +114,13 @@ public:
       scheduler_.set_swap_hook([this]() { time_step_.advance(); });
   }
 
-    /// Override the logical stage order.  The default overlaps the inner
-    /// collision batch with the posted halo transfers, then waits for the
-    /// halo before applying boundaries and the outer collision batch.
-    void set_schedule(core::StepSchedule schedule) {
-        schedule_ = std::move(schedule);
-    }
+  /// Override the logical stage order.  The default overlaps the inner
+  /// collision batch with the posted halo transfers, then waits for the
+  /// halo before applying boundaries and the outer collision batch.
+  void set_schedule(core::StepSchedule schedule)
+  {
+      schedule_ = std::move(schedule);
+  }
     const core::StepSchedule& schedule() const override { return schedule_; }
 
     void execute(StepStage stage,
@@ -277,8 +279,8 @@ public:
     /// consumes its streamed slots.
     void stream(int current_parity, PdfStreamPhase phase) override
     {
-        opencal::representation::pdf::stream_pdf_in_place<Lattice>(
-            pdfs_, current_parity, flag_field_, stream_partition_.get(), phase);
+        backend::stream_pdf_in_place<Lattice>(pdfs_, current_parity, flag_field_,
+                                              stream_partition_.get(), phase, backend_);
     }
 
     void set_stream_partition(

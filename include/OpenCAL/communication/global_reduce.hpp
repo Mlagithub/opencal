@@ -69,6 +69,13 @@ bool global_lor(bool local_val);
 /// 写盘或归约时提前析构 MpiEnvironment 触发 MPI_Finalize。
 void global_barrier();
 
+/// 终止整个作业并以 `code` 退出。
+///
+/// 一个 rank 遇到无法继续的异常时，其余 rank 会停在下一个集合通信上直到
+/// 作业超时；调用本函数让所有 rank 一起以非零码退出。未启用 MPI 或只有一个
+/// rank 时退化为 std::abort()。
+[[noreturn]] void global_abort(int code);
+
 /// 每个 rank 的 halo key 集合摘要，用于跨 rank 对称性校验。
 struct HaloKeySetDigest
 {

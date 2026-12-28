@@ -628,7 +628,7 @@ namespace opencal
             block->kernel->set_reconstruction_order(3);
             block->kernel->set_use_simd(true);
             block->kernel->set_owned_mask(std::move(owned));
-            block->update_nodes = block->kernel->interior_nodes();
+            block->refresh_update_nodes();
 
             block_t *block_raw = block.get();
             std::vector<std::unique_ptr<block_t>> blocks;
@@ -850,7 +850,7 @@ namespace opencal
                 block->kernel->set_reconstruction_order(3);
                 block->kernel->set_use_simd(true);
                 block->kernel->set_owned_mask(std::move(owned));
-                block->update_nodes = block->kernel->interior_nodes();
+                block->refresh_update_nodes();
                 ptrs.push_back(block.get());
                 blocks.push_back(std::move(block));
             }

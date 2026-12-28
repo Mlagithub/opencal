@@ -10,6 +10,7 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
@@ -101,39 +102,35 @@ namespace opencal
       public:
         using Builder = std::function<CouplingOp(const CouplingSpec &, BackendKind)>;
 
-        CouplingDescriptorRegistry() : builders_(std::variant_size_v<CouplingSpec>)
-        {
-        }
-
         template <typename Spec>
         void register_descriptor(std::function<CouplingOp(const Spec &, BackendKind)> builder)
         {
             constexpr std::size_t index = coupling_detail::VariantIndex<Spec, CouplingSpec>::value;
-            builders_[index] =
-                [builder = std::move(builder)](const CouplingSpec &spec, BackendKind backend)
-            { return builder(std::get<Spec>(spec), backend); };
+            registry_.regist(
+                index, [builder = std::move(builder)](const CouplingSpec &spec, BackendKind backend)
+                { return builder(std::get<Spec>(spec), backend); });
         }
 
         bool has_descriptor(const CouplingSpec &spec) const
         {
-            const std::size_t index = spec.index();
-            return index < builders_.size() && static_cast<bool>(builders_[index]);
+            return registry_.contains(spec.index());
         }
 
         CouplingOp create(const CouplingSpec &spec, BackendKind backend) const
         {
-            const std::size_t index = spec.index();
-            if (index >= builders_.size() || !builders_[index])
+            if (!registry_.contains(spec.index()))
             {
                 ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
                               "no coupling descriptor registered for this specification");
                 return {};
             }
-            return builders_[index](spec, backend);
+            return registry_.try_create(spec.index(), spec, backend);
         }
 
       private:
-        std::vector<Builder> builders_;
+        using registry_t =
+            core::Registry<std::size_t, CouplingOp, const CouplingSpec &, BackendKind>;
+        registry_t registry_;
     };
 
     /// Registry containing the built-in coupling descriptors.  Callers may add

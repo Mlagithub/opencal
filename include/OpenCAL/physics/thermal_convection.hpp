@@ -23,6 +23,7 @@
 #include <OpenCAL/domain/grid_geometry.hpp>
 
 #include <cstdint>
+#include <optional>
 
 namespace opencal
 {
@@ -45,15 +46,15 @@ namespace opencal
         inline double temperature_perturbation(int global_x, int global_y, int global_z) noexcept
         {
             std::uint64_t hash = kTemperaturePerturbationSeed;
-            hash = splitmix64(hash ^ (static_cast<std::uint64_t>(
-                                          static_cast<std::int32_t>(global_x)) *
-                                      0x9E3779B97F4A7C15ULL));
-            hash = splitmix64(hash ^ (static_cast<std::uint64_t>(
-                                          static_cast<std::int32_t>(global_y)) *
-                                      0xC2B2AE3D27D4EB4FULL));
-            hash = splitmix64(hash ^ (static_cast<std::uint64_t>(
-                                          static_cast<std::int32_t>(global_z)) *
-                                      0x165667B19E3779F9ULL));
+            hash =
+                splitmix64(hash ^ (static_cast<std::uint64_t>(static_cast<std::int32_t>(global_x)) *
+                                   0x9E3779B97F4A7C15ULL));
+            hash =
+                splitmix64(hash ^ (static_cast<std::uint64_t>(static_cast<std::int32_t>(global_y)) *
+                                   0xC2B2AE3D27D4EB4FULL));
+            hash =
+                splitmix64(hash ^ (static_cast<std::uint64_t>(static_cast<std::int32_t>(global_z)) *
+                                   0x165667B19E3779F9ULL));
             // 取高 53 位映射到 [0, 1)，再线性映射到 [-half, half)。
             const double unit = static_cast<double>(hash >> 11) * 0x1.0p-53;
             return (unit - 0.5) * (2.0 * kTemperaturePerturbationHalfWidth);
@@ -78,17 +79,8 @@ namespace opencal
             thermal_dynamics_type_ = core::get_val_or<std::string>(pv, "ThermalDynamics", "ThermalBGK");
             const std::string representation =
                 core::get_val_or<std::string>(pv, "Representation", "Pdf");
-            const RepresentationKind representation_kind =
+            representation_ =
                 representation == "Moment" ? RepresentationKind::Moment : RepresentationKind::Pdf;
-            try
-            {
-                dynamics::validate_model_representation(name(), representation_kind);
-            }
-            catch (const std::invalid_argument &error)
-            {
-                ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Representation",
-                              error.what());
-            }
 
             ASSERT_ENSURE(Ra_ > 0, ConfigValidationFailed, "Physics.Ra",
                           "ThermalConvection: Physics.Ra is required and must be > 0");
@@ -99,9 +91,13 @@ namespace opencal
             // 非正值留待初始化按全局高度与瑞利数推导。
             if (configured_g_beta_ > 0.0)
                 g_beta_ = configured_g_beta_;
-            coupling_T_ref_ = core::get_val_or<double>(pv, "T_ref", 0.5);
+            if (auto t_ref = core::get_opt<double>(pv, "T_ref"))
+                configured_T_ref_ = *t_ref;
             coupling_gravity_dir_ = static_cast<int>(
                 core::get_val_or<int64_t>(pv, "gravity_dir", int64_t(1)));
+            ASSERT_ENSURE(coupling_gravity_dir_ >= 0 && coupling_gravity_dir_ <= 2,
+                          ConfigValidationFailed, "Physics.gravity_dir",
+                          "ThermalConvection: gravity_dir must be 0 (x), 1 (y) or 2 (z)");
         }
 
         LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
@@ -110,6 +106,9 @@ namespace opencal
         {
             BlockDefinition fluid{"fluid", BlockKind::Fluid, lattice_tag_of<FL>, {}, true, true,
                                   "BGK"};
+            // 表征是每个分布自己的属性：流体块跟随 Physics.Representation，
+            // 温度标量块始终走 PDF 标量输运。
+            fluid.representation = representation_;
             return {"ThermalConvection",
                     {fluid,
                      {"temperature",
@@ -131,7 +130,7 @@ namespace opencal
 
         std::vector<CouplingSpec> coupling_specs() const override
         {
-            return {BoussinesqCoupling{1, 0, g_beta_, coupling_T_ref_, coupling_gravity_dir_}};
+            return {BoussinesqCoupling{1, 0, g_beta_, T_ref_, coupling_gravity_dir_}};
         }
 
         std::vector<ScalarBoundarySpec> scalar_boundaries() const override
@@ -189,23 +188,28 @@ namespace opencal
             double dT = T_hot - T_cold;
             if (dT <= 0.0)
                 dT = 1.0;
-            double T_ref = 0.5 * (T_hot + T_cold);
-            // 特征长度取全局网格高度：局部块 ny 含 halo 且随分解方式变化，
-            // 用它会让同一算例在不同块划分下算出不同的瑞利数。
-            double H_lb = static_cast<double>(std::max<core::Index>(1, spec.grid.Ny));
+            // 特征长度取重力方向上的全局格点数：局部块尺寸含 halo 且随分解方式
+            // 变化，用它会让同一算例在不同块划分下算出不同的瑞利数。
+            const core::Index gravity_extent =
+                coupling_gravity_dir_ == 0
+                    ? spec.grid.Nx
+                    : (coupling_gravity_dir_ == 2 ? spec.grid.Nz : spec.grid.Ny);
+            double H_lb = static_cast<double>(std::max<core::Index>(1, gravity_extent));
             double nu = FL::cs_sq * (0.55 - 0.5); // tau = 0.55
             double alpha = TL::cs_sq * (tau_T_ - 0.5);
             double computed_g_beta = Ra_ * nu * alpha / (dT * H_lb * H_lb * H_lb);
 
             // 显式配置的正值优先，否则使用由全局高度导出的值；耦合注册与
-            // 日志都只读取这一份解析结果，避免两个真值源漂移。
+            // 日志都只读取这一份解析结果，避免两个真值源漂移。浮力参考温度
+            // 同理：显式配置优先，否则取冷热壁温均值。
             g_beta_ = configured_g_beta_ > 0.0 ? configured_g_beta_ : computed_g_beta;
-            T_ref_ = T_ref;
+            T_ref_ = configured_T_ref_.value_or(0.5 * (T_hot + T_cold));
 
             if (!g_beta_logged_)
             {
                 OPENCAL_INFO("ThermalConvection: T_hot=", T_hot, " T_cold=", T_cold, " dT=", dT,
-                             " H_lb=", H_lb, " g_beta=", g_beta_, " nu=", nu, " alpha=", alpha);
+                             " T_ref=", T_ref_, " H_lb=", H_lb, " g_beta=", g_beta_, " nu=", nu,
+                             " alpha=", alpha);
                 g_beta_logged_ = true;
             }
 
@@ -214,11 +218,35 @@ namespace opencal
                           "ThermalConvection: expected >= 2 distributions");
             {
                 auto &fluid = blk.distributions[0];
-                auto &pdfs = fluid.pdf_view<FL>();
-                core::Vector<core::real_t, FL::D> u_zero{};
-                for (core::Index i = 0; i < num_nodes; ++i)
-                    for (int q = 0; q < FL::Q; ++q)
-                        pdfs.write(i, q, 0) = dynamics::compute_feq<FL>(q, core::RHO_0, u_zero);
+                if (fluid.representation == RepresentationKind::Moment)
+                {
+                    auto &storage = fluid.template moment_state<FL::D>().storage();
+                    auto init_layer = [&](auto &state)
+                    {
+                        opencal::representation::moment::MomentView<FL::D> view(
+                            state, storage.macro_params(), storage.pi_params());
+                        for (core::Index i = 0; i < num_nodes; ++i)
+                        {
+                            view.set_rho(i, core::RHO_0);
+                            for (int d = 0; d < FL::D; ++d)
+                                view.set_u(i, d, core::real_t(0));
+                            for (int c = 0;
+                                 c < opencal::representation::moment::MomentLayout<FL::D>::n_pi;
+                                 ++c)
+                                view.set_pi(i, c, core::real_t(0));
+                        }
+                    };
+                    init_layer(storage.current());
+                    init_layer(storage.next());
+                }
+                else
+                {
+                    auto &pdfs = fluid.pdf_view<FL>();
+                    core::Vector<core::real_t, FL::D> u_zero{};
+                    for (core::Index i = 0; i < num_nodes; ++i)
+                        for (int q = 0; q < FL::Q; ++q)
+                            pdfs.write(i, q, 0) = dynamics::compute_feq<FL>(q, core::RHO_0, u_zero);
+                }
             }
 
             // ── Thermal PDF + temperature ──
@@ -235,7 +263,7 @@ namespace opencal
                     [&](const core::LatticeIndex & /*memory_cell*/,
                         const core::LatticeIndex &global_cell, core::Index i)
                     {
-                        double T_val = T_ref;
+                        double T_val = T_ref_;
                         int16_t mid = blk.material_ids[i];
                         if (mid >= 0 && static_cast<size_t>(mid) < materials.size())
                         {
@@ -263,12 +291,13 @@ namespace opencal
         double Ra_ = 0, Pr_ = 0.71;
         std::string thermal_dynamics_type_ = "ThermalBGK";
         mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;
-        // 解析后的唯一 g_beta：耦合注册与日志都读取它。
+        // 解析后的唯一真值：耦合注册与日志都读取它。
         mutable double g_beta_ = 0, T_ref_ = 0.5;
-        // YAML 显式给出的 g_beta；非正值表示由 Ra 与扩散系数推导。
+        // YAML 显式给出的 g_beta / T_ref；未给出时由瑞利数与壁温推导。
         double configured_g_beta_ = 0.0;
-        double coupling_T_ref_ = 0.5;
+        std::optional<double> configured_T_ref_;
         int coupling_gravity_dir_ = 1;
+        RepresentationKind representation_ = RepresentationKind::Pdf;
         mutable bool g_beta_logged_ = false;
     };
 

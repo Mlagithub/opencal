@@ -7,6 +7,9 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_collision_registry.hpp>
+#endif
 
 #include <stdexcept>
 #include <string>
@@ -198,24 +201,20 @@ TEST(CapabilityTable, CouplingTableRejectsUnsupportedMomentCombinations)
     EXPECT_NE(device.find("Cuda"), std::string::npos) << device;
 }
 
-TEST(CapabilityTable, ModelTableRejectsThermalConvectionMoment)
+TEST(CapabilityTable, PerBlockRepresentationAllowsMomentFluidWithPdfScalar)
 {
-    EXPECT_NO_THROW(
-        dynamics::validate_model_representation("ThermalConvection", RepresentationKind::Pdf));
-
-    const std::string message = invalid_message(
-        []
-        {
-            dynamics::validate_model_representation("ThermalConvection",
-                                                    RepresentationKind::Moment);
-        });
-    EXPECT_FALSE(message.empty());
-    EXPECT_NE(message.find("Physics.Representation"), std::string::npos) << message;
-    EXPECT_NE(message.find("ThermalConvection"), std::string::npos) << message;
-    EXPECT_NE(message.find("Moment"), std::string::npos) << message;
-    EXPECT_NE(message.find("temperature scalar transport"), std::string::npos) << message;
-    EXPECT_NE(message.find("thermal wall evolution"), std::string::npos) << message;
-    EXPECT_NE(message.find("Pdf"), std::string::npos) << message;
+    // 表征是每个分布的属性：流体块可选 Moment，温度标量块始终是 PDF。
+    BlockDefinition fluid{"fluid", BlockKind::Fluid, LatticeTag::D2Q9, {}, true, true, "BGK"};
+    fluid.representation = RepresentationKind::Moment;
+    BlockDefinition temperature{
+        "temperature", BlockKind::Scalar, LatticeTag::D2Q5, {"temperature"}, false,
+        false,         "ThermalBGK"};
+    const ModelDefinition definition{"ThermalConvection", {fluid, temperature}};
+    EXPECT_EQ(definition.blocks[0].representation, RepresentationKind::Moment);
+    EXPECT_EQ(definition.blocks[1].representation, RepresentationKind::Pdf);
+    EXPECT_TRUE(rule_supports(RepresentationKind::Moment, LatticeTag::D2Q9, "BGK"));
+    EXPECT_NO_THROW(dynamics::validate_coupling(
+        RepresentationKind::Moment, dynamics::CouplingKind::Boussinesq, BackendKind::CpuOmp));
 }
 
 TEST(CapabilityTable, SgsKeysAreOrthogonalToDynamics) {
@@ -230,6 +229,31 @@ TEST(CapabilityTable, SgsKeysAreOrthogonalToDynamics) {
     EXPECT_FALSE(d3q27.contains(std::string("BGK+Smagorinsky")));
     EXPECT_FALSE(d3q27.contains(std::string("BGK+Wale")));
 }
+
+#ifdef OPENCAL_ENABLE_CUDA
+// 设备端碰撞核由各模型自注册。能力表说某个规则在某个格子上可用，设备注册表
+// 就必须有对应实现：缺一个入口过去会静默按 BGK 跑，现在会在查找处报错。
+TEST(CapabilityTable, GpuCollisionRegistryCoversEverySupportedRule)
+{
+    const LatticeTag lattices[] = {LatticeTag::D2Q9, LatticeTag::D3Q19, LatticeTag::D3Q27};
+    for (const dynamics::RuleInfo &rule : dynamics::kRuleTable)
+    {
+        if (!rule.pdf)
+            continue;
+        for (const LatticeTag lattice : lattices)
+        {
+            if (!dynamics::lattice_supported(rule, lattice))
+                continue;
+            EXPECT_TRUE(backend::find_gpu_collision(rule.name, lattice).has_value())
+                << "rule " << rule.name << " has no GPU collision kernel on "
+                << lattice_name(lattice);
+        }
+    }
+    // 标量块在 D2Q5/D3Q7 上跑 BGK，设备端同样要有实现。
+    EXPECT_TRUE(backend::find_gpu_collision("BGK", LatticeTag::D2Q5).has_value());
+    EXPECT_TRUE(backend::find_gpu_collision("BGK", LatticeTag::D3Q7).has_value());
+}
+#endif
 
 } // namespace
 } // namespace opencal

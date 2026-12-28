@@ -79,10 +79,6 @@ namespace opencal
 
     } // anonymous namespace
 
-    // ============================================================================
-    //  Zone → preprocessing pipeline
-    // ============================================================================
-
     /// Map a zone's boundary name to the node flag the grid classifier expects.
     /// Returns NodeFlag::FLUID for a name the catalogue does not know; the
     /// caller turns that into a configuration error, so an unsupported name is
@@ -280,20 +276,17 @@ namespace opencal
                 ctx.model.initialize_default_state(s, fields);
                 initialization::project_initial_fields(blk, fields, definition);
 
-                ctx.model.initialize_fields(blk, blk.model_blocks, s,
-                                            ctx.prep->zones, /*sdf*/ nullptr);
+                ctx.model.initialize_fields(blk, blk.model_blocks, s, ctx.prep->zones,
+                                            /*sdf*/ nullptr);
             }
 
             if (s.representation == RepresentationKind::Pdf)
-                initialization::apply_initial_conditions(sim, s, *ctx.prep,
-                                                         definition);
+                initialization::apply_initial_conditions(sim, s, *ctx.prep, definition);
 
             ctx.select_block(0);
             OPENCAL_INFO("Storage allocated: ",
-                         sim.blocks.empty() ? 0
-                                            : sim.blocks.front().distributions.size(),
-                         " distribution(s) per block, ", sim.blocks.size(),
-                         " local block(s)");
+                         sim.blocks.empty() ? 0 : sim.blocks.front().distributions.size(),
+                         " distribution(s) per block, ", sim.blocks.size(), " local block(s)");
         }
 
         /// 声明为 Periodic 的 zone 只能落在启用了全局周期的面/体上。
@@ -410,14 +403,13 @@ namespace opencal
             ctx.global_domain.Ny = ctx.global_Ny;
             ctx.global_domain.Nz = ctx.global_Nz;
 
-            OPENCAL_INFO("Compiling '", s.name, "': ",
-                         static_cast<long long>(ctx.global_Nx), "x",
+            OPENCAL_INFO("Compiling '", s.name, "': ", static_cast<long long>(ctx.global_Nx), "x",
                          static_cast<long long>(ctx.global_Ny), "x",
                          static_cast<long long>(ctx.global_Nz));
 
             preprocessing::PreprocessingPipeline pp;
-            pp.set_domain(ctx.global_Nx, ctx.global_Ny, ctx.global_Nz,
-                          s.grid.domain_min, s.grid.dx);
+            pp.set_domain(ctx.global_Nx, ctx.global_Ny, ctx.global_Nz, s.grid.domain_min,
+                          s.grid.dx);
             if (auto zv = ctx.root.subobj("Zones"))
                 add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
             preprocessing::PreprocessingResult metadata;
@@ -447,7 +439,8 @@ namespace opencal
                     {
                         if (mat_name.empty() || name_to_id.count(mat_name))
                             continue;
-                        auto mat_obj_ptr = std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
+                        auto mat_obj_ptr =
+                            std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
                         if (!mat_obj_ptr || !*mat_obj_ptr)
                             continue;
                         const auto &props = (*mat_obj_ptr)->props;
@@ -531,160 +524,354 @@ namespace opencal
             ctx.material_table = std::move(mat_table);
         }
 
-        // ═══ 3. MPI Domain decomposition ═══
+        static bool parse_refinement_spec(CompileContext &ctx, domain::RefinementSpec &out)
+        {
+            auto rv = ctx.root.lookup("Domain.Refinement");
+            if (!rv)
+                return false;
+            if (!rv->lookup("Min") || !rv->lookup("Max"))
+                return false;
+            ASSERT_ENSURE(ctx.spec.representation == RepresentationKind::Moment,
+                          ConfigValidationFailed, "Domain.Refinement",
+                          "static two-level refinement is supported for the Moment representation "
+                          "only");
+            ASSERT_ENSURE(ctx.spec.backend != BackendKind::Cuda, ConfigValidationFailed,
+                          "Domain.Refinement",
+                          "static two-level refinement is not available on the Cuda backend");
+            ASSERT_ENSURE(ctx.model.definition().blocks.size() == 1, ConfigValidationFailed,
+                          "Domain.Refinement",
+                          "static two-level refinement supports single-distribution models only");
+            ASSERT_ENSURE(!ctx.spec.checkpoint.enabled, ConfigValidationFailed, "Domain.Refinement",
+                          "periodic checkpointing is not supported for static two-level "
+                          "refinement yet");
+            const auto min_v = core::get_vec_or<core::real_t, 3>(rv.value(), "Min");
+            const auto max_v = core::get_vec_or<core::real_t, 3>(rv.value(), "Max");
+            const int ratio = static_cast<int>(core::get_val_or<int64_t>(rv.value(), "Ratio", 2));
+            ASSERT_ENSURE(ratio == 2, ConfigValidationFailed, "Domain.Refinement.Ratio",
+                          "only refinement ratio 2 is supported");
+
+            const auto &grid = ctx.global_domain;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                if (grid.Nx == 1 && axis == 0)
+                {
+                    out.coarse_min[axis] = 0;
+                    out.coarse_max[axis] = 1;
+                    continue;
+                }
+                const core::Index extent = axis == 0 ? grid.Nx : axis == 1 ? grid.Ny : grid.Nz;
+                if (extent <= 1)
+                {
+                    out.coarse_min[axis] = 0;
+                    out.coarse_max[axis] = 1;
+                    continue;
+                }
+                const double spacing = static_cast<double>(grid.dx[axis]);
+                const double origin = static_cast<double>(grid.domain_min[axis]);
+                const double lower = (static_cast<double>(min_v[axis]) - origin) / spacing;
+                const double upper = (static_cast<double>(max_v[axis]) - origin) / spacing;
+                const int coarse_lower = static_cast<int>(std::llround(lower));
+                const int coarse_upper = static_cast<int>(std::llround(upper));
+                ASSERT_ENSURE(std::abs(lower - static_cast<double>(coarse_lower)) < 1e-3 &&
+                                  std::abs(upper - static_cast<double>(coarse_upper)) < 1e-3,
+                              ConfigValidationFailed, "Domain.Refinement",
+                              "refinement box must align with the base grid lines on every axis");
+                ASSERT_ENSURE(coarse_lower >= 0 && coarse_upper <= static_cast<int>(extent) &&
+                                  coarse_lower < coarse_upper,
+                              ConfigValidationFailed, "Domain.Refinement",
+                              "refinement box must be a non-empty region inside the domain");
+                out.coarse_min[axis] = coarse_lower;
+                out.coarse_max[axis] = coarse_upper;
+            }
+
+            const auto coefficients = ctx.model.transport(ctx.spec);
+            ASSERT_ENSURE(coefficients.has_value(), ConfigValidationFailed, "Domain.Refinement",
+                          "the model does not expose transport coefficients for refinement");
+            const double tau_coarse = static_cast<double>(coefficients->tau());
+            const double tau_fine = 0.5 + 2.0 * (tau_coarse - 0.5);
+            ASSERT_ENSURE(tau_coarse > 0.5 && tau_coarse < 2.0 && tau_fine > 0.5 && tau_fine < 2.0,
+                          ConfigValidationFailed, "Domain.Refinement",
+                          "refined relaxation time is outside the stable range (0.5, 2)");
+            ctx.fine_omega = static_cast<core::real_t>(1.0 / tau_fine);
+            out.enabled = true;
+            out.ratio = ratio;
+            return true;
+        }
+
+        static decomposition::BlockWeights compute_block_weights(CompileContext &ctx,
+                                                                 const domain::BlockForest &forest,
+                                                                 const GridSpec &global_grid)
+        {
+            decomposition::BlockWeights weights;
+            weights.reserve(forest.blocks().size());
+            for (const auto &block : forest.blocks())
+            {
+                const double fluid_fraction =
+                    preprocessing::estimate_fluid_fraction(ctx.prep->zones, *block, global_grid);
+                const auto inner_nodes = static_cast<core::Index>(block->num_inner_nodes());
+                const auto weighted = static_cast<core::Index>(
+                    static_cast<double>(inner_nodes) * fluid_fraction + 0.5);
+                weights.push_back(weighted > 0 ? weighted : core::Index(1));
+            }
+            return weights;
+        }
+
+        static std::vector<std::vector<core::Index>> assign_level_blocks(
+            const domain::BlockForest &forest, int level, int ranks,
+            const decomposition::ILoadBalancer &balancer,
+            const decomposition::BlockWeights &weights)
+        {
+            domain::BlockForest level_forest;
+            std::vector<core::Index> ids;
+            decomposition::BlockWeights level_weights;
+            for (std::size_t i = 0; i < forest.blocks().size(); ++i)
+            {
+                if (forest.blocks()[i]->level() != level)
+                    continue;
+                level_forest.add_block(forest.blocks()[i]);
+                ids.push_back(forest.blocks()[i]->block_id());
+                level_weights.push_back(weights[i]);
+            }
+            std::vector<std::vector<core::Index>> assignment =
+                balancer.assign(level_forest, ranks, level_weights);
+            bool has_empty = false;
+            for (int rank = 0; rank < ranks; ++rank)
+                if (assignment[static_cast<std::size_t>(rank)].empty())
+                    has_empty = true;
+            if (has_empty)
+            {
+                // Every rank must own at least one block of each level so both
+                // level schemes have local work and participate in collectives.
+                assignment.assign(static_cast<std::size_t>(ranks), {});
+                for (std::size_t i = 0; i < ids.size(); ++i)
+                    assignment[i % static_cast<std::size_t>(ranks)].push_back(ids[i]);
+            }
+            return assignment;
+        }
 
         static void compile_mpi_decomposition(CompileContext &ctx)
         {
             auto &s = ctx.spec;
             ctx.use_mpi = false;
 
-#ifdef OPENCAL_ENABLE_MPI
+            domain::RefinementSpec refinement;
+            const bool has_refinement = parse_refinement_spec(ctx, refinement);
+            ctx.refinement_enabled = has_refinement;
+            ctx.use_explicit_blocks = has_refinement;
+
+            // ── Read decomposition spec from YAML ────────────────────
+            domain::BlockDecompositionSpec bspec;
+            bspec.halo_radius = 1;
+            std::string assign_mode_str = "Greedy";
+            std::string pack_mode_str = "FullPdf";
+            if (ctx.root.object_view())
             {
-                auto &mpi = communication::MpiGuard::instance();
-                if (mpi.enabled())
+                if (auto dv = ctx.root.lookup("Domain.Decomposition.Blocks"))
                 {
-                    ctx.use_mpi = true;
-
-                    // ── Read decomposition spec from YAML ────────────────────
-                    domain::BlockDecompositionSpec bspec;
-                    bspec.blocks = {mpi.size(), 1, 1}; // default: 1D along X
-                    bspec.halo_radius = 1;
-                    std::string assign_mode_str = "Greedy";
-                    std::string pack_mode_str = "FullPdf";
-
-                    if (ctx.root.object_view())
+                    if (auto arr = dv->array_view())
                     {
-                        // Read Blocks array
-                        if (auto dv = ctx.root.lookup("Domain.Decomposition.Blocks"))
+                        for (std::size_t i = 0; i < arr->size() && i < 3; ++i)
                         {
-                            if (auto arr = dv->array_view())
-                            {
-                                for (std::size_t i = 0; i < arr->size() && i < 3; ++i)
-                                {
-                                    auto child = dv->at(i);
-                                    if (child)
-                                        bspec.blocks[i] = static_cast<int>(
-                                            core::get_val_or<int64_t>(child.value(),
-                                                                      static_cast<int64_t>(bspec.blocks[i])));
-                                }
-                            }
+                            auto child = dv->at(i);
+                            if (child)
+                                bspec.blocks[i] = static_cast<int>(core::get_val_or<int64_t>(
+                                    child.value(), static_cast<int64_t>(bspec.blocks[i])));
                         }
-                        if (auto dv = ctx.root.lookup("Domain.Decomposition.HaloRadius"))
-                            bspec.halo_radius = core::get_val_or<int64_t>(dv.value(), int64_t(1));
-                        assign_mode_str = core::get_val_or<std::string>(ctx.root,
-                                                                        "Domain.Decomposition.AssignMode", std::string("Greedy"));
-                        pack_mode_str = core::get_val_or<std::string>(ctx.root,
-                                                                      "Execution.Communication.PdfMode", std::string("FullPdf"));
-                    }
-
-                    // Pass periodic flags so that block-level adjacency wraps
-                    // for decomposed periodic axes (e.g., Poiseuille flow).
-                    bspec.per_x = s.grid.per_x;
-                    bspec.per_y = s.grid.per_y;
-                    bspec.per_z = s.grid.per_z;
-
-                    // 1. Generate blocks
-                    auto forest = domain::DomainDecomposer::generate_uniform(
-                        ctx.global_domain.Nx, ctx.global_domain.Ny, ctx.global_domain.Nz, bspec);
-
-                    // 1a. Propagate the immutable global domain into BlockForest.
-                    forest.set_global_grid(ctx.global_domain);
-
-                    // 2. Create load balancer
-                    using BalancerRegistry =
-                        core::Registry<std::string,
-                                       std::unique_ptr<decomposition::ILoadBalancer>>;
-                    auto balancer = BalancerRegistry::instance().try_create(assign_mode_str);
-                    if (!balancer)
-                    {
-                        OPENCAL_WARN("Unsupported AssignMode '", assign_mode_str,
-                                     "'.  Falling back to GreedyBalancer.");
-                        balancer = std::make_unique<decomposition::GreedyBalancer>();
-                    }
-
-                    // 分解只依赖网格规格与块布局：体素化后的流体节点数
-                    // 尚未产生，这里使用均匀块权重，避免分解反过来依赖
-                    // 几何/标志结果而被迫排在预处理之后。
-                    const decomposition::BlockWeights block_weights{};
-                    auto rank_to_blocks =
-                        balancer->assign(forest, mpi.size(), block_weights);
-
-                    std::unordered_map<core::Index, core::Index> weight_of;
-                    for (std::size_t i = 0; i < forest.blocks().size(); ++i)
-                        weight_of[forest.blocks()[i]->block_id()] =
-                            block_weights.empty() ? core::Index(1)
-                                                  : block_weights[i];
-
-                    // 3. Build communication metadata
-                    LatticeTag lattice_tag = ctx.model.primary_lattice();
-                    ctx.all_mpi_blocks = communication::HaloTopologyBuilder::build(
-                        forest, rank_to_blocks, lattice_tag);
-
-                    // 4. Collect my blocks + build LocalDomain
-                    for (auto &info : ctx.all_mpi_blocks)
-                    {
-                        if (info.owner_rank == mpi.rank())
-                            ctx.local_domain.blocks.push_back(info);
-                    }
-                    ctx.local_domain.owner_rank = mpi.rank();
-
-                    // 没有块的 rank 装不出观测器，采样时也不会进入集合通信：
-                    // 它会让其余 rank 在第一次观测归约处永久等待。用一次
-                    // 全局与归约在装配阶段统一拒绝这种分解。
-                    const bool all_ranks_have_blocks =
-                        communication::global_land(
-                            !ctx.local_domain.blocks.empty());
-                    ASSERT_ENSURE(all_ranks_have_blocks, ConfigValidationFailed,
-                                  "Domain.Decomposition.Blocks",
-                                  "the decomposition assigned no block to at "
-                                  "least one rank; every rank must own at "
-                                  "least one block");
-
-                    if (ctx.local_domain.blocks.empty())
-                    {
-                        OPENCAL_ERROR("MPI: rank ", mpi.rank(),
-                                      " has no blocks assigned");
-                    }
-                    else
-                    {
-                        // 一个 rank 拥有多少块由分解决定，块数不再与 rank 数
-                        // 绑定。这里只做日志与总量核对，装配在下一阶段逐块
-                        // 建状态。
-                        OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), "/", mpi.size(),
-                                         " owns ", ctx.local_domain.blocks.size(),
-                                         " block(s) (global: ",
-                                         static_cast<long long>(ctx.global_domain.Nx),
-                                         "×", static_cast<long long>(ctx.global_domain.Ny),
-                                         "×", static_cast<long long>(ctx.global_domain.Nz), ")");
-                        for (const auto &info : ctx.local_domain.blocks)
-                        {
-                            auto bd = info.block;
-                            // 权重与 balancer 同源：日志直接取分配时用的那份，
-                            // 而不是在这里重算一遍。
-                            const core::Index weight =
-                                weight_of.at(info.block_id());
-                            OPENCAL_INFO_ALL("MPI: rank ", mpi.rank(), " block ",
-                                             static_cast<long long>(info.block_id()),
-                                             " weight ",
-                                             static_cast<long long>(weight),
-                                             " local grid ",
-                                             static_cast<long long>(bd.nx()), "×",
-                                             static_cast<long long>(bd.ny()), "×",
-                                             static_cast<long long>(bd.nz()),
-                                             "  cross-rank halos: ",
-                                             info.communication_halos.size(),
-                                             " directions");
-                        }
-                        const std::string pack_label =
-                            s.representation == RepresentationKind::Pdf
-                                ? pack_mode_str
-                                : std::string("Moment");
-                        OPENCAL_INFO_ALL("MPI: block assignment=", assign_mode_str,
-                                         ", pack=", pack_label);
                     }
                 }
+                if (auto dv = ctx.root.lookup("Domain.Decomposition.HaloRadius"))
+                    bspec.halo_radius = core::get_val_or<int64_t>(dv.value(), int64_t(1));
+                assign_mode_str = core::get_val_or<std::string>(
+                    ctx.root, "Domain.Decomposition.AssignMode", std::string("Greedy"));
+                pack_mode_str = core::get_val_or<std::string>(
+                    ctx.root, "Execution.Communication.PdfMode", std::string("FullPdf"));
             }
-#endif // OPENCAL_ENABLE_MPI
+            bspec.per_x = s.grid.per_x;
+            bspec.per_y = s.grid.per_y;
+            bspec.per_z = s.grid.per_z;
+
+#ifdef OPENCAL_ENABLE_MPI
+            auto &mpi = communication::MpiGuard::instance();
+            const bool mpi_active = mpi.enabled();
+            const int mpi_rank = mpi_active ? mpi.rank() : 0;
+            const int mpi_size = mpi_active ? mpi.size() : 1;
+#else
+            const bool mpi_active = false;
+            const int mpi_rank = 0;
+            const int mpi_size = 1;
+#endif
+
+            if (!mpi_active && !has_refinement)
+                return;
+
+            ctx.use_mpi = mpi_active;
+            if (!mpi_active)
+            {
+                bspec.blocks = {1, 1, 1};
+                bspec.halo_radius = 1;
+            }
+            else if (bspec.blocks[0] <= 0 || bspec.blocks[1] <= 0 || bspec.blocks[2] <= 0)
+            {
+                bspec.blocks = {mpi_size, 1, 1};
+            }
+
+            domain::BlockForest forest =
+                has_refinement
+                    ? domain::DomainDecomposer::generate_hierarchical(
+                          ctx.global_domain.Nx, ctx.global_domain.Ny, ctx.global_domain.Nz, bspec,
+                          refinement)
+                    : domain::DomainDecomposer::generate_uniform(
+                          ctx.global_domain.Nx, ctx.global_domain.Ny, ctx.global_domain.Nz, bspec);
+            forest.set_global_grid(ctx.global_domain);
+
+            decomposition::ensure_builtin_balancers_linked();
+            using BalancerRegistry =
+                core::Registry<std::string, std::unique_ptr<decomposition::ILoadBalancer>>;
+            auto balancer = BalancerRegistry::instance().try_create(assign_mode_str);
+            if (!balancer)
+            {
+                OPENCAL_WARN("Unsupported AssignMode '", assign_mode_str,
+                             "'.  Falling back to GreedyBalancer.");
+                balancer = std::make_unique<decomposition::GreedyBalancer>();
+            }
+
+            LatticeTag lattice_tag = ctx.model.primary_lattice();
+            std::vector<std::vector<core::Index>> rank_to_blocks;
+            if (has_refinement)
+            {
+                ASSERT_ENSURE(forest.blocks().size() >= static_cast<std::size_t>(mpi_size) * 2u,
+                              ConfigValidationFailed, "Domain.Decomposition.Blocks",
+                              "a two-level refinement needs at least one coarse and one fine "
+                              "block per rank");
+                const GridSpec fine_grid = [&]()
+                {
+                    GridSpec fine = ctx.global_domain;
+                    fine.Nx = fine.Nx > 1 ? fine.Nx * 2 : 1;
+                    fine.Ny = fine.Ny > 1 ? fine.Ny * 2 : 1;
+                    fine.Nz = fine.Nz > 1 ? fine.Nz * 2 : 1;
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        const core::Index extent = axis == 0   ? ctx.global_domain.Nx
+                                                   : axis == 1 ? ctx.global_domain.Ny
+                                                               : ctx.global_domain.Nz;
+                        if (extent > 1)
+                            fine.dx[axis] = ctx.global_domain.dx[axis] / core::real_t(2);
+                    }
+                    return fine;
+                }();
+                ctx.fine_global_domain = fine_grid;
+                // Coarse weights use the base grid, fine weights the refined one.
+                domain::BlockForest coarse_forest;
+                domain::BlockForest fine_forest;
+                for (const auto &block : forest.blocks())
+                {
+                    if (block->level() == 0)
+                        coarse_forest.add_block(block);
+                    else
+                        fine_forest.add_block(block);
+                }
+                const auto coarse_weights =
+                    compute_block_weights(ctx, coarse_forest, ctx.global_domain);
+                const auto fine_weights = compute_block_weights(ctx, fine_forest, fine_grid);
+                // assign_level_blocks expects the forest order; build full
+                // weights in forest.blocks() order.
+                decomposition::BlockWeights full_weights(forest.blocks().size(), 1);
+                std::size_t ci = 0, fi = 0;
+                for (std::size_t i = 0; i < forest.blocks().size(); ++i)
+                {
+                    if (forest.blocks()[i]->level() == 0)
+                        full_weights[i] = coarse_weights[ci++];
+                    else
+                        full_weights[i] = fine_weights[fi++];
+                }
+                if (mpi_active)
+                {
+                    auto coarse_assignment =
+                        assign_level_blocks(forest, 0, mpi_size, *balancer, full_weights);
+                    auto fine_assignment =
+                        assign_level_blocks(forest, 1, mpi_size, *balancer, full_weights);
+                    rank_to_blocks.assign(static_cast<std::size_t>(mpi_size), {});
+                    for (int rank = 0; rank < mpi_size; ++rank)
+                    {
+                        auto &target = rank_to_blocks[static_cast<std::size_t>(rank)];
+                        for (core::Index id : coarse_assignment[static_cast<std::size_t>(rank)])
+                            target.push_back(id);
+                        for (core::Index id : fine_assignment[static_cast<std::size_t>(rank)])
+                            target.push_back(id);
+                    }
+                }
+                else
+                {
+                    rank_to_blocks.assign(1, {});
+                    for (const auto &block : forest.blocks())
+                        rank_to_blocks[0].push_back(block->block_id());
+                }
+            }
+            else
+            {
+                const auto weights = compute_block_weights(ctx, forest, ctx.global_domain);
+                rank_to_blocks = balancer->assign(forest, mpi_size, weights);
+            }
+
+            const auto all_infos = communication::HaloTopologyBuilder::build(forest, rank_to_blocks,
+                                                                             lattice_tag, mpi_rank);
+            ctx.all_mpi_blocks.clear();
+            ctx.fine_mpi_blocks.clear();
+            ctx.local_domain.blocks.clear();
+            ctx.fine_local_blocks.clear();
+            for (const auto &info : all_infos)
+            {
+                if (info.block.level() == 0)
+                {
+                    if (mpi_active)
+                        ctx.all_mpi_blocks.push_back(info);
+                    if (info.owner_rank == mpi_rank)
+                        ctx.local_domain.blocks.push_back(info);
+                }
+                else
+                {
+                    if (mpi_active)
+                        ctx.fine_mpi_blocks.push_back(info);
+                    if (info.owner_rank == mpi_rank)
+                        ctx.fine_local_blocks.push_back(info);
+                }
+            }
+            ctx.local_domain.owner_rank = mpi_rank;
+            if (has_refinement)
+            {
+                ctx.hierarchy_forest = std::make_shared<domain::BlockForest>(std::move(forest));
+            }
+
+            if (mpi_active)
+            {
+                // 没有块的 rank 装不出观测器，采样时也不会进入集合通信：
+                // 它会让其余 rank 在第一次观测归约处永久等待。用一次全局与
+                // 归约在装配阶段统一拒绝这种分解。
+                bool has_blocks = !ctx.local_domain.blocks.empty();
+                if (has_refinement)
+                    has_blocks = has_blocks && !ctx.fine_local_blocks.empty();
+                const bool all_ranks_have_blocks = communication::global_land(has_blocks);
+                ASSERT_ENSURE(all_ranks_have_blocks, ConfigValidationFailed,
+                              "Domain.Decomposition.Blocks",
+                              "the decomposition assigned no block to at least one rank; "
+                              "every rank must own at least one block of each level");
+                if (has_blocks)
+                {
+                    OPENCAL_INFO_ALL("MPI: rank ", mpi_rank, "/", mpi_size, " owns ",
+                                     ctx.local_domain.blocks.size(), " block(s) (global: ",
+                                     static_cast<long long>(ctx.global_domain.Nx), "×",
+                                     static_cast<long long>(ctx.global_domain.Ny), "×",
+                                     static_cast<long long>(ctx.global_domain.Nz), ")");
+                    if (has_refinement)
+                        OPENCAL_INFO_ALL("MPI: rank ", mpi_rank,
+                                         " refinement fine blocks: ", ctx.fine_local_blocks.size());
+                }
+            }
+            else if (has_refinement)
+            {
+                OPENCAL_INFO("Refinement: coarse blocks=", ctx.local_domain.blocks.size(),
+                             ", fine blocks=", ctx.fine_local_blocks.size(), " (level 1, ratio 2)");
+            }
         }
 
         // ═══ 4. 逐块的物理标志场与材质编号 ═══
@@ -695,11 +882,13 @@ namespace opencal
             const auto &s = ctx.spec;
 
             sim.blocks.clear();
-            sim.blocks.reserve(ctx.use_mpi ? ctx.local_domain.blocks.size() : 1u);
+            const bool use_block_infos = ctx.use_mpi || ctx.use_explicit_blocks;
+            sim.blocks.reserve(use_block_infos ? ctx.local_domain.blocks.size() : 1u);
             const domain::GridGeometry global_geometry(ctx.global_domain);
 
-            auto add_block = [&](const communication::MpiBlockInfo *info)
-                -> SimulationAssembly::BlockState & {
+            auto add_block =
+                [&](const communication::MpiBlockInfo *info) -> SimulationAssembly::BlockState &
+            {
                 auto &blk = sim.blocks.emplace_back();
                 if (info)
                 {
@@ -709,7 +898,8 @@ namespace opencal
                                   ConfigValidationFailed, "Domain.Decomposition",
                                   "decomposed block periodicity disagrees with the global domain");
                     blk.info = *info;
-                    blk.distributed = true;
+                    blk.has_block_info = true;
+                    blk.distributed = ctx.use_mpi;
                     blk.nx = info->block.nx();
                     blk.ny = info->block.ny();
                     blk.nz = info->block.nz();
@@ -740,7 +930,7 @@ namespace opencal
                 blk.solid = std::move(preprocessed.solid);
             };
 
-            if (ctx.use_mpi)
+            if (use_block_infos)
             {
                 for (const auto &info : ctx.local_domain.blocks)
                 {
@@ -757,14 +947,15 @@ namespace opencal
             // ── Build assembly base ──
             sim.use_mpi = ctx.use_mpi;
             sim.global_domain = ctx.global_domain;
-            sim.mpi_blocks = std::move(ctx.all_mpi_blocks);
+            sim.mpi_blocks =
+                ctx.use_mpi ? ctx.all_mpi_blocks : std::vector<communication::MpiBlockInfo>{};
         }
 
         // ═══ 5. Assembly base ═══
 
         static void compile_assembly_base(CompileContext &ctx)
         {
-            ctx.sim.material_table = std::move(ctx.material_table);
+            ctx.sim.material_table = ctx.material_table;
             ctx.sim.material_properties = build_material_property_table(ctx.sim.material_table);
             // 材质表与物性表是全局的、块之间共享；块只持有材质编号数组。
             for (auto &blk : ctx.sim.blocks)
@@ -781,17 +972,14 @@ namespace opencal
     //  compile_case — orchestration
     // ============================================================================
 
-    void compile_case(const Config &config,
-                      IPhysicsModel &model,
-                      SimulationAssembly &sim,
+    void compile_case(const Config &config, IPhysicsModel &model, SimulationAssembly &sim,
                       const std::string &output_dir)
     {
-        CompileContext ctx{
-            .spec = config,
-            .model = model,
-            .root = config.root,
-            .output_dir = output_dir,
-            .sim = sim};
+        CompileContext ctx{.spec = config,
+                           .model = model,
+                           .root = config.root,
+                           .output_dir = output_dir,
+                           .sim = sim};
 
         // The built-in boundary tables live in the library; this reference keeps
         // that translation unit linked so the tables are populated even when the
@@ -818,6 +1006,40 @@ namespace opencal
         // MPI environment the step is a no-op and one global block is built.
         compile_mpi_decomposition(ctx);
         compile_common_storage(ctx);
+        sim.hierarchy_forest = ctx.hierarchy_forest;
+
+        // A static two-level refinement compiles the level-1 blocks into a
+        // second assembly with the fine global grid and a viscosity-matched
+        // relaxation rate; the scheme builder wires both levels on the driver.
+        if (ctx.refinement_enabled)
+        {
+            auto fine_assembly = std::make_shared<SimulationAssembly>();
+            fine_assembly->refinement_level = 1;
+            fine_assembly->auxiliary = true;
+            fine_assembly->omega_override = ctx.fine_omega;
+            fine_assembly->hierarchy_forest = ctx.hierarchy_forest;
+            fine_assembly->driver = std::make_unique<pipeline::Driver>();
+            sim.fine_level = fine_assembly;
+
+            CompileContext fine_ctx{.spec = config,
+                                    .model = model,
+                                    .root = config.root,
+                                    .output_dir = output_dir,
+                                    .sim = *fine_assembly};
+            fine_ctx.prep = ctx.prep;
+            fine_ctx.zone_material_ids = ctx.zone_material_ids;
+            fine_ctx.material_table = ctx.material_table;
+            fine_ctx.global_domain = ctx.fine_global_domain;
+            fine_ctx.global_Nx = fine_ctx.global_domain.Nx;
+            fine_ctx.global_Ny = fine_ctx.global_domain.Ny;
+            fine_ctx.global_Nz = fine_ctx.global_domain.Nz;
+            fine_ctx.use_mpi = ctx.use_mpi;
+            fine_ctx.use_explicit_blocks = true;
+            fine_ctx.local_domain.blocks = ctx.fine_local_blocks;
+            fine_ctx.local_domain.owner_rank = ctx.local_domain.owner_rank;
+            fine_ctx.all_mpi_blocks = ctx.fine_mpi_blocks;
+            compile_common_storage(fine_ctx);
+        }
 
         // The driver is representation-agnostic: it advances whatever scheme
         // the registry returns.
@@ -829,15 +1051,14 @@ namespace opencal
         // directly on the driver.
         pipeline::Observation observations;
 
-        pipeline::SchemeBuildContext build_ctx{
-            .spec = config,
-            .root = config.root,
-            .model = model,
-            .prep = *ctx.prep,
-            .assembly = sim,
-            .output_dir = output_dir,
-            .compile = &ctx,
-            .observations = observations};
+        pipeline::SchemeBuildContext build_ctx{.spec = config,
+                                               .root = config.root,
+                                               .model = model,
+                                               .prep = *ctx.prep,
+                                               .assembly = sim,
+                                               .output_dir = output_dir,
+                                               .compile = &ctx,
+                                               .observations = observations};
         sim.scheme = pipeline::SchemeRegistry::instance().create(build_ctx);
 
         // 装配一致性必须在观测器交给 driver 之前定稿：任一 rank 缺块、缺

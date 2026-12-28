@@ -270,7 +270,7 @@ void apply_conditions_to_block(SimulationAssembly &sim,
         // 分解运行：初始场按全局坐标取样，否则每个块都从同一相位开始，块
         // 之间的初值就对不上。全局内存范围下限已含 halo 偏移，正好等于
         // 本地索引 0 的全局坐标。
-        if (blk.distributed)
+        if (blk.distributed || blk.has_block_info)
         {
             const domain::GridGeometry global_grid(sim.global_domain);
             const domain::BlockGeometry geometry(blk.info.block, global_grid);
@@ -280,10 +280,12 @@ void apply_conditions_to_block(SimulationAssembly &sim,
             ctx.origin_z = static_cast<double>(origin.z);
         }
         ctx.mask = mask_ptr;
-        // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。
-        ctx.domain_nx = sim.use_mpi ? sim.global_domain.Nx : blk.nx;
-        ctx.domain_ny = sim.use_mpi ? sim.global_domain.Ny : blk.ny;
-        ctx.domain_nz = sim.use_mpi ? sim.global_domain.Nz : blk.nz;
+        // 依赖域尺寸的初始场（如 TGV 的波长）要用全局格点数。显式块几何
+        // （串行加密）也按各自层级的全局网格取样。
+        const bool global_sampling = sim.use_mpi || blk.has_block_info;
+        ctx.domain_nx = global_sampling ? sim.global_domain.Nx : blk.nx;
+        ctx.domain_ny = global_sampling ? sim.global_domain.Ny : blk.ny;
+        ctx.domain_nz = global_sampling ? sim.global_domain.Nz : blk.nz;
         ctx.params = ic_spec.params;
 
         condition->apply(ctx, fields);

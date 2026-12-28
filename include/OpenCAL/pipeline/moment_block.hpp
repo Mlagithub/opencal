@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -72,7 +73,7 @@ namespace opencal::pipeline
               kernel(std::make_unique<kernel_t>(grid, solid, omega_in, sgs)), omega(omega_in)
         {
             boundaries::moment::register_builtin_boundaries(registry);
-            update_nodes = kernel->interior_nodes();
+            refresh_update_nodes();
 
             // Zones are addressable from the start, even before the first wall
             // pass, so the force table keeps a stable shape.
@@ -82,6 +83,20 @@ namespace opencal::pipeline
                     zones = std::max(
                         zones, static_cast<std::size_t>(link.zone_id) + 1);
             wall_force.zones.resize(zones);
+        }
+
+        /// Rebuild the owned update set and split it into nodes whose gather
+        /// stencil stays inside the block (no ghost cells, safe before the
+        /// halo wait) and nodes that read ghost values (after EndHalo).
+        void refresh_update_nodes()
+        {
+            update_nodes = kernel->interior_nodes();
+            interior_update_nodes = kernel->local_stencil_nodes();
+            outer_update_nodes.clear();
+            outer_update_nodes.reserve(update_nodes.size() - interior_update_nodes.size());
+            std::set_difference(update_nodes.begin(), update_nodes.end(),
+                                interior_update_nodes.begin(), interior_update_nodes.end(),
+                                std::back_inserter(outer_update_nodes));
         }
 
         /// Build a moment boundary and keep it alive for the scheme.
@@ -161,6 +176,10 @@ namespace opencal::pipeline
         registry_t registry;
         std::vector<std::shared_ptr<boundary_condition_t>> boundaries;
         std::vector<core::Index> update_nodes;
+        /// Subset of update_nodes whose source stencil is fully local.
+        std::vector<core::Index> interior_update_nodes;
+        /// Remaining update nodes, gathered after EndHalo.
+        std::vector<core::Index> outer_update_nodes;
         core::real_t omega;
     };
 

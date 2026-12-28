@@ -17,6 +17,7 @@
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 
+#include <optional>
 #include <vector>
 
 namespace opencal::communication {
@@ -27,17 +28,27 @@ namespace opencal::communication {
 
 class HaloTopologyBuilder {
 public:
-    /// Build MpiBlockInfo for all blocks.
-    ///
-    /// @param forest          BlockForest with full adjacency.
-    /// @param rank_to_blocks  rank -> list of block_ids owned by that rank.
-    /// @param lattice_tag     Specific lattice tag of the simulation (e.g. LatticeTag::D2Q9).
-    /// @return                One MpiBlockInfo per block, with communication_halos
-    ///                        populated for cross-rank neighbours only.
-    static std::vector<MpiBlockInfo> build(
-        const domain::BlockForest& forest,
-        const std::vector<std::vector<core::Index>>& rank_to_blocks,
-        LatticeTag lattice_tag);
+  /// Build MpiBlockInfo for all blocks.
+  ///
+  /// @param forest          BlockForest with full adjacency.
+  /// @param rank_to_blocks  rank -> list of block_ids owned by that rank.
+  /// @param lattice_tag     Specific lattice tag of the simulation (e.g. LatticeTag::D2Q9).
+  /// @param local_rank      When set, only the blocks owned by this rank get
+  ///                        halo node lists; every other block keeps its
+  ///                        geometry and owner rank but no send/recv lists.
+  ///                        The lists are proportional to the global block
+  ///                        count otherwise, which puts the whole domain's
+  ///                        halo tables into every rank's memory.  Consumers
+  ///                        that need remote geometry (snapshot layout, naming)
+  ///                        read only the block fields.  Unset means every
+  ///                        block is enumerated, which is what single-process
+  ///                        callers and tests of the adjacency logic want.
+  /// @return                One MpiBlockInfo per block, with communication_halos
+  ///                        populated for cross-rank neighbours only.
+  static std::vector<MpiBlockInfo> build(
+      const domain::BlockForest &forest,
+      const std::vector<std::vector<core::Index>> &rank_to_blocks, LatticeTag lattice_tag,
+      std::optional<int> local_rank = std::nullopt);
 
 private:
     /// Identify send/recv node indices for a given block and lattice direction.

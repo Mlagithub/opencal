@@ -48,7 +48,7 @@ namespace opencal::pipeline::moment
                 buffer[p++] = current.rho(n);
                 for (int d = 0; d < dim; ++d)
                 {
-                    buffer[p++] = current.u(n, d);
+                    buffer[p++] = kernel.halo_velocity(current, n, d);
                 }
                 for (int c = 0; c < layout::n_pi; ++c)
                 {

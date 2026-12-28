@@ -49,6 +49,14 @@ struct GpuGatherConfig {
     /// 标志场（设备指针）。BoundsChecked 分支用它识别物理面包络：包络没有
     /// 发送方，读到它等于读到一块无人更新的内存，必须与越界一样走壁面闭合。
     const uint8_t* flags = nullptr;
+    /// Fused pull mode: read the pre-step parity slots of the source neighbours
+    /// directly instead of consuming streamed next-parity slots.  Removes the
+    /// separate in-place streaming pass from the GPU step.
+    bool fused_stream = false;
+    /// Output buffer for the fused mode.  Null keeps the legacy in-place write;
+    /// the ping-pong path points it at the other device buffer so reads of the
+    /// pre-step slots cannot race with writes of the next-parity slots.
+    core::real_t *d_pdfs_out = nullptr;
 };
 
 // ============================================================================

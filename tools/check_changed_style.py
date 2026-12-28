@@ -144,21 +144,29 @@ def check_tracked(
             return True
         print("[git clang-format] not found; install git-clang-format or pass --allow-missing-tools")
         return False
-    result = subprocess.run(
-        [git_clang_format, "--diff", base, "--", *files],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
-    output = (result.stdout or "").strip()
-    if "diff --git" in output:
+    # Windows 命令行长度有限（约 8191 字符），改动文件很多时整份列表会超限；
+    # 分批调用后合并 diff 输出，语义与一次调用相同。
+    chunk_size = 40
+    outputs: list[str] = []
+    for start in range(0, len(files), chunk_size):
+        chunk = files[start:start + chunk_size]
+        result = subprocess.run(
+            [git_clang_format, "--diff", base, "--", *chunk],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        output = (result.stdout or "").strip()
+        if "diff --git" in output:
+            outputs.append(output)
+        elif result.returncode != 0:
+            print(f"[git clang-format --diff {base}] exited with {result.returncode}")
+            if result.stderr:
+                print(result.stderr.rstrip())
+            return False
+    if outputs:
         print(f"[git clang-format --diff {base}] formatting drift in changed lines:")
-        print(output)
-        return False
-    if result.returncode != 0:
-        print(f"[git clang-format --diff {base}] exited with {result.returncode}")
-        if result.stderr:
-            print(result.stderr.rstrip())
+        print("\n".join(outputs))
         return False
     return True
 

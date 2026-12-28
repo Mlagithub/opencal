@@ -15,14 +15,17 @@
 //  exposed by IBoundaryCondition<Context>.
 
 #include <OpenCAL/boundaries/boundary_kind.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -69,6 +72,10 @@ namespace opencal::boundaries
         std::shared_ptr<const preprocessing::IGeometryIndicator> indicator;
         core::Vector<core::real_t, 3> domain_min{};
         core::Vector<core::real_t, 3> spacing{};
+        /// 曲面壁投影的块与全局几何上下文：切链路按块内存邻接构造，需要知道块在
+        /// 全局网格中的位置与周期口径。由装配层按块填写；留空时投影器不产生切链路。
+        std::optional<domain::BlockDomain> block;
+        std::optional<GridSpec> global_grid;
 
         /// 边界指向内部的面方向；由统一的轴与符号换算，投影器不再各自推导。
         core::FaceDirection direction() const

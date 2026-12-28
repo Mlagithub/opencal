@@ -1189,7 +1189,7 @@ namespace opencal::pipeline
         std::size_t dev_index = 0;
         for (auto &host_block : sim.blocks)
         {
-            for (const auto &host : host_block.distributions)
+            for (auto &host : host_block.distributions)
             {
                 if (!host.engine)
                     continue;
@@ -1208,6 +1208,8 @@ namespace opencal::pipeline
                 }
                 auto &dev = device.distributions[dev_index++];
                 dev.pdf_storage.copy_from_host(*host.pdf_storage());
+                if (host.gpu_pdf_mirror)
+                    host.gpu_pdf_mirror->current = 0;
                 if (host.macro_storage)
                     dev.macro_storage.copy_from_host(*host.macro_storage);
                 if (host.force_storage && dev.force_storage)

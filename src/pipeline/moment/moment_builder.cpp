@@ -30,7 +30,14 @@
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
+#include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/domain/grid_classifier.hpp>
+#include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/pipeline/model_boundary_builder.hpp>
+#include <OpenCAL/pipeline/level_transfer.hpp>
 #include <OpenCAL/pipeline/moment/moment_observation_services.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
@@ -47,6 +54,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <complex>
 #include <cstdint>
 #include <fstream>
@@ -144,6 +152,43 @@ namespace
             },
             spec);
     }
+
+    /// Small sweep that runs one cold-path action at a scheduled phase.
+    class FunctionSweep final : public core::ISweep
+    {
+      public:
+        explicit FunctionSweep(std::function<void()> action) : action_(std::move(action))
+        {
+        }
+
+        void execute(int /*parity*/, core::Index /*step*/) override
+        {
+            if (action_)
+                action_();
+        }
+
+      private:
+        std::function<void()> action_;
+    };
+
+    /// Zero-copy macroscopic view over one moment layer.  The moment macro
+    /// buffer is component-major with unit alignment, so rho/u pointers can be
+    /// handed to a PDF scalar collision directly instead of copying the field.
+    template <int D, class MacroT, class PiT>
+    opencal::representation::pdf::MacroView make_moment_macro_view(
+        representation::moment::MomentState<D, MacroT, PiT> &state, core::Index nx, core::Index ny,
+        core::Index nz, bool per_x, bool per_y, bool per_z)
+    {
+        ASSERT_ENSURE(state.macro.padded_nodes() == state.macro.num_nodes(), InvalidArgument,
+                      "MomentMacroView",
+                      "the moment macro buffer must be unit aligned for a scalar view");
+        core::real_t *rho = state.macro.component(0);
+        core::real_t *ux = state.macro.component(1);
+        core::real_t *uy = D >= 2 ? state.macro.component(2) : ux;
+        core::real_t *uz = D >= 3 ? state.macro.component(3) : uy;
+        return opencal::representation::pdf::MacroView(rho, ux, uy, uz, state.macro.num_nodes(), nx,
+                                                       ny, nz, per_x, per_y, per_z);
+    }
 } // namespace
 
 namespace pipeline
@@ -212,10 +257,6 @@ namespace pipeline
         const bool use_mpi = assembly.use_mpi;
 
         validate_symmetrically(
-            use_mpi, "Physics.Representation", [&]()
-            { dynamics::validate_model_representation(model.name(), RepresentationKind::Moment); });
-
-        validate_symmetrically(
             use_mpi, "Physics.Re",
             [&]()
             {
@@ -231,16 +272,31 @@ namespace pipeline
                                          configured_geometry.periodic(2)};
 
                 const domain::GridGeometry assembly_geometry(assembly.global_domain);
-                ASSERT_ENSURE(
-                    assembly_geometry.dims().x == state.nx &&
-                        assembly_geometry.dims().y == state.ny &&
-                        assembly_geometry.dims().z == state.nz,
-                    ConfigValidationFailed, "SimulationAssembly",
-                    "assembly global domain extent (" + std::to_string(assembly_geometry.dims().x) +
-                        "x" + std::to_string(assembly_geometry.dims().y) + "x" +
-                        std::to_string(assembly_geometry.dims().z) +
-                        ") disagrees with the configured grid (" + std::to_string(state.nx) + "x" +
-                        std::to_string(state.ny) + "x" + std::to_string(state.nz) + ")");
+                if (assembly.refinement_level > 0)
+                {
+                    // The refined level runs on its own doubled global grid.
+                    state.nx = assembly_geometry.dims().x;
+                    state.ny = assembly_geometry.dims().y;
+                    state.nz = assembly_geometry.dims().z;
+                    state.nodes = assembly_geometry.num_nodes();
+                    state.global_periodic = {assembly_geometry.periodic(0),
+                                             assembly_geometry.periodic(1),
+                                             assembly_geometry.periodic(2)};
+                }
+                else
+                {
+                    ASSERT_ENSURE(assembly_geometry.dims().x == state.nx &&
+                                      assembly_geometry.dims().y == state.ny &&
+                                      assembly_geometry.dims().z == state.nz,
+                                  ConfigValidationFailed, "SimulationAssembly",
+                                  "assembly global domain extent (" +
+                                      std::to_string(assembly_geometry.dims().x) + "x" +
+                                      std::to_string(assembly_geometry.dims().y) + "x" +
+                                      std::to_string(assembly_geometry.dims().z) +
+                                      ") disagrees with the configured grid (" +
+                                      std::to_string(state.nx) + "x" + std::to_string(state.ny) +
+                                      "x" + std::to_string(state.nz) + ")");
+                }
 
                 // Physics parameters come from the model; this builder only consumes them.
                 const auto coefficients = model.transport(spec);
@@ -251,6 +307,8 @@ namespace pipeline
                               ConfigValidationFailed, "Physics.Re",
                               "Moment relaxation rate is outside (0, 2)");
                 state.omega = coefficients->omega();
+                if (assembly.omega_override.has_value())
+                    state.omega = *assembly.omega_override;
 
                 state.material_per_node = false;
                 if (!assembly.blocks.empty())
@@ -282,6 +340,12 @@ namespace pipeline
                         {
                             uniform = false;
                         }
+                    }
+                    if (any_override && assembly.refinement_level > 0)
+                    {
+                        ASSERT_ENSURE(false, ConfigValidationFailed, "Domain.Refinement",
+                                      "material viscosity overrides are not supported together "
+                                      "with static refinement; use a uniform viscosity");
                     }
                     if (any_override && uniform && have_value)
                     {
@@ -321,6 +385,14 @@ namespace pipeline
                               "Physics.Representation",
                               "model '" + std::string(model.name()) +
                                   "' does not support the Moment representation");
+                if (state.definition.blocks.size() > 1)
+                {
+                    ASSERT_ENSURE(spec.backend != BackendKind::Cuda, ConfigValidationFailed,
+                                  "Execution.Backend",
+                                  "the Moment representation with auxiliary scalar blocks "
+                                  "is supported on CpuSerial/CpuOmp only; the scalar PDF "
+                                  "transport is a host path");
+                }
 
                 // The configured global domain is finalized before any decomposition so
                 // every block and the output metadata agree on the physical extent.
@@ -370,9 +442,11 @@ namespace pipeline
                     const std::vector<std::uint8_t> &local_solid = state.local_solids.back();
 
                     const domain::BlockGeometry block_geometry(block_domain, global_geometry);
-                    // Owned means: inner cell, fluid, and not on a global physical face.
-                    // A physical face still collides so its inner neighbours can gather
-                    // from it, but a boundary sweep writes its next-layer value.
+                    // Owned means: inner cell, fluid.  A fluid cell on a
+                    // non-periodic physical face is owned as well: the gather
+                    // closes its missing neighbour with half-way bounce-back.
+                    // Explicit boundary zones still overwrite the next layer
+                    // in the Boundary stage.
                     std::vector<std::uint8_t> owned(static_cast<std::size_t>(total), 0);
                     block_geometry.for_each_memory_cell(
                         [&](const core::LatticeIndex &memory_cell,
@@ -384,21 +458,11 @@ namespace pipeline
                                 return;
                             if (!global_geometry.box().contains(global_cell))
                                 return;
-                            if (!state.global_periodic[0] &&
-                                (global_cell.x == 0 ||
-                                 global_cell.x == static_cast<int>(state.nx) - 1))
-                                return;
-                            if (!state.global_periodic[1] &&
-                                (global_cell.y == 0 ||
-                                 global_cell.y == static_cast<int>(state.ny) - 1))
-                                return;
-                            if constexpr (dim >= 3)
-                            {
-                                if (!state.global_periodic[2] &&
-                                    (global_cell.z == 0 ||
-                                     global_cell.z == static_cast<int>(state.nz) - 1))
-                                    return;
-                            }
+                            // A non-periodic physical face without a solid
+                            // neighbour is closed by the gather's half-way
+                            // bounce-back, so its fluid cells are owned too;
+                            // an explicit boundary zone overwrites the next
+                            // layer later in the Boundary stage.
                             owned[static_cast<std::size_t>(n)] = 1;
                         });
 
@@ -488,7 +552,8 @@ namespace pipeline
                                    topology = std::make_unique<domain::DecompositionTopology>(
                                        domain::DecompositionTopology::build(
                                            std::move(global_domains), state.domains, owner_ranks,
-                                           global_geometry, &local_storage_nodes, local_rank));
+                                           global_geometry, &local_storage_nodes, local_rank,
+                                           assembly.refinement_level > 0));
                                });
         state.topology = std::move(topology);
 
@@ -549,11 +614,7 @@ namespace pipeline
                         block->kernel->set_material_properties(
                             &assembly.material_properties,
                             assembly.blocks[local_block_index].material_ids.data());
-                    block->update_nodes = block->kernel->interior_nodes();
-                    if (dist->force_view)
-                        block->kernel->set_force_field(dist->force_view->fx_data(),
-                                                       dist->force_view->fy_data(),
-                                                       dist->force_view->fz_data());
+                    block->refresh_update_nodes();
                     block->wall_force.zones.resize(state.global_zone_count);
                     block->zone_wall_velocity.assign(state.global_zone_count,
                                                      std::array<core::real_t, dim>{});
@@ -610,10 +671,31 @@ namespace pipeline
 
             auto moment_halo = std::make_unique<
                 pipeline::moment::MomentMpiHalo<Lattice, core::real_t, core::real_t, SgsModel>>();
+            std::vector<std::vector<std::unique_ptr<communication::IHaloCodec>>> extra_codecs(
+                state.blocks.size());
+            {
+                pipeline::pdf::FullPdfPack scalar_pack;
+                for (std::size_t local_block_index = 0; local_block_index < state.blocks.size();
+                     ++local_block_index)
+                {
+                    auto &distributions = assembly.blocks[local_block_index].distributions;
+                    for (std::size_t distribution_index = 1;
+                         distribution_index < distributions.size(); ++distribution_index)
+                    {
+                        auto &distribution = distributions[distribution_index];
+                        if (distribution.representation != RepresentationKind::Pdf ||
+                            distribution.scalar_views.empty())
+                            continue;
+                        extra_codecs[local_block_index].push_back(
+                            scalar_pack.make_codec(distribution));
+                    }
+                }
+            }
             try
             {
                 moment_halo->init(std::move(block_ptrs), local_infos,
-                                  communication::create_transport(local_infos));
+                                  communication::create_transport(local_infos),
+                                  std::move(extra_codecs));
             }
             catch (const std::exception &error)
             {
@@ -631,6 +713,18 @@ namespace pipeline
         state.engine = std::make_unique<Simulation>(state.global_grid, std::move(state.blocks),
                                                     std::move(halo), state.omega);
         state.sim = state.engine.get();
+        // Register per-node force views with the engine so begin_step clears
+        // them every step; binding only the kernel pointer leaves the field
+        // accumulating across steps (Boussinesq would grow without bound).
+        for (std::size_t local_block_index = 0; local_block_index < assembly.blocks.size();
+             ++local_block_index)
+        {
+            auto &distributions = assembly.blocks[local_block_index].distributions;
+            if (distributions.empty() || !distributions.front().force_view)
+                continue;
+            state.sim->set_force_field(static_cast<int>(local_block_index),
+                                       *distributions.front().force_view);
+        }
         switch (spec.backend)
         {
         case BackendKind::CpuSerial:
@@ -642,6 +736,137 @@ namespace pipeline
         case BackendKind::Cuda:
             // 设备引擎在内核参数（阶数、碰撞、外力）都设好之后再挂，见 attach_gpu。
             break;
+        }
+    }
+
+    template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::build_classification(BuildState &state)
+    {
+        (void)state;
+        for (auto &blk : assembly.blocks)
+        {
+            ASSERT_ENSURE(blk.flag_field != nullptr, ConfigValidationFailed, "SimulationAssembly",
+                          "block has no flag field before classification");
+            const domain::BlockDomain classify_block = blk.domain();
+            auto classify_result = domain::GridClassifier::classify_points(
+                classify_block, *blk.flag_field, assembly.global_domain);
+            if (!blk.distributions.empty())
+            {
+                dispatch_by_lattice(blk.distributions[0].lattice_tag,
+                                    [&](auto lat)
+                                    {
+                                        using L = typename decltype(lat)::type;
+                                        domain::GridClassifier::build_inner_outer<L>(
+                                            classify_result, blk.nx, blk.ny, blk.nz,
+                                            domain::NodeTraversalOrder::RowMajor);
+                                    });
+            }
+            blk.flag_field =
+                std::make_shared<domain::FlagField>(std::move(classify_result.flag_field));
+            blk.index_lists =
+                std::make_shared<domain::IndexLists>(std::move(classify_result.index_lists));
+        }
+    }
+
+    template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::build_scalar_transport(BuildState &state)
+    {
+        constexpr int dim = Lattice::D;
+        for (auto &blk : assembly.blocks)
+        {
+            if (blk.distributions.size() < 2)
+                continue;
+            auto &fluid = blk.distributions[0];
+            if (fluid.representation != RepresentationKind::Moment)
+                continue;
+            auto storage =
+                fluid.template moment_state<dim, core::real_t, core::real_t>().shared_storage();
+            const domain::ForceView *fluid_force = fluid.force_view ? &*fluid.force_view : nullptr;
+            for (std::size_t distribution_index = 1; distribution_index < blk.distributions.size();
+                 ++distribution_index)
+            {
+                auto &d = blk.distributions[distribution_index];
+                if (d.representation != RepresentationKind::Pdf || d.scalar_views.empty())
+                    continue;
+                auto alias_storage = std::make_shared<domain::FieldStorage>(blk.num_nodes(), 4);
+                auto alias = std::make_shared<opencal::representation::pdf::MacroView>(
+                    *alias_storage, blk.nx, blk.ny, blk.nz, blk.per_x, blk.per_y, blk.per_z);
+                blk.scalar_fluid_macro_storage = alias_storage;
+                blk.scalar_fluid_macro = alias;
+                auto &scalar_view = d.scalar_views.begin()->second;
+                d.engine = dynamics::create_scalar_scheme(
+                    d.lattice_tag, d.collision_type, d.pdf_view_any(), scalar_view,
+                    d.macro_view ? &*d.macro_view : nullptr, *alias, d.omega());
+                ASSERT_ENSURE(d.engine != nullptr, ConfigValidationFailed, "SimulationAssembly",
+                              "failed to create the scalar PDF engine for block '" + d.name + "'");
+                if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+                {
+                    pdf->configure(model.physics_config());
+                    pdf->set_flag_field(blk.flag_field.get());
+                    pdf->set_channels(&d.channels);
+                }
+
+                const core::Index node_count = blk.num_nodes();
+                const core::Vector<core::real_t, 3> body_force_copy = body_force;
+                auto *alias_raw = alias.get();
+                // 标量碰撞要读本步完整的流体速度：Moment 的壁面修正发生在
+                // Boundary 阶段，因此标量输运挂在 PostCollision，与 PDF 的
+                // OuterCollision 碰撞后接 PostCollision 壁面扫部保持同序。
+                // 速度口径与 PDF 的 MacroView 一致：当前层原始速度加半步体力
+                // 修正；直接别名到 next 层会多出半步力并超前一个时刻。
+                state.moment_scheme->add_sweep(
+                    SweepPhase::PostCollision,
+                    std::make_shared<FunctionSweep>(
+                        [storage, alias_raw, fluid_force, body_force_copy, node_count]()
+                        {
+                            opencal::representation::moment::MomentView<dim> cur(
+                                storage->current(), storage->macro_params(), storage->pi_params());
+                            for (core::Index i = 0; i < node_count; ++i)
+                            {
+                                const core::real_t rho = cur.rho(i);
+                                core::real_t u[dim];
+                                core::real_t force[dim];
+                                for (int axis = 0; axis < dim; ++axis)
+                                {
+                                    u[axis] = cur.u(i, axis);
+                                    force[axis] = body_force_copy[static_cast<std::size_t>(axis)];
+                                }
+                                if (fluid_force != nullptr)
+                                {
+                                    const auto fv = fluid_force->force(i);
+                                    for (int axis = 0; axis < dim; ++axis)
+                                        force[axis] += fv[axis];
+                                }
+                                if (rho > core::real_t(0))
+                                {
+                                    const core::real_t inv2rho = core::real_t(0.5) / rho;
+                                    for (int axis = 0; axis < dim; ++axis)
+                                        u[axis] += force[axis] * inv2rho;
+                                }
+                                alias_raw->rho(i) = rho;
+                                alias_raw->ux(i) = u[0];
+                                if constexpr (dim >= 2)
+                                    alias_raw->uy(i) = u[1];
+                                if constexpr (dim >= 3)
+                                    alias_raw->uz(i) = u[2];
+                            }
+                        }),
+                    d.name + ":fluid_macro");
+                state.moment_scheme->add_sweep(SweepPhase::PostCollision,
+                                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                                   *d.engine, PdfStreamPhase::RemainingEdges),
+                                               d.name + ":stream");
+                auto fluid_nodes = blk.index_lists->fluid();
+                if (!fluid_nodes.empty())
+                {
+                    state.moment_scheme->add_sweep(
+                        SweepPhase::PostCollision,
+                        std::make_shared<pipeline::DynamicsSweep>(
+                            *d.engine,
+                            core::span<const core::Index>(fluid_nodes.data(), fluid_nodes.size())),
+                        d.name);
+                }
+            }
         }
     }
 
@@ -726,7 +951,8 @@ namespace pipeline
         // 断点保存直接编码宿主层；设备运行时权威层留在设备上，所以在读取宿主
         // 分布状态的观察器命中前同步一次当前层。回调只在声明需要宿主分布的
         // 观察器命中时触发，普通推进步没有额外 D2H。
-        assembly.driver->set_pdf_fetch_callback([sim]() { sim->sync_to_host(); });
+        if (!assembly.auxiliary)
+            assembly.driver->set_pdf_fetch_callback([sim]() { sim->sync_to_host(); });
     }
 
     template <class Lattice, class SgsModel>
@@ -922,6 +1148,16 @@ namespace pipeline
     }
 
     template <class Lattice, class SgsModel>
+    void MomentAssembler<Lattice, SgsModel>::build_scalar_boundaries(BuildState &state)
+    {
+        const std::vector<ScalarBoundarySpec> specs = model.scalar_boundaries();
+        if (specs.empty())
+            return;
+        for (auto &blk : assembly.blocks)
+            pipeline::ModelBoundaryBuilder(blk, *state.moment_scheme).add_all(specs);
+    }
+
+    template <class Lattice, class SgsModel>
     void MomentAssembler<Lattice, SgsModel>::setup_observers(BuildState &state)
     {
         constexpr int dim = Lattice::D;
@@ -931,27 +1167,28 @@ namespace pipeline
         // non-finite state.  The policy is the same contract the run loop uses for
         // every representation; a device run answers from the flag its gather
         // kernel writes, because the host layer is not mirrored every step.
-        assembly.driver->set_divergence_probe(
-            [sim, dim]()
-            {
-                if (sim->uses_gpu())
-                    return sim->gpu_diverged();
-                for (std::size_t local_block_index = 0; local_block_index < sim->num_local_blocks();
-                     ++local_block_index)
+        if (!assembly.auxiliary)
+            assembly.driver->set_divergence_probe(
+                [sim, dim]()
                 {
-                    auto &block = sim->block(static_cast<int>(local_block_index));
-                    auto view = block.current_view();
-                    for (const core::Index n : block.update_nodes)
+                    if (sim->uses_gpu())
+                        return sim->gpu_diverged();
+                    for (std::size_t local_block_index = 0;
+                         local_block_index < sim->num_local_blocks(); ++local_block_index)
                     {
-                        if (!std::isfinite(view.rho(n)))
-                            return true;
-                        for (int d = 0; d < dim; ++d)
-                            if (!std::isfinite(view.u(n, d)))
+                        auto &block = sim->block(static_cast<int>(local_block_index));
+                        auto view = block.current_view();
+                        for (const core::Index n : block.update_nodes)
+                        {
+                            if (!std::isfinite(view.rho(n)))
                                 return true;
+                            for (int d = 0; d < dim; ++d)
+                                if (!std::isfinite(view.u(n, d)))
+                                    return true;
+                        }
                     }
-                }
-                return false;
-            });
+                    return false;
+                });
 
         // Model default: uniform rest.  Explicit InitialCondition entries are
         // projected afterwards into the shared moment storage.
@@ -970,21 +1207,25 @@ namespace pipeline
         // engine's back, so the next collide must upload the whole block again.
         sim->mark_host_dirty();
 
-        // Expose engine-native capabilities to the representation-agnostic
-        // observer compiler.  The engine is owned by the scheme; this adapter only
-        // borrows it and is destroyed before the scheme.
-        assembly.observation_services =
-            std::make_shared<pipeline::moment::MomentObservationServices<Lattice, SgsModel>>(
-                *sim, state.nodes, dim, state.nx, state.ny, state.nz);
+        if (!assembly.auxiliary)
+        {
+            // Expose engine-native capabilities to the representation-agnostic
+            // observer compiler.  The engine is owned by the scheme; this adapter
+            // only borrows it and is destroyed before the scheme.
+            assembly.observation_services =
+                std::make_shared<pipeline::moment::MomentObservationServices<Lattice, SgsModel>>(
+                    *sim, state.nodes, dim, state.nx, state.ny, state.nz);
 
-        // Observation is compiled by the collection: generic scheduling keys are
-        // parsed once, observers self-configure from their own view.
-        observations.compile(spec, root, assembly, prep, output_dir);
+            // Observation is compiled by the collection: generic scheduling keys
+            // are parsed once, observers self-configure from their own view.
+            observations.compile(spec, root, assembly, prep, output_dir);
+        }
 
         // Residual / stationarity monitors read the same macro capability the
         // other observers use, so both representations share one definition.
         // 每个本地块一个采样目标：节点只取该块内核实际写的内部流体节点
         // （固壁与 halo 没有物理速度），残差按块各自求和后再做集合归约。
+        if (!assembly.auxiliary)
         {
             auto services = assembly.observation_services;
             std::vector<observers::SampleTarget> samples =
@@ -1054,11 +1295,14 @@ namespace pipeline
         BuildState state;
         prepare_geometry(state);
         build_blocks(state);
+        build_classification(state);
         configure_forcing_and_collision(state);
         validate_couplings(state);
         attach_gpu(state);
+        build_scalar_transport(state);
         apply_couplings(state);
         project_boundaries(state);
+        build_scalar_boundaries(state);
         setup_observers(state);
         return state.moment_scheme;
     }
@@ -1075,10 +1319,43 @@ namespace
         const dynamics::NormalizedPhysics &physics, const core::Vector<core::real_t, 3> &body_force,
         SgsModel sgs)
     {
-        return pipeline::MomentAssembler<Lattice, SgsModel>(spec, root, model, prep, assembly,
-                                                            output_dir, observations, physics,
-                                                            body_force, sgs)
-            .build();
+        auto coarse = pipeline::MomentAssembler<Lattice, SgsModel>(
+                          spec, root, model, prep, assembly, output_dir, observations, physics,
+                          body_force, sgs)
+                          .build();
+        if (!assembly.fine_level)
+            return coarse;
+
+        pipeline::Observation scratch_observations;
+        SimulationAssembly &fine_assembly = *assembly.fine_level;
+        auto fine = pipeline::MomentAssembler<Lattice, SgsModel>(
+                        spec, root, model, prep, fine_assembly, output_dir, scratch_observations,
+                        physics, body_force, sgs)
+                        .build();
+
+        using SchemeT = scheme::MomentScheme<Lattice, core::real_t, core::real_t, SgsModel>;
+        auto *coarse_scheme = dynamic_cast<SchemeT *>(coarse.get());
+        auto *fine_scheme = dynamic_cast<SchemeT *>(fine.get());
+        ASSERT_ENSURE(coarse_scheme != nullptr && fine_scheme != nullptr, ConfigValidationFailed,
+                      "Domain.Refinement",
+                      "both refinement levels must be Moment schemes of the same lattice and "
+                      "subgrid model");
+        ASSERT_ENSURE(assembly.hierarchy_forest != nullptr, ConfigValidationFailed,
+                      "Domain.Refinement", "refinement hierarchy forest is missing");
+
+        using Sync = pipeline::MomentLevelSynchronizer<typename SchemeT::engine_t>;
+        auto synchronizer = std::make_shared<Sync>(
+            coarse_scheme->engine(), fine_scheme->engine(),
+            core::real_t(1) / coarse_scheme->engine().omega(),
+            core::real_t(1) / fine_scheme->engine().omega(), assembly.use_mpi);
+        assembly.auxiliary_scheme = fine;
+        assembly.driver->configure_levels(
+            *assembly.hierarchy_forest, {{0, coarse.get()}, {1, fine.get()}},
+            [synchronizer]() { synchronizer->synchronize(); },
+            [synchronizer]() { synchronizer->begin_coarse_step(); },
+            [synchronizer](int /*level*/, int substep, int substeps)
+            { synchronizer->interpolate_fine(substep, substeps); });
+        return coarse;
     }
 
     /// Select the concrete subgrid model the validated configuration asks for.

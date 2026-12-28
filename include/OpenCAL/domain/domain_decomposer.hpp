@@ -40,6 +40,21 @@ struct BlockDecompositionSpec {
     bool per_z = false;
 };
 
+/// Static two-level refinement region.
+///
+/// The refined region is a box of coarse (level-0) cells
+/// `[coarse_min, coarse_max)` on every axis.  Fine blocks are created at twice
+/// the base resolution (ratio = 2) over that box, with a ghost layer on every
+/// axis where the box does not reach the domain boundary or is split into
+/// multiple fine blocks.
+struct RefinementSpec
+{
+    bool enabled = false;
+    std::array<int, 3> coarse_min{0, 0, 0};
+    std::array<int, 3> coarse_max{0, 0, 0};
+    int ratio = 2;
+};
+
 // ============================================================================
 //  DomainDecomposer
 // ============================================================================
@@ -58,7 +73,19 @@ public:
         core::Index global_Nz,
         const BlockDecompositionSpec& spec);
 
-private:
+    /// Generate a static two-level block forest.
+    ///
+    /// Level-0 blocks cover the whole domain exactly like generate_uniform().
+    /// Level-1 blocks cover the refinement box at `ratio` times the base
+    /// resolution; their offsets are expressed in fine-grid coordinates.  Fine
+    /// blocks receive a halo layer on every axis where the refinement box has
+    /// a coarse-only neighbour or is decomposed into several fine blocks.
+    static BlockForest generate_hierarchical(core::Index global_Nx, core::Index global_Ny,
+                                             core::Index global_Nz,
+                                             const BlockDecompositionSpec &spec,
+                                             const RefinementSpec &refinement);
+
+  private:
     /// Compute the inner (non-halo) extent for one axis.
     /// Distributes remainder nodes to earlier blocks.
     static void compute_axis_partition(

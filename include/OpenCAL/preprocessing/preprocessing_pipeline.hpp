@@ -104,6 +104,21 @@ BlockPreprocessingResult preprocess_block(const std::vector<ZoneDescriptor> &zon
                                           const GridSpec &global_grid,
                                           bool build_material_ids = true);
 
+/**
+ * @brief Estimate the fraction of fluid cells in one block from a sparse sample.
+ *
+ * The decomposition has to be chosen before any block is voxelized, so the
+ * load estimate cannot come from the flag fields.  This probes a regular grid
+ * of `samples_per_axis` points per axis inside the block's inner region
+ * through the same zone indicators `preprocess_block` uses and returns the
+ * share of probe points that are not solid.  Sample positions depend only on
+ * the block geometry, so every rank computes the same value for the same
+ * block; the cost is independent of the block size.
+ */
+double estimate_fluid_fraction(const std::vector<ZoneDescriptor> &zones,
+                               const domain::BlockDomain &block, const GridSpec &global_grid,
+                               int samples_per_axis = 4);
+
 // =============================================================================
 // PreprocessingPipeline — STL / indicator → zone metadata + per-block fields
 // =============================================================================

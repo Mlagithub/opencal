@@ -1,0 +1,31 @@
+# CPU 端分布函数路径的线程扩展性门禁。
+#
+# 单缓冲布局下流式与碰撞分成两趟，流式若退化为串行，碰撞再并行也换不回
+# 加速：修复前 8 线程与单线程吞吐相同（约 1.1 与 0.6 MLUPS），4 线程相对
+# 单线程只有约 1.5 倍。判据用同一算例的单线程与 4 线程两次运行：
+#   - 加速比：串行流式为 1.5 左右，按块并行后本机约 3.5；
+#   - 4 线程吞吐：串行流式约 1.0 MLUPS，按块并行后本机约 3.9 MLUPS。
+# 绝对下限 2.0 MLUPS 给较慢的机器留余量；逻辑核少于 4 的机器由指标函数
+# 跳过本门禁，不记为失败。算例关闭收敛判据，步数小于快照间隔，计时只覆盖
+# 时间步循环。
+cases:
+  - name: cpu_pdf_thread_scaling
+    tier: A
+    config: examples/flow/cavity_3d_re100.yaml
+    timeout: 300
+    overrides:
+      Domain.Resolution: 48
+      Execution.MaxSteps: 20
+      Execution.Convergence.Enabled: false
+      Execution.Backend: CpuOmp
+    runs:
+      - name: single_thread
+        overrides:
+          Execution.Threads: 1
+      - name: four_threads
+        overrides:
+          Execution.Threads: 4
+    metric: solver_throughput
+    checks:
+      - { field: speedup, op: ">=", limit: 2.0, what: "CPU PDF 4 线程相对单线程的加速比" }
+      - { field: mlups_multi, op: ">=", limit: 2.0, what: "CPU PDF 4 线程吞吐（MLUPS）" }

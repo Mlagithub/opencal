@@ -80,7 +80,7 @@ namespace opencal::pipeline::pdf
                 cudaMemcpyAsync(d_nodes_, nodes.data(),
                                 static_cast<std::size_t>(n) * sizeof(core::Index),
                                 cudaMemcpyHostToDevice, stream);
-                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.d_pdf,
+                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.current_pdf(),
                                                 d_send_, b_.num_nodes, b_.q, parity, stream);
                 // 打包结果就是 MPI 的发送缓冲，传输之前必须落到宿主内存。
                 cudaMemcpyAsync(out, d_send_, elems * sizeof(core::real_t), cudaMemcpyDeviceToHost,
@@ -106,8 +106,8 @@ namespace opencal::pipeline::pdf
                 cudaMemcpyAsync(d_recv_, in, elems * sizeof(core::real_t), cudaMemcpyHostToDevice,
                                 stream);
                 communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes_, n, d_recv_,
-                                                  b_.d_pdf, b_.d_macro, b_.num_nodes, b_.q, parity,
-                                                  stream);
+                                                  b_.current_pdf(), b_.d_macro, b_.num_nodes, b_.q,
+                                                  parity, stream);
                 // 下一个阶段的碰撞要读这些 ghost 节点；没有独立流时保持同步等待，
                 // 有独立流时只让计算流等待事件，宿主可以继续排队后续阶段。
                 if (has_dedicated_stream())
@@ -189,7 +189,7 @@ namespace opencal::pipeline::pdf
                                            static_cast<std::size_t>(n) * sizeof(core::Index),
                                            cudaMemcpyHostToDevice, stream),
                            "upload halo node list");
-                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.d_pdf,
+                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.current_pdf(),
                                                 device_out, b_.num_nodes, b_.q, parity, stream);
             }
 
@@ -208,8 +208,8 @@ namespace opencal::pipeline::pdf
                                            cudaMemcpyHostToDevice, stream),
                            "upload halo node list");
                 communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes_, n, device_in,
-                                                  b_.d_pdf, b_.d_macro, b_.num_nodes, b_.q, parity,
-                                                  stream);
+                                                  b_.current_pdf(), b_.d_macro, b_.num_nodes, b_.q,
+                                                  parity, stream);
                 if (has_dedicated_stream())
                 {
                     finish_halo_before_compute();
@@ -320,7 +320,7 @@ namespace opencal::pipeline::pdf
                 continue;
             // 没有设备副本的分布仍由宿主推进，宿主就是它的权威状态，用宿主 codec
             // 交换才与它的推进位置一致。
-            if (b.d_pdf == nullptr)
+            if (b.d_pdf == nullptr && !b.pdf_mirror)
                 break;
             if (!communication::has_halo_kernel(dist.lattice_tag))
             {

@@ -420,6 +420,63 @@ TEST(HaloTopologyBuilder, FaceNodeCount)
     EXPECT_EQ(it->second.recv_nodes.size(), 10 * 10);
 }
 
+// 拓扑节点表只对本地块生成：固定本 rank 的块数、把全局块数从 2 增到 8，
+// 本 rank 枚举出的 send/recv 节点总数必须不变；不给 local_rank 时则随全局块数增长。
+TEST(HaloTopologyBuilder, LocalRankEnumeratesOnlyOwnedBlocks)
+{
+    auto total_nodes = [](const std::vector<communication::MpiBlockInfo> &infos)
+    {
+        std::size_t total = 0;
+        for (const auto &info : infos)
+        {
+            for (const auto &entry : info.communication_halos)
+                total += entry.second.send_nodes.size() + entry.second.recv_nodes.size();
+            for (const auto &entry : info.local_halos)
+                total += entry.second.send_nodes.size() + entry.second.recv_nodes.size();
+        }
+        return total;
+    };
+
+    // 两个算例的块内尺寸相同（10×10×10）：rank 0 都只持有一个块，rank 1 持有其余块。
+    domain::BlockDecompositionSpec two_blocks;
+    two_blocks.blocks = {2, 1, 1};
+    two_blocks.halo_radius = 1;
+    auto forest_two = domain::DomainDecomposer::generate_uniform(20, 10, 10, two_blocks);
+
+    domain::BlockDecompositionSpec eight_blocks;
+    eight_blocks.blocks = {8, 1, 1};
+    eight_blocks.halo_radius = 1;
+    auto forest_eight = domain::DomainDecomposer::generate_uniform(80, 10, 10, eight_blocks);
+
+    std::vector<std::vector<core::Index>> ranks_two = {{0}, {1}};
+    std::vector<std::vector<core::Index>> ranks_eight = {{0}, {1, 2, 3, 4, 5, 6, 7}};
+
+    const auto local_two =
+        communication::HaloTopologyBuilder::build(forest_two, ranks_two, LatticeTag::D3Q27, 0);
+    const auto local_eight =
+        communication::HaloTopologyBuilder::build(forest_eight, ranks_eight, LatticeTag::D3Q27, 0);
+    const auto full_eight =
+        communication::HaloTopologyBuilder::build(forest_eight, ranks_eight, LatticeTag::D3Q27);
+
+    ASSERT_EQ(local_eight.size(), 8u);
+    EXPECT_EQ(total_nodes(local_two), total_nodes(local_eight));
+    EXPECT_GT(total_nodes(local_two), 0u);
+    EXPECT_LT(total_nodes(local_eight), total_nodes(full_eight));
+
+    // 远端块保留几何与属主，只是没有节点表。
+    for (std::size_t index = 1; index < local_eight.size(); ++index)
+    {
+        EXPECT_EQ(local_eight[index].owner_rank, 1);
+        EXPECT_TRUE(local_eight[index].communication_halos.empty());
+        EXPECT_TRUE(local_eight[index].local_halos.empty());
+        // 块内区 10 格，两侧各 1 格 halo，块内存宽 12。
+        EXPECT_EQ(local_eight[index].block.nx(), 12u);
+        EXPECT_EQ(local_eight[index].block.inner_x_end() - local_eight[index].block.inner_x_begin(),
+                  10u);
+    }
+    EXPECT_FALSE(local_eight[0].communication_halos.empty());
+}
+
 // ============================================================================
 //  BlockForest global offsets
 // ============================================================================

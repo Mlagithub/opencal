@@ -30,6 +30,7 @@
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/dynamics/moment_math.hpp>
+#include <OpenCAL/dynamics/rules/central_moment_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
@@ -249,75 +250,37 @@ __global__ void __launch_bounds__(256)
     for (int c = 0; c < NPI; ++c)
         pi[c] = pi_in[static_cast<Index>(c) * stride + n];
 
-    // 亚格子模型：与宿主 fill_relaxation_rates 同一算式，由当前 Pi 估计
-    // 应变率并得到有效松弛率。nu_t=0 时保留分子 omega，使关闭模型（零系数）
-    // 与无 SGS 路径逐位一致，而不是经过 1/tau0 往返舍入。
+    // 亚格子模型的有效松弛率：与宿主共用 moment_math::effective_omega，应变率
+    // 估计、涡粘截断与求值顺序只有一份定义。
     real_t omega_node = omega;
     if constexpr (SGS != MomentGpuSgs::None)
     {
-        if (rho > real_t(0))
+        core::Tensor2<D, real_t> pi_tensor;
+        for (int a = 0; a < D; ++a)
+            for (int b = 0; b < D; ++b)
+                pi_tensor(a, b) = pi[pidx<D>(a, b)];
+        if constexpr (SGS == MomentGpuSgs::Smagorinsky)
         {
-            const real_t tau0 = real_t(1) / omega;
-            const real_t factor =
-                -real_t(1) / (real_t(2) * rho * Lattice::cs_sq * tau0);
-            core::Tensor2<D, real_t> S;
-            for (int a = 0; a < D; ++a)
-                for (int b = 0; b < D; ++b)
-                    S(a, b) = pi[pidx<D>(a, b)] * factor;
-            real_t nu_t = real_t(0);
-            if constexpr (SGS == MomentGpuSgs::Smagorinsky)
-            {
-                const dynamics::SmagorinskySgs model(smag_cs);
-                nu_t = model.compute_nu_t(S);
-            }
-            else
-            {
-                const dynamics::WaleSgs model(wale_cw);
-                nu_t = model.compute_nu_t(S);
-            }
-            if (nu_t != real_t(0))
-            {
-                real_t tau_eff = tau0 + real_t(3) * nu_t;
-                tau_eff = tau_eff < real_t(0.5001)
-                              ? real_t(0.5001)
-                              : (real_t(100) < tau_eff ? real_t(100)
-                                                       : tau_eff);
-                omega_node = real_t(1) / tau_eff;
-            }
-        }
-    }
-
-    // 松弛：BGK 全部按 (1-omega_eff) 衰减；CentralMoment 先去掉迹再衰减。
-    real_t relaxed[NPI];
-    const real_t relax = real_t(1) - omega_node;
-    if constexpr (KIND == MomentGpuCollision::Bgk)
-    {
-        for (int c = 0; c < NPI; ++c)
-            relaxed[c] = relax * pi[c];
-    }
-    else
-    {
-        if constexpr (D == 2)
-        {
-            const real_t xx = pi[0];
-            const real_t yy = pi[2];
-            relaxed[0] = real_t(0.5) * relax * (xx - yy);
-            relaxed[1] = relax * pi[1];
-            relaxed[2] = -relaxed[0];
+            omega_node =
+                dynamics::moment_math::effective_omega<Lattice, dynamics::SmagorinskySgs, true>(
+                    rho, pi_tensor, omega, dynamics::SmagorinskySgs(smag_cs));
         }
         else
         {
-            const real_t third = relax / real_t(3);
-            const real_t xx = pi[0];
-            const real_t yy = pi[3];
-            const real_t zz = pi[5];
-            relaxed[0] = third * (real_t(2) * xx - yy - zz);
-            relaxed[3] = third * (real_t(2) * yy - xx - zz);
-            relaxed[5] = third * (real_t(2) * zz - xx - yy);
-            relaxed[1] = relax * pi[1];
-            relaxed[2] = relax * pi[2];
-            relaxed[4] = relax * pi[4];
+            omega_node = dynamics::moment_math::effective_omega<Lattice, dynamics::WaleSgs, true>(
+                rho, pi_tensor, omega, dynamics::WaleSgs(wale_cw));
         }
+    }
+
+    // 松弛：BGK 与 CentralMoment 都走宿主同一份规则函数。
+    real_t relaxed[NPI];
+    if constexpr (KIND == MomentGpuCollision::Bgk)
+    {
+        dynamics::rules::relax_pi<Lattice>(pi, omega_node, relaxed);
+    }
+    else
+    {
+        dynamics::rules::central_moment::relax_pi<Lattice>(pi, omega_node, relaxed);
     }
 
     omega_eff[n] = omega_node;

@@ -5,6 +5,7 @@
 
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -21,6 +22,7 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
+#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
@@ -39,6 +41,7 @@ namespace
 struct GpuBoundaryDispatch {
     LatticeTag lattice_tag = LatticeTag::D2Q9;
     core::real_t *d_pdf = nullptr;
+    std::shared_ptr<backend::GpuPdfMirror> pdf_mirror;
     core::real_t *d_macro = nullptr;
     const uint8_t *d_flags_ptr = nullptr;
     core::Index N_total = 0;
@@ -72,6 +75,18 @@ struct CompileContext {
     GridSpec global_domain{};
     pipeline::LocalDomain local_domain;
     std::vector<communication::MpiBlockInfo> all_mpi_blocks;
+
+    /// Static two-level refinement state (null/false for uniform runs).
+    bool refinement_enabled = false;
+    /// True when local_domain.blocks carries explicit block geometries even
+    /// without MPI (serial hierarchical refinement).
+    bool use_explicit_blocks = false;
+    std::shared_ptr<domain::BlockForest> hierarchy_forest;
+    GridSpec fine_global_domain{};
+    std::vector<communication::MpiBlockInfo> fine_mpi_blocks;
+    std::vector<communication::MpiBlockInfo> fine_local_blocks;
+    /// Relaxation rate of the refined level.
+    core::real_t fine_omega = 0;
 
     // Material data owned by the compile transaction, moved into the assembly
     // when compilation finishes.  Per-block nodes resolve their zone through

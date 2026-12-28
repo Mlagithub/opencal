@@ -170,10 +170,8 @@ public:
                 // 物理面包络位于全局域之外，没有邻居会写入它；必须按壁面闭合，
                 // 否则分块后边界节点会读入未更新的包络分布。
                 relaxation::gather_then_collapse_custom<ThermalLattice>(
-                    view, idx, current_parity,
-                    macro_writer, guard_policy, collapse, local,
-                    core::Vector<core::real_t, ThermalLattice::D>{}, nullptr,
-                    context.flag_field);
+                    view, idx, current_parity, macro_writer, guard_policy, collapse, local,
+                    core::Vector<core::real_t, ThermalLattice::D>{}, nullptr, context.flag_field);
                 return local;
             });
     }

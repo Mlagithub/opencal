@@ -6,7 +6,7 @@
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/preprocessing/link_detector.hpp>
+#include <OpenCAL/preprocessing/cut_link_plan.hpp>
 #include <OpenCAL/boundaries/pdf/wall/interpolated_bb.hpp>
 #include <memory>
 #include <unordered_map>
@@ -33,24 +33,20 @@ public:
   /// Projector constructor driven by the shared boundary spec.
   CurvedWall(opencal::representation::pdf::PdfView<Lattice> &pdfs,
              opencal::representation::pdf::MacroView & /*macro*/,
-             const domain::FlagField &flag_field, const BoundarySpec &spec, core::Index Nx,
-             core::Index Ny, core::Index Nz)
+             const domain::FlagField &flag_field, const BoundarySpec &spec, core::Index /*Nx*/,
+             core::Index /*Ny*/, core::Index /*Nz*/)
   {
-      // Run LinkDetector on the cold path to compute cut-links
-      if (spec.indicator)
+      // 切链路按块内存邻接构造：流体格属于本块内区，壁面取它在内存里的邻格，
+      // 周期接缝与厚 halo 的多个周期图像都自然落在正确的那一格上。
+      std::unordered_map<core::Index, std::vector<core::SurfaceData>> cut_links;
+      if (spec.indicator && spec.block && spec.global_grid)
       {
-          preprocessing::LinkDetector<Lattice> detector(flag_field, *spec.indicator, Nx, Ny, Nz,
-                                                        spec.domain_min, spec.spacing);
-          auto links = detector.detect();
-          auto cut_links = preprocessing::LinkDetector<Lattice>::by_wall(links);
-          ibb_ = std::make_unique<InterpolatedBB<Lattice>>(pdfs, std::move(cut_links));
+          const auto plan = preprocessing::build_block_curved_links<Lattice>(
+              *spec.indicator, spec.domain_min, spec.spacing, flag_field, *spec.block,
+              *spec.global_grid);
+          cut_links = preprocessing::LinkDetector<Lattice>::by_wall(plan.links);
       }
-      else
-      {
-          // No indicator — create an empty IBB (no cut-links → no-op)
-          ibb_ = std::make_unique<InterpolatedBB<Lattice>>(
-              pdfs, std::unordered_map<core::Index, std::vector<core::SurfaceData>>{});
-      }
+      ibb_ = std::make_unique<InterpolatedBB<Lattice>>(pdfs, std::move(cut_links));
   }
 
     void apply(StepStage stage, core::span<const core::Index> /*nodes*/, const core::BoundaryContext& context) override {

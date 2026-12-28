@@ -12,6 +12,7 @@
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/material_property.hpp>
+#include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/dynamics/noneq_stress.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -48,9 +49,6 @@ inline void fill_relaxation_rates(const View &cur, core::span<const std::uint8_t
     {
         if constexpr (HasSgs)
         {
-            const real_t tau0 = real_t(1) / omega;
-            const real_t cs2 = Lattice::cs_sq;
-
             run_range(
                 [&](core::Index n)
                 {
@@ -66,21 +64,8 @@ inline void fill_relaxation_rates(const View &cur, core::span<const std::uint8_t
                         for (int b = 0; b < dim; ++b)
                             Pi(a, b) = cur.pi(n, layout::pi_index(a, b));
 
-                    const auto S = strain_rate_from_stress<dim>(Pi, rho, cs2, tau0);
-                    const real_t nu_t = sgs.compute_nu_t(S);
-
-                    // Zero eddy viscosity keeps the molecular rate bit for bit rather
-                    // than round-tripping through 1 / tau0.  Disabling the model by a
-                    // zero constant therefore reproduces the no-SGS run exactly.
-                    if (nu_t == real_t(0))
-                    {
-                        omega_eff[n] = omega;
-                        return;
-                    }
-
-                    real_t tau_eff = tau0 + real_t(3) * nu_t;
-                    tau_eff = std::clamp(tau_eff, real_t(0.5001), real_t(100));
-                    omega_eff[n] = real_t(1) / tau_eff;
+                    omega_eff[n] = moment_math::effective_omega<Lattice, SgsModel, HasSgs>(
+                        rho, Pi, omega, sgs);
                 });
         }
         else

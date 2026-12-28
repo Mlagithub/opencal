@@ -24,6 +24,7 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/domain/block.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/decomposition_topology.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
@@ -341,6 +342,51 @@ TEST(MomentBlockAssembly, GatherWritesOnlyOwnedNodes)
             EXPECT_EQ(nxt.pi(n, 2), real_t(-7)) << "node " << n;
         }
     }
+}
+
+TEST(MomentBlockAssembly, LocalStencilNodesExcludeHaloAdjacentTargets)
+{
+    // 块内区 6×4、两侧各 1 层 halo：内区边界一层的 gather 模板会读 halo
+    // 幽灵，只能进外层表；至少离 halo 一格的节点才是本地模板节点。
+    const domain::BlockDomain block_domain(0, 8, 6, 1, 1, 1, 0, 0, 0, 0, 0, false, false, false);
+    opencal::GridSpec global_grid;
+    global_grid.Nx = 6;
+    global_grid.Ny = 4;
+    global_grid.Nz = 1;
+    const domain::GridGeometry global_geometry(global_grid);
+    const domain::BlockGeometry geometry(block_domain, global_geometry);
+
+    Kernel2D::Grid grid;
+    grid.nx = 8;
+    grid.ny = 6;
+    grid.nz = 1;
+    grid.periodic = {false, false, false};
+    grid.transform = geometry.transform();
+
+    const Index nodes = block_domain.total_nodes();
+    std::vector<std::uint8_t> solid(static_cast<std::size_t>(nodes), 0);
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(nodes), 0);
+    for (int y = 1; y < 5; ++y)
+        for (int x = 1; x < 7; ++x)
+            mask[static_cast<std::size_t>(y * 8 + x)] = 1;
+
+    Kernel2D kernel(grid, solid, real_t(1.8));
+    kernel.set_owned_mask(mask);
+
+    const std::vector<Index> owned = kernel.interior_nodes();
+    const std::vector<Index> local = kernel.local_stencil_nodes();
+    EXPECT_EQ(owned.size(), 24u);
+    EXPECT_EQ(local.size(), 8u);
+    for (const Index node : local)
+    {
+        const int x = static_cast<int>(node % 8);
+        const int y = static_cast<int>(node / 8);
+        EXPECT_GE(x, 2);
+        EXPECT_LE(x, 5);
+        EXPECT_GE(y, 2);
+        EXPECT_LE(y, 3);
+    }
+    EXPECT_TRUE(std::includes(owned.begin(), owned.end(), local.begin(), local.end()));
 }
 
 TEST(MomentBlockAssembly, CutLinksSplitByOwnerWithHaloWallMapping)
@@ -874,7 +920,7 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
         mask[n] = 1;
     }
     block->kernel->set_owned_mask(mask);
-    block->update_nodes = block->kernel->interior_nodes();
+    block->refresh_update_nodes();
     std::size_t zones = 0;
     for (const core::SurfaceData &link : links)
         zones = std::max(zones, static_cast<std::size_t>(link.zone_id) + 1);

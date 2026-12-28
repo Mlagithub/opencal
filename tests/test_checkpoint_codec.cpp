@@ -191,7 +191,8 @@ TEST(CheckpointCodec, PdfLegacyVersionIsRejectedWithMigrationHint)
         const std::string message = error.what();
         EXPECT_NE(message.find("version 2"), std::string::npos);
         EXPECT_NE(message.find("single-buffer"), std::string::npos);
-        EXPECT_NE(message.find("regenerate"), std::string::npos);
+        EXPECT_NE(message.find("restart from scratch"), std::string::npos);
+        EXPECT_NE(message.find("previous version"), std::string::npos);
     }
     in.close();
     std::filesystem::remove_all(dir);
@@ -551,7 +552,8 @@ TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsRejected)
         const std::string message = error.what();
         EXPECT_NE(message.find("version 2"), std::string::npos);
         EXPECT_NE(message.find("single-buffer"), std::string::npos);
-        EXPECT_NE(message.find("regenerate"), std::string::npos);
+        EXPECT_NE(message.find("restart from scratch"), std::string::npos);
+        EXPECT_NE(message.find("previous version"), std::string::npos);
     }
     in.close();
 

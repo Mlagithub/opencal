@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #undef ASSERT_EQ
@@ -282,6 +283,106 @@ namespace opencal
                 block, grid);
             EXPECT_FALSE(plan.ok());
             EXPECT_NE(plan.error.find("halo is too thin"), std::string::npos) << plan.error;
+        }
+
+        // halo 厚到让块内存跨过多个周期图像：全局坐标 5、6 在块里各有两个副本，
+        // 旧实现按全局坐标找唯一图像会报 Ambiguous。现在链路只由流体格的内区
+        // 邻接关系决定，每条链路都应落在正确的那个内存副本上。
+        TEST(BlockCutLinkPlan, ThickHaloPeriodicSeamKeepsEveryImage)
+        {
+            const GridSpec grid = make_grid(8, 8, 4, /*periodic_x=*/true, /*periodic_y=*/true,
+                                            /*periodic_z=*/true);
+            const domain::GridGeometry global(grid);
+            preprocessing::PreprocessingPipeline pipeline;
+            pipeline.set_domain(grid.Nx, grid.Ny, grid.Nz, grid.domain_min, grid.dx);
+            pipeline.add_zone(
+                "background",
+                std::make_shared<preprocessing::BoxIndicator>(
+                    core::Vector<core::real_t, 3>{0, 0, 0}, core::Vector<core::real_t, 3>{8, 8, 4}),
+                NodeFlag::FLUID, "");
+            pipeline.add_zone(
+                "seam_wall",
+                std::make_shared<preprocessing::BoxIndicator>(
+                    core::Vector<core::real_t, 3>{5, 0, 0}, core::Vector<core::real_t, 3>{8, 8, 4}),
+                NodeFlag::SOLID_BOUNCE_BACK, "BounceBack");
+            const auto zones = pipeline.describe_zones();
+            const std::vector<int16_t> material_ids(zones.size(), 0);
+
+            // 两个块沿 x 分解，每块内区 4 列、halo 3 列，内存 10 列宽于 8 列的周期域。
+            const std::vector<domain::BlockDomain> blocks = {
+                domain::BlockDomain(0, 10, 8, 4, 3, 0, 0, 0, 0, 0, 0, true, true, true),
+                domain::BlockDomain(1, 10, 8, 4, 3, 0, 0, 4, 0, 0, 0, true, true, true),
+            };
+
+            const domain::BlockDomain global_block(0, grid.Nx, grid.Ny, grid.Nz, 0, 0, 0, 0, 0, 0,
+                                                   0, true, true, true);
+            const auto global_fields =
+                preprocessing::preprocess_block(zones, material_ids, global_block, grid);
+            const auto global_links =
+                global_plan_oracle(zones, global_fields.flag_field,
+                                   core::span<const std::uint8_t>(global_fields.solid.data(),
+                                                                  global_fields.solid.size()),
+                                   grid);
+            ASSERT_FALSE(global_links.empty());
+
+            using LinkKey = std::tuple<int, int, int, int, int, int, int>;
+            const auto key_of =
+                [](const core::LatticeIndex &wall, const core::LatticeIndex &fluid, int direction)
+            { return LinkKey{wall.x, wall.y, wall.z, fluid.x, fluid.y, fluid.z, direction}; };
+
+            std::vector<LinkKey> expected;
+            expected.reserve(global_links.size());
+            for (const core::SurfaceData &link : global_links)
+            {
+                expected.push_back(key_of(global.coords(link.wall_idx),
+                                          global.coords(link.fluid_idx), link.direction));
+            }
+            std::sort(expected.begin(), expected.end());
+
+            std::vector<LinkKey> actual;
+            for (const domain::BlockDomain &block : blocks)
+            {
+                const domain::BlockGeometry geometry(block, global);
+                const auto local_fields =
+                    preprocessing::preprocess_block(zones, material_ids, block, grid);
+                const auto plan = preprocessing::build_block_cut_link_plan<Lattice>(
+                    zones, local_fields.flag_field,
+                    core::span<const std::uint8_t>(local_fields.solid.data(),
+                                                   local_fields.solid.size()),
+                    block, grid);
+                ASSERT_TRUE(plan.ok()) << plan.error;
+                // 块内存恰好覆盖一个周期且无 halo 时，周期轴的邻居在内存内回绕。
+                const auto neighbor = [](int mem, int step, int count, int extent, bool periodic)
+                {
+                    int value = mem - step;
+                    if (value < 0 || value >= count)
+                    {
+                        if (periodic && count == extent)
+                            value = ((value % count) + count) % count;
+                    }
+                    return value;
+                };
+                for (const core::SurfaceData &link : plan.links)
+                {
+                    const core::LatticeIndex fluid_mem = geometry.from_memory_index(link.fluid_idx);
+                    const core::LatticeIndex wall_mem = geometry.from_memory_index(link.wall_idx);
+                    EXPECT_EQ(wall_mem.x, neighbor(fluid_mem.x, Lattice::c_at(link.direction, 0),
+                                                   static_cast<int>(block.nx()),
+                                                   static_cast<int>(grid.Nx), grid.per_x));
+                    EXPECT_EQ(wall_mem.y, neighbor(fluid_mem.y, Lattice::c_at(link.direction, 1),
+                                                   static_cast<int>(block.ny()),
+                                                   static_cast<int>(grid.Ny), grid.per_y));
+                    EXPECT_EQ(wall_mem.z, neighbor(fluid_mem.z, Lattice::c_at(link.direction, 2),
+                                                   static_cast<int>(block.nz()),
+                                                   static_cast<int>(grid.Nz), grid.per_z));
+                    EXPECT_GE(fluid_mem.x, static_cast<int>(block.inner_x_begin()));
+                    EXPECT_LT(fluid_mem.x, static_cast<int>(block.inner_x_end()));
+                    actual.push_back(key_of(geometry.to_global(wall_mem),
+                                            geometry.to_global(fluid_mem), link.direction));
+                }
+            }
+            std::sort(actual.begin(), actual.end());
+            EXPECT_EQ(actual, expected);
         }
     } // namespace
 } // namespace opencal

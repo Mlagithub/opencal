@@ -148,7 +148,8 @@ namespace opencal::io
         return "checkpoint: unsupported version " + std::to_string(version) + " (current " +
                std::to_string(kStateVersion) +
                "); older double-buffer PDF checkpoints are incompatible with the "
-               "single-buffer layout, regenerate the checkpoint or restart from scratch";
+               "single-buffer layout; restart from scratch, or export the state with the "
+               "previous version before upgrading";
     }
 
     inline void write_state_header_fields(StateSink &sink, const StateHeader &header)

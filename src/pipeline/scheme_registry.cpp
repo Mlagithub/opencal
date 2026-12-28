@@ -15,27 +15,28 @@ SchemeRegistry& SchemeRegistry::instance()
 
 SchemeRegistry::SchemeRegistry()
 {
-    builders_[RepresentationKind::Pdf] = &SchemeRegistry::build_pdf;
-    builders_[RepresentationKind::Moment] = &SchemeRegistry::build_moment;
+    builders_.regist(RepresentationKind::Pdf,
+                     [](SchemeBuildContext &ctx) { return SchemeRegistry::build_pdf(ctx); });
+    builders_.regist(RepresentationKind::Moment,
+                     [](SchemeBuildContext &ctx) { return SchemeRegistry::build_moment(ctx); });
 }
 
 bool SchemeRegistry::contains(RepresentationKind representation) const
 {
-    return builders_.find(representation) != builders_.end();
+    return builders_.contains(representation);
 }
 
 std::shared_ptr<core::IStepScheme>
 SchemeRegistry::create(SchemeBuildContext& ctx) const
 {
-    const auto it = builders_.find(ctx.spec.representation);
-    if (it == builders_.end())
+    if (!builders_.contains(ctx.spec.representation))
     {
         throw std::invalid_argument(
             std::string("SchemeRegistry: no builder for representation ") +
             (ctx.spec.representation == RepresentationKind::Pdf ? "Pdf"
                                                                 : "Moment"));
     }
-    return it->second(ctx);
+    return builders_.try_create(ctx.spec.representation, ctx);
 }
 
 } // namespace opencal::pipeline

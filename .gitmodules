@@ -25,9 +25,6 @@
 [submodule "contrib/yaml-cpp"]
 	path = contrib/yaml-cpp
 	url = https://github.com/jbeder/yaml-cpp.git
-[submodule "contrib/parmetis"]
-	path = contrib/parmetis
-	url = https://github.com/KarypisLab/ParMETIS.git
 [submodule "contrib/metis"]
 	path = contrib/metis
 	url = https://github.com/KarypisLab/METIS.git

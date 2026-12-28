@@ -299,6 +299,23 @@ public:
         return data_[slot_for(q, parity) * num_nodes_ + idx];
     }
 
+    /// Contiguous array of one physical slot.  The streaming pass swaps whole
+    /// slots between neighbouring nodes, so it addresses a slot directly
+    /// instead of going through the per-node accessors.
+    inline core::real_t *slot_data(int q, int parity)
+    {
+        LBM_HOT_ASSERT(parity == 0 || parity == 1);
+        LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
+        return data_ + static_cast<core::Index>(slot_for(q, parity)) * num_nodes_;
+    }
+
+    inline const core::real_t *slot_data(int q, int parity) const
+    {
+        LBM_HOT_ASSERT(parity == 0 || parity == 1);
+        LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
+        return data_ + static_cast<core::Index>(slot_for(q, parity)) * num_nodes_;
+    }
+
     inline core::real_t &f(core::Index idx, int q, int parity)
     {
         return write(idx, q, parity);

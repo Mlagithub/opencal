@@ -15,12 +15,19 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #ifdef OPENCAL_USE_METIS
 #include <metis.h>
+
+// The library and this translation unit must agree on the index and real
+// widths.  IDXTYPEWIDTH and REALTYPEWIDTH are public definitions of the metis
+// target, so a mismatch here means a foreign metis.h was picked up and every
+// call would read its argument arrays with the wrong element stride.
+static_assert(sizeof(idx_t) == IDXTYPEWIDTH / 8, "METIS idx_t width disagrees with IDXTYPEWIDTH");
+static_assert(sizeof(real_t) == REALTYPEWIDTH / 8,
+              "METIS real_t width disagrees with REALTYPEWIDTH");
 #endif
 
 #include <algorithm>
@@ -601,10 +608,5 @@ namespace opencal::decomposition
             rank_of_vertices_from_assignment(graph, rank_to_blocks);
         return evaluate_quality(graph, rank_of_vertex, static_cast<int>(rank_to_blocks.size()));
     }
-
-    using LoadBalancerRegistry = core::Registry<std::string, std::unique_ptr<ILoadBalancer>>;
-
-    static const core::Registrar<LoadBalancerRegistry, MetisBalancer> _reg_metis{
-        LoadBalancerRegistry::instance(), "Metis"};
 
 } // namespace opencal::decomposition

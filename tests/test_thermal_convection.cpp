@@ -16,6 +16,7 @@
 #include <OpenCAL/physics/thermal_convection.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <configweave/configweave.h>
 #include <paramweave/parameter.h>
@@ -174,14 +175,26 @@ Zones:
             return yaml;
         }
 
+        std::string moment_periodic_config(bool decomposed = false,
+                                           const std::string &backend = "CpuSerial",
+                                           bool moment = true)
+        {
+            std::string yaml = moment ? moment_simulation_config(decomposed, backend)
+                                      : simulation_config(decomposed);
+            const std::string domain = "Domain:\n  Resolution: 8\n";
+            const std::string replacement = "Domain:\n  Resolution: 8\n  Periodic: [\"x\"]\n";
+            const auto pos = yaml.find(domain);
+            EXPECT_NE(pos, std::string::npos);
+            if (pos != std::string::npos)
+                yaml.replace(pos, domain.size(), replacement);
+            return yaml;
+        }
+
         void expect_moment_rejection_message(const std::string &message)
         {
-            EXPECT_NE(message.find("Physics.Representation"), std::string::npos) << message;
-            EXPECT_NE(message.find("ThermalConvection"), std::string::npos) << message;
-            EXPECT_NE(message.find("Moment"), std::string::npos) << message;
-            EXPECT_NE(message.find("temperature scalar transport"), std::string::npos) << message;
-            EXPECT_NE(message.find("thermal wall evolution"), std::string::npos) << message;
-            EXPECT_NE(message.find("Pdf"), std::string::npos) << message;
+            EXPECT_NE(message.find("Execution.Backend"), std::string::npos) << message;
+            EXPECT_NE(message.find("CpuSerial"), std::string::npos) << message;
+            EXPECT_NE(message.find("CpuOmp"), std::string::npos) << message;
         }
 
         std::string moment_rejection_message(cfg::View view, const std::string &name,
@@ -272,6 +285,25 @@ Zones:
                 max_speed =
                     std::max(max_speed, std::abs(static_cast<double>(fluid.macro_view->ux(i))) +
                                             std::abs(static_cast<double>(fluid.macro_view->uy(i))));
+            }
+            return max_speed;
+        }
+
+        double block_moment_max_speed(SimulationAssembly::BlockState &block)
+        {
+            if (block.distributions.empty())
+                return 0.0;
+            auto &fluid = block.distributions.front();
+            if (fluid.representation != RepresentationKind::Moment || fluid.d() != 2)
+                return 0.0;
+            auto &storage = fluid.moment_state<2>().storage();
+            representation::moment::MomentView<2> view(storage.current(), storage.macro_params(),
+                                                       storage.pi_params());
+            double max_speed = 0.0;
+            for (Index i = 0; i < storage.num_nodes(); ++i)
+            {
+                max_speed = std::max(max_speed, std::abs(static_cast<double>(view.u(i, 0))) +
+                                                    std::abs(static_cast<double>(view.u(i, 1))));
             }
             return max_speed;
         }
@@ -407,9 +439,9 @@ Zones:
                 for (Index column = 0; column < 2; ++column)
                 {
                     const Index block_id = row * 2 + column;
-                    SimulationAssembly::BlockState block = make_block(
-                        materials, block_id, kInner + 2, kInner + 2, 1, 1, 1, column * kInner,
-                        row * kInner);
+                    SimulationAssembly::BlockState block =
+                        make_block(materials, block_id, kInner + 2, kInner + 2, 1, 1, 1,
+                                   column * kInner, row * kInner);
                     block.material_ids.assign(block.material_ids.size(), 1);
                     initialize_model_block(model, block, spec);
 
@@ -457,24 +489,107 @@ Zones:
             fs::remove_all(output_dir, error);
         }
 
-        TEST(ThermalConvectionSimulationTest, MomentConfigIsRejected)
+        TEST(ThermalConvectionSimulationTest, MomentConfigRunsAndTemperatureEvolves)
         {
-            const ParsedYaml yaml("moment_rejected", moment_simulation_config());
+            const ParsedYaml yaml("moment_runs", moment_simulation_config());
             const fs::path output_dir =
                 fs::temp_directory_path() /
                 ("opencal_thermal_moment_out_" + std::to_string(OPENCAL_THERMAL_TEST_GETPID()) +
                  "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
             fs::remove_all(output_dir);
 
-            const std::string message =
-                moment_rejection_message(yaml.view(), "thermal_moment_rejected", output_dir);
-            expect_moment_rejection_message(message);
+            auto sim = Simulation::init(yaml.view(), "thermal_moment_runs", output_dir.string());
+            ASSERT_FALSE(sim.assembly().blocks.empty());
+            auto &block = sim.assembly().blocks.front();
+            ASSERT_EQ(block.distributions.size(), 2u);
+            ASSERT_EQ(block.distributions[0].representation, RepresentationKind::Moment);
+            ASSERT_EQ(block.distributions[1].representation, RepresentationKind::Pdf);
+
+            std::vector<double> initial_temperature;
+            initial_temperature.reserve(static_cast<std::size_t>(block.num_nodes()));
+            for (Index i = 0; i < block.num_nodes(); ++i)
+                initial_temperature.push_back(temperature_at(block, i));
+
+            ASSERT_TRUE(sim.run_to(5));
+            EXPECT_GT(block_moment_max_speed(block), 0.0);
+
+            double max_temperature_change = 0.0;
+            for (Index i = 0; i < block.num_nodes(); ++i)
+            {
+                max_temperature_change =
+                    std::max(max_temperature_change,
+                             std::abs(temperature_at(block, i) -
+                                      initial_temperature[static_cast<std::size_t>(i)]));
+            }
+            EXPECT_GT(max_temperature_change, 0.0);
 
             std::error_code error;
             fs::remove_all(output_dir, error);
         }
 
-        TEST(ThermalConvectionSimulationTest, MomentCudaConfigIsRejectedByRepresentationCapability)
+        TEST(ThermalConvectionSimulationTest, MomentMatchesPdfOnPeriodicDomain)
+        {
+            const ParsedYaml pdf_yaml2("pdf_compare2",
+                                       moment_periodic_config(false, "CpuSerial", false));
+            const ParsedYaml moment_yaml("moment_compare",
+                                         moment_periodic_config(true, "CpuSerial", true));
+            const fs::path pdf_dir =
+                fs::temp_directory_path() /
+                ("opencal_thermal_pdf_compare_" + std::to_string(OPENCAL_THERMAL_TEST_GETPID()) +
+                 "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            const fs::path moment_dir = pdf_dir.string() + "_moment";
+            fs::remove_all(pdf_dir);
+            fs::remove_all(moment_dir);
+
+            auto pdf_sim =
+                Simulation::init(pdf_yaml2.view(), "thermal_pdf_compare", pdf_dir.string());
+            auto moment_sim =
+                Simulation::init(moment_yaml.view(), "thermal_moment_compare", moment_dir.string());
+            ASSERT_TRUE(pdf_sim.run_to(5));
+            ASSERT_TRUE(moment_sim.run_to(5));
+            ASSERT_EQ(pdf_sim.assembly().blocks.size(), moment_sim.assembly().blocks.size());
+            auto &pdf_block = pdf_sim.assembly().blocks.front();
+            auto &moment_block = moment_sim.assembly().blocks.front();
+            ASSERT_EQ(pdf_block.num_nodes(), moment_block.num_nodes());
+            ASSERT_TRUE(pdf_block.distributions.front().macro_view.has_value());
+            auto &pdf_macro = *pdf_block.distributions.front().macro_view;
+            auto &moment_storage = moment_block.distributions.front().moment_state<2>().storage();
+            representation::moment::MomentView<2> moment_view(moment_storage.current(),
+                                                              moment_storage.macro_params(),
+                                                              moment_storage.pi_params());
+
+            double max_rho_diff = 0.0;
+            double max_velocity_diff = 0.0;
+            double max_temperature_diff = 0.0;
+            for (Index i = 0; i < pdf_block.num_nodes(); ++i)
+            {
+                if (pdf_block.flag_field->get_flag(i) != NodeFlag::FLUID)
+                    continue;
+                max_rho_diff =
+                    std::max(max_rho_diff, std::abs(static_cast<double>(pdf_macro.rho(i)) -
+                                                    static_cast<double>(moment_view.rho(i))));
+                max_velocity_diff =
+                    std::max(max_velocity_diff,
+                             std::max(std::abs(static_cast<double>(pdf_macro.ux(i)) -
+                                               static_cast<double>(moment_view.u(i, 0))),
+                                      std::abs(static_cast<double>(pdf_macro.uy(i)) -
+                                               static_cast<double>(moment_view.u(i, 1)))));
+                max_temperature_diff =
+                    std::max(max_temperature_diff, std::abs(temperature_at(pdf_block, i) -
+                                                            temperature_at(moment_block, i)));
+            }
+            // Moment 与 PDF 是两套离散：速度还有半步体力修正与时刻错位，
+            // 5 步后相对差异在 1e-4 量级；温度与密度差异更小。
+            EXPECT_LT(max_rho_diff, 5e-4);
+            EXPECT_LT(max_velocity_diff, 5e-4);
+            EXPECT_LT(max_temperature_diff, 5e-4);
+
+            std::error_code error;
+            fs::remove_all(pdf_dir, error);
+            fs::remove_all(moment_dir, error);
+        }
+
+        TEST(ThermalConvectionSimulationTest, MomentCudaConfigIsRejectedOnHostScalarPath)
         {
             const ParsedYaml yaml("moment_cuda_rejected", moment_simulation_config(false, "Cuda"));
             const fs::path output_dir =
@@ -528,59 +643,47 @@ Zones:
             fs::remove_all(output_dir, error);
         }
 
-        TEST(MpiRealFour, ThermalConvectionMomentRejectedOnAllRanks)
+        TEST(MpiRealFour, ThermalConvectionMomentBuoyancyActiveAcrossBlocks)
         {
             const communication::MpiGuard &mpi = ensure_mpi();
             if (!mpi.enabled() || mpi.size() != 4)
                 GTEST_SKIP() << "run this case through mpiexec -n 4";
 
-            const ParsedYaml yaml("mpi_moment_rejected", moment_simulation_config(true));
+            const ParsedYaml yaml("mpi_moment_buoyancy", moment_periodic_config(true));
             const fs::path output_dir =
                 fs::temp_directory_path() /
                 ("opencal_thermal_mpi_moment_out_" + std::to_string(OPENCAL_THERMAL_TEST_GETPID()) +
                  "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
             fs::remove_all(output_dir);
 
-            bool rejected = false;
-            std::string message;
-            try
+            auto sim =
+                Simulation::init(yaml.view(), "thermal_mpi_moment_buoyancy", output_dir.string());
+            ASSERT_FALSE(sim.assembly().blocks.empty());
+            std::vector<double> initial_temperature;
+            for (auto &block : sim.assembly().blocks)
             {
-                auto sim = Simulation::init(yaml.view(), "thermal_mpi_moment_rejected",
-                                            output_dir.string());
-                (void)sim;
+                ASSERT_EQ(block.distributions.size(), 2u);
+                ASSERT_EQ(block.distributions[0].representation, RepresentationKind::Moment);
+                ASSERT_EQ(block.distributions[1].representation, RepresentationKind::Pdf);
+                for (Index i = 0; i < block.num_nodes(); ++i)
+                    initial_temperature.push_back(temperature_at(block, i));
             }
-            catch (const ConfigValidationFailed &error)
+            ASSERT_TRUE(sim.run_to(5));
+            std::size_t offset = 0;
+            double max_temperature_change = 0.0;
+            for (auto &block : sim.assembly().blocks)
             {
-                rejected = true;
-                message = error.what();
-            }
-            catch (const std::exception &error)
-            {
-                message = error.what();
-            }
-
-            const bool all_rejected = communication::global_land(rejected);
-            EXPECT_TRUE(rejected) << "rank " << mpi.rank() << ": " << message;
-            EXPECT_TRUE(all_rejected)
-                << "rank " << mpi.rank() << " did not observe a symmetric rejection";
-            expect_moment_rejection_message(message);
-
-            const std::vector<char> payload(message.begin(), message.end());
-            const std::vector<char> gathered = communication::global_gather_bytes_to_root(payload);
-            if (mpi.rank() == 0 && rejected)
-            {
-                const std::size_t expected_size =
-                    payload.size() * static_cast<std::size_t>(mpi.size());
-                ASSERT_EQ(gathered.size(), expected_size);
-                for (int rank_index = 0; rank_index < mpi.size(); ++rank_index)
+                EXPECT_GT(block_moment_max_speed(block), 0.0) << "block " << block.block_id();
+                for (Index i = 0; i < block.num_nodes(); ++i)
                 {
-                    const auto begin = gathered.begin() +
-                                       static_cast<std::ptrdiff_t>(
-                                           payload.size() * static_cast<std::size_t>(rank_index));
-                    const std::string rank_message(begin, begin + payload.size());
-                    EXPECT_EQ(rank_message, message) << "rank " << rank_index;
+                    max_temperature_change = std::max(
+                        max_temperature_change,
+                        std::abs(temperature_at(block, i) -
+                                 initial_temperature[offset + static_cast<std::size_t>(i)]));
                 }
+                offset += static_cast<std::size_t>(block.num_nodes());
             }
+            EXPECT_GT(max_temperature_change, 0.0);
 
             std::error_code error;
             fs::remove_all(output_dir, error);

@@ -16,12 +16,12 @@
 //  the time a scheme is returned.
 
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 
 #include <configweave/config.h>
 
 #include <memory>
-#include <unordered_map>
 
 namespace opencal {
 struct SimulationAssembly;
@@ -68,15 +68,15 @@ public:
     std::shared_ptr<core::IStepScheme> create(SchemeBuildContext& ctx) const;
 
 private:
-    using Builder =
-        std::shared_ptr<core::IStepScheme> (*)(SchemeBuildContext&);
+  using Registry =
+      core::Registry<RepresentationKind, std::shared_ptr<core::IStepScheme>, SchemeBuildContext &>;
 
-    SchemeRegistry();
+  SchemeRegistry();
 
-    static std::shared_ptr<core::IStepScheme> build_pdf(SchemeBuildContext&);
-    static std::shared_ptr<core::IStepScheme> build_moment(SchemeBuildContext&);
+  static std::shared_ptr<core::IStepScheme> build_pdf(SchemeBuildContext &);
+  static std::shared_ptr<core::IStepScheme> build_moment(SchemeBuildContext &);
 
-    std::unordered_map<RepresentationKind, Builder> builders_;
+  Registry builders_;
 };
 
 } // namespace opencal::pipeline

@@ -132,7 +132,9 @@ public:
     /// each coarse sync point before observers see the new state; it is where
     /// a level-transfer operator exchanges interface data.
     void configure_levels(const domain::BlockForest &forest, std::vector<LevelSchemeBinding> levels,
-                          std::function<void()> synchronize = {});
+                          std::function<void()> synchronize = {},
+                          std::function<void()> before_coarse_step = {},
+                          std::function<void(int, int, int)> before_substep = {});
 
     bool has_level_hierarchy() const
     {
@@ -203,6 +205,8 @@ private:
     bool pdf_fetch_enabled_ = false;
     std::vector<LevelPlan> levels_;
     std::function<void()> level_sync_;
+    std::function<void()> level_before_coarse_;
+    std::function<void(int, int, int)> level_before_substep_;
     std::vector<core::LevelClock> level_clocks_;
     bool level_sync_pending_ = true;
     core::Index step_ = 0;

@@ -26,13 +26,15 @@
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/boundary_spec.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <array>
 #include <cstdint>
-#include <map>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -105,29 +107,31 @@ namespace opencal::boundaries::moment
     {
     public:
         using boundary_t = IMomentBoundary<D, MacroT, PiT>;
+        using factory_t = boundary_factory<D, MacroT, PiT>;
+        using registry_t =
+            core::Registry<BoundaryKind, std::unique_ptr<boundary_t>, const BoundarySpec &>;
 
-        void add(BoundaryKind kind, boundary_factory<D, MacroT, PiT> make)
+        void add(BoundaryKind kind, factory_t make)
         {
-            factories_[kind] = make;
+            factories_.regist(kind, std::move(make));
         }
 
         bool contains(BoundaryKind kind) const
         {
-            return factories_.find(kind) != factories_.end();
+            return factories_.contains(kind);
         }
 
         std::unique_ptr<boundary_t> create(BoundaryKind kind,
                                            const BoundarySpec &spec) const
         {
-            const auto it = factories_.find(kind);
-            if (it == factories_.end())
+            if (!factories_.contains(kind))
                 throw std::runtime_error(std::string("unregistered boundary: ") +
                                          boundaries::boundary_kind_name(kind));
-            return it->second(spec);
+            return factories_.try_create(kind, spec);
         }
 
     private:
-        std::map<BoundaryKind, boundary_factory<D, MacroT, PiT>> factories_;
+      registry_t factories_;
     };
 
 } // namespace opencal::boundaries::moment
