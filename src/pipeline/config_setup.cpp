@@ -1,6 +1,5 @@
-#include <OpenCAL/core/config.hpp>
-
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>

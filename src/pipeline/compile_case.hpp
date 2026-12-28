@@ -10,18 +10,17 @@
 
 #include <string>
 
-namespace opencal {
+namespace opencal
+{
 
-struct Config;
-class IPhysicsModel;
-struct SimulationAssembly;
+    struct Config;
+    class IPhysicsModel;
+    struct SimulationAssembly;
 
-/// Fill `sim` from `config` and `model`: preprocessing, materials, MPI
-/// decomposition, common storage, scheme construction, observers and the
-/// termination strategy.  Cold path only; must be called once per assembly.
-void compile_case(const Config &config,
-                  IPhysicsModel &model,
-                  SimulationAssembly &sim,
-                  const std::string &output_dir);
+    /// Fill `sim` from `config` and `model`: preprocessing, materials, MPI
+    /// decomposition, common storage, scheme construction, observers and the
+    /// termination strategy.  Cold path only; must be called once per assembly.
+    void compile_case(const Config &config, IPhysicsModel &model, SimulationAssembly &sim,
+                      const std::string &output_dir);
 
 } // namespace opencal

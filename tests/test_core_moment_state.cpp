@@ -1,6 +1,8 @@
-#include <gtest/gtest.h>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
+
+#include <gtest/gtest.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -9,16 +11,13 @@ namespace
     /// Round-off budget of the build's compute precision.  The values on this
     /// path travel through core::real_t, so an exact comparison only holds in
     /// a double-precision build.
-    constexpr double kRealTol =
-        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+    constexpr double kRealTol = std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
 
-    template <class A, class B>
-    void expect_close(A a, B b)
+    template <class A, class B> void expect_close(A a, B b)
     {
         EXPECT_NEAR(a, b, kRealTol);
     }
 } // namespace
-
 
 namespace core = opencal::core;
 using core::Index;
@@ -35,8 +34,12 @@ TEST(CoreMomentLayout, ComponentCounts)
 TEST(CoreMomentLayout, PerNodeStorageValues)
 {
     // Two layers, one macro block and one symmetric Pi block per node.
-    static_assert(2 * (opencal::representation::moment::MomentLayout<2>::n_macro + opencal::representation::moment::MomentLayout<2>::n_pi) == 12);
-    static_assert(2 * (opencal::representation::moment::MomentLayout<3>::n_macro + opencal::representation::moment::MomentLayout<3>::n_pi) == 20);
+    static_assert(2 * (opencal::representation::moment::MomentLayout<2>::n_macro +
+                       opencal::representation::moment::MomentLayout<2>::n_pi) ==
+                  12);
+    static_assert(2 * (opencal::representation::moment::MomentLayout<3>::n_macro +
+                       opencal::representation::moment::MomentLayout<3>::n_pi) ==
+                  20);
     SUCCEED();
 }
 
@@ -62,9 +65,12 @@ TEST(CoreMomentLayout, PiIndexIsSymmetricAndContiguous)
 
 TEST(CoreMomentStorage, LayersAreIndependent)
 {
-    opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t> s(8);
-    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t> cur(s.current());
-    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t> nxt(s.next());
+    opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>
+        s(8);
+    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>
+        cur(s.current());
+    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>
+        nxt(s.next());
 
     EXPECT_NE(static_cast<const void *>(s.current().macro.data()),
               static_cast<const void *>(s.next().macro.data()));
@@ -75,14 +81,17 @@ TEST(CoreMomentStorage, LayersAreIndependent)
     expect_close(nxt.rho(0), 2.0);
 
     s.swap();
-    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t> new_cur(s.current());
+    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>
+        new_cur(s.current());
     expect_close(new_cur.rho(0), 2.0);
 }
 
 TEST(CoreMomentStorage, ThreeDimensionalPairAccess)
 {
-    opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t> s(5);
-    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v(s.current());
+    opencal::representation::moment::MomentStorage<3, opencal::core::real_t, opencal::core::real_t>
+        s(5);
+    opencal::representation::moment::MomentView<3, opencal::core::real_t, opencal::core::real_t> v(
+        s.current());
 
     v.set_u(2, 2, 0.3);
     v.set_pi(2, 2, 2, -0.7); // zz
@@ -98,8 +107,8 @@ TEST(CoreMomentStorage, QuantizedPi)
 {
     opencal::representation::moment::MomentStorage<2, float, std::int16_t> s(4, /*align=*/4);
     s.set_pi_params(opencal::domain::ValueCodec<std::int16_t>::make_params(0.001f, 0.0f));
-    opencal::representation::moment::MomentView<2, float, std::int16_t> v(s.current(), s.macro_params(),
-                                              s.pi_params());
+    opencal::representation::moment::MomentView<2, float, std::int16_t> v(
+        s.current(), s.macro_params(), s.pi_params());
 
     v.set_rho(1, 1.25f);
     v.set_u(1, 0, -0.5f);
@@ -122,7 +131,8 @@ TEST(CoreMomentStorage, QuantizedPi)
 
 TEST(CoreMomentStorage, AlignedStride)
 {
-    opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t> s(10, /*align=*/8);
+    opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>
+        s(10, /*align=*/8);
     EXPECT_EQ(s.current().macro.padded_nodes(), 16u);
     EXPECT_EQ(s.current().pi.padded_nodes(), 16u);
     EXPECT_EQ(s.current().macro.num_components(), 3u);

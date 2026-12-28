@@ -1,43 +1,46 @@
 #pragma once
 
+#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
-#include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/core/config_utils.hpp>
-#include <OpenCAL/core/registry.hpp>
+
 #include <optional>
 
-namespace opencal::observers {
+namespace opencal::observers
+{
 
-/// Computes volumetric / mass flow rate through a grid-aligned plane.
-///
-/// The plane is perpendicular to `axis` at global index `pos`.  `face_area` is
-/// the lattice area of one node face, so both flow rates stay in lattice units.
-/// 平面跨块时每块各算一段，最后只做一次全局求和。
-class FlowRateObserver : public CsvTimeSeriesObserver {
-public:
-    FlowRateObserver() = default;
+    /// Computes volumetric / mass flow rate through a grid-aligned plane.
+    ///
+    /// The plane is perpendicular to `axis` at global index `pos`.  `face_area` is
+    /// the lattice area of one node face, so both flow rates stay in lattice units.
+    /// 平面跨块时每块各算一段，最后只做一次全局求和。
+    class FlowRateObserver : public CsvTimeSeriesObserver
+    {
+      public:
+        FlowRateObserver() = default;
 
-    void configure_impl(const pipeline::ObserverFactoryArgs& args) override;
+        void configure_impl(const pipeline::ObserverFactoryArgs &args) override;
 
-protected:
-    std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
+      protected:
+        std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
-private:
-    std::vector<SampleTarget> targets_;
-    core::Vector<core::real_t, 3> normal_{1, 0, 0};
-    core::real_t face_area_ = 1.0;
-    /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
-    mutable std::optional<core::Index> warned_step_ = std::nullopt;
+      private:
+        std::vector<SampleTarget> targets_;
+        core::Vector<core::real_t, 3> normal_{1, 0, 0};
+        core::real_t face_area_ = 1.0;
+        /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
+        mutable std::optional<core::Index> warned_step_ = std::nullopt;
 
-    /// 单测要直接驱动切片采样核心：configure 需要整套装配。
-    friend class FlowRateTestAccess;
-};
+        /// 单测要直接驱动切片采样核心：configure 需要整套装配。
+        friend class FlowRateTestAccess;
+    };
 
 } // namespace opencal::observers
 // ── Self-registration (default constructor + configure()) ──────────
 OPENCAL_REGISTER_OBSERVER(opencal::core::IObserver, opencal::observers::FlowRateObserver,
-                              "FlowRate", flow_rate);
+                          "FlowRate", flow_rate);

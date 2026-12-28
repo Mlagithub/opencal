@@ -9,8 +9,8 @@
 //  reflection; tangential parts are copied unchanged.
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <memory>
 #include <vector>
@@ -21,16 +21,23 @@ namespace opencal::boundaries::moment
     template <int D, class MacroT = core::real_t, class PiT = core::real_t>
     class Symmetry final : public IMomentBoundary<D, MacroT, PiT>
     {
-    public:
+      public:
         using base_t = IMomentBoundary<D, MacroT, PiT>;
         using context_t = typename base_t::context_t;
 
-        explicit Symmetry(const BoundarySpec &spec)
-            : patch_(spec.patch), axis_(spec.axis) {}
+        explicit Symmetry(const BoundarySpec &spec) : patch_(spec.patch), axis_(spec.axis)
+        {
+        }
 
-        const char *name() const override { return "Symmetry"; }
+        const char *name() const override
+        {
+            return "Symmetry";
+        }
 
-        int axis() const { return axis_; }
+        int axis() const
+        {
+            return axis_;
+        }
 
         void post_stream(context_t &ctx) override
         {
@@ -51,10 +58,8 @@ namespace opencal::boundaries::moment
                 for (int i = 0; i < D; ++i)
                     for (int j = i; j < D; ++j)
                     {
-                        const core::real_t sign =
-                            (i == axis_ ? -1 : 1) * (j == axis_ ? -1 : 1);
-                        ctx.nxt.set_pi(n, i, j,
-                                       sign * ctx.nxt.pi(donor, i, j));
+                        const core::real_t sign = (i == axis_ ? -1 : 1) * (j == axis_ ? -1 : 1);
+                        ctx.nxt.set_pi(n, i, j, sign * ctx.nxt.pi(donor, i, j));
                     }
             }
         }
@@ -64,7 +69,7 @@ namespace opencal::boundaries::moment
             return std::make_unique<Symmetry>(spec);
         }
 
-    private:
+      private:
         std::vector<PatchNode> patch_;
         int axis_;
     };

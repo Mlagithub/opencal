@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/assert_policy.hpp>
+
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -38,7 +39,6 @@ namespace opencal::core
 // =============================================================================
 // (ASSERT_REQUIRE is provided directly by <assertor/assertor.h>)
 
-
 // =============================================================================
 // Hot-path assertions controlled by OPENCAL_ENABLE_HOT_ASSERTIONS.
 // When disabled, the macro body evaporates to a sizeof() no-op that the
@@ -47,15 +47,16 @@ namespace opencal::core
 // Usage: LBM_HOT_ASSERT(parity == 0 || parity == 1);
 // =============================================================================
 #ifdef OPENCAL_ENABLE_HOT_ASSERTIONS
-    #define LBM_HOT_ASSERT(cond) \
-        kp::Assertor::assert_condition((cond), \
-            "Hot path assertion failed: " #cond, \
-            #cond, \
-            kp::Assertor::SourceLocation::current())
+#define LBM_HOT_ASSERT(cond)                                                                       \
+    kp::Assertor::assert_condition((cond), "Hot path assertion failed: " #cond, #cond,             \
+                                   kp::Assertor::SourceLocation::current())
 #else
-    #define LBM_HOT_ASSERT(cond) do { (void)sizeof(cond); } while(0)
+#define LBM_HOT_ASSERT(cond)                                                                       \
+    do                                                                                             \
+    {                                                                                              \
+        (void)sizeof(cond);                                                                        \
+    } while (0)
 #endif
-
 
 // =============================================================================
 // Physical safety guards �?controlled by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
@@ -74,12 +75,11 @@ namespace opencal::core
 // performing a standalone branch/abort.
 // =============================================================================
 #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
-    #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) \
-        ((static_cast<uint64_t>((rho) <= 0.0))       \
-       | (static_cast<uint64_t>(std::isnan(rho)) << 1) \
-       | (static_cast<uint64_t>((u_sq) >= (cs_sq)) << 2))
+#define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq)                                                   \
+    ((static_cast<uint64_t>((rho) <= 0.0)) | (static_cast<uint64_t>(std::isnan(rho)) << 1) |       \
+     (static_cast<uint64_t>((u_sq) >= (cs_sq)) << 2))
 #else
-    #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) (0ULL)
+#define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) (0ULL)
 #endif
 
 // =============================================================================
@@ -104,7 +104,7 @@ namespace opencal::core
             core::log_hot_stability("STABILITY: |u|^2=", (u_sq), " >= cs^2=", (cs_sq),             \
                                     " at idx=", (idx));                                            \
     } while (0)
-  /// Mach-only check: for scalar distributions where rho (= φ) can be negative.
+/// Mach-only check: for scalar distributions where rho (= φ) can be negative.
 #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx)                                    \
     do                                                                                             \
     {                                                                                              \
@@ -117,6 +117,6 @@ namespace opencal::core
             core::log_hot_stability("STABILITY: phi=", (rho), " out of range at idx=", (idx));     \
     } while (0)
 #else
-    #define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx) ((void)0)
-    #define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx) ((void)0)
+#define OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, cs_sq, idx) ((void)0)
+#define OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, cs_sq, idx) ((void)0)
 #endif

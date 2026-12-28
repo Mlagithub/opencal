@@ -101,7 +101,15 @@ jobs:
           git submodule update --init --recursive
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy ninja-build
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y clang-tidy ninja-build
+          # 格式工具版本必须与 .clang-format 头部记录及 tools/check_changed_style.py 的
+          # 期望版本一致；apt 自带的 clang-format 随镜像变化，不能用。
+          python3 -m pip install --quiet --break-system-packages clang-format==22.1.3
+          command -v clang-format
+          clang-format --version
+          command -v git-clang-format
 
       - name: Configure compile database
         run: >

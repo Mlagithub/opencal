@@ -27,8 +27,7 @@
 namespace opencal::domain
 {
 
-    template <int D>
-    struct ForceReference
+    template <int D> struct ForceReference
     {
         core::real_t rho{1};
         core::real_t u{1};
@@ -43,24 +42,33 @@ namespace opencal::domain
         core::real_t cm{0};
     };
 
-    template <int D>
-    class ForceAccumulator
+    template <int D> class ForceAccumulator
     {
-    public:
+      public:
         using force_t = std::array<core::real_t, D>;
         using moment_t = std::array<core::real_t, 3>;
         /// In-place sum of `count` values across all ranks.
         using allreduce_fn = std::function<void(core::real_t *, int)>;
         /// In-place sum of one contiguous buffer across all ranks.
-        using packed_reduce_fn =
-            std::function<void(core::real_t *, std::size_t)>;
+        using packed_reduce_fn = std::function<void(core::real_t *, std::size_t)>;
 
-        explicit ForceAccumulator(ForceReference<D> ref = {}) : ref_(ref) {}
+        explicit ForceAccumulator(ForceReference<D> ref = {}) : ref_(ref)
+        {
+        }
 
-        void set_reference(const ForceReference<D> &ref) { ref_ = ref; }
-        const ForceReference<D> &reference() const { return ref_; }
+        void set_reference(const ForceReference<D> &ref)
+        {
+            ref_ = ref;
+        }
+        const ForceReference<D> &reference() const
+        {
+            return ref_;
+        }
 
-        void set_allreduce(allreduce_fn fn) { allreduce_ = std::move(fn); }
+        void set_allreduce(allreduce_fn fn)
+        {
+            allreduce_ = std::move(fn);
+        }
 
         /// All ranks must agree on the zone count before reduce().
         void resize_zones(std::size_t n)
@@ -107,8 +115,8 @@ namespace opencal::domain
         }
 
         /// Add a contribution that is not split by zone.
-        void add_total(const force_t &total, const force_t &pressure,
-                       const force_t &viscous, const moment_t &moment = {})
+        void add_total(const force_t &total, const force_t &pressure, const force_t &viscous,
+                       const moment_t &moment = {})
         {
             add_into(total_, total);
             add_into(pressure_, pressure);
@@ -147,33 +155,25 @@ namespace opencal::domain
         {
             if (!fn)
                 return;
-            constexpr std::size_t group =
-                static_cast<std::size_t>(3 * D + 3);
+            constexpr std::size_t group = static_cast<std::size_t>(3 * D + 3);
             const std::size_t total = group * (1 + zone_total_.size());
             std::vector<core::real_t> buf(total, core::real_t(0));
 
             for (std::size_t z = 0; z <= zone_total_.size(); ++z)
             {
                 const std::size_t base = z * group;
-                const force_t &zone_force =
-                    z == 0 ? total_ : zone_total_[z - 1];
-                const force_t &zone_pressure =
-                    z == 0 ? pressure_ : zone_pressure_[z - 1];
-                const force_t &zone_viscous =
-                    z == 0 ? viscous_ : zone_viscous_[z - 1];
-                const moment_t &zone_moment =
-                    z == 0 ? moment_ : zone_moment_[z - 1];
+                const force_t &zone_force = z == 0 ? total_ : zone_total_[z - 1];
+                const force_t &zone_pressure = z == 0 ? pressure_ : zone_pressure_[z - 1];
+                const force_t &zone_viscous = z == 0 ? viscous_ : zone_viscous_[z - 1];
+                const moment_t &zone_moment = z == 0 ? moment_ : zone_moment_[z - 1];
                 for (int d = 0; d < D; ++d)
                 {
                     buf[base + static_cast<std::size_t>(d)] = zone_force[d];
-                    buf[base + static_cast<std::size_t>(D + d)] =
-                        zone_pressure[d];
-                    buf[base + static_cast<std::size_t>(2 * D + d)] =
-                        zone_viscous[d];
+                    buf[base + static_cast<std::size_t>(D + d)] = zone_pressure[d];
+                    buf[base + static_cast<std::size_t>(2 * D + d)] = zone_viscous[d];
                 }
                 for (int k = 0; k < 3; ++k)
-                    buf[base + static_cast<std::size_t>(3 * D + k)] =
-                        zone_moment[k];
+                    buf[base + static_cast<std::size_t>(3 * D + k)] = zone_moment[k];
             }
 
             fn(buf.data(), buf.size());
@@ -182,56 +182,63 @@ namespace opencal::domain
             {
                 const std::size_t base = z * group;
                 force_t &zone_force = z == 0 ? total_ : zone_total_[z - 1];
-                force_t &zone_pressure =
-                    z == 0 ? pressure_ : zone_pressure_[z - 1];
+                force_t &zone_pressure = z == 0 ? pressure_ : zone_pressure_[z - 1];
                 force_t &zone_viscous = z == 0 ? viscous_ : zone_viscous_[z - 1];
                 moment_t &zone_moment = z == 0 ? moment_ : zone_moment_[z - 1];
                 for (int d = 0; d < D; ++d)
                 {
                     zone_force[d] = buf[base + static_cast<std::size_t>(d)];
                     zone_pressure[d] = buf[base + static_cast<std::size_t>(D + d)];
-                    zone_viscous[d] =
-                        buf[base + static_cast<std::size_t>(2 * D + d)];
+                    zone_viscous[d] = buf[base + static_cast<std::size_t>(2 * D + d)];
                 }
                 for (int k = 0; k < 3; ++k)
-                    zone_moment[k] =
-                        buf[base + static_cast<std::size_t>(3 * D + k)];
+                    zone_moment[k] = buf[base + static_cast<std::size_t>(3 * D + k)];
             }
         }
 
-        const force_t &total() const { return total_; }
-        const force_t &pressure() const { return pressure_; }
-        const force_t &viscous() const { return viscous_; }
-        const moment_t &moment() const { return moment_; }
+        const force_t &total() const
+        {
+            return total_;
+        }
+        const force_t &pressure() const
+        {
+            return pressure_;
+        }
+        const force_t &viscous() const
+        {
+            return viscous_;
+        }
+        const moment_t &moment() const
+        {
+            return moment_;
+        }
 
-        std::size_t num_zones() const { return zone_total_.size(); }
+        std::size_t num_zones() const
+        {
+            return zone_total_.size();
+        }
 
         const force_t &zone_total(int zone) const
         {
-            return in_range(zone) ? zone_total_[static_cast<std::size_t>(zone)]
-                                  : zero_force_;
+            return in_range(zone) ? zone_total_[static_cast<std::size_t>(zone)] : zero_force_;
         }
         const force_t &zone_pressure(int zone) const
         {
-            return in_range(zone) ? zone_pressure_[static_cast<std::size_t>(zone)]
-                                  : zero_force_;
+            return in_range(zone) ? zone_pressure_[static_cast<std::size_t>(zone)] : zero_force_;
         }
         const force_t &zone_viscous(int zone) const
         {
-            return in_range(zone) ? zone_viscous_[static_cast<std::size_t>(zone)]
-                                  : zero_force_;
+            return in_range(zone) ? zone_viscous_[static_cast<std::size_t>(zone)] : zero_force_;
         }
         const moment_t &zone_moment(int zone) const
         {
-            return in_range(zone) ? zone_moment_[static_cast<std::size_t>(zone)]
-                                  : zero_moment_;
+            return in_range(zone) ? zone_moment_[static_cast<std::size_t>(zone)] : zero_moment_;
         }
 
         /// Dynamic pressure times the reference area: L in 2D, L^2 in 3D.
         core::real_t dynamic_area() const
         {
-            const core::real_t q =
-                core::real_t(0.5) * ref_.rho * ref_.u * ref_.u;
+            const core::real_t q = core::real_t(0.5) * ref_.rho * ref_.u * ref_.u;
             if constexpr (D == 2)
                 return q * ref_.length;
             else
@@ -241,17 +248,12 @@ namespace opencal::domain
         /// Moment shifted from the lattice origin to the reference centre.
         moment_t moment_about_center() const
         {
-            const std::array<core::real_t, 3> f{
-                total_[0],
-                D > 1 ? total_[1] : core::real_t(0),
-                D > 2 ? total_[2] : core::real_t(0)};
+            const std::array<core::real_t, 3> f{total_[0], D > 1 ? total_[1] : core::real_t(0),
+                                                D > 2 ? total_[2] : core::real_t(0)};
             const auto &c = ref_.center;
-            const moment_t shift{
-                c[1] * f[2] - c[2] * f[1],
-                c[2] * f[0] - c[0] * f[2],
-                c[0] * f[1] - c[1] * f[0]};
-            return {moment_[0] - shift[0], moment_[1] - shift[1],
-                    moment_[2] - shift[2]};
+            const moment_t shift{c[1] * f[2] - c[2] * f[1], c[2] * f[0] - c[0] * f[2],
+                                 c[0] * f[1] - c[1] * f[0]};
+            return {moment_[0] - shift[0], moment_[1] - shift[1], moment_[2] - shift[2]};
         }
 
         ForceCoefficients coefficients() const
@@ -287,16 +289,15 @@ namespace opencal::domain
                 out.cl = f[1] / area;
 
             const moment_t &m = zone_moment_[z];
-            const std::array<core::real_t, 3> fv{
-                f[0], D > 1 ? f[1] : core::real_t(0),
-                D > 2 ? f[2] : core::real_t(0)};
+            const std::array<core::real_t, 3> fv{f[0], D > 1 ? f[1] : core::real_t(0),
+                                                 D > 2 ? f[2] : core::real_t(0)};
             const auto &c = ref_.center;
             const core::real_t shift_z = c[0] * fv[1] - c[1] * fv[0];
             out.cm = (m[2] - shift_z) / (area * ref_.length);
             return out;
         }
 
-    private:
+      private:
         static void add_into(force_t &dst, const force_t &src)
         {
             for (int d = 0; d < D; ++d)
@@ -310,8 +311,7 @@ namespace opencal::domain
 
         bool in_range(int zone) const
         {
-            return zone >= 0 &&
-                   static_cast<std::size_t>(zone) < zone_total_.size();
+            return zone >= 0 && static_cast<std::size_t>(zone) < zone_total_.size();
         }
 
         void ensure_zone(int zone)

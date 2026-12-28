@@ -13,9 +13,9 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/unit_system.hpp>
-#include <OpenCAL/core/math/vector.hpp>
 
 #include <configweave/config.h>
 

@@ -6,30 +6,31 @@
 //  独立 halo 流不会改变交换结果。设备直传路径用回环假传输模拟对端：发送时
 //  把设备缓冲拷回宿主保存，接收时交换消息头方向再写回设备缓冲。
 
-#include <gtest/gtest.h>
-
 #include <OpenCAL/communication/halo_tag_codec.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
-#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
+#include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
+#include <gtest/gtest.h>
+
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #include <OpenCAL/communication/gpu_halo_stream.hpp>
+#include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 
-#include <cuda_runtime.h>
 #include <paramweave/parameter.h>
+
+#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <array>

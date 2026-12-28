@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -12,6 +10,8 @@
 
 #include <configweave/configweave.h>
 #include <paramweave/parameter.h>
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>

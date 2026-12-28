@@ -17,8 +17,8 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/face_direction.hpp>
-#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_id.hpp>
 

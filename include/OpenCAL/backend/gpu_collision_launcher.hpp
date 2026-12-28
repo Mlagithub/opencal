@@ -15,6 +15,7 @@
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
+
 #include <cuda_runtime.h>
 
 #include <string>

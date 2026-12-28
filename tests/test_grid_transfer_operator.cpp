@@ -1,15 +1,15 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/communication/grid_transfer_operator.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/pipeline/grid_transfer.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>

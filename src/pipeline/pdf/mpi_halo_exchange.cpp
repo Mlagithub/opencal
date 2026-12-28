@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
+
 #include <OpenCAL/communication/block_halo_plan.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>

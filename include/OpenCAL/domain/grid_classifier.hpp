@@ -16,17 +16,17 @@
 //  check over the FLUID list produced by Stage 1, consulting the point_classes
 //  array (O(1)) to decide inner vs outer.
 
-#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
-#include <OpenCAL/domain/block.hpp>
-#include <OpenCAL/core/config.hpp>
 
+#include <cstdint>
 #include <memory>
 #include <vector>
-#include <cstdint>
 
 namespace opencal::domain
 {

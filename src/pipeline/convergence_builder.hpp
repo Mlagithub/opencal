@@ -17,22 +17,21 @@
 #include <string>
 #include <vector>
 
-namespace opencal {
-struct SimulationAssembly;
+namespace opencal
+{
+    struct SimulationAssembly;
 }
 
-namespace opencal::pipeline {
+namespace opencal::pipeline
+{
 
-/// @param spec        Parsed configuration (ConvergenceSpec + root view)
-/// @param root        Full YAML view (reads Execution.Convergence.OutputPath)
-/// @param sim         Assembly that receives the driver monitors
-/// @param samples     每块的宏观场入口与采样节点；残差覆盖全部块
-/// @param output_dir  Case output directory for the CSV
-void compile_convergence(const Config& spec,
-                         cfg::View root,
-                         SimulationAssembly& sim,
-                         std::vector<observers::SampleTarget> samples,
-                         const std::string& output_dir,
-                         Observation& observations);
+    /// @param spec        Parsed configuration (ConvergenceSpec + root view)
+    /// @param root        Full YAML view (reads Execution.Convergence.OutputPath)
+    /// @param sim         Assembly that receives the driver monitors
+    /// @param samples     每块的宏观场入口与采样节点；残差覆盖全部块
+    /// @param output_dir  Case output directory for the CSV
+    void compile_convergence(const Config &spec, cfg::View root, SimulationAssembly &sim,
+                             std::vector<observers::SampleTarget> samples,
+                             const std::string &output_dir, Observation &observations);
 
 } // namespace opencal::pipeline

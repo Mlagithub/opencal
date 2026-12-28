@@ -1,34 +1,32 @@
-#include <gtest/gtest.h>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
-#include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+
+#include <gtest/gtest.h>
 
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
-#include <vector>
 #include <type_traits>
+#include <vector>
 
 namespace
 {
     /// Round-off budget of the build's compute precision.  The values on this
     /// path travel through core::real_t, so an exact comparison only holds in
     /// a double-precision build.
-    constexpr double kRealTol =
-        std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
+    constexpr double kRealTol = std::is_same_v<opencal::core::real_t, float> ? 1e-6 : 1e-12;
 
-    template <class A, class B>
-    void expect_close(A a, B b)
+    template <class A, class B> void expect_close(A a, B b)
     {
         EXPECT_NEAR(a, b, kRealTol);
     }
 } // namespace
-
 
 namespace mb = opencal::boundaries::moment;
 using opencal::BoundaryKind;
@@ -43,8 +41,10 @@ namespace
     constexpr int NY = 6;
     constexpr int N = NX * NY;
 
-    using Storage2 = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
-    using View2 = opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>;
+    using Storage2 = opencal::representation::moment::MomentStorage<2, opencal::core::real_t,
+                                                                    opencal::core::real_t>;
+    using View2 = opencal::representation::moment::MomentView<2, opencal::core::real_t,
+                                                              opencal::core::real_t>;
     using Ctx2 = mb::BoundaryContext<2, opencal::core::real_t, opencal::core::real_t>;
     using Reg2 = mb::BoundaryRegistry<2, opencal::core::real_t, opencal::core::real_t>;
 
@@ -52,7 +52,8 @@ namespace
 
     void fill(Storage2 &s, double rho, double ux, double uy, double pi)
     {
-        auto fill_view = [&](View2 v) {
+        auto fill_view = [&](View2 v)
+        {
             for (Index n = 0; n < static_cast<Index>(N); ++n)
             {
                 v.set_rho(n, rho);
@@ -86,14 +87,10 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
     mb::register_builtin_boundaries(reg);
 
     const std::array<BoundaryKind, 8> kinds{
-        BoundaryKind::VelocityInlet,
-        BoundaryKind::ZeroGradientOutlet,
-        BoundaryKind::ConvectiveOutlet,
-        BoundaryKind::PressureOutlet,
-        BoundaryKind::Symmetry,
-        BoundaryKind::Periodic,
-        BoundaryKind::BounceBack,
-        BoundaryKind::MovingWall,
+        BoundaryKind::VelocityInlet,    BoundaryKind::ZeroGradientOutlet,
+        BoundaryKind::ConvectiveOutlet, BoundaryKind::PressureOutlet,
+        BoundaryKind::Symmetry,         BoundaryKind::Periodic,
+        BoundaryKind::BounceBack,       BoundaryKind::MovingWall,
     };
 
     for (BoundaryKind kind : kinds)
@@ -104,13 +101,11 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
         EXPECT_STREQ(boundary->name(), opencal::boundaries::boundary_kind_name(kind));
     }
 
-    EXPECT_THROW(opencal::boundaries::parse_boundary_kind("NotAKind"),
-                 std::invalid_argument);
+    EXPECT_THROW(opencal::boundaries::parse_boundary_kind("NotAKind"), std::invalid_argument);
 
     Reg2 empty;
     EXPECT_FALSE(empty.contains(BoundaryKind::VelocityInlet));
-    EXPECT_THROW(empty.create(BoundaryKind::VelocityInlet,
-                              spec(BoundaryKind::VelocityInlet)),
+    EXPECT_THROW(empty.create(BoundaryKind::VelocityInlet, spec(BoundaryKind::VelocityInlet)),
                  std::runtime_error);
 }
 
@@ -118,8 +113,7 @@ TEST(MomentBoundaries, RegistryWorksInThreeDimensions)
 {
     mb::BoundaryRegistry<3, opencal::core::real_t, opencal::core::real_t> reg;
     mb::register_builtin_boundaries(reg);
-    auto boundary = reg.create(BoundaryKind::BounceBack,
-                               spec(BoundaryKind::BounceBack));
+    auto boundary = reg.create(BoundaryKind::BounceBack, spec(BoundaryKind::BounceBack));
     EXPECT_NE(boundary, nullptr);
     EXPECT_STREQ(boundary->name(), "BounceBack");
 }
@@ -271,8 +265,7 @@ TEST(MomentBoundaries, PressureOutletRejectsNonPositiveTargetDensity)
 
     // The constructor guards direct registry construction even when the
     // assembly-time check is bypassed.
-    EXPECT_THROW(reg.create(BoundaryKind::PressureOutlet, s),
-                 std::invalid_argument);
+    EXPECT_THROW(reg.create(BoundaryKind::PressureOutlet, s), std::invalid_argument);
 }
 
 TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
@@ -290,9 +283,9 @@ TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
     nxt.set_rho(donor, 1.1);
     nxt.set_u(donor, 0, 0.5);
     nxt.set_u(donor, 1, 0.7);
-    nxt.set_pi(donor, 0, 0.2); // xx
+    nxt.set_pi(donor, 0, 0.2);  // xx
     nxt.set_pi(donor, 1, 0.05); // xy
-    nxt.set_pi(donor, 2, 0.3); // yy
+    nxt.set_pi(donor, 2, 0.3);  // yy
 
     mb::BoundarySpec s = spec(BoundaryKind::Symmetry);
     s.axis = 0;
@@ -331,8 +324,7 @@ TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
         }
     }
 
-    for (BoundaryKind kind :
-         {BoundaryKind::Periodic, BoundaryKind::BounceBack})
+    for (BoundaryKind kind : {BoundaryKind::Periodic, BoundaryKind::BounceBack})
     {
         auto boundary = reg.create(kind, spec(kind));
         auto ctx = context(storage);
@@ -356,9 +348,7 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
     using L = core::lattice::D2Q9;
     const int sx = 3, sy = 3;
 
-    auto idx2 = [&](int x, int y) {
-        return static_cast<Index>(y * NX + x);
-    };
+    auto idx2 = [&](int x, int y) { return static_cast<Index>(y * NX + x); };
 
     std::vector<std::uint8_t> solid(N, 0);
     solid[idx2(sx, sy)] = 1;
@@ -375,7 +365,8 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
         links.push_back(link);
     }
 
-    auto run = [&](bool moving) {
+    auto run = [&](bool moving)
+    {
         Storage2 storage(N);
         fill(storage, 1.0, 0.0, 0.0, 0.0);
 
@@ -400,14 +391,14 @@ TEST(MomentBoundaries, MovingWallAddsStreamwiseMomentum)
         kern.stage_i_collide(cur);
         kern.stage_ii_gather(cur, nxt, nodes);
         opencal::boundaries::moment::WallForceSink<2> sink;
-        opencal::boundaries::moment::apply_cut_link_wall(
-            kern, cur, nxt, links, solid, zone_wall_velocity, sink);
+        opencal::boundaries::moment::apply_cut_link_wall(kern, cur, nxt, links, solid,
+                                                         zone_wall_velocity, sink);
 
         return std::array<core::real_t, 4>{
-            nxt.u(idx2(sx + 1, sy), 0),  // fluid on the +x side
-            nxt.u(idx2(sx - 1, sy), 0),  // fluid on the -x side
-            nxt.u(idx2(sx, sy + 1), 0),  // fluid above
-            nxt.u(idx2(sx, sy - 1), 0),  // fluid below
+            nxt.u(idx2(sx + 1, sy), 0), // fluid on the +x side
+            nxt.u(idx2(sx - 1, sy), 0), // fluid on the -x side
+            nxt.u(idx2(sx, sy + 1), 0), // fluid above
+            nxt.u(idx2(sx, sy - 1), 0), // fluid below
         };
     };
 

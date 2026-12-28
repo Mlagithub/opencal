@@ -9,8 +9,8 @@
 //  step.
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <memory>
 #include <vector>
@@ -21,15 +21,19 @@ namespace opencal::boundaries::moment
     template <int D, class MacroT = core::real_t, class PiT = core::real_t>
     class ZeroGradientOutlet final : public IMomentBoundary<D, MacroT, PiT>
     {
-    public:
+      public:
         using base_t = IMomentBoundary<D, MacroT, PiT>;
         using context_t = typename base_t::context_t;
         using layout = opencal::representation::moment::MomentLayout<D>;
 
-        explicit ZeroGradientOutlet(const BoundarySpec &spec)
-            : patch_(spec.patch) {}
+        explicit ZeroGradientOutlet(const BoundarySpec &spec) : patch_(spec.patch)
+        {
+        }
 
-        const char *name() const override { return "ZeroGradientOutlet"; }
+        const char *name() const override
+        {
+            return "ZeroGradientOutlet";
+        }
 
         void post_stream(context_t &ctx) override
         {
@@ -52,7 +56,7 @@ namespace opencal::boundaries::moment
             return std::make_unique<ZeroGradientOutlet>(spec);
         }
 
-    private:
+      private:
         std::vector<PatchNode> patch_;
     };
 

@@ -13,13 +13,13 @@
 //    dispatch_by_lattice  — runtime tag → compile-time type (5-way switch)
 
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D3Q7.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/lattice/D3Q7.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
+#include <OpenCAL/core/types.hpp>
 
 #include <any>
 #include <memory>

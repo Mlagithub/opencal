@@ -8,60 +8,60 @@
 
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
-#include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/boundaries/boundary_condition.hpp>
+#include <OpenCAL/boundaries/boundary_kind.hpp>
+#include <OpenCAL/boundaries/register_builtins.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/halo_topology_builder.hpp>
+#include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/communication/mpi_block_info.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/dynamics/equilibrium.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
-#include <OpenCAL/initialization/projector.hpp>
-#include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/observers/performance_observer.hpp>
-#include <OpenCAL/observers/force_coefficients.hpp>
-#include <OpenCAL/observers/momentum_exchange_force.hpp>
-#include <OpenCAL/communication/global_reduce.hpp>
-#include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/communication/mpi_block_info.hpp>
-#include <OpenCAL/communication/halo_topology_builder.hpp>
-#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
-#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
-#include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/decomposition/greedy_balancer.hpp>
+#include <OpenCAL/decomposition/load_balancer.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/boundaries/boundary_condition.hpp>
-#include <OpenCAL/boundaries/boundary_kind.hpp>
-#include <OpenCAL/boundaries/register_builtins.hpp>
-#include <OpenCAL/decomposition/greedy_balancer.hpp>
-#include <OpenCAL/decomposition/load_balancer.hpp>
-#include <OpenCAL/pipeline/scheme_registry.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
-#include <OpenCAL/pipeline/local_domain.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
+#include <OpenCAL/observers/force_coefficients.hpp>
+#include <OpenCAL/observers/momentum_exchange_force.hpp>
+#include <OpenCAL/observers/performance_observer.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
+#include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
+#include <OpenCAL/pipeline/local_domain.hpp>
+#include <OpenCAL/pipeline/observation.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
+#include <OpenCAL/pipeline/scheme_registry.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
 #ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/cuda_device_buffer.hpp>
+#include <OpenCAL/backend/gpu_boundary.cuh>
+#include <OpenCAL/backend/gpu_boundary_registry.hpp>
+#include <OpenCAL/backend/gpu_collision.cuh>
+#include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/backend/gpu_sweep.hpp>
-#include <OpenCAL/backend/gpu_dynamics.hpp>
-#include <OpenCAL/backend/gpu_collision.cuh>
-#include <OpenCAL/backend/gpu_boundary.cuh>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
-#include <OpenCAL/backend/gpu_boundary_registry.hpp>
-#include <OpenCAL/backend/cuda_device_buffer.hpp>
 #endif
-
-#include "compile_case.hpp"
-#include "compile_context.hpp"
 
 #include <optional>
 #include <unordered_map>
+
+#include "compile_case.hpp"
+#include "compile_context.hpp"
 
 namespace opencal
 {
@@ -119,9 +119,7 @@ namespace opencal
     }
 
     static void add_zones_to_pipeline(preprocessing::PreprocessingPipeline &pp,
-                                      cfg::View zones_view,
-                                      BackendKind backend,
-                                      core::real_t dx)
+                                      cfg::View zones_view, BackendKind backend, core::real_t dx)
     {
         auto arr = zones_view.array_view();
         if (!arr)
@@ -137,16 +135,20 @@ namespace opencal
             NodeFlag flag = map_boundary_kind_to_flag(bk);
             if (flag == NodeFlag::FLUID && !bk.empty())
             {
-                OPENCAL_ERROR("add_zones_to_pipeline: unknown boundary kind '", bk, "' for zone '", name, "'");
-                ASSERT_ENSURE(false, ConfigValidationFailed, "Zones.Boundary", "Unknown boundary kind: " + bk);
+                OPENCAL_ERROR("add_zones_to_pipeline: unknown boundary kind '", bk, "' for zone '",
+                              name, "'");
+                ASSERT_ENSURE(false, ConfigValidationFailed, "Zones.Boundary",
+                              "Unknown boundary kind: " + bk);
             }
 
-            core::Vector<core::real_t, 3> vel = core::get_vec_or<core::real_t, 3>(zv.value(), "velocity");
+            core::Vector<core::real_t, 3> vel =
+                core::get_vec_or<core::real_t, 3>(zv.value(), "velocity");
             core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
             double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
             int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
             int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
-            std::string material_name = core::get_val_or<std::string>(zv.value(), "material", std::string{});
+            std::string material_name =
+                core::get_val_or<std::string>(zv.value(), "material", std::string{});
 
             // 入口速度剖面：在配置边界一次性校验，设备后端没有逐节点入口，
             // 静默忽略会让“抛物入口”算成均匀入口。
@@ -159,19 +161,20 @@ namespace opencal
             }
             if (!profile.kind.empty())
             {
-                ASSERT_ENSURE(profile.kind == "parabolic", ConfigValidationFailed,
-                              "Zones.profile",
-                              "zone '" + name + "' has unknown inlet profile '" + profile.kind + "'");
+                ASSERT_ENSURE(profile.kind == "parabolic", ConfigValidationFailed, "Zones.profile",
+                              "zone '" + name + "' has unknown inlet profile '" + profile.kind +
+                                  "'");
                 ASSERT_ENSURE(profile.axis >= 0 && profile.axis <= 2, ConfigValidationFailed,
                               "Zones.profile",
                               "zone '" + name + "' profile axis must be 0, 1 or 2");
             }
             if (!profile.kind.empty() || profile.ramp_steps > 0)
             {
-                ASSERT_ENSURE(backend != BackendKind::Cuda, ConfigValidationFailed,
-                              "Zones.profile",
-                              "zone '" + name + "' prescribes an inlet velocity profile, "
-                              "which the device backend does not implement; use CpuSerial/CpuOmp");
+                ASSERT_ENSURE(
+                    backend != BackendKind::Cuda, ConfigValidationFailed, "Zones.profile",
+                    "zone '" + name +
+                        "' prescribes an inlet velocity profile, "
+                        "which the device backend does not implement; use CpuSerial/CpuOmp");
             }
 
             auto geom = zv->subobj("geometry");
@@ -213,28 +216,23 @@ namespace opencal
             }
             else if (*gt == "STL")
             {
-                const std::string file = core::get_val_or<std::string>(
-                    geom.value(), "file", std::string{});
-                ASSERT_ENSURE(!file.empty(), ConfigValidationFailed,
-                              "Zones.geometry.file",
-                              "zone '" + name +
-                                  "' uses geometry type STL but names no file");
+                const std::string file =
+                    core::get_val_or<std::string>(geom.value(), "file", std::string{});
+                ASSERT_ENSURE(!file.empty(), ConfigValidationFailed, "Zones.geometry.file",
+                              "zone '" + name + "' uses geometry type STL but names no file");
                 auto stl = preprocessing::STLParser::parse_binary(file);
-                ASSERT_ENSURE(!stl.triangles.empty(), ConfigValidationFailed,
-                              "Zones.geometry.file",
-                              "zone '" + name + "' STL '" + file +
-                                  "' contains no triangles");
-                const auto offset = core::get_vec_or<core::real_t, 3>(
-                    geom.value(), "translate");
+                ASSERT_ENSURE(!stl.triangles.empty(), ConfigValidationFailed, "Zones.geometry.file",
+                              "zone '" + name + "' STL '" + file + "' contains no triangles");
+                const auto offset = core::get_vec_or<core::real_t, 3>(geom.value(), "translate");
                 if (offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f)
                     preprocessing::translate(stl, offset);
                 // 半格厚的外壳：机翼、尾翼厚度常常小于一个格子，只按内部
                 // 判据会把它们整个丢掉，外流场就只剩机身。
-                ind = std::make_shared<preprocessing::MeshIndicator>(
-                    stl.triangles, 0.5f * dx);
+                ind = std::make_shared<preprocessing::MeshIndicator>(stl.triangles, 0.5f * dx);
             }
             if (ind)
-                pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis, temperature, material_name, profile);
+                pp.add_zone(name, std::move(ind), flag, bk, vel, density, wall_dir, wall_axis,
+                            temperature, material_name, profile);
         }
     }
 
@@ -328,13 +326,10 @@ namespace opencal
                     const int sides[2] = {0, dims[axis] - 1};
                     for (const int side : sides)
                     {
-                        for (int outer = 0;
-                             outer < dims[(axis + 2) % 3] && !hits_boundary_face;
+                        for (int outer = 0; outer < dims[(axis + 2) % 3] && !hits_boundary_face;
                              ++outer)
                         {
-                            for (int inner = 0;
-                                 inner < dims[(axis + 1) % 3];
-                                 ++inner)
+                            for (int inner = 0; inner < dims[(axis + 1) % 3]; ++inner)
                             {
                                 int gx = 0, gy = 0, gz = 0;
                                 if (axis == 0)
@@ -356,10 +351,8 @@ namespace opencal
                                     gy = outer;
                                 }
                                 const core::Vector<core::real_t, 3> p{
-                                    grid.domain_min[0] +
-                                        static_cast<core::real_t>(gx) * grid.dx[0],
-                                    grid.domain_min[1] +
-                                        static_cast<core::real_t>(gy) * grid.dx[1],
+                                    grid.domain_min[0] + static_cast<core::real_t>(gx) * grid.dx[0],
+                                    grid.domain_min[1] + static_cast<core::real_t>(gy) * grid.dx[1],
                                     grid.domain_min[2] +
                                         static_cast<core::real_t>(gz) * grid.dx[2]};
                                 if (zd.indicator->is_inside(p))
@@ -373,13 +366,9 @@ namespace opencal
                             break;
                     }
                     ASSERT_ENSURE(
-                        !hits_boundary_face, ConfigValidationFailed,
-                        "Zones.boundary",
-                        "zone '" + zd.name +
-                            "' uses boundary Periodic on the " +
-                            axis_names[axis] +
-                            " face, but Domain.Periodic does not enable " +
-                            axis_names[axis] +
+                        !hits_boundary_face, ConfigValidationFailed, "Zones.boundary",
+                        "zone '" + zd.name + "' uses boundary Periodic on the " + axis_names[axis] +
+                            " face, but Domain.Periodic does not enable " + axis_names[axis] +
                             "; enable that axis or remove the Periodic zone");
                 }
             }

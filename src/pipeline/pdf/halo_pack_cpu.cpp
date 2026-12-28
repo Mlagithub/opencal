@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
+
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -10,6 +11,7 @@
 #include <OpenCAL/io/logger.hpp>
 
 #include <omp.h>
+
 #include <stdexcept>
 
 namespace opencal::pipeline::pdf

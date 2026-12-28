@@ -9,14 +9,14 @@
 namespace opencal::initialization
 {
 
-using InitialConditionRegistry =
-    core::Registry<std::string, std::unique_ptr<IInitialCondition>>;
+    using InitialConditionRegistry =
+        core::Registry<std::string, std::unique_ptr<IInitialCondition>>;
 
 } // namespace opencal::initialization
 
-#define OPENCAL_REGISTER_INITIAL_CONDITION(Impl, RegName, suffix)               \
-    static const opencal::core::Registrar<                                      \
-        opencal::initialization::InitialConditionRegistry, Impl>                \
-        _reg_ic_##suffix{                                                       \
-            opencal::initialization::InitialConditionRegistry::instance(),      \
-            RegName }
+#define OPENCAL_REGISTER_INITIAL_CONDITION(Impl, RegName, suffix)                                  \
+    static const opencal::core::Registrar<opencal::initialization::InitialConditionRegistry, Impl> \
+        _reg_ic_##suffix                                                                           \
+    {                                                                                              \
+        opencal::initialization::InitialConditionRegistry::instance(), RegName                     \
+    }

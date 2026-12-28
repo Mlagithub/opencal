@@ -19,21 +19,29 @@ namespace opencal::boundaries::moment
     template <int D, class MacroT = core::real_t, class PiT = core::real_t>
     class Periodic final : public IMomentBoundary<D, MacroT, PiT>
     {
-    public:
+      public:
         using base_t = IMomentBoundary<D, MacroT, PiT>;
 
-        explicit Periodic(const BoundarySpec &spec) : axis_(spec.axis) {}
+        explicit Periodic(const BoundarySpec &spec) : axis_(spec.axis)
+        {
+        }
 
-        const char *name() const override { return "Periodic"; }
+        const char *name() const override
+        {
+            return "Periodic";
+        }
 
-        int axis() const { return axis_; }
+        int axis() const
+        {
+            return axis_;
+        }
 
         static std::unique_ptr<base_t> make(const BoundarySpec &spec)
         {
             return std::make_unique<Periodic>(spec);
         }
 
-    private:
+      private:
         int axis_;
     };
 

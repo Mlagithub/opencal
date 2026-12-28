@@ -2,8 +2,6 @@
 // 写盘队列收到的产物类别与数量。覆盖快照、断点、收尾、能谱追加与运行清单，
 // 任何新增产物类别都会让集合比较失败，从而提醒审计清单需要同步扩展。
 
-#include <gtest/gtest.h>
-
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/artifact.hpp>
@@ -12,6 +10,8 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <paramweave/parameter.h>
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
@@ -33,12 +33,13 @@
 #define OPENCAL_TEST_GETPID getpid
 #endif
 
-namespace {
+namespace
+{
 
-using opencal::core::Index;
-using opencal::io::ArtifactClass;
+    using opencal::core::Index;
+    using opencal::io::ArtifactClass;
 
-constexpr const char* kAuditConfig = R"YAML(
+    constexpr const char *kAuditConfig = R"YAML(
 Domain:
   Resolution: 256
   Size: [1.0, 1.0, 0.0]
@@ -136,173 +137,168 @@ Execution:
 Zones: []
 )YAML";
 
-std::filesystem::path fresh_temp_dir(const char* tag) {
-    const auto stamp = std::chrono::steady_clock::now()
-                           .time_since_epoch()
-                           .count();
-    auto dir = std::filesystem::temp_directory_path() /
-               ("opencal_" + std::string(tag) + "_" +
-                std::to_string(OPENCAL_TEST_GETPID()) + "_" +
-                std::to_string(stamp));
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
-    return dir;
-}
-
-double median_ms(std::vector<double> samples) {
-    if (samples.empty())
-        return 0.0;
-    std::sort(samples.begin(), samples.end());
-    const std::size_t middle = samples.size() / 2u;
-    if (samples.size() % 2u == 1u)
-        return samples[middle];
-    return 0.5 * (samples[middle - 1u] + samples[middle]);
-}
-
-std::map<ArtifactClass, std::uint64_t> merge_kinds(
-    const std::map<ArtifactClass, std::uint64_t>& queued,
-    const std::map<ArtifactClass, std::uint64_t>& inline_kinds) {
-    std::map<ArtifactClass, std::uint64_t> total = queued;
-    for (const auto& [cls, count] : inline_kinds)
-        total[cls] += count;
-    return total;
-}
-
-TEST(ObserverAudit, AllObserversSubmitExpectedArtifactKinds) {
-    if (opencal::communication::MpiGuard::instance().enabled()) {
-        GTEST_SKIP() << "the audit runs a single-rank moment case";
-    }
-
-    const auto dir = fresh_temp_dir("observer_audit");
-    const auto config_path = dir / "audit.yaml";
-    const auto out_dir = dir / "out";
+    std::filesystem::path fresh_temp_dir(const char *tag)
     {
-        std::ofstream out(config_path, std::ios::binary | std::ios::trunc);
-        out << kAuditConfig;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        auto dir = std::filesystem::temp_directory_path() /
+                   ("opencal_" + std::string(tag) + "_" + std::to_string(OPENCAL_TEST_GETPID()) +
+                    "_" + std::to_string(stamp));
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        return dir;
     }
 
-    paramweave::Parameter params;
-    params.load(config_path.string());
-
-    using Clock = std::chrono::steady_clock;
-    const auto elapsed_ms = [](Clock::time_point start) {
-        return std::chrono::duration<double, std::milli>(
-                   Clock::now() - start)
-            .count();
-    };
-
-    std::vector<double> baseline_ms;
-    std::vector<double> snapshot_ms;
-    std::vector<double> checkpoint_ms;
-    std::vector<double> spectrum_ms;
-    double finalize_ms = 0.0;
+    double median_ms(std::vector<double> samples)
     {
-        auto sim = opencal::Simulation::init(params.view(), "observer_audit",
-                                             out_dir.string());
-        constexpr Index kSteps = 200;
-        for (Index step = 1; step <= kSteps; ++step) {
-            const auto started = Clock::now();
-            const bool advanced = sim.step();
-            const double ms = elapsed_ms(started);
-            ASSERT_TRUE(advanced) << "step " << step;
-
-            const bool snapshot = step % 20 == 0;
-            const bool checkpoint = step % 50 == 0;
-            const bool spectrum = step % 35 == 0;
-            const bool time_average = step % 10 == 0;
-            const bool performance = step % 20 == 0;
-            if (snapshot)
-                snapshot_ms.push_back(ms);
-            if (checkpoint)
-                checkpoint_ms.push_back(ms);
-            if (spectrum)
-                spectrum_ms.push_back(ms);
-            if (!snapshot && !checkpoint && !spectrum && !time_average &&
-                !performance)
-                baseline_ms.push_back(ms);
-        }
-        ASSERT_TRUE(sim.assembly().driver->current_step() == kSteps);
-
-        const auto finalize_started = Clock::now();
-        ASSERT_TRUE(sim.finalize());
-        finalize_ms = elapsed_ms(finalize_started);
-
-        auto& queue = *sim.assembly().io_queue;
-        ASSERT_FALSE(queue.failed());
-        const auto queued = queue.queued_kinds();
-        const auto inline_kinds = queue.inline_kinds();
-        const auto total = merge_kinds(queued, inline_kinds);
-
-        std::set<ArtifactClass> expected_classes{
-            ArtifactClass::SnapshotPiece,
-            ArtifactClass::RunManifest,
-            ArtifactClass::Checkpoint,
-            ArtifactClass::AveragedField,
-            ArtifactClass::SpectrumAppend,
-        };
-        // 串行布局没有跨块 piece 清单；只有分布式运行才写 PVTI 清单。
-        if (!sim.assembly().mpi_blocks.empty())
-            expected_classes.insert(ArtifactClass::SnapshotManifest);
-
-        std::set<ArtifactClass> actual_classes;
-        for (const auto& [cls, count] : total) {
-            EXPECT_GT(count, 0u) << opencal::io::artifact_class_name(cls);
-            actual_classes.insert(cls);
-        }
-        EXPECT_EQ(actual_classes, expected_classes);
-
-        const auto total_of = [&](ArtifactClass cls) -> std::uint64_t {
-            const auto it = total.find(cls);
-            return it == total.end() ? 0u : it->second;
-        };
-        EXPECT_EQ(total_of(ArtifactClass::SnapshotPiece), 10u);
-        EXPECT_EQ(total_of(ArtifactClass::SpectrumAppend), 6u);
-        EXPECT_EQ(total_of(ArtifactClass::Checkpoint), 4u);
-        EXPECT_EQ(total_of(ArtifactClass::AveragedField), 1u);
-        EXPECT_EQ(total_of(ArtifactClass::RunManifest), 1u);
-
-        // 大负载与追加型产物必须真正经过后台队列；运行清单体积小，走同步写。
-        const auto queued_of = [&](ArtifactClass cls) -> std::uint64_t {
-            const auto it = queued.find(cls);
-            return it == queued.end() ? 0u : it->second;
-        };
-        EXPECT_EQ(queued_of(ArtifactClass::SnapshotPiece), 10u);
-        EXPECT_EQ(queued_of(ArtifactClass::SpectrumAppend), 6u);
-        EXPECT_EQ(queued_of(ArtifactClass::Checkpoint), 4u);
-        EXPECT_EQ(queued_of(ArtifactClass::AveragedField), 1u);
-        EXPECT_EQ(queued_of(ArtifactClass::RunManifest), 0u);
-        const auto inline_it = inline_kinds.find(ArtifactClass::RunManifest);
-        ASSERT_TRUE(inline_it != inline_kinds.end());
-        EXPECT_EQ(inline_it->second, 1u);
-
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "metadata.yaml"));
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "field_step_020.vti"));
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "energy_spectrum.csv"));
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "residual.csv"));
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "time_avg_mean_velocity.csv"));
-        EXPECT_TRUE(std::filesystem::exists(out_dir / "checkpoints"));
-
-        std::cout << std::fixed << std::setprecision(3)
-                  << "[METRIC] snapshot_step_ms=" << median_ms(snapshot_ms)
-                  << "\n[METRIC] checkpoint_step_ms="
-                  << median_ms(checkpoint_ms)
-                  << "\n[METRIC] spectrum_step_ms=" << median_ms(spectrum_ms)
-                  << "\n[METRIC] baseline_step_ms=" << median_ms(baseline_ms)
-                  << "\n[METRIC] finalize_ms=" << finalize_ms
-                  << "\n[METRIC] snapshot_step_samples=" << snapshot_ms.size()
-                  << "\n[METRIC] checkpoint_step_samples="
-                  << checkpoint_ms.size()
-                  << "\n[METRIC] spectrum_step_samples=" << spectrum_ms.size()
-                  << "\n[METRIC] baseline_step_samples=" << baseline_ms.size()
-                  << "\n";
-        for (const auto& [cls, count] : total)
-            std::cout << "[METRIC] artifact_"
-                      << opencal::io::artifact_class_name(cls) << "=" << count
-                      << "\n";
+        if (samples.empty())
+            return 0.0;
+        std::sort(samples.begin(), samples.end());
+        const std::size_t middle = samples.size() / 2u;
+        if (samples.size() % 2u == 1u)
+            return samples[middle];
+        return 0.5 * (samples[middle - 1u] + samples[middle]);
     }
 
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-}
+    std::map<ArtifactClass, std::uint64_t> merge_kinds(
+        const std::map<ArtifactClass, std::uint64_t> &queued,
+        const std::map<ArtifactClass, std::uint64_t> &inline_kinds)
+    {
+        std::map<ArtifactClass, std::uint64_t> total = queued;
+        for (const auto &[cls, count] : inline_kinds)
+            total[cls] += count;
+        return total;
+    }
+
+    TEST(ObserverAudit, AllObserversSubmitExpectedArtifactKinds)
+    {
+        if (opencal::communication::MpiGuard::instance().enabled())
+        {
+            GTEST_SKIP() << "the audit runs a single-rank moment case";
+        }
+
+        const auto dir = fresh_temp_dir("observer_audit");
+        const auto config_path = dir / "audit.yaml";
+        const auto out_dir = dir / "out";
+        {
+            std::ofstream out(config_path, std::ios::binary | std::ios::trunc);
+            out << kAuditConfig;
+        }
+
+        paramweave::Parameter params;
+        params.load(config_path.string());
+
+        using Clock = std::chrono::steady_clock;
+        const auto elapsed_ms = [](Clock::time_point start)
+        { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); };
+
+        std::vector<double> baseline_ms;
+        std::vector<double> snapshot_ms;
+        std::vector<double> checkpoint_ms;
+        std::vector<double> spectrum_ms;
+        double finalize_ms = 0.0;
+        {
+            auto sim = opencal::Simulation::init(params.view(), "observer_audit", out_dir.string());
+            constexpr Index kSteps = 200;
+            for (Index step = 1; step <= kSteps; ++step)
+            {
+                const auto started = Clock::now();
+                const bool advanced = sim.step();
+                const double ms = elapsed_ms(started);
+                ASSERT_TRUE(advanced) << "step " << step;
+
+                const bool snapshot = step % 20 == 0;
+                const bool checkpoint = step % 50 == 0;
+                const bool spectrum = step % 35 == 0;
+                const bool time_average = step % 10 == 0;
+                const bool performance = step % 20 == 0;
+                if (snapshot)
+                    snapshot_ms.push_back(ms);
+                if (checkpoint)
+                    checkpoint_ms.push_back(ms);
+                if (spectrum)
+                    spectrum_ms.push_back(ms);
+                if (!snapshot && !checkpoint && !spectrum && !time_average && !performance)
+                    baseline_ms.push_back(ms);
+            }
+            ASSERT_TRUE(sim.assembly().driver->current_step() == kSteps);
+
+            const auto finalize_started = Clock::now();
+            ASSERT_TRUE(sim.finalize());
+            finalize_ms = elapsed_ms(finalize_started);
+
+            auto &queue = *sim.assembly().io_queue;
+            ASSERT_FALSE(queue.failed());
+            const auto queued = queue.queued_kinds();
+            const auto inline_kinds = queue.inline_kinds();
+            const auto total = merge_kinds(queued, inline_kinds);
+
+            std::set<ArtifactClass> expected_classes{
+                ArtifactClass::SnapshotPiece,  ArtifactClass::RunManifest,
+                ArtifactClass::Checkpoint,     ArtifactClass::AveragedField,
+                ArtifactClass::SpectrumAppend,
+            };
+            // 串行布局没有跨块 piece 清单；只有分布式运行才写 PVTI 清单。
+            if (!sim.assembly().mpi_blocks.empty())
+                expected_classes.insert(ArtifactClass::SnapshotManifest);
+
+            std::set<ArtifactClass> actual_classes;
+            for (const auto &[cls, count] : total)
+            {
+                EXPECT_GT(count, 0u) << opencal::io::artifact_class_name(cls);
+                actual_classes.insert(cls);
+            }
+            EXPECT_EQ(actual_classes, expected_classes);
+
+            const auto total_of = [&](ArtifactClass cls) -> std::uint64_t
+            {
+                const auto it = total.find(cls);
+                return it == total.end() ? 0u : it->second;
+            };
+            EXPECT_EQ(total_of(ArtifactClass::SnapshotPiece), 10u);
+            EXPECT_EQ(total_of(ArtifactClass::SpectrumAppend), 6u);
+            EXPECT_EQ(total_of(ArtifactClass::Checkpoint), 4u);
+            EXPECT_EQ(total_of(ArtifactClass::AveragedField), 1u);
+            EXPECT_EQ(total_of(ArtifactClass::RunManifest), 1u);
+
+            // 大负载与追加型产物必须真正经过后台队列；运行清单体积小，走同步写。
+            const auto queued_of = [&](ArtifactClass cls) -> std::uint64_t
+            {
+                const auto it = queued.find(cls);
+                return it == queued.end() ? 0u : it->second;
+            };
+            EXPECT_EQ(queued_of(ArtifactClass::SnapshotPiece), 10u);
+            EXPECT_EQ(queued_of(ArtifactClass::SpectrumAppend), 6u);
+            EXPECT_EQ(queued_of(ArtifactClass::Checkpoint), 4u);
+            EXPECT_EQ(queued_of(ArtifactClass::AveragedField), 1u);
+            EXPECT_EQ(queued_of(ArtifactClass::RunManifest), 0u);
+            const auto inline_it = inline_kinds.find(ArtifactClass::RunManifest);
+            ASSERT_TRUE(inline_it != inline_kinds.end());
+            EXPECT_EQ(inline_it->second, 1u);
+
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "metadata.yaml"));
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "field_step_020.vti"));
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "energy_spectrum.csv"));
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "residual.csv"));
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "time_avg_mean_velocity.csv"));
+            EXPECT_TRUE(std::filesystem::exists(out_dir / "checkpoints"));
+
+            std::cout << std::fixed << std::setprecision(3)
+                      << "[METRIC] snapshot_step_ms=" << median_ms(snapshot_ms)
+                      << "\n[METRIC] checkpoint_step_ms=" << median_ms(checkpoint_ms)
+                      << "\n[METRIC] spectrum_step_ms=" << median_ms(spectrum_ms)
+                      << "\n[METRIC] baseline_step_ms=" << median_ms(baseline_ms)
+                      << "\n[METRIC] finalize_ms=" << finalize_ms
+                      << "\n[METRIC] snapshot_step_samples=" << snapshot_ms.size()
+                      << "\n[METRIC] checkpoint_step_samples=" << checkpoint_ms.size()
+                      << "\n[METRIC] spectrum_step_samples=" << spectrum_ms.size()
+                      << "\n[METRIC] baseline_step_samples=" << baseline_ms.size() << "\n";
+            for (const auto &[cls, count] : total)
+                std::cout << "[METRIC] artifact_" << opencal::io::artifact_class_name(cls) << "="
+                          << count << "\n";
+        }
+
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
 
 } // namespace

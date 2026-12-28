@@ -23,34 +23,36 @@
 
 #include <vector>
 
-namespace opencal {
-class ISweepHost;
+namespace opencal
+{
+    class ISweepHost;
 }
 
-namespace opencal::pipeline {
-
-class ModelBoundaryBuilder
+namespace opencal::pipeline
 {
-public:
-    /// 每条声明都只描述一个块上的边界；调用方按本地块逐个构造，
-    /// `sweep_host` 是方案注册扫部的统一入口。
-    explicit ModelBoundaryBuilder(SimulationAssembly::BlockState& block,
-                                  ISweepHost& sweep_host);
 
-    /// Apply one declared boundary.  Missing blocks or an empty solid set make
-    /// the boundary a no-op.
-    void add(const ScalarBoundarySpec& spec);
+    class ModelBoundaryBuilder
+    {
+      public:
+        /// 每条声明都只描述一个块上的边界；调用方按本地块逐个构造，
+        /// `sweep_host` 是方案注册扫部的统一入口。
+        explicit ModelBoundaryBuilder(SimulationAssembly::BlockState &block,
+                                      ISweepHost &sweep_host);
 
-    void add_all(const std::vector<ScalarBoundarySpec>& specs);
+        /// Apply one declared boundary.  Missing blocks or an empty solid set make
+        /// the boundary a no-op.
+        void add(const ScalarBoundarySpec &spec);
 
-private:
-    void add_material_temperature_wall(const MaterialTemperatureWallSpec& spec);
-    void add_phasefield_wetting(const PhaseFieldWettingSpec& spec);
+        void add_all(const std::vector<ScalarBoundarySpec> &specs);
 
-    SimulationAssembly::BlockState& block_;
-    ISweepHost& sweep_host_;
-    /// Collected once at construction; every declared boundary shares it.
-    std::vector<core::Index> solid_nodes_;
-};
+      private:
+        void add_material_temperature_wall(const MaterialTemperatureWallSpec &spec);
+        void add_phasefield_wetting(const PhaseFieldWettingSpec &spec);
+
+        SimulationAssembly::BlockState &block_;
+        ISweepHost &sweep_host_;
+        /// Collected once at construction; every declared boundary shares it.
+        std::vector<core::Index> solid_nodes_;
+    };
 
 } // namespace opencal::pipeline

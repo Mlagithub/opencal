@@ -13,10 +13,13 @@
 //
 //  Enabled via CMake: -DOPENCAL_ENABLE_CUDA=ON
 
-namespace opencal::backend {
+namespace opencal::backend
+{
 
-/// Placeholder namespace tag.  The real CUDA backend types live in the
-/// headers listed above and are only compiled when OPENCAL_ENABLE_CUDA is set.
-struct Cuda {};
+    /// Placeholder namespace tag.  The real CUDA backend types live in the
+    /// headers listed above and are only compiled when OPENCAL_ENABLE_CUDA is set.
+    struct Cuda
+    {
+    };
 
 } // namespace opencal::backend

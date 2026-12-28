@@ -1,6 +1,8 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
+
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/io/logger.hpp>
+
 #include <algorithm>
 
 namespace opencal::dynamics::phase_field
@@ -339,9 +341,9 @@ namespace opencal::dynamics::phase_field
 // Explicit template instantiations — MUST be outside the phase_field namespace
 #include <OpenCAL/core/lattice/D2Q5.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D3Q7.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/lattice/D3Q7.hpp>
 
 template class opencal::dynamics::phase_field::PhaseFieldCoupling<opencal::core::lattice::D2Q5>;
 template class opencal::dynamics::phase_field::PhaseFieldCoupling<opencal::core::lattice::D2Q9>;

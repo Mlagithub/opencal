@@ -1,7 +1,7 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/interfaces/IStabilitySweep.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+
+#include <gtest/gtest.h>
 
 #ifdef OPENCAL_ENABLE_MPI
 #include <OpenCAL/communication/global_reduce.hpp>

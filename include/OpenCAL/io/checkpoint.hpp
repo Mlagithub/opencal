@@ -22,49 +22,54 @@
 #include <string>
 #include <vector>
 
-namespace opencal::io {
+namespace opencal::io
+{
 
-class CheckpointManager {
-public:
-    /**
-     * @param checkpoint_dir  Directory for checkpoint files.
-     * @param keep_count      Number of recent checkpoints to retain (0 = keep all).
-     */
-    explicit CheckpointManager(std::string checkpoint_dir, int keep_count = 3);
+    class CheckpointManager
+    {
+      public:
+        /**
+         * @param checkpoint_dir  Directory for checkpoint files.
+         * @param keep_count      Number of recent checkpoints to retain (0 = keep all).
+         */
+        explicit CheckpointManager(std::string checkpoint_dir, int keep_count = 3);
 
-    /// Write one checkpoint through `codec` at `step`.
-    bool save(core::Index step, const ICheckpointCodec& codec);
+        /// Write one checkpoint through `codec` at `step`.
+        bool save(core::Index step, const ICheckpointCodec &codec);
 
-    /// Write one checkpoint to an explicit path.  Callers that hand the write to a
-    /// background thread resolve the path first: the rank suffix must be decided
-    /// on the main thread, and the worker must not depend on MPI state.
-    bool save_to_path(const std::string& filepath, core::Index step,
-                      const ICheckpointCodec& codec);
+        /// Write one checkpoint to an explicit path.  Callers that hand the write to a
+        /// background thread resolve the path first: the rank suffix must be decided
+        /// on the main thread, and the worker must not depend on MPI state.
+        bool save_to_path(const std::string &filepath, core::Index step,
+                          const ICheckpointCodec &codec);
 
-    /// File a snapshot of `step` is stored in (rank suffix included).
-    std::string path_for(core::Index step) const;
+        /// File a snapshot of `step` is stored in (rank suffix included).
+        std::string path_for(core::Index step) const;
 
-    /// Restore from the newest checkpoint in the directory.
-    bool restore(ICheckpointCodec& codec);
+        /// Restore from the newest checkpoint in the directory.
+        bool restore(ICheckpointCodec &codec);
 
-    /// Restore from a specific checkpoint file.
-    bool restore_from(const std::string& filepath, ICheckpointCodec& codec);
+        /// Restore from a specific checkpoint file.
+        bool restore_from(const std::string &filepath, ICheckpointCodec &codec);
 
-    /// List available checkpoint step numbers, sorted ascending.
-    std::vector<core::Index> list() const;
+        /// List available checkpoint step numbers, sorted ascending.
+        std::vector<core::Index> list() const;
 
-    /// Delete published snapshots beyond `keep_count`; `keep_count == 0` keeps
-    /// every snapshot. May run while snapshot writes are still in flight:
-    /// temporary files use a different suffix, so only already-published files
-    /// are considered, and the newest `keep_count` of them are always retained.
-    /// Must not be called from a background write task.
-    void cleanup();
+        /// Delete published snapshots beyond `keep_count`; `keep_count == 0` keeps
+        /// every snapshot. May run while snapshot writes are still in flight:
+        /// temporary files use a different suffix, so only already-published files
+        /// are considered, and the newest `keep_count` of them are always retained.
+        /// Must not be called from a background write task.
+        void cleanup();
 
-    const std::string& dir() const { return dir_; }
+        const std::string &dir() const
+        {
+            return dir_;
+        }
 
-private:
-    std::string dir_;
-    int keep_count_;
-};
+      private:
+        std::string dir_;
+        int keep_count_;
+    };
 
 } // namespace opencal::io

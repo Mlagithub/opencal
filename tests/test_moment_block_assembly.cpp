@@ -16,8 +16,6 @@
 //      validation applied only to conditions that consume a donor;
 //    * one zero-halo block reproduces the serial engine bit for bit.
 
-#include <gtest/gtest.h>
-
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/boundaries/moment/boundary_kind_traits.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -29,12 +27,13 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+#include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
-#include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -82,98 +81,94 @@ namespace
         return static_cast<Index>(y) * static_cast<Index>(nx) + static_cast<Index>(x);
     }
 
-void fill_state(Storage2D &storage, Index nodes, const std::vector<std::uint8_t> &solid)
-{
-    for (int layer = 0; layer < 2; ++layer)
+    void fill_state(Storage2D &storage, Index nodes, const std::vector<std::uint8_t> &solid)
     {
-        View2D view(storage.state(layer));
-        for (Index n = 0; n < nodes; ++n)
+        for (int layer = 0; layer < 2; ++layer)
         {
-            const real_t phase = static_cast<real_t>((n % 11) + 1) / real_t(100);
-            view.set_rho(n, solid[n] ? real_t(1) : real_t(1) + phase);
-            view.set_u(n, 0, solid[n] ? real_t(0) : real_t(0.01) + phase);
-            view.set_u(n, 1, solid[n] ? real_t(0) : real_t(-0.005) - phase);
-            view.set_pi(n, 0, solid[n] ? real_t(0) : phase * real_t(0.1));
-            view.set_pi(n, 1, solid[n] ? real_t(0) : -phase * real_t(0.05));
-            view.set_pi(n, 2, solid[n] ? real_t(0) : phase * real_t(0.07));
+            View2D view(storage.state(layer));
+            for (Index n = 0; n < nodes; ++n)
+            {
+                const real_t phase = static_cast<real_t>((n % 11) + 1) / real_t(100);
+                view.set_rho(n, solid[n] ? real_t(1) : real_t(1) + phase);
+                view.set_u(n, 0, solid[n] ? real_t(0) : real_t(0.01) + phase);
+                view.set_u(n, 1, solid[n] ? real_t(0) : real_t(-0.005) - phase);
+                view.set_pi(n, 0, solid[n] ? real_t(0) : phase * real_t(0.1));
+                view.set_pi(n, 1, solid[n] ? real_t(0) : -phase * real_t(0.05));
+                view.set_pi(n, 2, solid[n] ? real_t(0) : phase * real_t(0.07));
+            }
         }
     }
-}
 
-/// Block inner range is [halo, nx - halo) per axis; this constructs the same
-/// two-block split used by the decomposition stage.
-std::vector<domain::BlockDomain> make_split_x_domains()
-{
-    // Global 4x2 split along x into two blocks of two inner cells each.
-    std::vector<domain::BlockDomain> domains;
-    domains.emplace_back(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false,
-                         false);
-    domains.emplace_back(1, 4, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false,
-                         false);
-    return domains;
-}
-
-domain::GridGeometry make_grid(Index nx, Index ny, Index nz = 1, bool per_x = false,
-                               bool per_y = false, bool per_z = false)
-{
-    return domain::GridGeometry(nx, ny, nz, per_x, per_y, per_z);
-}
-
-domain::DecompositionTopology make_topology(const std::vector<domain::BlockDomain> &global_domains,
-                                            const std::vector<domain::BlockDomain> &local_domains,
-                                            const domain::GridGeometry &grid,
-                                            std::vector<int> owner_ranks = {})
-{
-    return domain::DecompositionTopology::build(global_domains, local_domains,
-                                                std::move(owner_ranks), grid);
-}
-
-boundaries::moment::BoundaryKindTraitsTable make_boundary_traits()
-{
-    return boundaries::moment::make_builtin_moment_boundary_traits();
-}
-
-template <class Fn> std::string topology_error(Fn &&fn)
-{
-    try
+    /// Block inner range is [halo, nx - halo) per axis; this constructs the same
+    /// two-block split used by the decomposition stage.
+    std::vector<domain::BlockDomain> make_split_x_domains()
     {
-        (void)fn();
+        // Global 4x2 split along x into two blocks of two inner cells each.
+        std::vector<domain::BlockDomain> domains;
+        domains.emplace_back(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
+        domains.emplace_back(1, 4, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false, false);
+        return domains;
     }
-    catch (const std::exception &error)
-    {
-        return error.what();
-    }
-    return {};
-}
 
-core::SurfaceData make_link(Index fluid, Index wall, int direction,
-                            std::int16_t zone)
-{
-    core::SurfaceData link;
-    link.fluid_idx = fluid;
-    link.wall_idx = wall;
-    link.direction = direction;
-    link.q = real_t(0.5);
-    link.zone_id = zone;
-    return link;
-}
-
-boundaries::moment::BoundarySpec make_symmetry_row_spec(Index global_nx)
-{
-    boundaries::moment::BoundarySpec spec;
-    spec.name = "Symmetry";
-    for (Index x = 0; x < global_nx; ++x)
+    domain::GridGeometry make_grid(Index nx, Index ny, Index nz = 1, bool per_x = false,
+                                   bool per_y = false, bool per_z = false)
     {
-        boundaries::PatchNode p;
-        p.node = idx2(static_cast<int>(x), 1, static_cast<int>(global_nx));
-        p.donor = idx2(static_cast<int>(x), 0, static_cast<int>(global_nx));
-        p.has_donor = true;
-        spec.patch.push_back(p);
-        spec.node_velocity.push_back(
-            {static_cast<real_t>(x + 1), real_t(0), real_t(0)});
+        return domain::GridGeometry(nx, ny, nz, per_x, per_y, per_z);
     }
-    return spec;
-}
+
+    domain::DecompositionTopology make_topology(
+        const std::vector<domain::BlockDomain> &global_domains,
+        const std::vector<domain::BlockDomain> &local_domains, const domain::GridGeometry &grid,
+        std::vector<int> owner_ranks = {})
+    {
+        return domain::DecompositionTopology::build(global_domains, local_domains,
+                                                    std::move(owner_ranks), grid);
+    }
+
+    boundaries::moment::BoundaryKindTraitsTable make_boundary_traits()
+    {
+        return boundaries::moment::make_builtin_moment_boundary_traits();
+    }
+
+    template <class Fn> std::string topology_error(Fn &&fn)
+    {
+        try
+        {
+            (void)fn();
+        }
+        catch (const std::exception &error)
+        {
+            return error.what();
+        }
+        return {};
+    }
+
+    core::SurfaceData make_link(Index fluid, Index wall, int direction, std::int16_t zone)
+    {
+        core::SurfaceData link;
+        link.fluid_idx = fluid;
+        link.wall_idx = wall;
+        link.direction = direction;
+        link.q = real_t(0.5);
+        link.zone_id = zone;
+        return link;
+    }
+
+    boundaries::moment::BoundarySpec make_symmetry_row_spec(Index global_nx)
+    {
+        boundaries::moment::BoundarySpec spec;
+        spec.name = "Symmetry";
+        for (Index x = 0; x < global_nx; ++x)
+        {
+            boundaries::PatchNode p;
+            p.node = idx2(static_cast<int>(x), 1, static_cast<int>(global_nx));
+            p.donor = idx2(static_cast<int>(x), 0, static_cast<int>(global_nx));
+            p.has_donor = true;
+            spec.patch.push_back(p);
+            spec.node_velocity.push_back({static_cast<real_t>(x + 1), real_t(0), real_t(0)});
+        }
+        return spec;
+    }
 
 } // namespace
 
@@ -228,8 +223,7 @@ TEST(MomentBlockAssembly, OwnedMaskMatchesSingleBlockRule)
     custom_kernel.set_owned_mask(custom);
     EXPECT_TRUE(custom_kernel.owns_node(idx2(0, 1, nx)));
     EXPECT_FALSE(custom_kernel.owns_node(idx2(2, 2, nx)));
-    EXPECT_EQ(custom_kernel.interior_nodes(),
-              std::vector<Index>{idx2(0, 1, nx)});
+    EXPECT_EQ(custom_kernel.interior_nodes(), std::vector<Index>{idx2(0, 1, nx)});
     EXPECT_THROW(custom_kernel.set_owned_mask({1, 0}), std::invalid_argument);
 }
 
@@ -254,8 +248,7 @@ TEST(MomentBlockAssembly, CollideCoversBoundaryAndHaloNodes)
                 mask[idx2(x, y, nx)] = 1;
     kernel.set_owned_mask(mask);
     EXPECT_EQ(kernel.interior_nodes(),
-              (std::vector<Index>{idx2(1, 1, nx), idx2(2, 1, nx),
-                                  idx2(1, 2, nx)}));
+              (std::vector<Index>{idx2(1, 1, nx), idx2(2, 1, nx), idx2(1, 2, nx)}));
 
     Storage2D storage(nodes);
     View2D view(storage.current());
@@ -426,8 +419,7 @@ TEST(MomentBlockAssembly, CutLinksSplitByOwnerWithHaloWallMapping)
     auto orphan =
         projector.partition_cut_links({make_link(kOrphanFluidNode, 0, kOrphanWallNode, 0)});
     EXPECT_FALSE(orphan.ok());
-    EXPECT_NE(orphan.error.find("outside every block interior"),
-              std::string::npos);
+    EXPECT_NE(orphan.error.find("outside every block interior"), std::string::npos);
 
     // Fluid in block 1, wall outside the block's memory in z.
     auto too_far = projector.partition_cut_links(
@@ -495,8 +487,7 @@ TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
 
     // A block memory wider than one periodic period has two images for the
     // same global coordinate, which must be reported instead of guessed.
-    const domain::BlockDomain wide(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false,
-                                   false, false);
+    const domain::BlockDomain wide(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     const auto wide_grid = make_grid(2, 2, 1, true);
     const auto wide_topology = make_topology({wide}, {wide}, wide_grid);
     const auto ambiguous = wide_topology.local_block(0).to_memory(core::LatticeIndex{0, 0, 0});
@@ -510,8 +501,7 @@ TEST(MomentBlockAssembly, PeriodicSeamWallsMapIntoWrappedHalo)
     const auto ambiguous_links =
         wide_projector.partition_cut_links({make_link(idx2(0, 0, 2), idx2(1, 0, 2), 1, 0)});
     EXPECT_FALSE(ambiguous_links.ok());
-    EXPECT_NE(ambiguous_links.error.find("more than one periodic image"),
-              std::string::npos);
+    EXPECT_NE(ambiguous_links.error.find("more than one periodic image"), std::string::npos);
     EXPECT_NE(ambiguous_links.error.find("block 0"), std::string::npos);
 }
 
@@ -562,8 +552,7 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
     auto orphan =
         projector_b1.partition_cut_links({make_link(kOrphanFluidNode, 0, kOrphanWallNode, 0)});
     EXPECT_FALSE(orphan.ok());
-    EXPECT_NE(orphan.error.find("outside every block interior"),
-              std::string::npos);
+    EXPECT_NE(orphan.error.find("outside every block interior"), std::string::npos);
 
     const auto global_spec = make_symmetry_row_spec(4);
 
@@ -603,8 +592,7 @@ TEST(MomentBlockAssembly, PartialLocalBlocksSkipRemoteNodes)
     auto uncovered_result = projector_b1.project_boundary_spec(
         {"top", "Symmetry", opencal::BoundaryKind::Symmetry, &uncovered});
     EXPECT_FALSE(uncovered_result.ok());
-    EXPECT_NE(uncovered_result.error.find("outside every block interior"),
-              std::string::npos);
+    EXPECT_NE(uncovered_result.error.find("outside every block interior"), std::string::npos);
 }
 
 TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
@@ -613,10 +601,8 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     const auto grid = make_grid(4, 2);
     const auto topology = make_topology(domains, domains, grid);
     const auto traits = make_boundary_traits();
-    std::vector<std::vector<std::uint8_t>> solids(
-        2, std::vector<std::uint8_t>(8, 0));
-    std::vector<const std::vector<std::uint8_t> *> solid_ptrs{
-        &solids[0], &solids[1]};
+    std::vector<std::vector<std::uint8_t>> solids(2, std::vector<std::uint8_t>(8, 0));
+    std::vector<const std::vector<std::uint8_t> *> solid_ptrs{&solids[0], &solids[1]};
     const moment_proj::MomentBlockProjector projector(topology, solid_ptrs, traits);
 
     const auto global_spec = make_symmetry_row_spec(4);
@@ -656,18 +642,15 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     cross.patch.push_back(p);
 
     for (const opencal::BoundaryKind kind :
-         {opencal::BoundaryKind::ZeroGradientOutlet,
-          opencal::BoundaryKind::ConvectiveOutlet,
-          opencal::BoundaryKind::PressureOutlet,
-          opencal::BoundaryKind::Symmetry})
+         {opencal::BoundaryKind::ZeroGradientOutlet, opencal::BoundaryKind::ConvectiveOutlet,
+          opencal::BoundaryKind::PressureOutlet, opencal::BoundaryKind::Symmetry})
     {
         SCOPED_TRACE(static_cast<int>(kind));
         auto rejected = projector.project_boundary_spec({"outlet", "Outlet", kind, &cross});
         EXPECT_FALSE(rejected.ok());
         EXPECT_NE(rejected.error.find("outlet"), std::string::npos);
         EXPECT_NE(rejected.error.find("block 0"), std::string::npos);
-        EXPECT_NE(rejected.error.find("outside the block interior"),
-                  std::string::npos);
+        EXPECT_NE(rejected.error.find("outside the block interior"), std::string::npos);
     }
 
     // A solid donor is rejected for a condition that reads it.
@@ -746,8 +729,7 @@ TEST(MomentBlockAssembly, BoundaryProjectionSplitsAndRejectsCrossBlockDonor)
     auto seam_projection = periodic_projector.project_boundary_spec(
         {"seam", "Symmetry", opencal::BoundaryKind::Symmetry, &seam});
     EXPECT_FALSE(seam_projection.ok());
-    EXPECT_NE(seam_projection.error.find("outside the block interior"),
-              std::string::npos);
+    EXPECT_NE(seam_projection.error.find("outside the block interior"), std::string::npos);
 }
 
 TEST(MomentBlockAssembly, TopologyRejectsInvalidDecomposition)
@@ -759,20 +741,16 @@ TEST(MomentBlockAssembly, TopologyRejectsInvalidDecomposition)
 
     const auto duplicate_global =
         topology_error([&]() { make_topology({domains[0], domains[0]}, {domains[0]}, grid); });
-    EXPECT_NE(duplicate_global.find("appears more than once"),
-              std::string::npos);
+    EXPECT_NE(duplicate_global.find("appears more than once"), std::string::npos);
 
     const auto unknown_local = topology_error(
         [&]() { make_topology({domains[0]}, {domains[0], domains[1]}, make_grid(2, 2)); });
-    EXPECT_NE(unknown_local.find("missing from the global block set"),
-              std::string::npos);
+    EXPECT_NE(unknown_local.find("missing from the global block set"), std::string::npos);
 
-    const domain::BlockDomain reshaped(0, 4, 3, 1, 1, 0, 0, 0, 0, 0, 0, false,
-                                       false, false);
+    const domain::BlockDomain reshaped(0, 4, 3, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
     const auto geometry_mismatch =
         topology_error([&]() { make_topology({domains[0]}, {reshaped}, grid); });
-    EXPECT_NE(geometry_mismatch.find("disagrees with the geometry"),
-              std::string::npos);
+    EXPECT_NE(geometry_mismatch.find("disagrees with the geometry"), std::string::npos);
 
     EXPECT_THROW(domain::GridGeometry(0, 2, 1), std::exception);
 }
@@ -802,8 +780,7 @@ TEST(MomentBlockAssembly, PressureOutletValidationUsesBlockInterior)
     outside.patch.push_back({1, 3, true});
     const std::string outside_error = validate(outside, nullptr);
     EXPECT_NE(outside_error.find("block 0"), std::string::npos);
-    EXPECT_NE(outside_error.find("outside the block interior"),
-              std::string::npos);
+    EXPECT_NE(outside_error.find("outside the block interior"), std::string::npos);
 
     std::vector<std::uint8_t> solid_donor = solid;
     solid_donor[2] = 1;
@@ -829,8 +806,7 @@ TEST(MomentBlockAssembly, PressureOutletValidationUsesBlockInterior)
     non_wall_donor.rho = 1;
     non_wall_donor.patch.push_back({1, 2, true});
     const std::string flag_error = validate(non_wall_donor, &flags);
-    EXPECT_NE(flag_error.find("non-wall boundary patch node"),
-              std::string::npos);
+    EXPECT_NE(flag_error.find("non-wall boundary patch node"), std::string::npos);
 
     // A periodic node is streamed like an interior cell; its wrap lives in the
     // kernel grid flags, not in a boundary sweep, so it is a valid donor.
@@ -848,8 +824,7 @@ TEST(MomentBlockAssembly, PressureOutletValidationUsesBlockInterior)
         boundaries::moment::BoundarySpec bad_density = valid;
         bad_density.rho = rho;
         const std::string rho_error = validate(bad_density, &flags);
-        EXPECT_NE(rho_error.find("positive density target"),
-                  std::string::npos);
+        EXPECT_NE(rho_error.find("positive density target"), std::string::npos);
     }
 }
 
@@ -883,8 +858,7 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
             const Index fluid = idx2(fx, fy, nx);
             if (solid[fluid])
                 continue;
-            links.push_back(make_link(fluid, wall, i,
-                                      static_cast<std::int16_t>(i % 2)));
+            links.push_back(make_link(fluid, wall, i, static_cast<std::int16_t>(i % 2)));
         }
     }
     ASSERT_FALSE(links.empty());
@@ -901,8 +875,7 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     fill_state(*old_storage, nodes, solid);
     fill_state(*new_storage, nodes, solid);
 
-    auto old_engine = std::make_unique<Engine2D>(grid, solid, links,
-                                                 old_storage, omega);
+    auto old_engine = std::make_unique<Engine2D>(grid, solid, links, old_storage, omega);
 
     domain::BlockDomain block_domain(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
     auto block =
@@ -933,8 +906,7 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     global_grid.Nx = nx;
     global_grid.Ny = ny;
     global_grid.Nz = 1;
-    auto new_engine = std::make_unique<Engine2D>(
-        global_grid, std::move(blocks), nullptr, omega);
+    auto new_engine = std::make_unique<Engine2D>(global_grid, std::move(blocks), nullptr, omega);
 
     EXPECT_EQ(new_engine->interior_nodes(), old_engine->interior_nodes());
 
@@ -956,11 +928,8 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
     constexpr int n_components = View2D::num_components();
     for (int c = 0; c < n_components; ++c)
     {
-        const std::size_t bytes = static_cast<std::size_t>(nodes) *
-                                  sizeof(core::real_t);
-        EXPECT_EQ(std::memcmp(old_view.component_data(c),
-                              new_view.component_data(c), bytes),
-                  0)
+        const std::size_t bytes = static_cast<std::size_t>(nodes) * sizeof(core::real_t);
+        EXPECT_EQ(std::memcmp(old_view.component_data(c), new_view.component_data(c), bytes), 0)
             << "component " << c << " differs after stepping";
     }
 }
@@ -968,8 +937,7 @@ TEST(MomentBlockAssembly, SingleBlockMatchesSerialEngineBitwise)
 TEST(MomentBlockAssembly, ProjectorAcceptsUnequalLocalBlocks)
 {
     const auto traits = make_boundary_traits();
-    const domain::BlockDomain flat(
-        0, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+    const domain::BlockDomain flat(0, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
     {
         const auto topology = make_topology({flat}, {flat}, make_grid(4, 2));
         EXPECT_NO_THROW(moment_proj::MomentBlockProjector(topology, no_solids(), traits));
@@ -1072,19 +1040,18 @@ TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
 TEST(MomentBlockAssembly, DeviceBackendAcceptsUnequalLocalBlocks)
 {
     const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
-    const domain::BlockDomain uneven(
-        1, 5, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false, false);
-    auto make_block = [](const domain::BlockDomain &domain) {
+    const domain::BlockDomain uneven(1, 5, 2, 1, 1, 0, 0, 2, 0, 0, 0, false, false, false);
+    auto make_block = [](const domain::BlockDomain &domain)
+    {
         Kernel2D::Grid grid;
         grid.nx = static_cast<int>(domain.nx());
         grid.ny = static_cast<int>(domain.ny());
         grid.nz = static_cast<int>(domain.nz());
         grid.periodic = {false, false, false};
-        std::vector<std::uint8_t> solid(
-            static_cast<std::size_t>(domain.total_nodes()), 0);
+        std::vector<std::uint8_t> solid(static_cast<std::size_t>(domain.total_nodes()), 0);
         std::vector<core::SurfaceData> links;
-        return std::make_unique<Engine2D::block_t>(
-            domain, grid, std::move(solid), std::move(links), real_t(1.9));
+        return std::make_unique<Engine2D::block_t>(domain, grid, std::move(solid), std::move(links),
+                                                   real_t(1.9));
     };
     std::vector<std::unique_ptr<Engine2D::block_t>> blocks;
     blocks.push_back(make_block(block_domain));

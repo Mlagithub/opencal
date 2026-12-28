@@ -12,26 +12,28 @@
 #include <memory>
 #include <string>
 
-namespace opencal::core {
-class ISweep;
+namespace opencal::core
+{
+    class ISweep;
 }
 
-namespace opencal {
+namespace opencal
+{
 
-/**
- * @brief Compile-time assembly surface for phase-registered sweeps.
- *
- * The PDF scheme implements this today; a moment scheme can implement it later
- * without the pipeline knowing which representation it compiles.
- */
-class ISweepHost {
-public:
-    virtual ~ISweepHost() = default;
+    /**
+     * @brief Compile-time assembly surface for phase-registered sweeps.
+     *
+     * The PDF scheme implements this today; a moment scheme can implement it later
+     * without the pipeline knowing which representation it compiles.
+     */
+    class ISweepHost
+    {
+      public:
+        virtual ~ISweepHost() = default;
 
-    /// Compile-time assembly; returns false when the phase is unsupported.
-    virtual bool add_sweep(SweepPhase phase,
-                           std::shared_ptr<core::ISweep> sweep,
-                           std::string label = {}) = 0;
-};
+        /// Compile-time assembly; returns false when the phase is unsupported.
+        virtual bool add_sweep(SweepPhase phase, std::shared_ptr<core::ISweep> sweep,
+                               std::string label = {}) = 0;
+    };
 
 } // namespace opencal

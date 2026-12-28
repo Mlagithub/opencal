@@ -16,9 +16,9 @@
 //  the moment state, and readable output keeps validation simple.  The binary
 //  checkpoint covers restart, so VTK is for inspection only.
 
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/moment/field_names.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <array>
 #include <fstream>
@@ -52,8 +52,7 @@ namespace opencal::io::moment
             if (grid.nx <= 0 || grid.ny <= 0 || grid.nz <= 0)
                 throw std::invalid_argument("VTK: grid extents must be positive");
             if (num_nodes != grid.num_points())
-                throw std::invalid_argument(
-                    "VTK: view size does not match the grid extent");
+                throw std::invalid_argument("VTK: view size does not match the grid extent");
         }
 
         inline std::ofstream open_for_write(const std::string &path)
@@ -92,8 +91,8 @@ namespace opencal::io::moment
             return out;
         }
 
-        inline void point_coords(core::Index n, const GridExtent &grid,
-                                 double &x, double &y, double &z)
+        inline void point_coords(core::Index n, const GridExtent &grid, double &x, double &y,
+                                 double &z)
         {
             const core::Index nx = static_cast<core::Index>(grid.nx);
             const core::Index ny = static_cast<core::Index>(grid.ny);
@@ -116,8 +115,7 @@ namespace opencal::io::moment
     template <int D, class MacroT, class PiT>
     void write_vtk_legacy(const std::string &path,
                           const opencal::representation::moment::MomentView<D, MacroT, PiT> &view,
-                          core::span<const std::uint8_t> solid,
-                          const GridExtent &grid)
+                          core::span<const std::uint8_t> solid, const GridExtent &grid)
     {
         detail::check_grid(view.num_nodes(), grid);
         if (!solid.empty() && solid.size() != view.num_nodes())
@@ -130,16 +128,14 @@ namespace opencal::io::moment
         out << "OpenCAL moment state\n";
         out << "ASCII\n";
         out << "DATASET STRUCTURED_POINTS\n";
-        out << "DIMENSIONS " << grid.nx << ' ' << grid.ny << ' ' << grid.nz
+        out << "DIMENSIONS " << grid.nx << ' ' << grid.ny << ' ' << grid.nz << "\n";
+        out << "ORIGIN " << grid.origin[0] << ' ' << grid.origin[1] << ' ' << grid.origin[2]
             << "\n";
-        out << "ORIGIN " << grid.origin[0] << ' ' << grid.origin[1] << ' '
-            << grid.origin[2] << "\n";
-        out << "SPACING " << grid.spacing[0] << ' ' << grid.spacing[1] << ' '
-            << grid.spacing[2] << "\n";
+        out << "SPACING " << grid.spacing[0] << ' ' << grid.spacing[1] << ' ' << grid.spacing[2]
+            << "\n";
         out << "POINT_DATA " << count << "\n";
 
-        out << "SCALARS rho " << detail::real_t_name
-            << " 1\nLOOKUP_TABLE default\n";
+        out << "SCALARS rho " << detail::real_t_name << " 1\nLOOKUP_TABLE default\n";
         for (core::Index n = 0; n < count; ++n)
             out << view.rho(n) << '\n';
 
@@ -155,8 +151,7 @@ namespace opencal::io::moment
         const auto pi_names = pi_component_names<D>();
         for (int c = 0; c < static_cast<int>(pi_names.size()); ++c)
         {
-            out << "SCALARS " << pi_names[c] << ' ' << detail::real_t_name
-                << " 1\n";
+            out << "SCALARS " << pi_names[c] << ' ' << detail::real_t_name << " 1\n";
             out << "LOOKUP_TABLE default\n";
             for (core::Index n = 0; n < count; ++n)
                 out << view.pi(n, c) << '\n';
@@ -176,8 +171,7 @@ namespace opencal::io::moment
     template <int D, class MacroT, class PiT>
     void write_vtu(const std::string &path,
                    const opencal::representation::moment::MomentView<D, MacroT, PiT> &view,
-                   core::span<const std::uint8_t> solid,
-                   const GridExtent &grid)
+                   core::span<const std::uint8_t> solid, const GridExtent &grid)
     {
         detail::check_grid(view.num_nodes(), grid);
         if (!solid.empty() && solid.size() != view.num_nodes())
@@ -190,8 +184,7 @@ namespace opencal::io::moment
         out << "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" "
                "byte_order=\"LittleEndian\">\n";
         out << "  <UnstructuredGrid>\n";
-        out << "    <Piece NumberOfPoints=\"" << count
-            << "\" NumberOfCells=\"0\">\n";
+        out << "    <Piece NumberOfPoints=\"" << count << "\" NumberOfCells=\"0\">\n";
 
         out << "      <Points>\n";
         out << "        <DataArray type=\"Float64\" Name=\"Points\" "
@@ -227,8 +220,7 @@ namespace opencal::io::moment
         const auto pi_names = pi_component_names<D>();
         for (int c = 0; c < static_cast<int>(pi_names.size()); ++c)
         {
-            out << "        <DataArray type=\"Float64\" Name=\""
-                << pi_names[c]
+            out << "        <DataArray type=\"Float64\" Name=\"" << pi_names[c]
                 << "\" NumberOfComponents=\"1\" format=\"ascii\">\n          ";
             for (core::Index n = 0; n < count; ++n)
                 out << view.pi(n, c) << ' ';
@@ -255,8 +247,7 @@ namespace opencal::io::moment
 
     /// Master file for a set of .vtu pieces.  It only declares the arrays and
     /// lists the sources; each piece already carries its own coordinates.
-    inline void write_pvtu(const std::string &path,
-                           const std::vector<std::string> &piece_files,
+    inline void write_pvtu(const std::string &path, const std::vector<std::string> &piece_files,
                            int dim, bool include_solid)
     {
         if (dim != 2 && dim != 3)
@@ -295,8 +286,7 @@ namespace opencal::io::moment
 
         out << "    </PPointData>\n";
         for (const auto &source : piece_files)
-            out << "    <Piece Source=\"" << detail::xml_escape(source)
-                << "\"/>\n";
+            out << "    <Piece Source=\"" << detail::xml_escape(source) << "\"/>\n";
         out << "  </PUnstructuredGrid>\n";
         out << "</VTKFile>\n";
 

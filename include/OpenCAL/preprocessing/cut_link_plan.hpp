@@ -16,8 +16,8 @@
 //  The sub-grid links carry the real surface position, which is what makes the
 // O(dx) stair-step error of a curved obstacle disappear.
 
-#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
+#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/flag_field.hpp>

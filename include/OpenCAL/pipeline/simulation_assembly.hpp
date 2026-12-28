@@ -11,46 +11,48 @@
 //    - macro_view, force_view, scalar_views — direct storage (not templated)
 //    - scheme (shared_ptr<IStepScheme>)
 
+#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
-#include <OpenCAL/interfaces/IPdfEngine.hpp>
-#include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
-#include <OpenCAL/representation/pdf/view.hpp>
-#include <OpenCAL/representation/pdf/state.hpp>
-#include <OpenCAL/representation/moment/state.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
-#include <OpenCAL/domain/force_field.hpp>
-#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/interfaces/IPdfEngine.hpp>
+#include <OpenCAL/interfaces/IStepScheme.hpp>
+#include <OpenCAL/representation/moment/state.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
+#include <OpenCAL/representation/pdf/state.hpp>
+#include <OpenCAL/representation/pdf/view.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_assembly.hpp>
 #else
-namespace opencal::backend {
+namespace opencal::backend
+{
     struct DeviceAssembly;
 }
 #endif
+#include <OpenCAL/communication/mpi_block_info.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/export_sink.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/dynamics/channel.hpp>
-#include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+
+#include <configweave/config.h>
 
 #include <any>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <variant>
-#include <OpenCAL/communication/mpi_block_info.hpp>
-#include <configweave/config.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace opencal
@@ -60,7 +62,8 @@ namespace opencal
         struct ZoneDescriptor;
     }
 
-    namespace observers {
+    namespace observers
+    {
         class IObservationServices;
     }
 
@@ -87,14 +90,23 @@ namespace opencal
             bool has_force_field;
 
             // ── Derived properties (not stored independently) ─────────────
-            int q() const { return lattice_q(lattice_tag); }
-            int d() const { return lattice_d(lattice_tag); }
+            int q() const
+            {
+                return lattice_q(lattice_tag);
+            }
+            int d() const
+            {
+                return lattice_d(lattice_tag);
+            }
 
             // ── Physical parameters ──────────────────────────────────────
             core::real_t tau = 0.8;
-            core::real_t omega() const { return 1.0 / tau; }
+            core::real_t omega() const
+            {
+                return 1.0 / tau;
+            }
             core::real_t rho_init = 1.0;
-            std::string collision_type = "BGK";  // for pipeline default dynamics creation
+            std::string collision_type = "BGK"; // for pipeline default dynamics creation
 
             // ── PDF state: one owning StateStorage (buffer + typed view) ──
             // The storage is created through PdfStateStorage so the buffer
@@ -102,17 +114,21 @@ namespace opencal
             std::unique_ptr<opencal::representation::pdf::PdfStateStorage> state;
 
             /// Recover typed PdfView with lattice-tag guard.
-            template <typename L>
-            opencal::representation::pdf::PdfView<L> &pdf_view()
+            template <typename L> opencal::representation::pdf::PdfView<L> &pdf_view()
             {
-                ASSERT_ENSURE(lattice_tag == lattice_tag_of<L>,
-                              InvalidArgument, "lattice",
+                ASSERT_ENSURE(lattice_tag == lattice_tag_of<L>, InvalidArgument, "lattice",
                               "Distribution '" + name + "': lattice mismatch");
                 return state->view<L>();
             }
 
-            const std::any &pdf_view_any() const { return state->view_any(); }
-            std::any &pdf_view_any() { return state->view_any(); }
+            const std::any &pdf_view_any() const
+            {
+                return state->view_any();
+            }
+            std::any &pdf_view_any()
+            {
+                return state->view_any();
+            }
 
             const std::shared_ptr<domain::FieldStorage> &pdf_storage() const
             {
@@ -124,13 +140,11 @@ namespace opencal
             }
 
             /// Read-only cold-path view over this distribution's stored state.
-            template <typename L>
-            opencal::representation::pdf::PdfStateView pdf_state()
+            template <typename L> opencal::representation::pdf::PdfStateView pdf_state()
             {
-                auto& view = pdf_view<L>();
+                auto &view = pdf_view<L>();
                 return opencal::representation::pdf::PdfStateView(
-                    domain::AnyFieldView(view),
-                    view.num_nodes(), view.num_components());
+                    domain::AnyFieldView(view), view.num_nodes(), view.num_components());
             }
 
             /// Representation-neutral macroscopic view over rho/u.
@@ -138,28 +152,23 @@ namespace opencal
             {
                 if (!macro_view)
                     return std::nullopt;
-                return domain::MacroFieldView(domain::AnyFieldView(*macro_view),
-                                              macro_view->nx(),
-                                              macro_view->ny(),
-                                              macro_view->nz());
+                return domain::MacroFieldView(domain::AnyFieldView(*macro_view), macro_view->nx(),
+                                              macro_view->ny(), macro_view->nz());
             }
 
             // ── Moment state (only engaged when representation == Moment) ──
             // The concrete storage is dimension-typed, so the alternatives are
             // kept in a variant: callers that know the block's dimension get a
             // compile-time-checked lookup instead of an any_cast.
-            using MomentStorage = std::variant<
-                std::monostate,
-                opencal::representation::moment::MomentStateStorage<2>,
-                opencal::representation::moment::MomentStateStorage<3>>;
+            using MomentStorage =
+                std::variant<std::monostate, opencal::representation::moment::MomentStateStorage<2>,
+                             opencal::representation::moment::MomentStateStorage<3>>;
             MomentStorage moment_storage;
 
-            template <int D, class MacroT = core::real_t,
-                      class PiT = core::real_t>
+            template <int D, class MacroT = core::real_t, class PiT = core::real_t>
             opencal::representation::moment::MomentStateStorage<D, MacroT, PiT> &moment_state()
             {
-                static_assert(D == 2 || D == 3,
-                              "moment storage only supports 2D or 3D");
+                static_assert(D == 2 || D == 3, "moment storage only supports 2D or 3D");
                 return std::get<
                     opencal::representation::moment::MomentStateStorage<D, MacroT, PiT>>(
                     moment_storage);
@@ -267,7 +276,10 @@ namespace opencal
             std::shared_ptr<domain::FieldStorage> mixture_velocity_storage;
             std::optional<opencal::representation::pdf::MacroView> mixture_velocity;
 
-            core::Index num_nodes() const { return nx * ny * nz; }
+            core::Index num_nodes() const
+            {
+                return nx * ny * nz;
+            }
 
             BlockState() = default;
             BlockState(BlockState &&) = default;
@@ -308,100 +320,97 @@ namespace opencal
                 return nullptr;
             }
 
-        // =========================================================================
-        //  Factory methods (driven by the pipeline's StateFactory)
-        // =========================================================================
+            // =========================================================================
+            //  Factory methods (driven by the pipeline's StateFactory)
+            // =========================================================================
 
-        Distribution& add_fluid_distribution(
-            const std::string& name, LatticeTag lattice,
-            bool has_force, bool has_macro)
-        {
-            core::Index num_nodes = nx * ny * nz;
-            auto& d = distributions.emplace_back();
-            d.name = name;
-            d.lattice_tag = lattice;
-            d.has_macro_fields = has_macro;
-            d.has_force_field = has_force;
-
-            d.state = std::make_unique<opencal::representation::pdf::PdfStateStorage>(
-                lattice, num_nodes, nx, ny, nz, per_x, per_y, per_z);
-
-            if (has_macro) {
-                d.macro_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
-                d.macro_view.emplace(*d.macro_storage, nx, ny, nz, per_x, per_y, per_z);
-            }
-            if (has_force) {
-                d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
-                d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
-            }
-            return d;
-        }
-
-        Distribution& add_state(
-            RepresentationKind kind,
-            const std::string& name, LatticeTag lattice,
-            bool has_force, bool has_macro)
-        {
-            if (kind == RepresentationKind::Moment)
-                return add_moment_distribution(name, lattice, has_force);
-            ASSERT_ENSURE(kind == RepresentationKind::Pdf,
-                          InvalidArgument, "representation",
-                          "add_state: unsupported representation");
-            return add_fluid_distribution(name, lattice, has_force, has_macro);
-        }
-
-        /// Allocate moment storage for a block.  Moments carry density,
-        /// velocity and the deviatoric second moment in one buffer, so no PDF
-        /// or separate macro field is created here.
-        Distribution &add_moment_distribution(const std::string &name, LatticeTag lattice,
-                                              bool has_force = false)
-        {
-            const core::Index num_nodes = nx * ny * nz;
-            auto& d = distributions.emplace_back();
-            d.name = name;
-            d.lattice_tag = lattice;
-            d.representation = RepresentationKind::Moment;
-            d.has_macro_fields = true;
-            d.has_force_field = has_force;
-
-            switch (lattice_d(lattice))
+            Distribution &add_fluid_distribution(const std::string &name, LatticeTag lattice,
+                                                 bool has_force, bool has_macro)
             {
-            case 2:
-                d.moment_storage.emplace<
-                    opencal::representation::moment::MomentStateStorage<2>>(
-                    num_nodes);
-                break;
-            case 3:
-                d.moment_storage.emplace<
-                    opencal::representation::moment::MomentStateStorage<3>>(
-                    num_nodes);
-                break;
-            default:
-                ASSERT_ENSURE(false, InvalidArgument, "lattice",
-                              "moment storage needs a 2D or 3D lattice");
-            }
-            if (has_force)
-            {
-                d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
-                d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
-            }
-            return d;
-        }
+                core::Index num_nodes = nx * ny * nz;
+                auto &d = distributions.emplace_back();
+                d.name = name;
+                d.lattice_tag = lattice;
+                d.has_macro_fields = has_macro;
+                d.has_force_field = has_force;
 
-        Distribution& add_scalar_distribution(
-            const std::string& name, LatticeTag lattice,
-            const std::vector<std::string>& scalar_fields,
-            bool has_force, bool has_macro)
-        {
-            auto& d = add_fluid_distribution(name, lattice, has_force, has_macro);
-            core::Index num_nodes = nx * ny * nz;
-            for (auto& sf : scalar_fields) {
-                auto st = std::make_shared<domain::FieldStorage>(num_nodes, 1);
-                d.scalar_views.emplace(sf, opencal::representation::pdf::ScalarView(*st, nx, ny, nz, per_x, per_y, per_z));
-                d.scalar_storages.push_back(std::move(st));
+                d.state = std::make_unique<opencal::representation::pdf::PdfStateStorage>(
+                    lattice, num_nodes, nx, ny, nz, per_x, per_y, per_z);
+
+                if (has_macro)
+                {
+                    d.macro_storage = std::make_shared<domain::FieldStorage>(num_nodes, 4);
+                    d.macro_view.emplace(*d.macro_storage, nx, ny, nz, per_x, per_y, per_z);
+                }
+                if (has_force)
+                {
+                    d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
+                    d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
+                }
+                return d;
             }
-            return d;
-        }
+
+            Distribution &add_state(RepresentationKind kind, const std::string &name,
+                                    LatticeTag lattice, bool has_force, bool has_macro)
+            {
+                if (kind == RepresentationKind::Moment)
+                    return add_moment_distribution(name, lattice, has_force);
+                ASSERT_ENSURE(kind == RepresentationKind::Pdf, InvalidArgument, "representation",
+                              "add_state: unsupported representation");
+                return add_fluid_distribution(name, lattice, has_force, has_macro);
+            }
+
+            /// Allocate moment storage for a block.  Moments carry density,
+            /// velocity and the deviatoric second moment in one buffer, so no PDF
+            /// or separate macro field is created here.
+            Distribution &add_moment_distribution(const std::string &name, LatticeTag lattice,
+                                                  bool has_force = false)
+            {
+                const core::Index num_nodes = nx * ny * nz;
+                auto &d = distributions.emplace_back();
+                d.name = name;
+                d.lattice_tag = lattice;
+                d.representation = RepresentationKind::Moment;
+                d.has_macro_fields = true;
+                d.has_force_field = has_force;
+
+                switch (lattice_d(lattice))
+                {
+                case 2:
+                    d.moment_storage
+                        .emplace<opencal::representation::moment::MomentStateStorage<2>>(num_nodes);
+                    break;
+                case 3:
+                    d.moment_storage
+                        .emplace<opencal::representation::moment::MomentStateStorage<3>>(num_nodes);
+                    break;
+                default:
+                    ASSERT_ENSURE(false, InvalidArgument, "lattice",
+                                  "moment storage needs a 2D or 3D lattice");
+                }
+                if (has_force)
+                {
+                    d.force_storage = std::make_shared<domain::FieldStorage>(num_nodes, 3);
+                    d.force_view.emplace(*d.force_storage, nx, ny, nz, per_x, per_y, per_z);
+                }
+                return d;
+            }
+
+            Distribution &add_scalar_distribution(const std::string &name, LatticeTag lattice,
+                                                  const std::vector<std::string> &scalar_fields,
+                                                  bool has_force, bool has_macro)
+            {
+                auto &d = add_fluid_distribution(name, lattice, has_force, has_macro);
+                core::Index num_nodes = nx * ny * nz;
+                for (auto &sf : scalar_fields)
+                {
+                    auto st = std::make_shared<domain::FieldStorage>(num_nodes, 1);
+                    d.scalar_views.emplace(sf, opencal::representation::pdf::ScalarView(
+                                                   *st, nx, ny, nz, per_x, per_y, per_z));
+                    d.scalar_storages.push_back(std::move(st));
+                }
+                return d;
+            }
         };
 
         // =========================================================================
@@ -417,10 +426,10 @@ namespace opencal
         {
             ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
                           "assembly has no local block");
-            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed,
-                          "Assembly.blocks",
+            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed, "Assembly.blocks",
                           "this code path is not parameterized per block, but the "
-                          "rank owns " + std::to_string(blocks.size()) + " blocks");
+                          "rank owns " +
+                              std::to_string(blocks.size()) + " blocks");
             return blocks.front();
         }
 
@@ -428,10 +437,10 @@ namespace opencal
         {
             ASSERT_ENSURE(!blocks.empty(), InvalidArgument, "Assembly.blocks",
                           "assembly has no local block");
-            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed,
-                          "Assembly.blocks",
+            ASSERT_ENSURE(blocks.size() == 1, ConfigValidationFailed, "Assembly.blocks",
                           "this code path is not parameterized per block, but the "
-                          "rank owns " + std::to_string(blocks.size()) + " blocks");
+                          "rank owns " +
+                              std::to_string(blocks.size()) + " blocks");
             return blocks.front();
         }
 

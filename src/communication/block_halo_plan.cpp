@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/communication/block_halo_plan.hpp>
+
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>

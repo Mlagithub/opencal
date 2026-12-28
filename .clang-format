@@ -1,13 +1,67 @@
+# OpenCAL C++/CUDA 格式基线。
+# 工具版本固定为 clang-format 22.1.3：不同版本对 base style 默认值和部分选项的处理不同，
+# 本地与 CI 必须使用同一版本；升级版本需单独提交并做一次全仓重排。
+# 门禁只检查本次变更涉及的行（新文件整文件检查），未触达的旧代码不会被重排。
 BasedOnStyle: Microsoft
+
 Language: Cpp
 Standard: c++17
+
+# 缩进与列宽
 IndentWidth: 4
 TabWidth: 4
 UseTab: Never
 ColumnLimit: 100
+LineEnding: LF
+
+# 大括号与命名空间
 BreakBeforeBraces: Allman
+NamespaceIndentation: All
+
+# 短语句保持展开，避免压缩后可读性下降与差异噪音
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
-NamespaceIndentation: All
-SortIncludes: Never
+
+# 以下选项原本继承 base style 默认值，显式写出以冻结行为、避免换版本后结果漂移
+DerivePointerAlignment: false
+PointerAlignment: Right
+QualifierAlignment: Leave
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+InsertNewlineAtEOF: true
+FixNamespaceComments: true
+MaxEmptyLinesToKeep: 1
+
+# 注释只重排缩进、不重排文本：clang-format 以 UTF-8 字节计算注释列宽，自动折行会把
+# 中文段落折成远窄于预期的行并打散手工分行，本仓库注释以中文为主
+ReflowComments: IndentOnly
+
+# include 分组顺序：项目头 -> 第一方支撑库（contrib 下自研子模块）-> 第三方库 -> CUDA SDK
+# -> MPI/OpenMP -> C 系统与平台头 -> C++ 标准库 -> 其他，组间空一行，组内按字典序。
+# 各子模块通过各自的 include/ 目录暴露头文件，路径里不含 contrib/，且对外头名不统一
+# （logStream 目录对应 logstream/，metis 为扁平 metis.h），只能按实际头名列举。
+# 排序不会跨越 #if/#endif 边界，也不会合并被代码或注释隔开的块。
+# 源文件与同名头文件按 MainIncludeChar 规则始终排在最前，先验证头文件自包含。
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+MainIncludeChar: Any
+IncludeCategories:
+  - Regex: '^<OpenCAL/'
+    Priority: 1
+  - Regex: '^<(assertor|compi|configweave|logstream|paramweave|serializer|stlcompat)/'
+    Priority: 2
+  - Regex: '^<(gtest|yaml-cpp)/'
+    Priority: 3
+  - Regex: '^<metis\.h>'
+    Priority: 3
+  - Regex: '^<(cuda|cub|thrust|cooperative_groups)[_/]'
+    Priority: 4
+  - Regex: '^<(mpi|omp)\.h>'
+    Priority: 5
+  - Regex: '^<[a-z0-9_]+\.h>'
+    Priority: 6
+  - Regex: '^<[a-z0-9_]+>'
+    Priority: 7
+  - Regex: '.*'
+    Priority: 8

@@ -11,10 +11,10 @@
 //  still addresses the buffer it was created from, which is now the next
 //  layer.
 
-#include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/any_field_view.hpp>
 #include <OpenCAL/domain/storage_codec.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
 
 #include <type_traits>
 
@@ -24,10 +24,9 @@ namespace opencal::representation::moment
     using core::Index;
     using core::real_t;
 
-    template <int D, class MacroT = real_t, class PiT = real_t>
-    class MomentView
+    template <int D, class MacroT = real_t, class PiT = real_t> class MomentView
     {
-    public:
+      public:
         using layout = MomentLayout<D>;
         using macro_codec_t = domain::ValueCodec<MacroT>;
         using pi_codec_t = domain::ValueCodec<PiT>;
@@ -37,17 +36,17 @@ namespace opencal::representation::moment
         MomentView(MomentState<D, MacroT, PiT> &state,
                    const macro_params_t &macro_params = macro_params_t{},
                    const pi_params_t &pi_params = pi_params_t{})
-            : macro_(state.macro.data()),
-              pi_(state.pi.data()),
-              macro_stride_(state.macro.padded_nodes()),
-              pi_stride_(state.pi.padded_nodes()),
-              num_nodes_(state.macro.num_nodes()),
-              macro_params_(macro_params),
+            : macro_(state.macro.data()), pi_(state.pi.data()),
+              macro_stride_(state.macro.padded_nodes()), pi_stride_(state.pi.padded_nodes()),
+              num_nodes_(state.macro.num_nodes()), macro_params_(macro_params),
               pi_params_(pi_params)
         {
         }
 
-        Index num_nodes() const { return num_nodes_; }
+        Index num_nodes() const
+        {
+            return num_nodes_;
+        }
 
         real_t rho(Index i) const
         {
@@ -56,17 +55,14 @@ namespace opencal::representation::moment
 
         real_t u(Index i, int d) const
         {
-            return macro_codec_t::load(
-                macro_[static_cast<Index>(d + 1) * macro_stride_ + i],
-                macro_params_);
+            return macro_codec_t::load(macro_[static_cast<Index>(d + 1) * macro_stride_ + i],
+                                       macro_params_);
         }
 
         /// Component c of Pi (see MomentLayout::pi_index for the ordering).
         real_t pi(Index i, int c) const
         {
-            return pi_codec_t::load(
-                pi_[static_cast<Index>(c) * pi_stride_ + i],
-                pi_params_);
+            return pi_codec_t::load(pi_[static_cast<Index>(c) * pi_stride_ + i], pi_params_);
         }
 
         /// Symmetric pair (a, b) of Pi.
@@ -115,8 +111,7 @@ namespace opencal::representation::moment
 
         void set_pi(Index i, int c, real_t v)
         {
-            pi_[static_cast<Index>(c) * pi_stride_ + i] =
-                pi_codec_t::store(v, pi_params_);
+            pi_[static_cast<Index>(c) * pi_stride_ + i] = pi_codec_t::store(v, pi_params_);
         }
 
         void set_pi(Index i, int a, int b, real_t v)
@@ -142,8 +137,7 @@ namespace opencal::representation::moment
         /// rather than exporting garbage.
         const core::real_t *component_data(int c) const
         {
-            static_assert(std::is_same_v<MacroT, core::real_t> &&
-                              std::is_same_v<PiT, core::real_t>,
+            static_assert(std::is_same_v<MacroT, core::real_t> && std::is_same_v<PiT, core::real_t>,
                           "exporting a moment view needs compute-precision "
                           "elements; decode quantized storage first");
             if (c < layout::n_macro)
@@ -157,8 +151,7 @@ namespace opencal::representation::moment
         /// compute precision.
         core::real_t *mutable_component_data(int c)
         {
-            static_assert(std::is_same_v<MacroT, core::real_t> &&
-                              std::is_same_v<PiT, core::real_t>,
+            static_assert(std::is_same_v<MacroT, core::real_t> && std::is_same_v<PiT, core::real_t>,
                           "batched writes need compute-precision elements; "
                           "decode quantized storage first");
             if (c < layout::n_macro)
@@ -169,10 +162,9 @@ namespace opencal::representation::moment
         static const char *component_name(int c)
         {
             static const char *const macro_names[4] = {"rho", "ux", "uy", "uz"};
-            static const char *const pi_names_2d[3] = {"pi_xx", "pi_xy",
-                                                       "pi_yy"};
-            static const char *const pi_names_3d[6] = {
-                "pi_xx", "pi_xy", "pi_xz", "pi_yy", "pi_yz", "pi_zz"};
+            static const char *const pi_names_2d[3] = {"pi_xx", "pi_xy", "pi_yy"};
+            static const char *const pi_names_3d[6] = {"pi_xx", "pi_xy", "pi_xz",
+                                                       "pi_yy", "pi_yz", "pi_zz"};
 
             if (c < 0)
                 return "unknown";
@@ -188,13 +180,16 @@ namespace opencal::representation::moment
         }
 
         /// One vector group: components 1..D are the velocity.
-        static constexpr int num_vec_groups() { return 1; }
+        static constexpr int num_vec_groups()
+        {
+            return 1;
+        }
         static domain::VecGroupInfo vec_group(int)
         {
             return {"Velocity", 1, 2, D == 3 ? 3 : -1};
         }
 
-    private:
+      private:
         MacroT *macro_; // component 0 = rho, components 1..D = velocity
         PiT *pi_;       // upper triangle of Pi
         Index macro_stride_;

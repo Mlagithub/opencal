@@ -15,9 +15,9 @@
 
 #include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/communication/gpu_halo_stream.hpp>
+#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/core/types.hpp>
 
 #include <cuda_runtime.h>
 

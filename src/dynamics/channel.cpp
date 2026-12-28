@@ -3,12 +3,14 @@
 // ============================================================================
 
 #include <OpenCAL/dynamics/channel.hpp>
+
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <string>
 
-namespace opencal::dynamics {
+namespace opencal::dynamics
+{
 
     namespace
     {

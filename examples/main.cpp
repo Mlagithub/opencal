@@ -1,16 +1,23 @@
 #include <OpenCAL/OpenCAL.hpp>
+
 #include <filesystem>
 
-int main(int argc, char* argv[]) {
+int main(int argc, char *argv[])
+{
     using namespace opencal;
 
     // RAII: initialises MPI (if available), finalises on scope exit
     communication::MpiEnvironment mpi_env;
 
     io::CliArgs args(argc, argv);
-    if (args.help()) { args.print_help(); return 0; }
+    if (args.help())
+    {
+        args.print_help();
+        return 0;
+    }
 
-    try {
+    try
+    {
         paramweave::Parameter params;
         params.load(args.config_path(), args.overrides());
 
@@ -22,7 +29,9 @@ int main(int argc, char* argv[]) {
         auto sim = Simulation::init(params.view(), case_name, args.output_dir());
         sim.run();
         return 0;
-    } catch (const std::exception& e) {
+    }
+    catch (const std::exception &e)
+    {
         OPENCAL_ERROR(e.what());
         return 1;
     }

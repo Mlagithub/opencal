@@ -9,51 +9,51 @@
 #include <utility>
 #include <vector>
 
-namespace opencal::decomposition {
-
-// ============================================================================
-//  Helper: count fluid nodes in a block
-// ============================================================================
-
-// ============================================================================
-//  GreedyBalancer::assign
-// ============================================================================
-
-std::vector<std::vector<core::Index>> GreedyBalancer::assign(
-    const domain::BlockForest& forest,
-    int mpi_size,
-    const BlockWeights& weights) const
+namespace opencal::decomposition
 {
-    const auto& blocks = forest.blocks();
 
-    // 1. Compute weight per block
-    using WeightedBlock = std::pair<core::Index, core::Index>;  // (id, weight)
-    std::vector<WeightedBlock> weighted;
-    weighted.reserve(blocks.size());
-    for (std::size_t i = 0; i < blocks.size(); ++i) {
-        const core::Index w = weights.empty() ? core::Index(1) : weights[i];
-        weighted.emplace_back(blocks[i]->block_id(), w);
+    // ============================================================================
+    //  Helper: count fluid nodes in a block
+    // ============================================================================
+
+    // ============================================================================
+    //  GreedyBalancer::assign
+    // ============================================================================
+
+    std::vector<std::vector<core::Index>> GreedyBalancer::assign(const domain::BlockForest &forest,
+                                                                 int mpi_size,
+                                                                 const BlockWeights &weights) const
+    {
+        const auto &blocks = forest.blocks();
+
+        // 1. Compute weight per block
+        using WeightedBlock = std::pair<core::Index, core::Index>; // (id, weight)
+        std::vector<WeightedBlock> weighted;
+        weighted.reserve(blocks.size());
+        for (std::size_t i = 0; i < blocks.size(); ++i)
+        {
+            const core::Index w = weights.empty() ? core::Index(1) : weights[i];
+            weighted.emplace_back(blocks[i]->block_id(), w);
+        }
+
+        // 2. Sort descending by weight (heavy blocks first → reduces fragmentation)
+        std::sort(weighted.begin(), weighted.end(),
+                  [](const WeightedBlock &a, const WeightedBlock &b)
+                  { return a.second > b.second; });
+
+        // 3. Greedy: assign each block to the currently lightest rank
+        std::vector<core::Index> rank_weights(static_cast<std::size_t>(mpi_size), 0);
+        std::vector<std::vector<core::Index>> rank_blocks(static_cast<std::size_t>(mpi_size));
+
+        for (auto &[bid, w] : weighted)
+        {
+            auto min_it = std::min_element(rank_weights.begin(), rank_weights.end());
+            int target = static_cast<int>(std::distance(rank_weights.begin(), min_it));
+            rank_blocks[static_cast<std::size_t>(target)].push_back(bid);
+            rank_weights[static_cast<std::size_t>(target)] += w;
+        }
+
+        return rank_blocks;
     }
-
-    // 2. Sort descending by weight (heavy blocks first → reduces fragmentation)
-    std::sort(weighted.begin(), weighted.end(),
-              [](const WeightedBlock& a, const WeightedBlock& b) {
-                  return a.second > b.second;
-              });
-
-    // 3. Greedy: assign each block to the currently lightest rank
-    std::vector<core::Index> rank_weights(static_cast<std::size_t>(mpi_size), 0);
-    std::vector<std::vector<core::Index>> rank_blocks(
-        static_cast<std::size_t>(mpi_size));
-
-    for (auto& [bid, w] : weighted) {
-        auto min_it = std::min_element(rank_weights.begin(), rank_weights.end());
-        int target = static_cast<int>(std::distance(rank_weights.begin(), min_it));
-        rank_blocks[static_cast<std::size_t>(target)].push_back(bid);
-        rank_weights[static_cast<std::size_t>(target)] += w;
-    }
-
-    return rank_blocks;
-}
 
 } // namespace opencal::decomposition

@@ -15,6 +15,7 @@
 //  FieldStorage names the default instantiation: compute precision, unpacked.
 
 #include <OpenCAL/core/types.hpp>
+
 #include <algorithm>
 #include <memory>
 #include <vector>
@@ -22,44 +23,62 @@
 namespace opencal::domain
 {
 
-    template <class StorageT = core::real_t>
-    class BasicFieldStorage
+    template <class StorageT = core::real_t> class BasicFieldStorage
     {
-    public:
+      public:
         using storage_t = StorageT;
 
         BasicFieldStorage(core::Index num_nodes, core::Index num_components,
                           StorageT init = StorageT{}, core::Index align = 1)
-            : num_nodes_(num_nodes),
-              padded_nodes_(round_up(num_nodes, align)),
-              num_components_(num_components),
-              data_(padded_nodes_ * num_components, init)
+            : num_nodes_(num_nodes), padded_nodes_(round_up(num_nodes, align)),
+              num_components_(num_components), data_(padded_nodes_ * num_components, init)
         {
         }
 
-        core::Index num_nodes() const { return num_nodes_; }
+        core::Index num_nodes() const
+        {
+            return num_nodes_;
+        }
         /// Padded per-component stride (>= num_nodes(); equal when align == 1).
-        core::Index padded_nodes() const { return padded_nodes_; }
-        core::Index num_components() const { return num_components_; }
+        core::Index padded_nodes() const
+        {
+            return padded_nodes_;
+        }
+        core::Index num_components() const
+        {
+            return num_components_;
+        }
 
         /// Raw pointer to the flat buffer (component-major, padded stride).
-        StorageT *data() { return data_.data(); }
-        const StorageT *data() const { return data_.data(); }
+        StorageT *data()
+        {
+            return data_.data();
+        }
+        const StorageT *data() const
+        {
+            return data_.data();
+        }
 
         /// Pointer to the start of component c.
-        StorageT *component(core::Index c) { return data() + c * padded_nodes_; }
+        StorageT *component(core::Index c)
+        {
+            return data() + c * padded_nodes_;
+        }
         const StorageT *component(core::Index c) const
         {
             return data() + c * padded_nodes_;
         }
 
-        void fill(StorageT val) { std::fill(data_.begin(), data_.end(), val); }
+        void fill(StorageT val)
+        {
+            std::fill(data_.begin(), data_.end(), val);
+        }
         void fill(core::Index c, StorageT val)
         {
             std::fill_n(component(c), padded_nodes_, val);
         }
 
-    private:
+      private:
         static core::Index round_up(core::Index n, core::Index a)
         {
             return (a <= 1) ? n : ((n + a - 1) / a) * a;
@@ -74,15 +93,15 @@ namespace opencal::domain
     /// Default instantiation: compute precision, unpacked.
     using FieldStorage = BasicFieldStorage<core::real_t>;
 
-    template <class StorageT>
-    using FieldStorageT = BasicFieldStorage<StorageT>;
+    template <class StorageT> using FieldStorageT = BasicFieldStorage<StorageT>;
 
     template <class StorageT>
-    std::shared_ptr<BasicFieldStorage<StorageT>> make_field_storage(
-        core::Index num_nodes, core::Index num_components, core::Index align = 1)
+    std::shared_ptr<BasicFieldStorage<StorageT>> make_field_storage(core::Index num_nodes,
+                                                                    core::Index num_components,
+                                                                    core::Index align = 1)
     {
-        return std::make_shared<BasicFieldStorage<StorageT>>(
-            num_nodes, num_components, StorageT{}, align);
+        return std::make_shared<BasicFieldStorage<StorageT>>(num_nodes, num_components, StorageT{},
+                                                             align);
     }
 
 } // namespace opencal::domain

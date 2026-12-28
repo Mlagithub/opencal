@@ -27,10 +27,9 @@
 namespace opencal::io::moment
 {
 
-    template <int D>
-    class ForceCsvWriter
+    template <int D> class ForceCsvWriter
     {
-    public:
+      public:
         explicit ForceCsvWriter(std::string path, int precision = 12)
             : path_(std::move(path)), precision_(precision),
               out_(path_, std::ios::binary | std::ios::trunc)
@@ -40,8 +39,7 @@ namespace opencal::io::moment
             out_ << std::setprecision(precision_);
         }
 
-        void write(std::uint64_t step,
-                   const domain::ForceAccumulator<D> &force)
+        void write(std::uint64_t step, const domain::ForceAccumulator<D> &force)
         {
             const std::size_t zones = force.num_zones();
             if (!header_written_)
@@ -51,31 +49,33 @@ namespace opencal::io::moment
             }
             else if (zones != zones_)
             {
-                throw std::runtime_error(
-                    "ForceCsvWriter: zone count changed after the header");
+                throw std::runtime_error("ForceCsvWriter: zone count changed after the header");
             }
 
             const auto total = force.coefficients();
-            out_ << step << ',' << total.cd << ',' << total.cl << ','
-                 << total.cm;
+            out_ << step << ',' << total.cd << ',' << total.cl << ',' << total.cm;
 
             for (std::size_t z = 0; z < zones; ++z)
             {
-                const auto c =
-                    force.zone_coefficients(static_cast<int>(z));
+                const auto c = force.zone_coefficients(static_cast<int>(z));
                 out_ << ',' << c.cd << ',' << c.cl << ',' << c.cm;
             }
             out_ << '\n';
 
             if (!out_)
-                throw std::runtime_error("ForceCsvWriter: write failed for " +
-                                         path_);
+                throw std::runtime_error("ForceCsvWriter: write failed for " + path_);
         }
 
-        void flush() { out_.flush(); }
-        const std::string &path() const { return path_; }
+        void flush()
+        {
+            out_.flush();
+        }
+        const std::string &path() const
+        {
+            return path_;
+        }
 
-    private:
+      private:
         void write_header(std::size_t zones)
         {
             out_ << "step,cd,cl,cm";

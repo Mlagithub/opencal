@@ -1,13 +1,14 @@
 #pragma once
 
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/types.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/lattice_index.hpp>
+#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
-#include <OpenCAL/core/config.hpp>
+
 #include <array>
 #include <cassert>
 #include <cstdint>

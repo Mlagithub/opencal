@@ -18,7 +18,10 @@
 !mkdocs.yml
 !AGENT.md
 !.clang-format
+!.clang-format-ignore
 !.clang-tidy
+!.editorconfig
+!.gitattributes
 !.github/
 !.github/**
 

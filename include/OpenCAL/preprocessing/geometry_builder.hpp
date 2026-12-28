@@ -47,16 +47,17 @@ namespace opencal::preprocessing
         /// BVH-backed inside test, so link detection stays O(log M) per query.
         class VoxelIndicator final : public IGeometryIndicator
         {
-        public:
-            explicit VoxelIndicator(const Voxelizer &voxelizer)
-                : voxelizer_(voxelizer) {}
+          public:
+            explicit VoxelIndicator(const Voxelizer &voxelizer) : voxelizer_(voxelizer)
+            {
+            }
 
             bool is_inside(const core::Vector<core::real_t, 3> &p) const override
             {
                 return voxelizer_.is_inside(p);
             }
 
-        private:
+          private:
             const Voxelizer &voxelizer_;
         };
 
@@ -64,12 +65,11 @@ namespace opencal::preprocessing
 
     /// Classify nodes from an implicit/CSG indicator and detect cut links.
     template <typename Lattice = core::lattice::D2Q9>
-    GeometryData build_geometry(
-        const IGeometryIndicator &indicator,
-        core::Index nx, core::Index ny, core::Index nz,
-        const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
-        const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        NodeFlag flag = NodeFlag::SOLID_CURVED)
+    GeometryData build_geometry(const IGeometryIndicator &indicator, core::Index nx, core::Index ny,
+                                core::Index nz,
+                                const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
+                                const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
+                                NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         domain::FlagField flags(nx * ny * nz);
 
@@ -89,8 +89,7 @@ namespace opencal::preprocessing
             }
         }
 
-        LinkDetector<Lattice> detector(flags, indicator, nx, ny, nz,
-                                       domain_min, dx);
+        LinkDetector<Lattice> detector(flags, indicator, nx, ny, nz, domain_min, dx);
         auto cut_links = detector.detect();
         return GeometryData{std::move(flags), std::move(cut_links)};
     }
@@ -99,11 +98,9 @@ namespace opencal::preprocessing
     /// Voxelization and inside queries both use the BVH.
     template <typename Lattice = core::lattice::D2Q9>
     GeometryData build_geometry_from_mesh(
-        const std::vector<Triangle> &triangles,
-        core::Index nx, core::Index ny, core::Index nz,
+        const std::vector<Triangle> &triangles, core::Index nx, core::Index ny, core::Index nz,
         const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
-        const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        NodeFlag flag = NodeFlag::SOLID_CURVED)
+        const core::Vector<core::real_t, 3> &dx = {1, 1, 1}, NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         BVH bvh(triangles);
         Voxelizer voxelizer(bvh);
@@ -112,8 +109,7 @@ namespace opencal::preprocessing
         domain::FlagField flags(nx * ny * nz);
         voxelizer.voxelize(flags, nx, ny, nz, domain_min, dx, flag);
 
-        LinkDetector<Lattice> detector(flags, indicator, nx, ny, nz,
-                                       domain_min, dx);
+        LinkDetector<Lattice> detector(flags, indicator, nx, ny, nz, domain_min, dx);
         auto cut_links = detector.detect();
         return GeometryData{std::move(flags), std::move(cut_links)};
     }
@@ -126,13 +122,10 @@ namespace opencal::preprocessing
     /// written by a prescribed boundary rather than by the wall correction.
     template <typename Lattice = core::lattice::D2Q9>
     std::vector<core::SurfaceData> build_staircase_links(
-        core::span<const std::uint8_t> solid,
-        core::Index nx, core::Index ny, core::Index nz,
-        const std::array<bool, 3> &periodic = {false, false, false},
-        std::int16_t zone_id = 0)
+        core::span<const std::uint8_t> solid, core::Index nx, core::Index ny, core::Index nz,
+        const std::array<bool, 3> &periodic = {false, false, false}, std::int16_t zone_id = 0)
     {
-        return LinkDetector<Lattice>::detect_half_way(
-            solid, nx, ny, nz, periodic, zone_id);
+        return LinkDetector<Lattice>::detect_half_way(solid, nx, ny, nz, periodic, zone_id);
     }
 
     /// Read a binary STL solid and produce the same artifacts as the mesh path.
@@ -140,15 +133,12 @@ namespace opencal::preprocessing
     /// extruded surface so every lattice site lies inside the slab.
     template <typename Lattice = core::lattice::D2Q9>
     GeometryData build_geometry_from_stl_file(
-        const std::string &filename,
-        core::Index nx, core::Index ny, core::Index nz,
+        const std::string &filename, core::Index nx, core::Index ny, core::Index nz,
         const core::Vector<core::real_t, 3> &domain_min = {0, 0, 0},
-        const core::Vector<core::real_t, 3> &dx = {1, 1, 1},
-        NodeFlag flag = NodeFlag::SOLID_CURVED)
+        const core::Vector<core::real_t, 3> &dx = {1, 1, 1}, NodeFlag flag = NodeFlag::SOLID_CURVED)
     {
         const auto stl = STLParser::parse_binary(filename);
-        return build_geometry_from_mesh<Lattice>(stl.triangles, nx, ny, nz,
-                                                 domain_min, dx, flag);
+        return build_geometry_from_mesh<Lattice>(stl.triangles, nx, ny, nz, domain_min, dx, flag);
     }
 
 } // namespace opencal::preprocessing

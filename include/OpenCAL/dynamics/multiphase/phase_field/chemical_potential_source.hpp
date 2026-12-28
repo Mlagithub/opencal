@@ -27,72 +27,82 @@
 // ============================================================================
 
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/collision_concepts.hpp>
 
-namespace opencal::dynamics {
+namespace opencal::dynamics
+{
 
-template <typename Lattice>
-struct ChemicalPotentialSource {
-    static constexpr bool is_scalar = true;
-    static constexpr ForceVariant variant = ForceVariant::ChemicalPotential;
-
-    core::real_t M;  // Allen-Cahn mobility
-
-    OPENCAL_HOST_DEV ChemicalPotentialSource() : M(core::real_t(0.1)) {}
-    explicit OPENCAL_HOST_DEV ChemicalPotentialSource(core::real_t M_) : M(M_) {}
-
-    /// Apply Allen-Cahn sharpening flux source.
-    ///
-    /// @param force[]  Pre-computed λ n vector (λ times interface normal).
-    ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|.
-    ///                 When the channel is bound, λ n is read from
-    ///                 ChannelStorage instead.
-    /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
-    /// @param idx      Flat node index.
-    /// @param channels ChannelStorage for reading λ n (may be nullptr).
-    OPENCAL_HOST_DEV void apply_source_term(
-        const core::real_t /*f_in*/[],
-        core::real_t /*phi*/,
-        const core::real_t /*u*/[],
-        const core::real_t force[],
-        core::real_t omega,
-        core::real_t f_out[],
-        [[maybe_unused]] core::Index idx = 0,
-        [[maybe_unused]] const ChannelStorage* channels = nullptr) const
+    template <typename Lattice> struct ChemicalPotentialSource
     {
-        constexpr int Q = Lattice::Q;
-        constexpr int D = Lattice::D;
-        core::real_t cs2 = Lattice::cs_sq;
-        core::real_t prefactor = -M * omega / cs2;
+        static constexpr bool is_scalar = true;
+        static constexpr ForceVariant variant = ForceVariant::ChemicalPotential;
 
-        // Resolve λn from channels (each component d occupies its own slot
-        // allocated by the channel registry), falling back to force[] if the
-        // channel is not bound.
-        core::real_t lambda_n[D];
-        if (channels) {
-            for (int d = 0; d < D; ++d) {
-                const core::real_t* ptr = channels->in_ptr<channel::LambdaN<D>>(d);
-                lambda_n[d] = ptr ? ptr[idx] : force[d];
-            }
-        } else {
-            for (int d = 0; d < D; ++d) lambda_n[d] = force[d];
+        core::real_t M; // Allen-Cahn mobility
+
+        OPENCAL_HOST_DEV ChemicalPotentialSource() : M(core::real_t(0.1))
+        {
+        }
+        explicit OPENCAL_HOST_DEV ChemicalPotentialSource(core::real_t M_) : M(M_)
+        {
         }
 
-        #pragma unroll
-        for (int i = 0; i < Q; ++i) {
-            core::real_t c_dot_ln = 0;
-            #pragma unroll
-            for (int d = 0; d < D; ++d) {
-                core::real_t ln_d = lambda_n[d];
-                if (std::isnan(ln_d) || std::isinf(ln_d)) ln_d = core::real_t(0);
-                c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * ln_d;
+        /// Apply Allen-Cahn sharpening flux source.
+        ///
+        /// @param force[]  Pre-computed λ n vector (λ times interface normal).
+        ///                 force[d] = λ · n_d = λ · (∂_d φ) / |∇φ|.
+        ///                 When the channel is bound, λ n is read from
+        ///                 ChannelStorage instead.
+        /// @param omega    Relaxation frequency ω_φ = 1/τ_φ
+        /// @param idx      Flat node index.
+        /// @param channels ChannelStorage for reading λ n (may be nullptr).
+        OPENCAL_HOST_DEV void apply_source_term(
+            const core::real_t /*f_in*/[], core::real_t /*phi*/, const core::real_t /*u*/[],
+            const core::real_t force[], core::real_t omega, core::real_t f_out[],
+            [[maybe_unused]] core::Index idx = 0,
+            [[maybe_unused]] const ChannelStorage *channels = nullptr) const
+        {
+            constexpr int Q = Lattice::Q;
+            constexpr int D = Lattice::D;
+            core::real_t cs2 = Lattice::cs_sq;
+            core::real_t prefactor = -M * omega / cs2;
+
+            // Resolve λn from channels (each component d occupies its own slot
+            // allocated by the channel registry), falling back to force[] if the
+            // channel is not bound.
+            core::real_t lambda_n[D];
+            if (channels)
+            {
+                for (int d = 0; d < D; ++d)
+                {
+                    const core::real_t *ptr = channels->in_ptr<channel::LambdaN<D>>(d);
+                    lambda_n[d] = ptr ? ptr[idx] : force[d];
+                }
             }
-            core::real_t source = Lattice::w_at(i) * prefactor * c_dot_ln;
-            if (std::isnan(source) || std::isinf(source)) source = core::real_t(0);
-            f_out[i] += source;
+            else
+            {
+                for (int d = 0; d < D; ++d)
+                    lambda_n[d] = force[d];
+            }
+
+#pragma unroll
+            for (int i = 0; i < Q; ++i)
+            {
+                core::real_t c_dot_ln = 0;
+#pragma unroll
+                for (int d = 0; d < D; ++d)
+                {
+                    core::real_t ln_d = lambda_n[d];
+                    if (std::isnan(ln_d) || std::isinf(ln_d))
+                        ln_d = core::real_t(0);
+                    c_dot_ln += static_cast<core::real_t>(Lattice::c_at(i, d)) * ln_d;
+                }
+                core::real_t source = Lattice::w_at(i) * prefactor * c_dot_ln;
+                if (std::isnan(source) || std::isinf(source))
+                    source = core::real_t(0);
+                f_out[i] += source;
+            }
         }
-    }
-};
+    };
 
 } // namespace opencal::dynamics

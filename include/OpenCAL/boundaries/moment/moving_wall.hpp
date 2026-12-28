@@ -21,23 +21,34 @@ namespace opencal::boundaries::moment
     template <int D, class MacroT = core::real_t, class PiT = core::real_t>
     class MovingWall final : public IMomentBoundary<D, MacroT, PiT>
     {
-    public:
+      public:
         using base_t = IMomentBoundary<D, MacroT, PiT>;
 
         explicit MovingWall(const BoundarySpec &spec)
-            : zone_(spec.zone_id), velocity_(spec.velocity) {}
+            : zone_(spec.zone_id), velocity_(spec.velocity)
+        {
+        }
 
-        const char *name() const override { return "MovingWall"; }
+        const char *name() const override
+        {
+            return "MovingWall";
+        }
 
-        std::int16_t zone_id() const { return zone_; }
-        const std::array<core::real_t, 3> &velocity() const { return velocity_; }
+        std::int16_t zone_id() const
+        {
+            return zone_;
+        }
+        const std::array<core::real_t, 3> &velocity() const
+        {
+            return velocity_;
+        }
 
         static std::unique_ptr<base_t> make(const BoundarySpec &spec)
         {
             return std::make_unique<MovingWall>(spec);
         }
 
-    private:
+      private:
         std::int16_t zone_;
         std::array<core::real_t, 3> velocity_;
     };

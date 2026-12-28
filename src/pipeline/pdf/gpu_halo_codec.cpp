@@ -15,6 +15,7 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
+
 #include <OpenCAL/communication/halo_pack.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/io/logger.hpp>

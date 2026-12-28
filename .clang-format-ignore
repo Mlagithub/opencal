@@ -1,0 +1,5 @@
+# 第三方子模块与构建目录不参与格式化。
+# 语法与 .gitignore 相同；clang-format 18 及以上版本支持该文件。
+contrib/**
+build/**
+build-*/**

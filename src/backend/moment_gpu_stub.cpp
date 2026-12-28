@@ -11,16 +11,17 @@
 
 #if !defined(OPENCAL_ENABLE_CUDA)
 
-namespace opencal::backend {
-
-std::unique_ptr<MomentGpuEngine> make_moment_gpu_engine(
-    const MomentGpuConfig &, const MomentGpuHostLayers &, std::string &error)
+namespace opencal::backend
 {
-    error =
-        "Execution.Backend: this build has no CUDA backend "
-        "(OPENCAL_ENABLE_CUDA=OFF); choose CpuSerial or CpuOmp";
-    return nullptr;
-}
+
+    std::unique_ptr<MomentGpuEngine> make_moment_gpu_engine(const MomentGpuConfig &,
+                                                            const MomentGpuHostLayers &,
+                                                            std::string &error)
+    {
+        error = "Execution.Backend: this build has no CUDA backend "
+                "(OPENCAL_ENABLE_CUDA=OFF); choose CpuSerial or CpuOmp";
+        return nullptr;
+    }
 
 } // namespace opencal::backend
 

@@ -36,18 +36,22 @@ namespace opencal::core
         /// Links ending on node n.
         span<const Index> links_of(Index n) const
         {
-            return span<const Index>(link_ids.data() + offsets[n],
-                                     offsets[n + 1] - offsets[n]);
+            return span<const Index>(link_ids.data() + offsets[n], offsets[n + 1] - offsets[n]);
         }
 
-        Index num_nodes() const { return offsets.empty() ? 0 : offsets.size() - 1; }
-        Index num_links() const { return link_ids.size(); }
+        Index num_nodes() const
+        {
+            return offsets.empty() ? 0 : offsets.size() - 1;
+        }
+        Index num_links() const
+        {
+            return link_ids.size();
+        }
     };
 
     /// Build the CSR index for `links`, which must reference fluid nodes in
     /// [0, num_nodes).
-    inline CutLinkIndex build_cut_link_index(Index num_nodes,
-                                             span<const SurfaceData> links)
+    inline CutLinkIndex build_cut_link_index(Index num_nodes, span<const SurfaceData> links)
     {
         CutLinkIndex index;
         index.offsets.assign(num_nodes + 1, Index{0});

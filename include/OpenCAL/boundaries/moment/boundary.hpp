@@ -27,14 +27,12 @@
 #include <OpenCAL/boundaries/boundary_spec.hpp>
 #include <OpenCAL/core/geometry_data/surface_data.hpp>
 #include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
-#include <string>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -54,8 +52,7 @@ namespace opencal::boundaries::moment
     /// about which value a gradient condition samples.  q and normal stay on
     /// the link rather than being copied, keeping one authority for the
     /// surface geometry.
-    inline std::vector<PatchNode> patch_nodes_from_links(
-        core::span<const core::SurfaceData> links)
+    inline std::vector<PatchNode> patch_nodes_from_links(core::span<const core::SurfaceData> links)
     {
         std::vector<PatchNode> patch;
         patch.reserve(links.size());
@@ -66,8 +63,7 @@ namespace opencal::boundaries::moment
 
     /// Everything a condition needs for one step.  dt and omega stay explicit
     /// so the same condition works at any lattice speed.
-    template <int D, class MacroT, class PiT>
-    struct BoundaryContext
+    template <int D, class MacroT, class PiT> struct BoundaryContext
     {
         opencal::representation::moment::MomentView<D, MacroT, PiT> cur;
         opencal::representation::moment::MomentView<D, MacroT, PiT> nxt;
@@ -81,18 +77,23 @@ namespace opencal::boundaries::moment
     /// is needed.
     using BoundarySpec = boundaries::BoundarySpec;
 
-    template <int D, class MacroT, class PiT>
-    class IMomentBoundary
+    template <int D, class MacroT, class PiT> class IMomentBoundary
     {
-    public:
+      public:
         using context_t = BoundaryContext<D, MacroT, PiT>;
         virtual ~IMomentBoundary() = default;
 
         virtual const char *name() const = 0;
 
-        virtual void pre_stream(context_t &) {}
-        virtual void post_stream(context_t &) {}
-        virtual void accumulate_force(std::array<core::real_t, 3> &) const {}
+        virtual void pre_stream(context_t &)
+        {
+        }
+        virtual void post_stream(context_t &)
+        {
+        }
+        virtual void accumulate_force(std::array<core::real_t, 3> &) const
+        {
+        }
     };
 
     template <int D, class MacroT, class PiT>
@@ -102,10 +103,9 @@ namespace opencal::boundaries::moment
     /// Kind -> factory table.  The kind is the only selector: a name is
     /// resolved once by the configuration parser, so a condition added here is
     /// reachable only through the shared catalogue.
-    template <int D, class MacroT, class PiT>
-    class BoundaryRegistry
+    template <int D, class MacroT, class PiT> class BoundaryRegistry
     {
-    public:
+      public:
         using boundary_t = IMomentBoundary<D, MacroT, PiT>;
         using factory_t = boundary_factory<D, MacroT, PiT>;
         using registry_t =
@@ -121,8 +121,7 @@ namespace opencal::boundaries::moment
             return factories_.contains(kind);
         }
 
-        std::unique_ptr<boundary_t> create(BoundaryKind kind,
-                                           const BoundarySpec &spec) const
+        std::unique_ptr<boundary_t> create(BoundaryKind kind, const BoundarySpec &spec) const
         {
             if (!factories_.contains(kind))
                 throw std::runtime_error(std::string("unregistered boundary: ") +
@@ -130,8 +129,8 @@ namespace opencal::boundaries::moment
             return factories_.try_create(kind, spec);
         }
 
-    private:
-      registry_t factories_;
+      private:
+        registry_t factories_;
     };
 
 } // namespace opencal::boundaries::moment

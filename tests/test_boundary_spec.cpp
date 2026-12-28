@@ -8,8 +8,6 @@
 //  spec-driven distribution projection bit for bit against the direct
 //  constructors that define the existing boundary behaviour.
 
-#include <gtest/gtest.h>
-
 #include <OpenCAL/boundaries/boundary_capabilities.hpp>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/convective_outflow.hpp>
@@ -29,6 +27,8 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <paramweave/parameter.h>
+
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>

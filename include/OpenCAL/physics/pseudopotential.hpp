@@ -12,36 +12,43 @@
 //  rho_init (default density for nodes without a material) defaults to
 //  the lower detected density, and can be overridden in Physics.
 
-#include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
+#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/pipeline/state_factory.hpp>
 
 #include <algorithm>
 
 namespace opencal
 {
 
-    template <typename Lattice>
-    class PseudopotentialModel : public IPhysicsModel
+    template <typename Lattice> class PseudopotentialModel : public IPhysicsModel
     {
-    public:
-        std::string_view name() const override { return "Pseudopotential"; }
-        std::string_view description() const override { return "Pseudopotential multiphase flow"; }
-        std::vector<int> supported_dimensions() const override { return {2, 3}; }
+      public:
+        std::string_view name() const override
+        {
+            return "Pseudopotential";
+        }
+        std::string_view description() const override
+        {
+            return "Pseudopotential multiphase flow";
+        }
+        std::vector<int> supported_dimensions() const override
+        {
+            return {2, 3};
+        }
 
         ModelDefinition definition() const override
         {
             return {"Pseudopotential",
-                    {{"fluid", BlockKind::Fluid, lattice_tag_of<Lattice>, {}, true, true,
-                      "BGK"}}};
+                    {{"fluid", BlockKind::Fluid, lattice_tag_of<Lattice>, {}, true, true, "BGK"}}};
         }
 
         void configure(cfg::View full_config) override
@@ -85,8 +92,7 @@ namespace opencal
             }
 
             // rho_init: Physics override > lowest material density > 1.0
-            rho_init_ = core::get_val_or<double>(pv, "rho_init",
-                                                 mat_found ? mat_rho_min : 1.0);
+            rho_init_ = core::get_val_or<double>(pv, "rho_init", mat_found ? mat_rho_min : 1.0);
 
             // wall_psi: Physics explicit value > auto-computed from density range
             wall_psi_ = core::get_opt<double>(pv, "wall_psi");
@@ -101,40 +107,38 @@ namespace opencal
 
             if (eos_type_ != "ShanChen")
             {
-                OPENCAL_WARN("PseudopotentialModel: unsupported EOS type '", eos_type_,
-                             "'; only 'ShanChen' is currently implemented. Falling back to ShanChenEOS.");
+                OPENCAL_WARN(
+                    "PseudopotentialModel: unsupported EOS type '", eos_type_,
+                    "'; only 'ShanChen' is currently implemented. Falling back to ShanChenEOS.");
             }
 
-            OPENCAL_INFO("Pseudopotential: G=", G_, " gravity=", gravity_,
-                         " rho_init=", rho_init_,
+            OPENCAL_INFO("Pseudopotential: G=", G_, " gravity=", gravity_, " rho_init=", rho_init_,
                          " rho_range=[", mat_rho_min, ", ", mat_rho_max, "]",
-                         " wall_psi=", wall_psi_.value_or(0.5),
-                         " EOS=", eos_type_);
+                         " wall_psi=", wall_psi_.value_or(0.5), " EOS=", eos_type_);
         }
 
-        LatticeTag primary_lattice() const override { return lattice_tag_of<Lattice>; }
+        LatticeTag primary_lattice() const override
+        {
+            return lattice_tag_of<Lattice>;
+        }
 
         std::vector<CouplingSpec> coupling_specs() const override
         {
-            return {PseudopotentialCoupling{0, G_, gravity_,
-                                            coupling_wall_psi_}};
+            return {PseudopotentialCoupling{0, G_, gravity_, coupling_wall_psi_}};
         }
 
-        void initialize_fields(
-            SimulationAssembly::BlockState &blk,
-            const pipeline::BlockMap &blocks,
-            const Config &spec,
-            const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
-            const preprocessing::DistanceField * /*sdf*/) const override
+        void initialize_fields(SimulationAssembly::BlockState &blk,
+                               const pipeline::BlockMap &blocks, const Config &spec,
+                               const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
+                               const preprocessing::DistanceField * /*sdf*/) const override
         {
-            ASSERT_ENSURE(spec.units.resolved(), ConfigValidationFailed,
-                          "Physics.Re",
+            ASSERT_ENSURE(spec.units.resolved(), ConfigValidationFailed, "Physics.Re",
                           "Pseudopotential: Physics.Re is required — tau is "
                           "derived from the shared unit system");
             OPENCAL_INFO("Pseudopotential: tau=", spec.units.tau(),
                          " (derived from Re=", spec.units.Re, ")");
 
-            auto& d = *blocks.at("fluid");
+            auto &d = *blocks.at("fluid");
             d.tau = static_cast<core::real_t>(spec.units.tau());
             auto &pdfs = d.pdf_view<Lattice>();
             auto &macro = *d.macro_view;
@@ -144,8 +148,7 @@ namespace opencal
             static const MaterialTable kNoMaterials;
             const MaterialTable &materials =
                 blk.material_table ? *blk.material_table : kNoMaterials;
-            const bool has_materials =
-                !blk.material_ids.empty() && !materials.empty();
+            const bool has_materials = !blk.material_ids.empty() && !materials.empty();
             core::Vector<core::real_t, Lattice::D> u{};
 
             // Step 1: Set material-based densities
@@ -168,7 +171,8 @@ namespace opencal
 
             // Step 2: Smooth interface (Laplacian smoothing)
             // Reduces the shock of sharp density jumps for SC stability
-            const core::Index Nx = static_cast<core::Index>(pdfs.nx()), Ny = static_cast<core::Index>(pdfs.ny());
+            const core::Index Nx = static_cast<core::Index>(pdfs.nx()),
+                              Ny = static_cast<core::Index>(pdfs.ny());
             std::vector<core::real_t> tmp(num_nodes);
             for (int pass = 0; pass < 8; ++pass)
             {
@@ -218,17 +222,29 @@ namespace opencal
         }
 
         // ── Accessors ────────────────────────────────────────────────────────
-        double G() const { return G_; }
-        double gravity() const { return gravity_; }
-        double rho_init() const { return rho_init_; }
-        core::real_t wall_psi() const { return wall_psi_.value_or(core::real_t(0.5)); }
+        double G() const
+        {
+            return G_;
+        }
+        double gravity() const
+        {
+            return gravity_;
+        }
+        double rho_init() const
+        {
+            return rho_init_;
+        }
+        core::real_t wall_psi() const
+        {
+            return wall_psi_.value_or(core::real_t(0.5));
+        }
 
         dynamics::multiphase::ShanChenEOS make_eos() const
         {
             return dynamics::multiphase::ShanChenEOS(1.0);
         }
 
-    private:
+      private:
         double G_ = -5.0, gravity_ = -5e-6;
         double rho_init_ = 1.0;
         std::string eos_type_ = "ShanChen";
@@ -240,17 +256,14 @@ namespace opencal
     };
 
     // ── Self-registration ────────────────────────────────────────────────
-    OPENCAL_REGISTER_BUILDER(
-        ModelRegistry::instance(),
-        (ModelKey{"Pseudopotential", LatticeTag::D2Q9}),
-        (make_model<PseudopotentialModel<core::lattice::D2Q9>>), pp_d2q9);
-    OPENCAL_REGISTER_BUILDER(
-        ModelRegistry::instance(),
-        (ModelKey{"Pseudopotential", LatticeTag::D3Q19}),
-        (make_model<PseudopotentialModel<core::lattice::D3Q19>>), pp_d3q19);
-    OPENCAL_REGISTER_BUILDER(
-        ModelRegistry::instance(),
-        (ModelKey{"Pseudopotential", LatticeTag::D3Q27}),
-        (make_model<PseudopotentialModel<core::lattice::D3Q27>>), pp_d3q27);
+    OPENCAL_REGISTER_BUILDER(ModelRegistry::instance(),
+                             (ModelKey{"Pseudopotential", LatticeTag::D2Q9}),
+                             (make_model<PseudopotentialModel<core::lattice::D2Q9>>), pp_d2q9);
+    OPENCAL_REGISTER_BUILDER(ModelRegistry::instance(),
+                             (ModelKey{"Pseudopotential", LatticeTag::D3Q19}),
+                             (make_model<PseudopotentialModel<core::lattice::D3Q19>>), pp_d3q19);
+    OPENCAL_REGISTER_BUILDER(ModelRegistry::instance(),
+                             (ModelKey{"Pseudopotential", LatticeTag::D3Q27}),
+                             (make_model<PseudopotentialModel<core::lattice::D3Q27>>), pp_d3q27);
 
 } // namespace opencal

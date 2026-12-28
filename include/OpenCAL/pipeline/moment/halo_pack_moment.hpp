@@ -1,10 +1,10 @@
 #pragma once
 
-#include <OpenCAL/representation/moment/storage.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <cstddef>
 #include <vector>

@@ -14,21 +14,32 @@
 
 #include <configweave/config.h>
 
-namespace opencal::dynamics {
+namespace opencal::dynamics
+{
 
-class IPdfCollisionConfig {
-public:
-    virtual ~IPdfCollisionConfig() = default;
+    class IPdfCollisionConfig
+    {
+      public:
+        virtual ~IPdfCollisionConfig() = default;
 
-    virtual void configure(const cfg::View& /*cfg*/) {}
+        virtual void configure(const cfg::View & /*cfg*/)
+        {
+        }
 
-    virtual core::Vector<core::real_t, 3> body_force() const { return {}; }
+        virtual core::Vector<core::real_t, 3> body_force() const
+        {
+            return {};
+        }
 
-    /// Handle of the macroscopic view the scalar collision advects with.
-    virtual void set_advection_macro_handle(int /*handle*/) {}
+        /// Handle of the macroscopic view the scalar collision advects with.
+        virtual void set_advection_macro_handle(int /*handle*/)
+        {
+        }
 
-    /// Mobility of the scalar source term (phase-field Cahn-Hilliard).
-    virtual void set_source_mobility(core::real_t /*mobility*/) {}
-};
+        /// Mobility of the scalar source term (phase-field Cahn-Hilliard).
+        virtual void set_source_mobility(core::real_t /*mobility*/)
+        {
+        }
+    };
 
 } // namespace opencal::dynamics

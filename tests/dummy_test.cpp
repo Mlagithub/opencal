@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
-TEST(DummyTest, BasicAssertions) {
+TEST(DummyTest, BasicAssertions)
+{
     // Expect two strings not to be equal.
     EXPECT_STRNE("hello", "world");
     // Expect equality.

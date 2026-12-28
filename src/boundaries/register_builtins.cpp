@@ -18,8 +18,11 @@
 #include <OpenCAL/boundaries/pdf/wall/curved_wall.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall.hpp>
 
-namespace opencal::boundaries {
+namespace opencal::boundaries
+{
 
-void ensure_builtin_boundaries_linked() {}
+    void ensure_builtin_boundaries_linked()
+    {
+    }
 
 } // namespace opencal::boundaries

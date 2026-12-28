@@ -9,120 +9,131 @@
 //  ShearAwareCollisionOp:  AddSGS 要求 Base 满足的扩展接口
 // ============================================================================
 
-#include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
+#include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/types.hpp>
 
 #include <type_traits>
 
 // Forward declarations
-namespace opencal::dynamics {
+namespace opencal::dynamics
+{
     struct ChannelStorage;
 }
-namespace opencal::representation::pdf {
+namespace opencal::representation::pdf
+{
     class MacroView;
 }
 
-namespace opencal::dynamics {
+namespace opencal::dynamics
+{
 
-// is_scalar_source trait: 检查 SourceScheme 是否为标量源项
-template <typename T, typename = void>
-struct is_scalar_source : std::false_type {};
+    // is_scalar_source trait: 检查 SourceScheme 是否为标量源项
+    template <typename T, typename = void> struct is_scalar_source : std::false_type
+    {
+    };
 
-template <typename T>
-struct is_scalar_source<T, std::void_t<decltype(T::is_scalar)>>
-    : std::bool_constant<T::is_scalar> {};
+    template <typename T>
+    struct is_scalar_source<T, std::void_t<decltype(T::is_scalar)>>
+        : std::bool_constant<T::is_scalar>
+    {
+    };
 
-template <typename T>
-inline constexpr bool is_scalar_source_v = is_scalar_source<T>::value;
+    template <typename T> inline constexpr bool is_scalar_source_v = is_scalar_source<T>::value;
 
-// ============================================================================
-//  CollisionOp 概念文档
-// ============================================================================
-//
-// 概念签名 (C++20 伪代码):
-//
-//   template <typename T, typename Lattice>
-//   concept CollisionOp = requires(T op,
-//       const real_t f_in[Lattice::Q], real_t rho,
-//       const real_t u[Lattice::D], const real_t force[Lattice::D],
-//       const void* d_params, real_t f_out[Lattice::Q],
-//       core::Index idx, const ChannelStorage* extra)       // ← 新增 (可为 nullptr)
-//   {
-//       { op.operator()(f_in, rho, u, force, d_params, f_out, idx, extra) } -> same_as<void>;
-//       typename T::param_type;
-//       { T::has_force }      -> same_as<bool>;
-//       { T::has_sgs }        -> same_as<bool>;
-//       { T::has_multiphase } -> same_as<bool>;
-//       { T::moment_space }   -> same_as<bool>;
-//       { T::sgs_variant }    -> same_as<SgsVariant>;
-//       { T::force_variant }  -> same_as<ForceVariant>;
-//       { op.get_tau(params) }        -> same_as<real_t>;
-//       { op.get_omega(params) }      -> same_as<real_t>;
-//       { op.get_body_force(params) } -> same_as<Vector<real_t, Lattice::D>>;
-//   };
-//
-// ShearAwareCollisionOp 扩展 (仅 AddSGS 要求):
-//
-//   template <typename T, typename Lattice>
-//   concept ShearAwareCollisionOp = CollisionOp<T, Lattice> &&
-//       requires(const void* params, typename T::param_type& p) {
-//           { T::get_shear_tau(params) }        -> same_as<real_t>;
-//           { T::modify_shear_params(p, tau) }  -> same_as<void>;
-//       };
-//
-// ============================================================================
+    // ============================================================================
+    //  CollisionOp 概念文档
+    // ============================================================================
+    //
+    // 概念签名 (C++20 伪代码):
+    //
+    //   template <typename T, typename Lattice>
+    //   concept CollisionOp = requires(T op,
+    //       const real_t f_in[Lattice::Q], real_t rho,
+    //       const real_t u[Lattice::D], const real_t force[Lattice::D],
+    //       const void* d_params, real_t f_out[Lattice::Q],
+    //       core::Index idx, const ChannelStorage* extra)       // ← 新增 (可为 nullptr)
+    //   {
+    //       { op.operator()(f_in, rho, u, force, d_params, f_out, idx, extra) } -> same_as<void>;
+    //       typename T::param_type;
+    //       { T::has_force }      -> same_as<bool>;
+    //       { T::has_sgs }        -> same_as<bool>;
+    //       { T::has_multiphase } -> same_as<bool>;
+    //       { T::moment_space }   -> same_as<bool>;
+    //       { T::sgs_variant }    -> same_as<SgsVariant>;
+    //       { T::force_variant }  -> same_as<ForceVariant>;
+    //       { op.get_tau(params) }        -> same_as<real_t>;
+    //       { op.get_omega(params) }      -> same_as<real_t>;
+    //       { op.get_body_force(params) } -> same_as<Vector<real_t, Lattice::D>>;
+    //   };
+    //
+    // ShearAwareCollisionOp 扩展 (仅 AddSGS 要求):
+    //
+    //   template <typename T, typename Lattice>
+    //   concept ShearAwareCollisionOp = CollisionOp<T, Lattice> &&
+    //       requires(const void* params, typename T::param_type& p) {
+    //           { T::get_shear_tau(params) }        -> same_as<real_t>;
+    //           { T::modify_shear_params(p, tau) }  -> same_as<void>;
+    //       };
+    //
+    // ============================================================================
 
-// 编译期 trait: 检查类型是否满足 CollisionOp 概念 (§3.1a)
-// 检查项:
-//   - param_type typedef
-//   - 5 个静态能力标志 (has_force, has_sgs, has_multiphase, moment_space +
-//     sgs_variant → SgsVariant, force_variant → ForceVariant)
-//   - 3 个参数访问静态方法 (get_tau, get_omega, get_body_force)
-// 注: operator() 签名由 GPU kernel 模板实例化自然检查, SFINAE 不重复验证。
-template <typename T, typename Lattice, typename = void>
-struct is_collision_op : std::false_type {};
+    // 编译期 trait: 检查类型是否满足 CollisionOp 概念 (§3.1a)
+    // 检查项:
+    //   - param_type typedef
+    //   - 5 个静态能力标志 (has_force, has_sgs, has_multiphase, moment_space +
+    //     sgs_variant → SgsVariant, force_variant → ForceVariant)
+    //   - 3 个参数访问静态方法 (get_tau, get_omega, get_body_force)
+    // 注: operator() 签名由 GPU kernel 模板实例化自然检查, SFINAE 不重复验证。
+    template <typename T, typename Lattice, typename = void>
+    struct is_collision_op : std::false_type
+    {
+    };
 
-template <typename T, typename Lattice>
-struct is_collision_op<T, Lattice,
-    std::void_t<
-        typename T::param_type,
-        // 静态能力标志
-        std::enable_if_t<std::is_same_v<decltype(T::has_force), const bool>>,
-        std::enable_if_t<std::is_same_v<decltype(T::has_sgs), const bool>>,
-        std::enable_if_t<std::is_same_v<decltype(T::has_multiphase), const bool>>,
-        std::enable_if_t<std::is_same_v<decltype(T::moment_space), const bool>>,
-        std::enable_if_t<std::is_same_v<decltype(T::sgs_variant), const SgsVariant>>,
-        std::enable_if_t<std::is_same_v<decltype(T::force_variant), const ForceVariant>>,
-        // 参数访问静态方法 (§3.1a)
-        decltype(T::get_tau(std::declval<const void*>())),
-        decltype(T::get_omega(std::declval<const void*>())),
-        decltype(T::get_body_force(std::declval<const void*>()))
-    >
-> : std::true_type {};
+    template <typename T, typename Lattice>
+    struct is_collision_op<
+        T, Lattice,
+        std::void_t<
+            typename T::param_type,
+            // 静态能力标志
+            std::enable_if_t<std::is_same_v<decltype(T::has_force), const bool>>,
+            std::enable_if_t<std::is_same_v<decltype(T::has_sgs), const bool>>,
+            std::enable_if_t<std::is_same_v<decltype(T::has_multiphase), const bool>>,
+            std::enable_if_t<std::is_same_v<decltype(T::moment_space), const bool>>,
+            std::enable_if_t<std::is_same_v<decltype(T::sgs_variant), const SgsVariant>>,
+            std::enable_if_t<std::is_same_v<decltype(T::force_variant), const ForceVariant>>,
+            // 参数访问静态方法 (§3.1a)
+            decltype(T::get_tau(std::declval<const void *>())),
+            decltype(T::get_omega(std::declval<const void *>())),
+            decltype(T::get_body_force(std::declval<const void *>()))>> : std::true_type
+    {
+    };
 
-template <typename T, typename Lattice>
-inline constexpr bool is_collision_op_v = is_collision_op<T, Lattice>::value;
+    template <typename T, typename Lattice>
+    inline constexpr bool is_collision_op_v = is_collision_op<T, Lattice>::value;
 
-// ============================================================================
-//  ShearAwareCollisionOp SFINAE trait
-// ============================================================================
+    // ============================================================================
+    //  ShearAwareCollisionOp SFINAE trait
+    // ============================================================================
 
-template <typename T, typename Lattice, typename = void>
-struct is_shear_aware_collision_op : std::false_type {};
+    template <typename T, typename Lattice, typename = void>
+    struct is_shear_aware_collision_op : std::false_type
+    {
+    };
 
-template <typename T, typename Lattice>
-struct is_shear_aware_collision_op<T, Lattice,
-    std::void_t<
-        decltype(T::get_shear_tau(std::declval<const void*>())),
-        decltype(T::modify_shear_params(
-            std::declval<typename T::param_type&>(), std::declval<core::real_t>()))
-    >
-> : std::true_type {};
+    template <typename T, typename Lattice>
+    struct is_shear_aware_collision_op<
+        T, Lattice,
+        std::void_t<decltype(T::get_shear_tau(std::declval<const void *>())),
+                    decltype(T::modify_shear_params(std::declval<typename T::param_type &>(),
+                                                    std::declval<core::real_t>()))>>
+        : std::true_type
+    {
+    };
 
-template <typename T, typename Lattice>
-inline constexpr bool is_shear_aware_collision_op_v =
-    is_shear_aware_collision_op<T, Lattice>::value;
+    template <typename T, typename Lattice>
+    inline constexpr bool is_shear_aware_collision_op_v =
+        is_shear_aware_collision_op<T, Lattice>::value;
 
 // ============================================================================
 //  编译期验证宏 — 在注册时使用 static_assert 确保类型满足概念
@@ -132,47 +143,44 @@ inline constexpr bool is_shear_aware_collision_op_v =
 /// 在 OPENCAL_REGISTER 之前调用:
 ///   static_assert(is_collision_op_v<BgkCollision<D2Q9>, D2Q9>,
 ///                 "BgkCollision must satisfy CollisionOp<D2Q9>");
-#define OPENCAL_ASSERT_COLLISION_OP(CollisionType, Lattice)                    \
-    static_assert(::opencal::dynamics::is_collision_op_v<          \
-                      CollisionType, Lattice>,                                 \
+#define OPENCAL_ASSERT_COLLISION_OP(CollisionType, Lattice)                                        \
+    static_assert(::opencal::dynamics::is_collision_op_v<CollisionType, Lattice>,                  \
                   #CollisionType " must satisfy CollisionOp<" #Lattice ">")
 
 /// 验证类型 T 满足 ShearAwareCollisionOp<Lattice> (供 AddSGS 使用)
-#define OPENCAL_ASSERT_SHEAR_AWARE(CollisionType, Lattice)                     \
-    static_assert(::opencal::dynamics::is_shear_aware_collision_op_v< \
-                      CollisionType, Lattice>,                                 \
+#define OPENCAL_ASSERT_SHEAR_AWARE(CollisionType, Lattice)                                         \
+    static_assert(::opencal::dynamics::is_shear_aware_collision_op_v<CollisionType, Lattice>,      \
                   #CollisionType " must satisfy ShearAwareCollisionOp<" #Lattice ">")
 
-// ============================================================================
-//  has_extended_relax trait — REMOVED (Phase 5 unification)
-// ============================================================================
-//
-//  Every Transform now provides relax(). The default implementation
-//  (default_relax<Transform, Lattice> in moment_transform.hpp)
-//  calls equilibrium() + relax_moments(). PhaseMrtTransform overrides with
-//  a single-step ZCS version.
-//
-//  LiftToMomentSpace always calls Transform::relax() unconditionally —
-//  no SFINAE dispatch needed.
-// ============================================================================
+    // ============================================================================
+    //  has_extended_relax trait — REMOVED (Phase 5 unification)
+    // ============================================================================
+    //
+    //  Every Transform now provides relax(). The default implementation
+    //  (default_relax<Transform, Lattice> in moment_transform.hpp)
+    //  calls equilibrium() + relax_moments(). PhaseMrtTransform overrides with
+    //  a single-step ZCS version.
+    //
+    //  LiftToMomentSpace always calls Transform::relax() unconditionally —
+    //  no SFINAE dispatch needed.
+    // ============================================================================
 
-// ============================================================================
-//  get_force_variant helper trait
-// ============================================================================
-//  Transforms may optionally expose force_variant.  When absent the default
-//  ForceVariant::None is used.  LiftToMomentSpace propagates this to the
-//  PullEngine layer so that MacroCompute dispatch (ZCS vs. standard)
-//  works correctly without wrapping with AddSource.
+    // ============================================================================
+    //  get_force_variant helper trait
+    // ============================================================================
+    //  Transforms may optionally expose force_variant.  When absent the default
+    //  ForceVariant::None is used.  LiftToMomentSpace propagates this to the
+    //  PullEngine layer so that MacroCompute dispatch (ZCS vs. standard)
+    //  works correctly without wrapping with AddSource.
 
-template <typename T, typename = void>
-struct get_force_variant {
-    static constexpr ForceVariant value = ForceVariant::None;
-};
+    template <typename T, typename = void> struct get_force_variant
+    {
+        static constexpr ForceVariant value = ForceVariant::None;
+    };
 
-template <typename T>
-struct get_force_variant<T, std::void_t<decltype(T::force_variant)>> {
-    static constexpr ForceVariant value = T::force_variant;
-};
+    template <typename T> struct get_force_variant<T, std::void_t<decltype(T::force_variant)>>
+    {
+        static constexpr ForceVariant value = T::force_variant;
+    };
 
 } // namespace opencal::dynamics
-

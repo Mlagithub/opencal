@@ -2,16 +2,16 @@
 //  test_halo_message_stats.cpp — per-step message count and byte accounting
 // ============================================================================
 
-#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_tag_codec.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
-#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #undef ASSERT_EQ

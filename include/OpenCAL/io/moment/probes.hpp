@@ -11,9 +11,9 @@
 //  be added between records without rewriting earlier rows.  Values are taken
 //  from the view passed in, so the caller decides which layer to sample.
 
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/moment/field_names.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <cstdint>
 #include <fstream>
@@ -26,10 +26,9 @@
 namespace opencal::io::moment
 {
 
-    template <int D, class MacroT, class PiT>
-    class ProbeRecorder
+    template <int D, class MacroT, class PiT> class ProbeRecorder
     {
-    public:
+      public:
         explicit ProbeRecorder(std::string path, int precision = 12)
             : path_(std::move(path)), precision_(precision),
               out_(path_, std::ios::binary | std::ios::trunc)
@@ -44,7 +43,10 @@ namespace opencal::io::moment
             probes_.push_back(Entry{std::move(name), node});
         }
 
-        std::size_t size() const { return probes_.size(); }
+        std::size_t size() const
+        {
+            return probes_.size();
+        }
 
         void record(std::uint64_t step,
                     const opencal::representation::moment::MomentView<D, MacroT, PiT> &view)
@@ -61,11 +63,9 @@ namespace opencal::io::moment
             for (const Entry &probe : probes_)
             {
                 if (probe.node >= view.num_nodes())
-                    throw std::out_of_range(
-                        "ProbeRecorder: probe node outside the grid");
+                    throw std::out_of_range("ProbeRecorder: probe node outside the grid");
 
-                out_ << step << ',' << std::quoted(probe.name) << ','
-                     << view.rho(probe.node);
+                out_ << step << ',' << std::quoted(probe.name) << ',' << view.rho(probe.node);
 
                 for (int d = 0; d < D; ++d)
                     out_ << ',' << view.u(probe.node, d);
@@ -76,14 +76,19 @@ namespace opencal::io::moment
             }
 
             if (!out_)
-                throw std::runtime_error("ProbeRecorder: write failed for " +
-                                         path_);
+                throw std::runtime_error("ProbeRecorder: write failed for " + path_);
         }
 
-        void flush() { out_.flush(); }
-        const std::string &path() const { return path_; }
+        void flush()
+        {
+            out_.flush();
+        }
+        const std::string &path() const
+        {
+            return path_;
+        }
 
-    private:
+      private:
         struct Entry
         {
             std::string name;

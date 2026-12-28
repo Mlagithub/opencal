@@ -9,14 +9,15 @@
 
 #include <OpenCAL/decomposition/load_balancer.hpp>
 
-namespace opencal::decomposition {
+namespace opencal::decomposition
+{
 
-class GreedyBalancer : public ILoadBalancer {
-public:
-    std::vector<std::vector<core::Index>> assign(
-        const domain::BlockForest& forest,
-        int mpi_size,
-        const BlockWeights& weights) const override;
-};
+    class GreedyBalancer : public ILoadBalancer
+    {
+      public:
+        std::vector<std::vector<core::Index>> assign(const domain::BlockForest &forest,
+                                                     int mpi_size,
+                                                     const BlockWeights &weights) const override;
+    };
 
 } // namespace opencal::decomposition

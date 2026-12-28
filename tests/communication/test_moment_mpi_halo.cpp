@@ -10,13 +10,9 @@
 //  tags are symmetric for both sides of a block pair.
 
 #include <OpenCAL/communication/global_reduce.hpp>
-#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
-#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -24,7 +20,11 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
+#include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
+#include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
+#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 

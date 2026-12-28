@@ -37,8 +37,7 @@ namespace opencal::representation::moment
     using core::Index;
     using core::real_t;
 
-    template <int D>
-    struct MomentLayout
+    template <int D> struct MomentLayout
     {
         static_assert(D == 2 || D == 3, "MomentLayout supports D=2 or D=3");
 
@@ -64,8 +63,7 @@ namespace opencal::representation::moment
     };
 
     /// One complete time layer.
-    template <int D, class MacroT, class PiT>
-    struct MomentState
+    template <int D, class MacroT, class PiT> struct MomentState
     {
         using layout = MomentLayout<D>;
 
@@ -80,10 +78,9 @@ namespace opencal::representation::moment
     };
 
     /// Double-buffered owner of the moment state.
-    template <int D, class MacroT = real_t, class PiT = real_t>
-    class MomentStorage
+    template <int D, class MacroT = real_t, class PiT = real_t> class MomentStorage
     {
-    public:
+      public:
         using layout = MomentLayout<D>;
         using state_t = MomentState<D, MacroT, PiT>;
         using macro_params_t = typename domain::ValueCodec<MacroT>::Params;
@@ -95,40 +92,78 @@ namespace opencal::representation::moment
         }
 
         /// Layer read by the current step.
-        state_t &current() { return states_[current_]; }
-        const state_t &current() const { return states_[current_]; }
+        state_t &current()
+        {
+            return states_[current_];
+        }
+        const state_t &current() const
+        {
+            return states_[current_];
+        }
 
         /// Layer written by the current step.
-        state_t &next() { return states_[current_ ^ 1]; }
-        const state_t &next() const { return states_[current_ ^ 1]; }
+        state_t &next()
+        {
+            return states_[current_ ^ 1];
+        }
+        const state_t &next() const
+        {
+            return states_[current_ ^ 1];
+        }
 
         /// Make the layer just written the one read by the next step.
-        void swap() { current_ ^= 1; }
+        void swap()
+        {
+            current_ ^= 1;
+        }
 
         /// Physical layer index, independent of which one is current.  Used by
         /// serialisation so a checkpoint always stores layer 0 then layer 1.
-        state_t &state(int index) { return states_[index & 1]; }
-        const state_t &state(int index) const { return states_[index & 1]; }
+        state_t &state(int index)
+        {
+            return states_[index & 1];
+        }
+        const state_t &state(int index) const
+        {
+            return states_[index & 1];
+        }
 
-        int current_index() const { return current_; }
+        int current_index() const
+        {
+            return current_;
+        }
 
         void set_current_index(int index)
         {
             if (index != 0 && index != 1)
-                throw std::invalid_argument(
-                    "MomentStorage: layer index must be 0 or 1");
+                throw std::invalid_argument("MomentStorage: layer index must be 0 or 1");
             current_ = index;
         }
 
-        Index num_nodes() const { return states_[0].macro.num_nodes(); }
+        Index num_nodes() const
+        {
+            return states_[0].macro.num_nodes();
+        }
 
-        const macro_params_t &macro_params() const { return macro_params_; }
-        void set_macro_params(const macro_params_t &p) { macro_params_ = p; }
+        const macro_params_t &macro_params() const
+        {
+            return macro_params_;
+        }
+        void set_macro_params(const macro_params_t &p)
+        {
+            macro_params_ = p;
+        }
 
-        const pi_params_t &pi_params() const { return pi_params_; }
-        void set_pi_params(const pi_params_t &p) { pi_params_ = p; }
+        const pi_params_t &pi_params() const
+        {
+            return pi_params_;
+        }
+        void set_pi_params(const pi_params_t &p)
+        {
+            pi_params_ = p;
+        }
 
-    private:
+      private:
         state_t states_[2];
         int current_ = 0;
         macro_params_t macro_params_{};

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <OpenCAL/core/types.hpp>
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
+#include <OpenCAL/core/types.hpp>
 
 namespace opencal::core
 {

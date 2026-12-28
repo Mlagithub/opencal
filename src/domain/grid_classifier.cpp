@@ -3,15 +3,16 @@
 // ============================================================================
 
 #include <OpenCAL/domain/grid_classifier.hpp>
+
+#include <OpenCAL/core/lattice/D2Q5.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/lattice/D3Q7.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/cache_blocking.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/core/lattice/D2Q5.hpp>
-#include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D3Q7.hpp>
-#include <OpenCAL/core/lattice/D3Q19.hpp>
-#include <OpenCAL/core/lattice/D3Q27.hpp>
 
 #include <algorithm>
 

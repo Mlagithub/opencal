@@ -1,9 +1,9 @@
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/decomposition/greedy_balancer.hpp>
 #include <OpenCAL/preprocessing/indicators.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 

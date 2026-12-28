@@ -11,11 +11,11 @@
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
-#include <OpenCAL/io/state_codec_moment.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/observers/sampling.hpp>
-#include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
+#include <OpenCAL/io/state_codec_moment.hpp>
+#include <OpenCAL/observers/observation_services.hpp>
+#include <OpenCAL/observers/sampling.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <algorithm>

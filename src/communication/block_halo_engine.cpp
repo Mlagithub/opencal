@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/communication/block_halo_engine.hpp>
+
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/domain/block_id.hpp>
 

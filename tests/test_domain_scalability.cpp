@@ -4,7 +4,6 @@
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/decomposition_topology.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-
 #include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
 
 #undef ASSERT_EQ

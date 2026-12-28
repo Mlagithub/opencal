@@ -10,8 +10,8 @@
 //  gives an open outlet a density reference without reflecting waves.
 
 #include <OpenCAL/boundaries/moment/boundary.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <memory>
 #include <stdexcept>
@@ -23,7 +23,7 @@ namespace opencal::boundaries::moment
     template <int D, class MacroT = core::real_t, class PiT = core::real_t>
     class PressureOutlet final : public IMomentBoundary<D, MacroT, PiT>
     {
-    public:
+      public:
         using base_t = IMomentBoundary<D, MacroT, PiT>;
         using context_t = typename base_t::context_t;
         using layout = opencal::representation::moment::MomentLayout<D>;
@@ -35,11 +35,13 @@ namespace opencal::boundaries::moment
             // can be constructed directly; a non-positive density here would
             // inject an unphysical state instead of failing at the source.
             if (!(rho_target_ > core::real_t(0)))
-                throw std::invalid_argument(
-                    "PressureOutlet: target density must be positive");
+                throw std::invalid_argument("PressureOutlet: target density must be positive");
         }
 
-        const char *name() const override { return "PressureOutlet"; }
+        const char *name() const override
+        {
+            return "PressureOutlet";
+        }
 
         void post_stream(context_t &ctx) override
         {
@@ -62,7 +64,7 @@ namespace opencal::boundaries::moment
             return std::make_unique<PressureOutlet>(spec);
         }
 
-    private:
+      private:
         std::vector<PatchNode> patch_;
         core::real_t rho_target_;
     };

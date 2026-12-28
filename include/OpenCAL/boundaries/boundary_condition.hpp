@@ -8,14 +8,14 @@
 //  registration macros readable and gives every boundary header the lattice
 //  and factory declarations it needs to self-register.
 
-#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
 
-namespace opencal::boundaries {
+namespace opencal::boundaries
+{
 
-using DistributionBoundaryCondition =
-    core::IBoundaryCondition<core::BoundaryContext>;
+    using DistributionBoundaryCondition = core::IBoundaryCondition<core::BoundaryContext>;
 
 } // namespace opencal::boundaries
 
@@ -28,7 +28,7 @@ using DistributionBoundaryCondition =
 //  device registries use.  One line per lattice variant, as before.
 //
 //  OPENCAL_REGISTER_BOUNDARY(Impl, Lat, ArgsTuple, Kind, suffix)
-#define OPENCAL_REGISTER_BOUNDARY(Impl, Lat, ArgsTuple, Kind, suffix)          \
-    OPENCAL_REGISTER_KIND(opencal::BoundaryKind,                               \
-                          opencal::boundaries::DistributionBoundaryCondition,  \
-                          Impl, Lat, ArgsTuple, Kind, suffix)
+#define OPENCAL_REGISTER_BOUNDARY(Impl, Lat, ArgsTuple, Kind, suffix)                              \
+    OPENCAL_REGISTER_KIND(opencal::BoundaryKind,                                                   \
+                          opencal::boundaries::DistributionBoundaryCondition, Impl, Lat,           \
+                          ArgsTuple, Kind, suffix)

@@ -19,14 +19,12 @@ namespace opencal::io::moment
     }
 
     /// pi_xx, pi_xy, ..., in the layout storage order.
-    template <int D>
-    std::vector<std::string> pi_component_names()
+    template <int D> std::vector<std::string> pi_component_names()
     {
         std::vector<std::string> names;
         for (int i = 0; i < D; ++i)
             for (int j = i; j < D; ++j)
-                names.push_back(std::string("pi_") + axis_name(i) +
-                                axis_name(j));
+                names.push_back(std::string("pi_") + axis_name(i) + axis_name(j));
         return names;
     }
 

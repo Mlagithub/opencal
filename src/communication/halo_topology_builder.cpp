@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include <OpenCAL/communication/halo_topology_builder.hpp>
+
 #include <OpenCAL/communication/block_halo_plan.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/block.hpp>

@@ -13,10 +13,10 @@
 //  value exists only to reject the request explicitly until a device kernel is
 //  provided at the stage level.
 
-#include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/backend/cpu_omp.hpp>
 #include <OpenCAL/backend/cpu_serial.hpp>
+#include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/types.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -27,8 +27,7 @@ namespace opencal::backend
 {
 
     template <class Callable>
-    inline void run_range(BackendKind kind, core::Index begin, core::Index end,
-                          Callable &&body)
+    inline void run_range(BackendKind kind, core::Index begin, core::Index end, Callable &&body)
     {
         switch (kind)
         {
@@ -47,8 +46,7 @@ namespace opencal::backend
     }
 
     template <class Callable>
-    inline void run_for_each(BackendKind kind,
-                             core::span<const core::Index> indices,
+    inline void run_for_each(BackendKind kind, core::span<const core::Index> indices,
                              Callable &&body)
     {
         switch (kind)
@@ -73,8 +71,7 @@ namespace opencal::backend
     /// run_for_each would race on it under OpenMP.  The reduction keeps the
     /// parallel loop race-free without a per-node atomic.
     template <class Callable>
-    inline std::uint64_t run_for_each_mask(BackendKind kind,
-                                           core::span<const core::Index> indices,
+    inline std::uint64_t run_for_each_mask(BackendKind kind, core::span<const core::Index> indices,
                                            Callable &&body)
     {
         std::uint64_t mask = 0;
@@ -87,8 +84,7 @@ namespace opencal::backend
         case BackendKind::CpuOmp:
 #ifdef _OPENMP
 #pragma omp parallel for reduction(| : mask)
-            for (std::ptrdiff_t i = 0;
-                 i < static_cast<std::ptrdiff_t>(indices.size()); ++i)
+            for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(indices.size()); ++i)
                 mask |= body(indices[static_cast<std::size_t>(i)]);
 #else
             for (core::Index idx : indices)

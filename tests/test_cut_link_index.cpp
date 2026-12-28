@@ -1,5 +1,7 @@
-#include <gtest/gtest.h>
 #include <OpenCAL/core/geometry_data/cut_link_index.hpp>
+
+#include <gtest/gtest.h>
+
 #include <vector>
 
 namespace core = opencal::core;
@@ -23,8 +25,8 @@ namespace
 TEST(CutLinkIndex, GroupsLinksByFluidNode)
 {
     // Links deliberately out of node order: 3, 1, 5, 3.
-    std::vector<SurfaceData> links{
-        make_link(3, 1), make_link(1, 2), make_link(5, 3), make_link(3, 4)};
+    std::vector<SurfaceData> links{make_link(3, 1), make_link(1, 2), make_link(5, 3),
+                                   make_link(3, 4)};
 
     const auto index = core::build_cut_link_index(7, links);
 

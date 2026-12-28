@@ -17,45 +17,62 @@
 
 #include <string>
 
-namespace opencal::pipeline {
-struct ObserverFactoryArgs;
+namespace opencal::pipeline
+{
+    struct ObserverFactoryArgs;
 }
 
-namespace opencal::observers {
+namespace opencal::observers
+{
 
-class IObservationServices;
+    class IObservationServices;
 
-class ObserverBase : public core::IObserver {
-public:
-    explicit ObserverBase(core::Index interval = 1) : interval_(interval) {}
+    class ObserverBase : public core::IObserver
+    {
+      public:
+        explicit ObserverBase(core::Index interval = 1) : interval_(interval)
+        {
+        }
 
-    /// Parses the generic scheduling keys and forwards to configure_impl().
-    void configure(const pipeline::ObserverFactoryArgs& args) final;
+        /// Parses the generic scheduling keys and forwards to configure_impl().
+        void configure(const pipeline::ObserverFactoryArgs &args) final;
 
-    /// Declares whether the supplied capabilities are sufficient.  The
-    /// default requires the common macro view; observers backed by an
-    /// optional extension override this.
-    virtual bool supports(const IObservationServices& services) const;
+        /// Declares whether the supplied capabilities are sufficient.  The
+        /// default requires the common macro view; observers backed by an
+        /// optional extension override this.
+        virtual bool supports(const IObservationServices &services) const;
 
-    core::Index interval() const override { return interval_; }
-    void set_interval(core::Index inv) override { interval_ = inv; }
+        core::Index interval() const override
+        {
+            return interval_;
+        }
+        void set_interval(core::Index inv) override
+        {
+            interval_ = inv;
+        }
 
-    bool should_execute(core::Index step) const override {
-        return interval_ > 0 && (step % interval_ == 0);
-    }
+        bool should_execute(core::Index step) const override
+        {
+            return interval_ > 0 && (step % interval_ == 0);
+        }
 
-protected:
-    /// Subclass hook: read observer-private keys from args.config.
-    virtual void configure_impl(const pipeline::ObserverFactoryArgs& /*args*/) {}
+      protected:
+        /// Subclass hook: read observer-private keys from args.config.
+        virtual void configure_impl(const pipeline::ObserverFactoryArgs & /*args*/)
+        {
+        }
 
-    /// Output path supplied by the observation plan (before per-observer
-    /// path resolution).
-    const std::string& output_path() const { return output_path_; }
+        /// Output path supplied by the observation plan (before per-observer
+        /// path resolution).
+        const std::string &output_path() const
+        {
+            return output_path_;
+        }
 
-    core::Index interval_ = 1;
+        core::Index interval_ = 1;
 
-private:
-    std::string output_path_;
-};
+      private:
+        std::string output_path_;
+    };
 
 } // namespace opencal::observers

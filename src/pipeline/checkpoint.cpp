@@ -2,7 +2,7 @@
 //  checkpoint.cpp — assembly snapshot codec, periodic writer, restore
 // ============================================================================
 
-#include <OpenCAL/pipeline/checkpoint.hpp>
+#include <OpenCAL/io/checkpoint.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
@@ -10,13 +10,13 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/io/atomic_file.hpp>
-#include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/checksum.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/state_codec.hpp>
 #include <OpenCAL/io/state_codec_moment.hpp>
 #include <OpenCAL/io/state_codec_pdf.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
+#include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
@@ -52,8 +52,10 @@ namespace opencal::pipeline
         /// Stream writer that folds every byte into a running checksum.
         class Writer final : public io::StateSink
         {
-        public:
-            explicit Writer(std::ostream &out) : out_(out) {}
+          public:
+            explicit Writer(std::ostream &out) : out_(out)
+            {
+            }
 
             template <typename T> void value(const T &v)
             {
@@ -62,8 +64,7 @@ namespace opencal::pipeline
 
             void write(const void *data, std::size_t size) override
             {
-                out_.write(static_cast<const char *>(data),
-                           static_cast<std::streamsize>(size));
+                out_.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
                 if (!out_)
                     throw std::runtime_error("checkpoint: write failed");
                 hash_.update(data, size);
@@ -74,7 +75,10 @@ namespace opencal::pipeline
                 write(data, count * sizeof(core::real_t));
             }
 
-            std::uint64_t checksum() const { return hash_.value(); }
+            std::uint64_t checksum() const
+            {
+                return hash_.value();
+            }
 
             void trailer(std::uint64_t checksum)
             {
@@ -83,7 +87,7 @@ namespace opencal::pipeline
                     throw std::runtime_error("checkpoint: trailer write failed");
             }
 
-        private:
+          private:
             std::ostream &out_;
             io::Checksum hash_{io::ChecksumAlgorithm::Crc64};
         };
@@ -91,8 +95,10 @@ namespace opencal::pipeline
         /// In-memory writer used to stage a snapshot on the main thread.
         class BufferWriter final : public io::StateSink
         {
-        public:
-            explicit BufferWriter(std::vector<char> &out) : out_(out) {}
+          public:
+            explicit BufferWriter(std::vector<char> &out) : out_(out)
+            {
+            }
 
             template <typename T> void value(const T &v)
             {
@@ -110,15 +116,17 @@ namespace opencal::pipeline
                 write(data, count * sizeof(core::real_t));
             }
 
-        private:
+          private:
             std::vector<char> &out_;
         };
 
         /// Reader that recomputes the same checksum while reading.
         class Reader final : public io::StateSource
         {
-        public:
-            explicit Reader(std::istream &in) : in_(in) {}
+          public:
+            explicit Reader(std::istream &in) : in_(in)
+            {
+            }
 
             /// Read a value without folding it into the checksum.
             template <typename T> T raw_value()
@@ -179,7 +187,10 @@ namespace opencal::pipeline
                 }
             }
 
-            std::uint64_t checksum() const { return hash_.value(); }
+            std::uint64_t checksum() const
+            {
+                return hash_.value();
+            }
 
             std::uint64_t trailer()
             {
@@ -190,7 +201,7 @@ namespace opencal::pipeline
                 return stored;
             }
 
-        private:
+          private:
             std::istream &in_;
             io::Checksum hash_{io::ChecksumAlgorithm::Crc64};
         };
@@ -321,8 +332,8 @@ namespace opencal::pipeline
                     reader.bytes(scalar.data(), scalar.size());
                     auto it = d.scalar_views.find(scalar);
                     if (it == d.scalar_views.end())
-                        throw std::runtime_error(
-                            "checkpoint: unknown scalar field '" + scalar + "'");
+                        throw std::runtime_error("checkpoint: unknown scalar field '" + scalar +
+                                                 "'");
                     if (apply)
                         reader.reals(it->second.data(), static_cast<std::size_t>(num_nodes));
                     else
@@ -886,8 +897,7 @@ namespace opencal::pipeline
             return hash.value();
         }
 
-        bool write_payload_atomically(const std::string &path,
-                                      const std::vector<char> &body,
+        bool write_payload_atomically(const std::string &path, const std::vector<char> &body,
                                       std::uint64_t checksum)
         {
             const std::string tmp = path + ".tmp";
@@ -923,8 +933,7 @@ namespace opencal::pipeline
         }
     } // namespace
 
-    std::string checkpoint_directory(const CheckpointSpec &spec,
-                                     const std::string &output_dir)
+    std::string checkpoint_directory(const CheckpointSpec &spec, const std::string &output_dir)
     {
         std::filesystem::path dir(spec.directory);
         if (dir.is_relative())
@@ -936,8 +945,7 @@ namespace opencal::pipeline
     //  AssemblyCheckpointCodec
     // ========================================================================
 
-    AssemblyCheckpointCodec::AssemblyCheckpointCodec(SimulationAssembly &sim,
-                                                     core::Index step,
+    AssemblyCheckpointCodec::AssemblyCheckpointCodec(SimulationAssembly &sim, core::Index step,
                                                      int parity)
         : sim_(sim)
     {
@@ -1015,40 +1023,33 @@ namespace opencal::pipeline
     //  Driver-facing helpers
     // ========================================================================
 
-    bool publish_staged_snapshot(const std::string &path,
-                                 const std::vector<char> &body)
+    bool publish_staged_snapshot(const std::string &path, const std::vector<char> &body)
     {
         return write_payload_atomically(path, body, checksum_of(body));
     }
 
     bool save_checkpoint(SimulationAssembly &sim, core::Index step, int parity,
-                         const CheckpointSpec &spec,
-                         const std::string &output_dir)
+                         const CheckpointSpec &spec, const std::string &output_dir)
     {
         if (!sim.driver)
             return false;
-        io::CheckpointManager manager(checkpoint_directory(spec, output_dir),
-                                      spec.keep);
+        io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         AssemblyCheckpointCodec codec(sim, step, parity);
         return manager.save(step, codec);
     }
 
-    void cleanup_checkpoints(const CheckpointSpec &spec,
-                             const std::string &output_dir)
+    void cleanup_checkpoints(const CheckpointSpec &spec, const std::string &output_dir)
     {
         if (spec.keep <= 0)
             return;
-        io::CheckpointManager manager(checkpoint_directory(spec, output_dir),
-                                      spec.keep);
+        io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         manager.cleanup();
     }
 
     bool restore_checkpoint(SimulationAssembly &sim, const CheckpointSpec &spec,
-                            const std::string &output_dir,
-                            CheckpointSummary &summary)
+                            const std::string &output_dir, CheckpointSummary &summary)
     {
-        io::CheckpointManager manager(checkpoint_directory(spec, output_dir),
-                                      spec.keep);
+        io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         const auto steps = manager.list();
         const bool local_had_files = !steps.empty();
         std::ifstream in;
@@ -1058,8 +1059,7 @@ namespace opencal::pipeline
         std::string local_error;
         if (!local_had_files)
         {
-            OPENCAL_INFO("No checkpoint in ", manager.dir(),
-                         " — starting from step 0");
+            OPENCAL_INFO("No checkpoint in ", manager.dir(), " — starting from step 0");
         }
         else
         {
@@ -1103,19 +1103,15 @@ namespace opencal::pipeline
 
         // 各 rank 选中的文件可能不同（例如某个 rank 缺较大步号的文件）：
         // 步号或层号不一致同样拒绝，避免不同 rank 从不同时刻继续推进。
-        std::array<core::real_t, 4> extremes{
-            static_cast<core::real_t>(local_summary.step),
-            -static_cast<core::real_t>(local_summary.step),
-            static_cast<core::real_t>(local_summary.parity),
-            -static_cast<core::real_t>(local_summary.parity)};
-        communication::global_max_array(core::span<core::real_t>(
-            extremes.data(), extremes.size()));
-        const bool same_step =
-            extremes[0] == static_cast<core::real_t>(local_summary.step) &&
-            extremes[0] == -extremes[1];
-        const bool same_parity =
-            extremes[2] == static_cast<core::real_t>(local_summary.parity) &&
-            extremes[2] == -extremes[3];
+        std::array<core::real_t, 4> extremes{static_cast<core::real_t>(local_summary.step),
+                                             -static_cast<core::real_t>(local_summary.step),
+                                             static_cast<core::real_t>(local_summary.parity),
+                                             -static_cast<core::real_t>(local_summary.parity)};
+        communication::global_max_array(core::span<core::real_t>(extremes.data(), extremes.size()));
+        const bool same_step = extremes[0] == static_cast<core::real_t>(local_summary.step) &&
+                               extremes[0] == -extremes[1];
+        const bool same_parity = extremes[2] == static_cast<core::real_t>(local_summary.parity) &&
+                                 extremes[2] == -extremes[3];
         if (!same_step || !same_parity)
         {
             throw std::runtime_error(
@@ -1125,8 +1121,8 @@ namespace opencal::pipeline
         in.clear();
         in.seekg(0);
         if (!in)
-            throw std::runtime_error(
-                "checkpoint: cannot rewind validated checkpoint '" + path + "'");
+            throw std::runtime_error("checkpoint: cannot rewind validated checkpoint '" + path +
+                                     "'");
         // 校验遍历已确认整份字节与当前装配匹配；这里写入失败属于磁盘错误，
         // 直接抛出终止运行，不退回第 0 步掩盖半份恢复状态。
         const CheckpointSummary applied = parse_snapshot_body(sim, in, true);
@@ -1135,8 +1131,7 @@ namespace opencal::pipeline
         return true;
     }
 
-    void publish_restored_state(SimulationAssembly &sim, core::Index step,
-                                int parity)
+    void publish_restored_state(SimulationAssembly &sim, core::Index step, int parity)
     {
         CheckpointSummary summary;
         summary.step = step;
@@ -1219,17 +1214,14 @@ namespace opencal::pipeline
                     auto it = dev.scalar_storages.find(entry.first);
                     if (it == dev.scalar_storages.end())
                         continue;
-                    it->second.copy_from_host(
-                        entry.second.data(),
-                        static_cast<core::Index>(entry.second.num_nodes()));
+                    it->second.copy_from_host(entry.second.data(),
+                                              static_cast<core::Index>(entry.second.num_nodes()));
                 }
             }
         }
         if (dev_index != device.distributions.size())
-            OPENCAL_WARN("publish_restored_state: device holds ",
-                         device.distributions.size(),
-                         " distributions but only ", dev_index,
-                         " match host distributions");
+            OPENCAL_WARN("publish_restored_state: device holds ", device.distributions.size(),
+                         " distributions but only ", dev_index, " match host distributions");
 #endif
     }
 
@@ -1237,22 +1229,16 @@ namespace opencal::pipeline
     //  CheckpointObserver
     // ========================================================================
 
-    CheckpointObserver::CheckpointObserver(SimulationAssembly &sim,
-                                           CheckpointSpec spec,
+    CheckpointObserver::CheckpointObserver(SimulationAssembly &sim, CheckpointSpec spec,
                                            std::string output_dir)
-        : sim_(sim),
-          spec_(spec),
-          output_dir_(std::move(output_dir)),
-          sink_(sim.export_sink())
+        : sim_(sim), spec_(spec), output_dir_(std::move(output_dir)), sink_(sim.export_sink())
     {
         // 目录在主线程建好：后台任务只写已存在的目录，不做事先的目录创建。
         std::error_code ec;
-        std::filesystem::create_directories(
-            checkpoint_directory(spec_, output_dir_), ec);
+        std::filesystem::create_directories(checkpoint_directory(spec_, output_dir_), ec);
         if (ec)
             OPENCAL_ERROR("CheckpointObserver: cannot create ",
-                          checkpoint_directory(spec_, output_dir_), ": ",
-                          ec.message());
+                          checkpoint_directory(spec_, output_dir_), ": ", ec.message());
     }
 
     bool CheckpointObserver::should_execute(core::Index step) const
@@ -1262,8 +1248,7 @@ namespace opencal::pipeline
 
     void CheckpointObserver::process(core::Index step, int parity) const
     {
-        io::CheckpointManager manager(
-            checkpoint_directory(spec_, output_dir_), spec_.keep);
+        io::CheckpointManager manager(checkpoint_directory(spec_, output_dir_), spec_.keep);
 
         // 保留策略只由主线程执行：后台任务只写自己那一步的文件（临时文件 +
         // rename），既不列举目录也不删除。目录里尚未出现的在途快照不参与
@@ -1283,12 +1268,10 @@ namespace opencal::pipeline
 
         // 快照是可选的：失败只让这一份作废。类别表把它定为 NonFatal，未绑定
         // 执行器时记 ERROR、绑定执行器后由 drain 带步号上报，运行都继续。
-        sink_.publish(io::staged_artifact_with(
-            io::ArtifactClass::Checkpoint, step, {path}, payload_bytes,
-            std::move(payload),
-            [path](const std::vector<char>& bytes) {
-                return publish_staged_snapshot(path, bytes);
-            }));
+        sink_.publish(io::staged_artifact_with(io::ArtifactClass::Checkpoint, step, {path},
+                                               payload_bytes, std::move(payload),
+                                               [path](const std::vector<char> &bytes)
+                                               { return publish_staged_snapshot(path, bytes); }));
     }
 
 } // namespace opencal::pipeline

@@ -15,12 +15,12 @@
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
 #include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
-#include <OpenCAL/representation/moment/storage.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <algorithm>
 #include <array>
@@ -41,27 +41,25 @@ namespace opencal::pipeline
     {
         static constexpr int dim = Lattice::D;
 
-        using kernel_t = opencal::dynamics::relaxation::MomentRelaxationKernel<Lattice, MacroT, PiT, SgsModel>;
+        using kernel_t =
+            opencal::dynamics::relaxation::MomentRelaxationKernel<Lattice, MacroT, PiT, SgsModel>;
         using grid_t = typename kernel_t::Grid;
         using storage_t = opencal::representation::moment::MomentStorage<dim, MacroT, PiT>;
         using view_t = opencal::representation::moment::MomentView<dim, MacroT, PiT>;
         using boundary_t = boundaries::moment::IMomentBoundary<dim, MacroT, PiT>;
-        using boundary_context_t =
-            boundaries::moment::BoundaryContext<dim, MacroT, PiT>;
-        using boundary_condition_t =
-            core::IBoundaryCondition<boundary_context_t>;
+        using boundary_context_t = boundaries::moment::BoundaryContext<dim, MacroT, PiT>;
+        using boundary_condition_t = core::IBoundaryCondition<boundary_context_t>;
         using registry_t = boundaries::moment::BoundaryRegistry<dim, MacroT, PiT>;
         using BoundaryKind = ::opencal::BoundaryKind;
         using BoundarySpec = boundaries::moment::BoundarySpec;
 
-        MomentBlock(domain::BlockDomain domain, grid_t grid_in,
-                    std::vector<std::uint8_t> solid_in,
-                    std::vector<core::SurfaceData> links_in,
-                    core::real_t omega_in, SgsModel sgs = {})
-            : MomentBlock(std::move(domain), grid_in, std::move(solid_in),
-                          std::move(links_in),
-                          std::make_shared<storage_t>(grid_in.num_nodes()),
-                          omega_in, sgs) {}
+        MomentBlock(domain::BlockDomain domain, grid_t grid_in, std::vector<std::uint8_t> solid_in,
+                    std::vector<core::SurfaceData> links_in, core::real_t omega_in,
+                    SgsModel sgs = {})
+            : MomentBlock(std::move(domain), grid_in, std::move(solid_in), std::move(links_in),
+                          std::make_shared<storage_t>(grid_in.num_nodes()), omega_in, sgs)
+        {
+        }
 
         /// Storage may be supplied by a state factory so the block advances
         /// buffers another component allocated instead of its own copy.
@@ -80,8 +78,7 @@ namespace opencal::pipeline
             std::size_t zones = 0;
             for (const core::SurfaceData &link : links)
                 if (link.zone_id >= 0)
-                    zones = std::max(
-                        zones, static_cast<std::size_t>(link.zone_id) + 1);
+                    zones = std::max(zones, static_cast<std::size_t>(link.zone_id) + 1);
             wall_force.zones.resize(zones);
         }
 
@@ -110,8 +107,7 @@ namespace opencal::pipeline
             auto boundary = registry.create(kind, spec);
             if (kind == BoundaryKind::MovingWall)
             {
-                auto *wall = dynamic_cast<
-                    boundaries::moment::MovingWall<dim, MacroT, PiT> *>(
+                auto *wall = dynamic_cast<boundaries::moment::MovingWall<dim, MacroT, PiT> *>(
                     boundary.get());
                 if (wall != nullptr)
                 {
@@ -120,8 +116,7 @@ namespace opencal::pipeline
                         throw std::invalid_argument(
                             "MomentBlock: wall velocity zone must be non-negative");
                     if (static_cast<std::size_t>(zone) >= zone_wall_velocity.size())
-                        zone_wall_velocity.resize(
-                            static_cast<std::size_t>(zone) + 1);
+                        zone_wall_velocity.resize(static_cast<std::size_t>(zone) + 1);
                     std::array<core::real_t, dim> u{};
                     for (int d = 0; d < dim; ++d)
                         u[d] = wall->velocity()[d];
@@ -130,9 +125,9 @@ namespace opencal::pipeline
                         wall_force.zones.resize(static_cast<std::size_t>(zone) + 1);
                 }
             }
-            auto condition = std::make_shared<
-                boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>>(
-                std::move(boundary));
+            auto condition =
+                std::make_shared<boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>>(
+                    std::move(boundary));
             boundaries.push_back(condition);
             return condition;
         }
@@ -144,13 +139,11 @@ namespace opencal::pipeline
 
         view_t current_view()
         {
-            return view_t(storage->current(), storage->macro_params(),
-                          storage->pi_params());
+            return view_t(storage->current(), storage->macro_params(), storage->pi_params());
         }
         view_t next_view()
         {
-            return view_t(storage->next(), storage->macro_params(),
-                          storage->pi_params());
+            return view_t(storage->next(), storage->macro_params(), storage->pi_params());
         }
 
         /// Read-only adapter over the layer the next observation should read.
@@ -159,9 +152,8 @@ namespace opencal::pipeline
         opencal::representation::moment::MomentStateView<dim, MacroT, PiT> state_view() const
         {
             return opencal::representation::moment::MomentStateView<dim, MacroT, PiT>(
-                std::make_shared<const view_t>(
-                    storage->current(), storage->macro_params(),
-                    storage->pi_params()));
+                std::make_shared<const view_t>(storage->current(), storage->macro_params(),
+                                               storage->pi_params()));
         }
 
         // Declaration order matters: the kernel keeps spans into solid/links.

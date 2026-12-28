@@ -1,16 +1,19 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 
-namespace opencal {
-namespace {
+#include <gtest/gtest.h>
 
-TEST(SchemeRegistry, RegistersBothRepresentations) {
-    auto& registry = pipeline::SchemeRegistry::instance();
+namespace opencal
+{
+    namespace
+    {
 
-    EXPECT_TRUE(registry.contains(RepresentationKind::Pdf));
-    EXPECT_TRUE(registry.contains(RepresentationKind::Moment));
-}
+        TEST(SchemeRegistry, RegistersBothRepresentations)
+        {
+            auto &registry = pipeline::SchemeRegistry::instance();
 
-} // namespace
+            EXPECT_TRUE(registry.contains(RepresentationKind::Pdf));
+            EXPECT_TRUE(registry.contains(RepresentationKind::Moment));
+        }
+
+    } // namespace
 } // namespace opencal

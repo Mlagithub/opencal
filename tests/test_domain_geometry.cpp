@@ -4,9 +4,9 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
-#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>

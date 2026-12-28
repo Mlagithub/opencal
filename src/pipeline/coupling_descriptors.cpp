@@ -1,5 +1,3 @@
-#include <OpenCAL/pipeline/interaction_registry.hpp>
-
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -10,6 +8,7 @@
 #include <OpenCAL/dynamics/multiphase/shan_chen/shan_chen_force_sweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/pipeline/interaction_registry.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
 #include <memory>

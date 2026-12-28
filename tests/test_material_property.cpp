@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/dynamics/collision/moment/common.hpp>
@@ -15,6 +13,8 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <paramweave/parameter.h>
+
+#include <gtest/gtest.h>
 
 #include <chrono>
 #include <cmath>

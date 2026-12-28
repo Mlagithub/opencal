@@ -5,22 +5,22 @@
 //
 //  Registered as "ThermalConvection" in ModelRegistry.
 
+#include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/constants.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
+#include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
+#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
+#include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
+#include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
-#include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/core/constants.hpp>
-#include <OpenCAL/dynamics/equilibrium.hpp>
-#include <OpenCAL/dynamics/capability_table.hpp>
-#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
-#include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
-#include <OpenCAL/io/logger.hpp>
-#include <OpenCAL/core/config_utils.hpp>
-#include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/domain/block_geometry.hpp>
-#include <OpenCAL/domain/grid_geometry.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -61,13 +61,21 @@ namespace opencal
         }
     } // namespace thermal_detail
 
-    template <typename FL, typename TL>
-    class ThermalConvectionModel : public IPhysicsModel
+    template <typename FL, typename TL> class ThermalConvectionModel : public IPhysicsModel
     {
-    public:
-        std::string_view name() const override { return "ThermalConvection"; }
-        std::string_view description() const override { return "Boussinesq thermal convection with per-zone materials"; }
-        std::vector<int> supported_dimensions() const override { return {2}; }
+      public:
+        std::string_view name() const override
+        {
+            return "ThermalConvection";
+        }
+        std::string_view description() const override
+        {
+            return "Boussinesq thermal convection with per-zone materials";
+        }
+        std::vector<int> supported_dimensions() const override
+        {
+            return {2};
+        }
 
         void configure(cfg::View full_config) override
         {
@@ -76,7 +84,8 @@ namespace opencal
 
             Ra_ = core::get_val_or<double>(pv, "Ra", 0.0);
             Pr_ = core::get_val_or<double>(pv, "Pr", 0.71);
-            thermal_dynamics_type_ = core::get_val_or<std::string>(pv, "ThermalDynamics", "ThermalBGK");
+            thermal_dynamics_type_ =
+                core::get_val_or<std::string>(pv, "ThermalDynamics", "ThermalBGK");
             const std::string representation =
                 core::get_val_or<std::string>(pv, "Representation", "Pdf");
             representation_ =
@@ -85,7 +94,8 @@ namespace opencal
             ASSERT_ENSURE(Ra_ > 0, ConfigValidationFailed, "Physics.Ra",
                           "ThermalConvection: Physics.Ra is required and must be > 0");
 
-            OPENCAL_INFO("ThermalConvection: Ra=", Ra_, " Pr=", Pr_, " ThermalDynamics=", thermal_dynamics_type_);
+            OPENCAL_INFO("ThermalConvection: Ra=", Ra_, " Pr=", Pr_,
+                         " ThermalDynamics=", thermal_dynamics_type_);
             configured_g_beta_ = core::get_val_or<double>(pv, "g_beta", 0.0);
             // 显式正值在配置阶段就写入唯一解析值，耦合注册无需等待初始化；
             // 非正值留待初始化按全局高度与瑞利数推导。
@@ -93,14 +103,17 @@ namespace opencal
                 g_beta_ = configured_g_beta_;
             if (auto t_ref = core::get_opt<double>(pv, "T_ref"))
                 configured_T_ref_ = *t_ref;
-            coupling_gravity_dir_ = static_cast<int>(
-                core::get_val_or<int64_t>(pv, "gravity_dir", int64_t(1)));
+            coupling_gravity_dir_ =
+                static_cast<int>(core::get_val_or<int64_t>(pv, "gravity_dir", int64_t(1)));
             ASSERT_ENSURE(coupling_gravity_dir_ >= 0 && coupling_gravity_dir_ <= 2,
                           ConfigValidationFailed, "Physics.gravity_dir",
                           "ThermalConvection: gravity_dir must be 0 (x), 1 (y) or 2 (z)");
         }
 
-        LatticeTag primary_lattice() const override { return lattice_tag_of<FL>; }
+        LatticeTag primary_lattice() const override
+        {
+            return lattice_tag_of<FL>;
+        }
 
         ModelDefinition definition() const override
         {
@@ -138,19 +151,17 @@ namespace opencal
             return {MaterialTemperatureWallSpec{"temperature"}};
         }
 
-        void initialize_fields(
-            SimulationAssembly::BlockState &blk,
-            const pipeline::BlockMap &blocks,
-            const Config &spec,
-            const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
-            const preprocessing::DistanceField * /*sdf*/) const override
+        void initialize_fields(SimulationAssembly::BlockState &blk,
+                               const pipeline::BlockMap &blocks, const Config &spec,
+                               const std::vector<preprocessing::ZoneDescriptor> & /*zones*/,
+                               const preprocessing::DistanceField * /*sdf*/) const override
         {
             double tau_f = 0.55;
             double tau_T = 0.5 + (tau_f - 0.5) / Pr_;
             tau_T_ = tau_T;
 
-            auto& fd = *blocks.at("fluid");
-            auto& td = *blocks.at("temperature");
+            auto &fd = *blocks.at("fluid");
+            auto &td = *blocks.at("temperature");
 
             fd.tau = static_cast<core::real_t>(tau_f);
             td.tau = static_cast<core::real_t>(tau_T);
@@ -161,7 +172,8 @@ namespace opencal
             // ── Detect temperature walls from materials ──
             static const MaterialTable kNoMaterials;
             const MaterialTable &materials =
-                blk.material_table ? *blk.material_table : kNoMaterials;            double T_hot = 0.0, T_cold = 0.0;
+                blk.material_table ? *blk.material_table : kNoMaterials;
+            double T_hot = 0.0, T_cold = 0.0;
             bool has_twall = false;
             for (const auto &mat : materials)
             {
@@ -287,7 +299,7 @@ namespace opencal
 
         // ── MaterialTemperatureWallSweep is built by the sweep registry ───────
 
-    private:
+      private:
         double Ra_ = 0, Pr_ = 0.71;
         std::string thermal_dynamics_type_ = "ThermalBGK";
         mutable double tau_T_ = 0.55, omega_T_ = 1.0 / 0.55;
@@ -303,10 +315,8 @@ namespace opencal
 
     // ── Self-registration ────────────────────────────────────────────────
     OPENCAL_REGISTER_BUILDER(
-        ModelRegistry::instance(),
-        (ModelKey{"ThermalConvection", LatticeTag::D2Q9}),
-        (make_model<
-            ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>>),
+        ModelRegistry::instance(), (ModelKey{"ThermalConvection", LatticeTag::D2Q9}),
+        (make_model<ThermalConvectionModel<core::lattice::D2Q9, core::lattice::D2Q5>>),
         tc_d2q9_d2q5);
 
 } // namespace opencal

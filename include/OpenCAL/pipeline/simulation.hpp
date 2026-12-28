@@ -46,13 +46,12 @@ namespace opencal
     // ============================================================================
     class Simulation
     {
-    public:
+      public:
         /// Parse the case, validate the representation/scheme combination and
         /// compile it.  Creating a Simulation has side effects: it creates the
         /// output directory, initialises the logger, runs preprocessing and
         /// allocates storage.
-        static Simulation init(cfg::View root_view,
-                               const std::string &name,
+        static Simulation init(cfg::View root_view, const std::string &name,
                                const std::string &output_dir = ".");
 
         /// 未走 run() 的调用方也要有机会落盘；析构里的收尾不抛异常。
@@ -63,8 +62,14 @@ namespace opencal
         Simulation(Simulation &&) = default;
         Simulation &operator=(Simulation &&) = default;
 
-        const Config &config() const { return config_; }
-        const std::string &output_dir() const { return output_dir_; }
+        const Config &config() const
+        {
+            return config_;
+        }
+        const std::string &output_dir() const
+        {
+            return output_dir_;
+        }
 
         /// Advance exactly one step.  Returns false when a stop condition
         /// fires (divergence / convergence) or the assembly is not ready.
@@ -105,7 +110,7 @@ namespace opencal
             return *assembly_;
         }
 
-    private:
+      private:
         Simulation() = default; // private — only init() constructs
 
         void compile();
@@ -117,7 +122,7 @@ namespace opencal
          * @param steps      Total time steps executed.
          */
         void report(core::Index num_nodes, core::Index steps) const;
-        
+
         Config config_;
         std::string output_dir_;
         std::shared_ptr<SimulationAssembly> assembly_;

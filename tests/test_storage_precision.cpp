@@ -1,5 +1,7 @@
-#include <gtest/gtest.h>
 #include <OpenCAL/OpenCAL.hpp>
+
+#include <gtest/gtest.h>
+
 #include <cmath>
 #include <cstdint>
 #include <type_traits>
@@ -73,4 +75,3 @@ TEST(StoragePrecision, Int16Saturates)
     EXPECT_EQ(domain::ValueCodec<std::int16_t>::store(1e9, p), 32767);
     EXPECT_EQ(domain::ValueCodec<std::int16_t>::store(-1e9, p), -32768);
 }
-

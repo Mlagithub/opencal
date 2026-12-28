@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <OpenCAL/communication/grid_transfer_operator.hpp>
 #include <OpenCAL/communication/halo_topology_builder.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
@@ -18,6 +16,8 @@
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>

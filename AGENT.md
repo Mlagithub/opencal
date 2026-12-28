@@ -71,10 +71,14 @@ for (int i = 0; i < n; ++i) sum += a[i];
 
 - 新/修改接口禁止 `bd/bi/gx/gy/gz/fx/fy/fz/wx/wy/wz/dx/dy/dz/lo/hi/msg/rev/src/dst` 这类缩写；使用完整词（如 `block_domain`、`local_block_index`、`global_x`）。`i/j/k` 仅允许用于不超过约 10 行的循环或数学片段。`core::LatticeBox` 的固定字段名 `lo`/`hi` 以及成员访问（如 `box.lo`、`box.hi`）属于半开盒词汇本身，不在禁用范围；新局部变量仍应使用 `lower`/`upper` 等完整词。
 - 仓库根目录维护 `.clang-format` 与 `.clang-tidy` 基线；检查只针对本次变更文件，不要求重排未触达代码：
+  - 格式工具固定为 clang-format 22.1.3（`python -m pip install clang-format==22.1.3`）；本地与 CI 版本不一致时 `tools/check_changed_style.py` 直接失败，升级版本需单独提交并做一次全仓重排；
+  - `contrib/` 与 `build*/` 由 `.clang-format-ignore` 排除，不在格式化范围内；
+  - include 分组顺序固定为：与源文件同名的头文件排最前（先验证头文件自包含）→ 项目头（`OpenCAL/`）→ 第一方支撑库（`assertor/`、`compi/`、`configweave/`、`logstream/`、`paramweave/`、`serializer/`、`stlcompat/`）→ 第三方库（`gtest/`、`yaml-cpp/`、`metis.h`）→ CUDA SDK → MPI/OpenMP → C 系统与平台头 → C++ 标准库 → 其他；组间空一行、组内按字典序，`#if` 条件块内的包含不跨条件边界移动；
   - 新文件用 `clang-format --dry-run --Werror <file>`；
   - 已跟踪修改文件用 `git clang-format --diff <base> -- <files>` 只检查改动行；
-  - 统一入口：`py -3 tools/check_changed_style.py`（可选 `--tidy`、`--base`；依赖 `build/cpu-release/compile_commands.json`，行过滤覆盖改动源文件与相关头文件，检查禁用缩写并把告警视为失败；缺失工具默认失败，仅本地可显式 `--allow-missing-tools`）；
+  - 统一入口：`py -3 tools/check_changed_style.py`（可选 `--tidy`、`--base`；依赖 `build/cpu-release/compile_commands.json`，行过滤覆盖改动源文件与相关头文件，检查禁用缩写并把告警视为失败；缺失工具或格式工具版本不符默认失败，仅本地可显式 `--allow-missing-tools` / `--allow-version-mismatch`；内容恰好等于基线版本格式化结果的文件视为纯格式提交，跳过缩写与 tidy 检查）；
   - 层次与接口门禁：`py -3 tools/check_layer_dependencies.py`，同时作为 ctest 用例 `GeometryLayerDependencies` 运行。门禁当前为零历史异常（`LEGACY_EXCEPTIONS` 为空）；不得新增跨层 `#include` 或向白名单添加条目，表示专用适配器放在 `pipeline`，`communication`/`observers` 只依赖低层接口。
+- 文本文件换行与空白由根目录 `.gitattributes`（文本统一 LF，Windows 脚本 CRLF）与 `.editorconfig`（非 C++ 文件的缩进与尾随空白）约束。
 - 注释遵守本文件“注释规范”：解释约束原因、自包含，不写阶段编号或文档引用。
 
 ## 算例配置命名与目录规范

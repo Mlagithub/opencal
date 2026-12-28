@@ -40,19 +40,18 @@
 //  is therefore supplied explicitly when a block has halos, while the
 //  periodic flags keep describing only the wrap inside the block.
 
+#include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/static_for.hpp>
-#include <OpenCAL/representation/moment/storage.hpp>
-#include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_transform.hpp>
-
-#include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
 #include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
+#include <OpenCAL/representation/moment/storage.hpp>
+#include <OpenCAL/representation/moment/view.hpp>
 
 #include <algorithm>
 #include <array>

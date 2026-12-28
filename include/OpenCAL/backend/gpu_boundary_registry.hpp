@@ -15,73 +15,78 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/core/types.hpp>
-#include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/registry.hpp>
+#include <OpenCAL/core/types.hpp>
+
 #include <cuda_runtime.h>
 
 #include <cstddef>
 #include <optional>
 #include <string>
 
-namespace opencal::backend {
-
-// ============================================================================
-//  GpuBoundaryLaunchArgs — unified boundary kernel signature
-// ============================================================================
-
-struct GpuBoundaryLaunchArgs {
-    core::real_t*       d_pdfs;
-    core::real_t*       d_macro;
-    const uint8_t*      d_flags;
-    const core::Index*  d_indices;
-    core::Index         N_indices;
-    core::Index         N_total;
-    const void*         d_params;         // per-zone POD params
-    const core::real_t* d_spatial_field;  // ★ reserved: per-node spatially-varying field (nullptr for now)
-    int                 parity;
-    // 本块拓扑：壁面扫部查邻居要按周期轴回绕，与宿主的 BlockDomain 同义。
-    core::Index         nx = 1;
-    core::Index         ny = 1;
-    core::Index         nz = 1;
-    bool                per_x = false;
-    bool                per_y = false;
-    bool                per_z = false;
-};
-
-using GpuBoundaryLauncher = void (*)(const GpuBoundaryLaunchArgs&, cudaStream_t);
-
-// ============================================================================
-//  GpuBoundaryKey / GpuBoundaryEntry
-// ============================================================================
-
-/// Same key a host registry uses, plus the lattice.  The device table is a
-/// flat container rather than one instantiation per lattice, so the lattice has
-/// to travel in the key instead of in the type.
-using GpuBoundaryKey = core::Key<BoundaryKind, LatticeTag>;
-
-struct GpuBoundaryEntry {
-    GpuBoundaryKey      key;
-    GpuBoundaryLauncher launcher;   // function pointer, zero overhead
-};
-
-// ============================================================================
-//  GpuBoundaryRegistry — shared core::Registry instance
-// ============================================================================
-
-using GpuBoundaryRegistry = core::Registry<GpuBoundaryKey, std::optional<GpuBoundaryEntry>>;
-
-/// Find a specific (kind, lattice) entry.  Empty when not registered.
-inline std::optional<GpuBoundaryEntry> find_gpu_boundary(const GpuBoundaryKey &key)
+namespace opencal::backend
 {
-    return GpuBoundaryRegistry::instance().try_create(key);
-}
 
-/// Number of registered entries.
-inline std::size_t gpu_boundary_count()
-{
-    return GpuBoundaryRegistry::instance().size();
-}
+    // ============================================================================
+    //  GpuBoundaryLaunchArgs — unified boundary kernel signature
+    // ============================================================================
+
+    struct GpuBoundaryLaunchArgs
+    {
+        core::real_t *d_pdfs;
+        core::real_t *d_macro;
+        const uint8_t *d_flags;
+        const core::Index *d_indices;
+        core::Index N_indices;
+        core::Index N_total;
+        const void *d_params; // per-zone POD params
+        const core::real_t
+            *d_spatial_field; // ★ reserved: per-node spatially-varying field (nullptr for now)
+        int parity;
+        // 本块拓扑：壁面扫部查邻居要按周期轴回绕，与宿主的 BlockDomain 同义。
+        core::Index nx = 1;
+        core::Index ny = 1;
+        core::Index nz = 1;
+        bool per_x = false;
+        bool per_y = false;
+        bool per_z = false;
+    };
+
+    using GpuBoundaryLauncher = void (*)(const GpuBoundaryLaunchArgs &, cudaStream_t);
+
+    // ============================================================================
+    //  GpuBoundaryKey / GpuBoundaryEntry
+    // ============================================================================
+
+    /// Same key a host registry uses, plus the lattice.  The device table is a
+    /// flat container rather than one instantiation per lattice, so the lattice has
+    /// to travel in the key instead of in the type.
+    using GpuBoundaryKey = core::Key<BoundaryKind, LatticeTag>;
+
+    struct GpuBoundaryEntry
+    {
+        GpuBoundaryKey key;
+        GpuBoundaryLauncher launcher; // function pointer, zero overhead
+    };
+
+    // ============================================================================
+    //  GpuBoundaryRegistry — shared core::Registry instance
+    // ============================================================================
+
+    using GpuBoundaryRegistry = core::Registry<GpuBoundaryKey, std::optional<GpuBoundaryEntry>>;
+
+    /// Find a specific (kind, lattice) entry.  Empty when not registered.
+    inline std::optional<GpuBoundaryEntry> find_gpu_boundary(const GpuBoundaryKey &key)
+    {
+        return GpuBoundaryRegistry::instance().try_create(key);
+    }
+
+    /// Number of registered entries.
+    inline std::size_t gpu_boundary_count()
+    {
+        return GpuBoundaryRegistry::instance().size();
+    }
 
 } // namespace opencal::backend
 

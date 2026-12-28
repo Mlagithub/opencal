@@ -12,7 +12,6 @@
 #include <OpenCAL/communication/block_halo_plan.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/halo_codec.hpp>
-#include <OpenCAL/pipeline/moment/halo_pack_moment.hpp>
 #include <OpenCAL/communication/halo_tag_codec.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
@@ -21,6 +20,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_id.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
+#include <OpenCAL/pipeline/moment/halo_pack_moment.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 

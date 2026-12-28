@@ -25,11 +25,9 @@ namespace opencal
         ///         constexpr int I = static_cast<int>(decltype(ic)::value);
         ///         ...  // c_at(I, d), w_at(I), ... are now constants
         ///     });
-        template <std::size_t N, class F>
-        constexpr void static_for(F &&f)
+        template <std::size_t N, class F> constexpr void static_for(F &&f)
         {
-            detail::static_for_impl(std::make_index_sequence<N>{},
-                                    std::forward<F>(f));
+            detail::static_for_impl(std::make_index_sequence<N>{}, std::forward<F>(f));
         }
 
     } // namespace core

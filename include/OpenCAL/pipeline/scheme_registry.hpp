@@ -23,60 +23,64 @@
 
 #include <memory>
 
-namespace opencal {
-struct SimulationAssembly;
-struct Config;
-struct CompileContext;
-class IPhysicsModel;
+namespace opencal
+{
+    struct SimulationAssembly;
+    struct Config;
+    struct CompileContext;
+    class IPhysicsModel;
 
-namespace preprocessing {
-struct PreprocessingResult;
-}
+    namespace preprocessing
+    {
+        struct PreprocessingResult;
+    }
 } // namespace opencal
 
-namespace opencal::pipeline {
-
-class Observation;
-
-/// Everything a scheme builder needs.  `compile` is the typed in-flight
-/// compile state; representation builders that need it receive a non-null
-/// pointer from the assembler.
-struct SchemeBuildContext {
-    const Config& spec;
-    cfg::View root;
-    IPhysicsModel& model;
-    const preprocessing::PreprocessingResult& prep;
-    SimulationAssembly& assembly;
-    const std::string& output_dir;
-    CompileContext* compile = nullptr;
-    /// Cold-path observer collection.  Builders append the observers they can
-    /// build (lattice-typed probes, user observers, convergence monitors);
-    /// compile_case installs the whole collection on the driver afterwards.
-    Observation& observations;
-};
-
-/// Representation → scheme builder.  One builder per representation.
-class SchemeRegistry
+namespace opencal::pipeline
 {
-public:
-    static SchemeRegistry& instance();
 
-    bool contains(RepresentationKind representation) const;
+    class Observation;
 
-    /// Builds the scheme selected by `ctx.spec.representation`.  Throws when
-    /// the representation has no builder.
-    std::shared_ptr<core::IStepScheme> create(SchemeBuildContext& ctx) const;
+    /// Everything a scheme builder needs.  `compile` is the typed in-flight
+    /// compile state; representation builders that need it receive a non-null
+    /// pointer from the assembler.
+    struct SchemeBuildContext
+    {
+        const Config &spec;
+        cfg::View root;
+        IPhysicsModel &model;
+        const preprocessing::PreprocessingResult &prep;
+        SimulationAssembly &assembly;
+        const std::string &output_dir;
+        CompileContext *compile = nullptr;
+        /// Cold-path observer collection.  Builders append the observers they can
+        /// build (lattice-typed probes, user observers, convergence monitors);
+        /// compile_case installs the whole collection on the driver afterwards.
+        Observation &observations;
+    };
 
-private:
-  using Registry =
-      core::Registry<RepresentationKind, std::shared_ptr<core::IStepScheme>, SchemeBuildContext &>;
+    /// Representation → scheme builder.  One builder per representation.
+    class SchemeRegistry
+    {
+      public:
+        static SchemeRegistry &instance();
 
-  SchemeRegistry();
+        bool contains(RepresentationKind representation) const;
 
-  static std::shared_ptr<core::IStepScheme> build_pdf(SchemeBuildContext &);
-  static std::shared_ptr<core::IStepScheme> build_moment(SchemeBuildContext &);
+        /// Builds the scheme selected by `ctx.spec.representation`.  Throws when
+        /// the representation has no builder.
+        std::shared_ptr<core::IStepScheme> create(SchemeBuildContext &ctx) const;
 
-  Registry builders_;
-};
+      private:
+        using Registry = core::Registry<RepresentationKind, std::shared_ptr<core::IStepScheme>,
+                                        SchemeBuildContext &>;
+
+        SchemeRegistry();
+
+        static std::shared_ptr<core::IStepScheme> build_pdf(SchemeBuildContext &);
+        static std::shared_ptr<core::IStepScheme> build_moment(SchemeBuildContext &);
+
+        Registry builders_;
+    };
 
 } // namespace opencal::pipeline

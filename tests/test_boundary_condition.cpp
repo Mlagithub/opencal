@@ -1,17 +1,15 @@
-#include <gtest/gtest.h>
-
-#include "test_tolerances.hpp"
-
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
-#include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
+#include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
+#include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
-#include <OpenCAL/pipeline/sweeps.hpp>
+
+#include <gtest/gtest.h>
 
 #include <cstdint>
 #include <memory>
@@ -19,221 +17,237 @@
 #include <utility>
 #include <vector>
 
-namespace opencal {
-namespace {
+#include "test_tolerances.hpp"
 
-struct CountingCondition final : core::IBoundaryCondition<core::BoundaryContext> {
-    int calls = 0;
-    int parity = -1;
-    StepStage last = StepStage::Update;
+namespace opencal
+{
+    namespace
+    {
 
-    void apply(StepStage stage,
-               core::span<const core::Index> /*nodes*/,
-               const core::BoundaryContext& context) override {
-        if (stage != StepStage::ApplyBoundary)
-            return;
-        ++calls;
-        parity = context.parity;
-        last = stage;
-    }
-};
+        struct CountingCondition final : core::IBoundaryCondition<core::BoundaryContext>
+        {
+            int calls = 0;
+            int parity = -1;
+            StepStage last = StepStage::Update;
 
-TEST(BoundaryCondition, NameCatalogueResolvesAliasesToTheSameKind) {
-    // A zone name has exactly one meaning: an alternate spelling must land on
-    // the canonical kind, otherwise two code paths can interpret one name
-    // differently.
-    using namespace opencal::boundaries;
+            void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
+                       const core::BoundaryContext &context) override
+            {
+                if (stage != StepStage::ApplyBoundary)
+                    return;
+                ++calls;
+                parity = context.parity;
+                last = stage;
+            }
+        };
 
-    EXPECT_EQ(parse_boundary_kind("ConvectiveOutlet"), BoundaryKind::ConvectiveOutlet);
-    EXPECT_EQ(parse_boundary_kind("ConvectiveOutflow"), BoundaryKind::ConvectiveOutlet);
+        TEST(BoundaryCondition, NameCatalogueResolvesAliasesToTheSameKind)
+        {
+            // A zone name has exactly one meaning: an alternate spelling must land on
+            // the canonical kind, otherwise two code paths can interpret one name
+            // differently.
+            using namespace opencal::boundaries;
 
-    EXPECT_EQ(parse_boundary_kind("PressureOutlet"), BoundaryKind::PressureOutlet);
-    EXPECT_EQ(parse_boundary_kind("Pressure_AntiBB"), BoundaryKind::PressureOutlet);
+            EXPECT_EQ(parse_boundary_kind("ConvectiveOutlet"), BoundaryKind::ConvectiveOutlet);
+            EXPECT_EQ(parse_boundary_kind("ConvectiveOutflow"), BoundaryKind::ConvectiveOutlet);
 
-    EXPECT_EQ(parse_boundary_kind("VelocityInlet"), BoundaryKind::VelocityInlet);
-    EXPECT_EQ(parse_boundary_kind("VelocityInlet_NEE"), BoundaryKind::NeeVelocityInlet);
+            EXPECT_EQ(parse_boundary_kind("PressureOutlet"), BoundaryKind::PressureOutlet);
+            EXPECT_EQ(parse_boundary_kind("Pressure_AntiBB"), BoundaryKind::PressureOutlet);
 
-    EXPECT_STREQ(boundary_kind_name(BoundaryKind::ConvectiveOutlet),
-                 "ConvectiveOutlet");
+            EXPECT_EQ(parse_boundary_kind("VelocityInlet"), BoundaryKind::VelocityInlet);
+            EXPECT_EQ(parse_boundary_kind("VelocityInlet_NEE"), BoundaryKind::NeeVelocityInlet);
 
-    // No implementation exists for this spelling, so it must be rejected rather
-    // than silently mapped onto an outlet.
-    EXPECT_THROW(parse_boundary_kind("PressureInlet"), std::invalid_argument);
-}
+            EXPECT_STREQ(boundary_kind_name(BoundaryKind::ConvectiveOutlet), "ConvectiveOutlet");
 
-TEST(BoundaryCondition, DistributionSweepUsesGenericCondition) {
-    auto condition = std::make_unique<CountingCondition>();
-    auto* raw = condition.get();
-    pipeline::BoundarySweep sweep(std::move(condition));
+            // No implementation exists for this spelling, so it must be rejected rather
+            // than silently mapped onto an outlet.
+            EXPECT_THROW(parse_boundary_kind("PressureInlet"), std::invalid_argument);
+        }
 
-    sweep.execute(1, 0);
+        TEST(BoundaryCondition, DistributionSweepUsesGenericCondition)
+        {
+            auto condition = std::make_unique<CountingCondition>();
+            auto *raw = condition.get();
+            pipeline::BoundarySweep sweep(std::move(condition));
 
-    EXPECT_EQ(raw->calls, 1);
-    EXPECT_EQ(raw->parity, 1);
-    EXPECT_EQ(raw->last, StepStage::ApplyBoundary);
-}
+            sweep.execute(1, 0);
 
-TEST(BoundaryCondition, DistributionConditionOnlyFiresOnApplyStage) {
-    CountingCondition condition;
+            EXPECT_EQ(raw->calls, 1);
+            EXPECT_EQ(raw->parity, 1);
+            EXPECT_EQ(raw->last, StepStage::ApplyBoundary);
+        }
 
-    condition.apply(StepStage::Reconstruct,
-                    core::span<const core::Index>{},
-                    core::BoundaryContext{1});
-    EXPECT_EQ(condition.calls, 0);
+        TEST(BoundaryCondition, DistributionConditionOnlyFiresOnApplyStage)
+        {
+            CountingCondition condition;
 
-    condition.apply(StepStage::ApplyBoundary,
-                    core::span<const core::Index>{},
-                    core::BoundaryContext{1});
-    EXPECT_EQ(condition.calls, 1);
-    EXPECT_EQ(condition.parity, 1);
-}
+            condition.apply(StepStage::Reconstruct, core::span<const core::Index>{},
+                            core::BoundaryContext{1});
+            EXPECT_EQ(condition.calls, 0);
 
-TEST(BoundaryCondition, ZeroGradientOutletStepsInward) {
-    using L = core::lattice::D2Q9;
-    const core::Index nx = 4, ny = 2;
-    const core::Index nodes = nx * ny;
-    domain::FieldStorage storage(nodes, L::Q);
-    representation::pdf::PdfView<L> pdfs(storage, nx, ny, 1);
+            condition.apply(StepStage::ApplyBoundary, core::span<const core::Index>{},
+                            core::BoundaryContext{1});
+            EXPECT_EQ(condition.calls, 1);
+            EXPECT_EQ(condition.parity, 1);
+        }
 
-    const core::Index wall = 0;   // x = 0
-    const core::Index donor = 1;  // x = 1, the interior neighbour
-    for (core::Index idx = 0; idx < nodes; ++idx)
-        for (int i = 0; i < L::Q; ++i)
-            pdfs.f(idx, i, 0) = 0.0;
-    for (int i = 0; i < L::Q; ++i)
-        pdfs.f(donor, i, 0) = 100.0 + i;
+        TEST(BoundaryCondition, ZeroGradientOutletStepsInward)
+        {
+            using L = core::lattice::D2Q9;
+            const core::Index nx = 4, ny = 2;
+            const core::Index nodes = nx * ny;
+            domain::FieldStorage storage(nodes, L::Q);
+            representation::pdf::PdfView<L> pdfs(storage, nx, ny, 1);
 
-    std::vector<core::Index> indices{wall};
-    boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(pdfs, indices,
-                                                                     core::FaceDirection::XPos);
-    bc.apply(StepStage::ApplyBoundary, {},
-             core::BoundaryContext{0});
+            const core::Index wall = 0;  // x = 0
+            const core::Index donor = 1; // x = 1, the interior neighbour
+            for (core::Index idx = 0; idx < nodes; ++idx)
+                for (int i = 0; i < L::Q; ++i)
+                    pdfs.f(idx, i, 0) = 0.0;
+            for (int i = 0; i < L::Q; ++i)
+                pdfs.f(donor, i, 0) = 100.0 + i;
 
-    for (int i = 0; i < L::Q; ++i)
-        EXPECT_DOUBLE_EQ(pdfs.f(wall, i, 0), pdfs.f(donor, i, 0));
-}
+            std::vector<core::Index> indices{wall};
+            boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(
+                pdfs, indices, core::FaceDirection::XPos);
+            bc.apply(StepStage::ApplyBoundary, {}, core::BoundaryContext{0});
 
-template <int D, class MacroT, class PiT>
-struct CountingMomentBoundary final
-    : boundaries::moment::IMomentBoundary<D, MacroT, PiT> {
-    using context_t = boundaries::moment::BoundaryContext<D, MacroT, PiT>;
+            for (int i = 0; i < L::Q; ++i)
+                EXPECT_DOUBLE_EQ(pdfs.f(wall, i, 0), pdfs.f(donor, i, 0));
+        }
 
-    int pre = 0;
-    int post = 0;
+        template <int D, class MacroT, class PiT>
+        struct CountingMomentBoundary final : boundaries::moment::IMomentBoundary<D, MacroT, PiT>
+        {
+            using context_t = boundaries::moment::BoundaryContext<D, MacroT, PiT>;
 
-    const char* name() const override { return "Counting"; }
-    void pre_stream(context_t&) override { ++pre; }
-    void post_stream(context_t&) override { ++post; }
-};
+            int pre = 0;
+            int post = 0;
 
-TEST(BoundaryCondition, MomentConditionMapsStagesToHooks) {
-    using D = opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>;
-    using Context = boundaries::moment::BoundaryContext<2, opencal::core::real_t, opencal::core::real_t>;
-    using Adapter =
-        boundaries::moment::MomentBoundaryCondition<2, opencal::core::real_t, opencal::core::real_t>;
-    using Base = core::IBoundaryCondition<Context>;
+            const char *name() const override
+            {
+                return "Counting";
+            }
+            void pre_stream(context_t &) override
+            {
+                ++pre;
+            }
+            void post_stream(context_t &) override
+            {
+                ++post;
+            }
+        };
 
-    static_assert(std::is_base_of_v<Base, Adapter>);
+        TEST(BoundaryCondition, MomentConditionMapsStagesToHooks)
+        {
+            using D = opencal::representation::moment::MomentStorage<2, opencal::core::real_t,
+                                                                     opencal::core::real_t>;
+            using Context = boundaries::moment::BoundaryContext<2, opencal::core::real_t,
+                                                                opencal::core::real_t>;
+            using Adapter = boundaries::moment::MomentBoundaryCondition<2, opencal::core::real_t,
+                                                                        opencal::core::real_t>;
+            using Base = core::IBoundaryCondition<Context>;
 
-    D storage(4);
-    Context context{opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>(storage.current()),
-                    opencal::representation::moment::MomentView<2, opencal::core::real_t, opencal::core::real_t>(storage.next()),
-                    core::real_t(1), core::real_t(1.9), 0};
+            static_assert(std::is_base_of_v<Base, Adapter>);
 
-    auto raw = std::make_unique<CountingMomentBoundary<2, opencal::core::real_t, opencal::core::real_t>>();
-    auto* counter = raw.get();
-    Adapter condition(std::move(raw));
-    Base& base = condition;
+            D storage(4);
+            Context context{
+                opencal::representation::moment::MomentView<2, opencal::core::real_t,
+                                                            opencal::core::real_t>(
+                    storage.current()),
+                opencal::representation::moment::MomentView<2, opencal::core::real_t,
+                                                            opencal::core::real_t>(storage.next()),
+                core::real_t(1), core::real_t(1.9), 0};
 
-    base.apply(StepStage::Reconstruct,
-               core::span<const core::Index>{}, context);
-    base.apply(StepStage::ApplyBoundary,
-               core::span<const core::Index>{}, context);
-    base.apply(StepStage::Update,
-               core::span<const core::Index>{}, context);
+            auto raw = std::make_unique<
+                CountingMomentBoundary<2, opencal::core::real_t, opencal::core::real_t>>();
+            auto *counter = raw.get();
+            Adapter condition(std::move(raw));
+            Base &base = condition;
 
-    EXPECT_EQ(counter->pre, 1);
-    EXPECT_EQ(counter->post, 1);
-}
+            base.apply(StepStage::Reconstruct, core::span<const core::Index>{}, context);
+            base.apply(StepStage::ApplyBoundary, core::span<const core::Index>{}, context);
+            base.apply(StepStage::Update, core::span<const core::Index>{}, context);
 
-TEST(BoundaryCondition, ZonePatchSharesDonorRules) {
-    // The shared builder fills a donor only when the step stays in the grid,
-    // so both representations get the same patch geometry.
-    preprocessing::ZoneDescriptor zone;
-    zone.wall_axis = 0;
-    zone.wall_dir = 1;
+            EXPECT_EQ(counter->pre, 1);
+            EXPECT_EQ(counter->post, 1);
+        }
 
-    const std::vector<core::Index> nodes{0, 3, 5};
-    const auto patch = boundaries::patch_from_zone(
-        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
-        4, 2, 1, 2);
+        TEST(BoundaryCondition, ZonePatchSharesDonorRules)
+        {
+            // The shared builder fills a donor only when the step stays in the grid,
+            // so both representations get the same patch geometry.
+            preprocessing::ZoneDescriptor zone;
+            zone.wall_axis = 0;
+            zone.wall_dir = 1;
 
-    EXPECT_EQ(patch.size(), 3u);
-    EXPECT_TRUE(patch[0].has_donor);
-    EXPECT_EQ(patch[0].donor, 1u);
-    EXPECT_FALSE(patch[1].has_donor); // x == nx-1, no interior step
-    EXPECT_TRUE(patch[2].has_donor);
-    EXPECT_EQ(patch[2].donor, 6u); // x == 1
+            const std::vector<core::Index> nodes{0, 3, 5};
+            const auto patch = boundaries::patch_from_zone(
+                zone, core::span<const core::Index>(nodes.data(), nodes.size()), 4, 2, 1, 2);
 
-    zone.wall_dir = 0; // invalid direction
-    const auto clamped = boundaries::patch_from_zone(
-        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
-        4, 2, 1, 2);
-    for (const auto& node : clamped)
-        EXPECT_FALSE(node.has_donor);
+            EXPECT_EQ(patch.size(), 3u);
+            EXPECT_TRUE(patch[0].has_donor);
+            EXPECT_EQ(patch[0].donor, 1u);
+            EXPECT_FALSE(patch[1].has_donor); // x == nx-1, no interior step
+            EXPECT_TRUE(patch[2].has_donor);
+            EXPECT_EQ(patch[2].donor, 6u); // x == 1
 
-    const auto spec = boundaries::make_boundary_spec(
-        zone, core::span<const core::Index>(nodes.data(), nodes.size()),
-        4, 2, 1, 2, 7);
-    EXPECT_EQ(spec.zone_id, 7);
-    EXPECT_EQ(spec.patch.size(), 3u);
-}
+            zone.wall_dir = 0; // invalid direction
+            const auto clamped = boundaries::patch_from_zone(
+                zone, core::span<const core::Index>(nodes.data(), nodes.size()), 4, 2, 1, 2);
+            for (const auto &node : clamped)
+                EXPECT_FALSE(node.has_donor);
 
-TEST(BoundaryCondition, InletProfileSpansPatchAndKeepsMean) {
-    // 剖面范围取 patch 在剖面轴上的跨度：两端接近 0、中心 1.5 倍，
-    // 平均系数回到 1，这样 zone 里的 velocity 仍然是平均入口速度。
-    preprocessing::InletProfile profile;
-    profile.kind = "parabolic";
-    profile.axis = 1;
+            const auto spec = boundaries::make_boundary_spec(
+                zone, core::span<const core::Index>(nodes.data(), nodes.size()), 4, 2, 1, 2, 7);
+            EXPECT_EQ(spec.zone_id, 7);
+            EXPECT_EQ(spec.patch.size(), 3u);
+        }
 
-    const core::Index nx = 4, ny = 9;
-    std::vector<core::Index> nodes;
-    for (core::Index y = 0; y < ny; ++y)
-        nodes.push_back(y * nx); // x = 0 的整条入口
+        TEST(BoundaryCondition, InletProfileSpansPatchAndKeepsMean)
+        {
+            // 剖面范围取 patch 在剖面轴上的跨度：两端接近 0、中心 1.5 倍，
+            // 平均系数回到 1，这样 zone 里的 velocity 仍然是平均入口速度。
+            preprocessing::InletProfile profile;
+            profile.kind = "parabolic";
+            profile.axis = 1;
 
-    const core::span<const core::Index> span(nodes.data(), nodes.size());
-    const auto factors = boundaries::inlet_profile_factors(
-        profile, span, nx, ny, 1, 2);
-    EXPECT_EQ(factors.size(), nodes.size());
-    if (factors.size() != nodes.size())
-        return;
+            const core::Index nx = 4, ny = 9;
+            std::vector<core::Index> nodes;
+            for (core::Index y = 0; y < ny; ++y)
+                nodes.push_back(y * nx); // x = 0 的整条入口
 
-    const core::real_t expected_end = 6.0 * (0.5 / 9.0) * (1.0 - 0.5 / 9.0);
-    EXPECT_NEAR(factors.front(), expected_end, kTestTolerance);
-    EXPECT_NEAR(factors.back(), expected_end, kTestTolerance);
-    EXPECT_NEAR(factors[4], 1.5, kTestTolerance);
+            const core::span<const core::Index> span(nodes.data(), nodes.size());
+            const auto factors = boundaries::inlet_profile_factors(profile, span, nx, ny, 1, 2);
+            EXPECT_EQ(factors.size(), nodes.size());
+            if (factors.size() != nodes.size())
+                return;
 
-    core::real_t sum = 0;
-    for (const auto factor : factors)
-        sum += factor;
-    EXPECT_NEAR(sum / static_cast<core::real_t>(factors.size()), 1.0, 0.01);
+            const core::real_t expected_end = 6.0 * (0.5 / 9.0) * (1.0 - 0.5 / 9.0);
+            EXPECT_NEAR(factors.front(), expected_end, kTestTolerance);
+            EXPECT_NEAR(factors.back(), expected_end, kTestTolerance);
+            EXPECT_NEAR(factors[4], 1.5, kTestTolerance);
 
-    // 均匀入口：没有系数，条件继续用 zone 的单一速度。
-    preprocessing::InletProfile uniform;
-    EXPECT_TRUE(boundaries::inlet_profile_factors(
-                    uniform, span, nx, ny, 1, 2).empty());
+            core::real_t sum = 0;
+            for (const auto factor : factors)
+                sum += factor;
+            EXPECT_NEAR(sum / static_cast<core::real_t>(factors.size()), 1.0, 0.01);
 
-    // make_boundary_spec 把系数展开成逐节点速度，与 patch 同序。
-    preprocessing::ZoneDescriptor zone;
-    zone.velocity = {0.05, 0.0, 0.0};
-    zone.profile = profile;
-    const auto spec = boundaries::make_boundary_spec(zone, span, nx, ny, 1, 2, 3);
-    EXPECT_EQ(spec.node_velocity.size(), spec.patch.size());
-    if (spec.node_velocity.size() != spec.patch.size())
-        return;
-    EXPECT_NEAR(spec.node_velocity[4][0], 0.075, kTestTolerance);
-    EXPECT_NEAR(spec.node_velocity[0][0], 0.05 * expected_end, kTestTolerance);
-}
+            // 均匀入口：没有系数，条件继续用 zone 的单一速度。
+            preprocessing::InletProfile uniform;
+            EXPECT_TRUE(boundaries::inlet_profile_factors(uniform, span, nx, ny, 1, 2).empty());
 
-} // namespace
+            // make_boundary_spec 把系数展开成逐节点速度，与 patch 同序。
+            preprocessing::ZoneDescriptor zone;
+            zone.velocity = {0.05, 0.0, 0.0};
+            zone.profile = profile;
+            const auto spec = boundaries::make_boundary_spec(zone, span, nx, ny, 1, 2, 3);
+            EXPECT_EQ(spec.node_velocity.size(), spec.patch.size());
+            if (spec.node_velocity.size() != spec.patch.size())
+                return;
+            EXPECT_NEAR(spec.node_velocity[4][0], 0.075, kTestTolerance);
+            EXPECT_NEAR(spec.node_velocity[0][0], 0.05 * expected_end, kTestTolerance);
+        }
+
+    } // namespace
 } // namespace opencal

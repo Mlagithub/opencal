@@ -8,9 +8,9 @@
 //  headers, transfers and same-rank copies all live in the shared engine.
 
 #include <OpenCAL/communication/block_halo_engine.hpp>
-#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/pipeline/local_domain.hpp>
+#include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 
 #include <cstddef>
 #include <memory>

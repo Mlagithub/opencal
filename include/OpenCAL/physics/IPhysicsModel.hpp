@@ -19,15 +19,16 @@
 //  builds schemes and registers sweeps.  Models only write initial values and
 //  configure already-created objects.
 
+#include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/physics/model_definition.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
-#include <OpenCAL/core/assert_policy.hpp>
+
 #include <configweave/config.h>
 
 #include <memory>
@@ -48,7 +49,7 @@ namespace opencal
     {
         struct ZoneDescriptor;
         class DistanceField;
-    }
+    } // namespace preprocessing
 
     /// Lattice-unit transport coefficients derived from the model's Physics
     /// parameters.  Representation builders consume this instead of re-parsing
@@ -62,7 +63,10 @@ namespace opencal
         {
             return core::real_t(3) * nu + core::real_t(0.5);
         }
-        core::real_t omega() const { return core::real_t(1) / tau(); }
+        core::real_t omega() const
+        {
+            return core::real_t(1) / tau();
+        }
     };
 
     // ============================================================================
@@ -71,14 +75,17 @@ namespace opencal
 
     class IPhysicsModel
     {
-    public:
+      public:
         virtual ~IPhysicsModel() = default;
 
         // ── Metadata ──────────────────────────────────────────────────────
 
         virtual std::string_view name() const = 0;
         virtual std::string_view description() const = 0;
-        virtual std::vector<int> supported_dimensions() const { return {2, 3}; }
+        virtual std::vector<int> supported_dimensions() const
+        {
+            return {2, 3};
+        }
 
         // ── Configuration ──────────────────────────────────────────────────
 
@@ -88,7 +95,10 @@ namespace opencal
 
         /// Return the physics sub-view stored during configure().
         /// Used by the pipeline to call dynamics->configure(cfg) on default dynamics.
-        virtual cfg::View physics_config() const { return cfg::View{nullptr}; }
+        virtual cfg::View physics_config() const
+        {
+            return cfg::View{nullptr};
+        }
 
         /// Primary lattice tag (used by MPI halo topology before distributions exist).
         virtual LatticeTag primary_lattice() const = 0;
@@ -99,8 +109,7 @@ namespace opencal
         /// Lattice-unit transport coefficients for this spec.  Returning
         /// nullopt means the model does not expose them; a representation
         /// builder that needs them rejects such a model explicitly.
-        virtual std::optional<TransportCoefficients> transport(
-            const Config & /*spec*/) const
+        virtual std::optional<TransportCoefficients> transport(const Config & /*spec*/) const
         {
             return std::nullopt;
         }
@@ -108,7 +117,10 @@ namespace opencal
         /// Inter-distribution couplings the model needs.  The pipeline applies
         /// them through the interaction registry; the model never touches the
         /// scheduler.
-        virtual std::vector<CouplingSpec> coupling_specs() const { return {}; }
+        virtual std::vector<CouplingSpec> coupling_specs() const
+        {
+            return {};
+        }
 
         /// Typed boundary conditions on auxiliary blocks.
         virtual std::vector<ScalarBoundarySpec> scalar_boundaries() const
@@ -122,21 +134,18 @@ namespace opencal
         /// block.  Storage allocation, scheme construction and sweep
         /// registration are owned by the pipeline.  The hook is called once per
         /// locally owned block, so it must not assume a rank-wide array.
-        virtual void initialize_fields(
-            SimulationAssembly::BlockState &block,
-            const pipeline::BlockMap &blocks,
-            const Config &spec,
-            const std::vector<preprocessing::ZoneDescriptor> &zones,
-            const preprocessing::DistanceField *sdf = nullptr) const = 0;
+        virtual void initialize_fields(SimulationAssembly::BlockState &block,
+                                       const pipeline::BlockMap &blocks, const Config &spec,
+                                       const std::vector<preprocessing::ZoneDescriptor> &zones,
+                                       const preprocessing::DistanceField *sdf = nullptr) const = 0;
 
         /// Representation-neutral default initial state.
         /// The pipeline resets `fields` to the uniform rest state before
         /// calling this, then projects the result into PDF or moment storage.
         /// Models with non-uniform defaults override this hook; models whose
         /// default is representation-specific keep it in initialize_fields().
-        virtual void initialize_default_state(
-            const Config & /*spec*/,
-            initialization::InitialFieldSet &fields) const
+        virtual void initialize_default_state(const Config & /*spec*/,
+                                              initialization::InitialFieldSet &fields) const
         {
             for (core::Index i = 0; i < fields.n; ++i)
             {
@@ -148,9 +157,9 @@ namespace opencal
 
         /// Configure the schemes the pipeline created from definition(), for one
         /// block at a time.
-        virtual void configure_schemes(
-            SimulationAssembly::BlockState &block,
-            const pipeline::BlockMap &blocks) const {
+        virtual void configure_schemes(SimulationAssembly::BlockState &block,
+                                       const pipeline::BlockMap &blocks) const
+        {
             (void)block;
             (void)blocks;
         }
@@ -163,15 +172,13 @@ namespace opencal
     /// One entry per (model name, supported lattice) pair.
     using ModelKey = core::Key<std::string, LatticeTag>;
 
-    using ModelRegistry =
-        core::Registry<ModelKey, std::unique_ptr<IPhysicsModel>, cfg::View>;
+    using ModelRegistry = core::Registry<ModelKey, std::unique_ptr<IPhysicsModel>, cfg::View>;
 
     /// Builds a model: default-construct, then let it read the configuration.
     /// Models have no constructor arguments, so core::Registrar (which forwards
     /// constructor arguments) does not apply; registrations use
     /// OPENCAL_REGISTER_BUILDER with this function instead.
-    template <typename ImplType>
-    std::unique_ptr<IPhysicsModel> make_model(cfg::View config)
+    template <typename ImplType> std::unique_ptr<IPhysicsModel> make_model(cfg::View config)
     {
         auto model = std::make_unique<ImplType>();
         model->configure(config);

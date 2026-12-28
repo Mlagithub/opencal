@@ -12,10 +12,10 @@
 #undef ASSERT_GE
 #undef ASSERT_NEAR
 
-#include <gtest/gtest.h>
-
 #include <configweave/configweave.h>
 #include <paramweave/parameter.h>
+
+#include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
