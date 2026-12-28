@@ -16,7 +16,8 @@
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
@@ -56,6 +57,8 @@
 #include <OpenCAL/backend/gpu_sweep.hpp>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #endif
+
+#include <paramweave/parameter.h>
 
 #include <optional>
 #include <unordered_map>
@@ -129,9 +132,13 @@ namespace opencal
             auto zv = zones_view.at(i);
             if (!zv)
                 continue;
-            std::string name, bk;
-            name = core::get_val_or<std::string>(zv.value(), "name", name);
-            bk = core::get_val_or<std::string>(zv.value(), "boundary", bk);
+            const cfg::View zone = zv.value();
+            const std::string name =
+                paramweave::get_if_present<paramweave::ZonesAnyNameKey>(zone).value_or(
+                    std::string{});
+            const std::string bk =
+                paramweave::get_if_present<paramweave::ZonesAnyBoundaryKey>(zone).value_or(
+                    std::string{});
             NodeFlag flag = map_boundary_kind_to_flag(bk);
             if (flag == NodeFlag::FLUID && !bk.empty())
             {
@@ -141,23 +148,29 @@ namespace opencal
                               "Unknown boundary kind: " + bk);
             }
 
-            core::Vector<core::real_t, 3> vel =
-                core::get_vec_or<core::real_t, 3>(zv.value(), "velocity");
-            core::real_t density = core::get_val_or<core::real_t>(zv.value(), "density", 1.0);
-            double temperature = core::get_val_or<double>(zv.value(), "temperature", 0.0);
-            int wall_dir = core::get_val_or<int>(zv.value(), "wall_dir", 1);
-            int wall_axis = core::get_val_or<int>(zv.value(), "wall_axis", 0);
-            std::string material_name =
-                core::get_val_or<std::string>(zv.value(), "material", std::string{});
+            const core::Vector<core::real_t, 3> vel = core::Vector<core::real_t, 3>::from_config(
+                paramweave::get_or_default<paramweave::ZonesAnyVelocityKey>(zone));
+            const core::real_t density = static_cast<core::real_t>(
+                paramweave::get_or_default<paramweave::ZonesAnyDensityKey>(zone));
+            const double temperature =
+                paramweave::get_or_default<paramweave::ZonesAnyTemperatureKey>(zone);
+            const int wall_dir =
+                static_cast<int>(paramweave::get_or_default<paramweave::ZonesAnyWallDirKey>(zone));
+            const int wall_axis =
+                static_cast<int>(paramweave::get_or_default<paramweave::ZonesAnyWallAxisKey>(zone));
+            const std::string material_name =
+                paramweave::get_or_default<paramweave::ZonesAnyMaterialKey>(zone);
 
             // 入口速度剖面：在配置边界一次性校验，设备后端没有逐节点入口，
             // 静默忽略会让“抛物入口”算成均匀入口。
             preprocessing::InletProfile profile;
-            if (auto pv = zv->subobj("profile"))
+            if (paramweave::get_if_present<paramweave::ZonesAnyProfileKey>(zone))
             {
-                profile.kind = core::get_val_or<std::string>(pv.value(), "kind", std::string{});
-                profile.axis = core::get_val_or<int>(pv.value(), "axis", 1);
-                profile.ramp_steps = core::get_val_or<int>(pv.value(), "ramp_steps", 0);
+                profile.kind = paramweave::get_or_default<paramweave::ZonesAnyProfileKindKey>(zone);
+                profile.axis = static_cast<int>(
+                    paramweave::get_or_default<paramweave::ZonesAnyProfileAxisKey>(zone));
+                profile.ramp_steps = static_cast<int>(
+                    paramweave::get_or_default<paramweave::ZonesAnyProfileRampStepsKey>(zone));
             }
             if (!profile.kind.empty())
             {
@@ -177,53 +190,71 @@ namespace opencal
                         "which the device backend does not implement; use CpuSerial/CpuOmp");
             }
 
-            auto geom = zv->subobj("geometry");
-            if (!geom)
+            if (!paramweave::get_if_present<paramweave::ZonesAnyGeometryKey>(zone))
                 continue;
-            auto gt = core::get_opt<std::string>(geom.value(), "type");
+            const auto gt = paramweave::get_if_present<paramweave::ZonesAnyGeometryTypeKey>(zone);
             if (!gt)
                 continue;
             std::shared_ptr<preprocessing::IGeometryIndicator> ind;
             if (*gt == "Box")
             {
-                if (!geom->lookup("min") || !geom->lookup("max"))
+                auto min_cfg = paramweave::get_if_present<paramweave::ZonesAnyGeometryMinKey>(zone);
+                auto max_cfg = paramweave::get_if_present<paramweave::ZonesAnyGeometryMaxKey>(zone);
+                if (!min_cfg || !max_cfg)
                     continue;
                 ind = std::make_shared<preprocessing::BoxIndicator>(
-                    core::get_vec_or<core::real_t, 3>(geom.value(), "min"),
-                    core::get_vec_or<core::real_t, 3>(geom.value(), "max"));
+                    core::Vector<core::real_t, 3>::from_config(*min_cfg),
+                    core::Vector<core::real_t, 3>::from_config(*max_cfg));
             }
             else if (*gt == "Plane")
             {
-                if (!geom->lookup("origin") || !geom->lookup("normal"))
+                auto origin_cfg =
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryOriginKey>(zone);
+                auto normal_cfg =
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryNormalKey>(zone);
+                if (!origin_cfg || !normal_cfg)
                     continue;
                 ind = std::make_shared<preprocessing::PlaneIndicator>(
-                    core::get_vec_or<core::real_t, 3>(geom.value(), "origin"),
-                    core::get_vec_or<core::real_t, 3>(geom.value(), "normal"));
+                    core::Vector<core::real_t, 3>::from_config(*origin_cfg),
+                    core::Vector<core::real_t, 3>::from_config(*normal_cfg));
             }
             else if (*gt == "Cylinder")
             {
-                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                int ax = core::axis_index(core::get_val_or<std::string>(geom.value(), "axis", "z"));
-                core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
+                const auto c = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(zone)
+                        .value_or(std::vector<double>{}));
+                const core::real_t r = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(zone)
+                        .value_or(0.0));
+                const int ax = axis_index(
+                    paramweave::get_or_default<paramweave::ZonesAnyGeometryAxisKey>(zone));
+                const core::real_t h = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryHeightKey>(zone)
+                        .value_or(0.0));
                 ind = std::make_shared<preprocessing::CylinderIndicator>(c, r, ax, h);
             }
             else if (*gt == "Sphere")
             {
-                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                const auto c = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(zone)
+                        .value_or(std::vector<double>{}));
+                const core::real_t r = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(zone)
+                        .value_or(0.0));
                 ind = std::make_shared<preprocessing::SphereIndicator>(c, r);
             }
             else if (*gt == "STL")
             {
                 const std::string file =
-                    core::get_val_or<std::string>(geom.value(), "file", std::string{});
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryFileKey>(zone).value_or(
+                        std::string{});
                 ASSERT_ENSURE(!file.empty(), ConfigValidationFailed, "Zones.geometry.file",
                               "zone '" + name + "' uses geometry type STL but names no file");
                 auto stl = preprocessing::STLParser::parse_binary(file);
                 ASSERT_ENSURE(!stl.triangles.empty(), ConfigValidationFailed, "Zones.geometry.file",
                               "zone '" + name + "' STL '" + file + "' contains no triangles");
-                const auto offset = core::get_vec_or<core::real_t, 3>(geom.value(), "translate");
+                const auto offset = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_or_default<paramweave::ZonesAnyGeometryTranslateKey>(zone));
                 if (offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f)
                     preprocessing::translate(stl, offset);
                 // 半格厚的外壳：机翼、尾翼厚度常常小于一个格子，只按内部
@@ -399,7 +430,7 @@ namespace opencal
             preprocessing::PreprocessingPipeline pp;
             pp.set_domain(ctx.global_Nx, ctx.global_Ny, ctx.global_Nz, s.grid.domain_min,
                           s.grid.dx);
-            if (auto zv = ctx.root.subobj("Zones"))
+            if (auto zv = paramweave::get_if_present<paramweave::ZonesKey>(ctx.root))
                 add_zones_to_pipeline(pp, *zv, s.backend, s.grid.dx[0]);
             preprocessing::PreprocessingResult metadata;
             metadata.zones = pp.describe_zones();
@@ -419,7 +450,7 @@ namespace opencal
             mat_table.push_back(Material{"default"});
             name_to_id[""] = 0;
 
-            if (auto mat_section = ctx.root.subobj("Materials"))
+            if (auto mat_section = paramweave::get_if_present<paramweave::MaterialsKey>(ctx.root))
             {
                 auto obj_res = mat_section->object_view();
                 if (obj_res && *obj_res)
@@ -432,37 +463,45 @@ namespace opencal
                             std::get_if<std::shared_ptr<const cfg::Object>>(&mat_val);
                         if (!mat_obj_ptr || !*mat_obj_ptr)
                             continue;
-                        const auto &props = (*mat_obj_ptr)->props;
                         Material m;
                         m.name = mat_name;
-                        auto read_num = [&](const char *key) -> std::optional<core::real_t>
-                        {
-                            auto it = props.find(key);
-                            if (it == props.end())
-                                return std::nullopt;
-                            if (auto pd = std::get_if<double>(&it->second))
-                                return static_cast<core::real_t>(*pd);
-                            if (auto pi = std::get_if<int64_t>(&it->second))
-                                return static_cast<core::real_t>(*pi);
-                            return std::nullopt;
-                        };
-                        m.temperature = read_num("temperature");
-                        m.viscosity = read_num("viscosity");
-                        m.density = read_num("density");
-                        m.thermal_diffusivity = read_num("thermal_diffusivity");
-                        m.phase_value = read_num("phase_value");
-                        m.contact_angle = read_num("contact_angle");
-
                         const cfg::View material_view(*mat_obj_ptr);
-                        if (auto model_view = material_view.subobj("viscosity_model"))
+                        if (auto value =
+                                paramweave::get_if_present<paramweave::MaterialsAnyTemperatureKey>(
+                                    material_view))
+                            m.temperature = static_cast<core::real_t>(*value);
+                        if (auto value =
+                                paramweave::get_if_present<paramweave::MaterialsAnyViscosityKey>(
+                                    material_view))
+                            m.viscosity = static_cast<core::real_t>(*value);
+                        if (auto value =
+                                paramweave::get_if_present<paramweave::MaterialsAnyDensityKey>(
+                                    material_view))
+                            m.density = static_cast<core::real_t>(*value);
+                        if (auto value = paramweave::get_if_present<
+                                paramweave::MaterialsAnyThermalDiffusivityKey>(material_view))
+                            m.thermal_diffusivity = static_cast<core::real_t>(*value);
+                        if (auto value =
+                                paramweave::get_if_present<paramweave::MaterialsAnyPhaseValueKey>(
+                                    material_view))
+                            m.phase_value = static_cast<core::real_t>(*value);
+                        if (auto value =
+                                paramweave::get_if_present<paramweave::MaterialsAnyContactAngleKey>(
+                                    material_view))
+                            m.contact_angle = static_cast<core::real_t>(*value);
+
+                        if (auto model_view = paramweave::get_if_present<
+                                paramweave::MaterialsAnyViscosityModelKey>(material_view))
                         {
                             const std::string model_type =
-                                core::get_val_or<std::string>(*model_view, "type", "");
+                                paramweave::get_if_present<
+                                    paramweave::MaterialsAnyViscosityModelTypeKey>(material_view)
+                                    .value_or(std::string{});
                             ASSERT_ENSURE(!model_type.empty(), ConfigValidationFailed,
                                           "Materials." + mat_name + ".viscosity_model.type",
                                           "viscosity_model requires a non-empty 'type'");
                             auto property = dynamics::material_property_registry().try_create(
-                                model_type, *model_view);
+                                model_type, material_view);
                             ASSERT_ENSURE(property != nullptr, ConfigValidationFailed,
                                           "Materials." + mat_name + ".viscosity_model.type",
                                           "unknown viscosity_model type '" + model_type + "'");
@@ -515,10 +554,11 @@ namespace opencal
 
         static bool parse_refinement_spec(CompileContext &ctx, domain::RefinementSpec &out)
         {
-            auto rv = ctx.root.lookup("Domain.Refinement");
-            if (!rv)
+            if (!ctx.root.lookup(paramweave::DomainRefinementKey::path))
                 return false;
-            if (!rv->lookup("Min") || !rv->lookup("Max"))
+            auto min_cfg = paramweave::get_if_present<paramweave::DomainRefinementMinKey>(ctx.root);
+            auto max_cfg = paramweave::get_if_present<paramweave::DomainRefinementMaxKey>(ctx.root);
+            if (!min_cfg || !max_cfg)
                 return false;
             ASSERT_ENSURE(ctx.spec.representation == RepresentationKind::Moment,
                           ConfigValidationFailed, "Domain.Refinement",
@@ -533,9 +573,10 @@ namespace opencal
             ASSERT_ENSURE(!ctx.spec.checkpoint.enabled, ConfigValidationFailed, "Domain.Refinement",
                           "periodic checkpointing is not supported for static two-level "
                           "refinement yet");
-            const auto min_v = core::get_vec_or<core::real_t, 3>(rv.value(), "Min");
-            const auto max_v = core::get_vec_or<core::real_t, 3>(rv.value(), "Max");
-            const int ratio = static_cast<int>(core::get_val_or<int64_t>(rv.value(), "Ratio", 2));
+            const auto min_v = core::Vector<core::real_t, 3>::from_config(*min_cfg);
+            const auto max_v = core::Vector<core::real_t, 3>::from_config(*max_cfg);
+            const int ratio = static_cast<int>(
+                paramweave::get_or_default<paramweave::DomainRefinementRatioKey>(ctx.root));
             ASSERT_ENSURE(ratio == 2, ConfigValidationFailed, "Domain.Refinement.Ratio",
                           "only refinement ratio 2 is supported");
 
@@ -655,25 +696,19 @@ namespace opencal
             std::string pack_mode_str = "FullPdf";
             if (ctx.root.object_view())
             {
-                if (auto dv = ctx.root.lookup("Domain.Decomposition.Blocks"))
-                {
-                    if (auto arr = dv->array_view())
-                    {
-                        for (std::size_t i = 0; i < arr->size() && i < 3; ++i)
-                        {
-                            auto child = dv->at(i);
-                            if (child)
-                                bspec.blocks[i] = static_cast<int>(core::get_val_or<int64_t>(
-                                    child.value(), static_cast<int64_t>(bspec.blocks[i])));
-                        }
-                    }
-                }
-                if (auto dv = ctx.root.lookup("Domain.Decomposition.HaloRadius"))
-                    bspec.halo_radius = core::get_val_or<int64_t>(dv.value(), int64_t(1));
-                assign_mode_str = core::get_val_or<std::string>(
-                    ctx.root, "Domain.Decomposition.AssignMode", std::string("Greedy"));
-                pack_mode_str = core::get_val_or<std::string>(
-                    ctx.root, "Execution.Communication.PdfMode", std::string("FullPdf"));
+                const auto blocks_cfg =
+                    paramweave::get_or_default<paramweave::DomainDecompositionBlocksKey>(ctx.root);
+                for (std::size_t i = 0; i < blocks_cfg.size() && i < 3; ++i)
+                    bspec.blocks[i] = static_cast<int>(blocks_cfg[i]);
+                bspec.halo_radius = static_cast<core::Index>(
+                    paramweave::get_or_default<paramweave::DomainDecompositionHaloradiusKey>(
+                        ctx.root));
+                assign_mode_str =
+                    paramweave::get_or_default<paramweave::DomainDecompositionAssignmodeKey>(
+                        ctx.root);
+                pack_mode_str =
+                    paramweave::get_or_default<paramweave::ExecutionCommunicationPdfmodeKey>(
+                        ctx.root);
             }
             bspec.per_x = s.grid.per_x;
             bspec.per_y = s.grid.per_y;

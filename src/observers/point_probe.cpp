@@ -1,5 +1,9 @@
 #include <OpenCAL/observers/point_probe.hpp>
 
+#include <OpenCAL/config/lbm_keys.hpp>
+
+#include <paramweave/parameter.h>
+
 namespace opencal::observers
 {
 
@@ -12,7 +16,9 @@ namespace opencal::observers
                                      static_cast<core::Index>(global.hi.z)};
         int global_x = 0, global_y = 0, global_z = 0;
 
-        if (const auto raw = core::get_opt<int64_t>(args.config, "probe_idx"))
+        if (const auto raw =
+                paramweave::get_if_present<paramweave::ExecutionObserversAnyProbeIdxKey>(
+                    args.config))
         {
             ASSERT_ENSURE(*raw >= 0, InvalidArgument, "PointProbe",
                           "probe_idx must not be negative");
@@ -27,9 +33,12 @@ namespace opencal::observers
         }
         else
         {
-            global_x = static_cast<int>(core::get_val_or<int64_t>(args.config, "x", int64_t(0)));
-            global_y = static_cast<int>(core::get_val_or<int64_t>(args.config, "y", int64_t(0)));
-            global_z = static_cast<int>(core::get_val_or<int64_t>(args.config, "z", int64_t(0)));
+            global_x = static_cast<int>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyXKey>(args.config));
+            global_y = static_cast<int>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyYKey>(args.config));
+            global_z = static_cast<int>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyZKey>(args.config));
             ASSERT_ENSURE(global_x >= 0 && global_y >= 0 && global_z >= 0 &&
                               static_cast<core::Index>(global_x) < extents[0] &&
                               static_cast<core::Index>(global_y) < extents[1] &&

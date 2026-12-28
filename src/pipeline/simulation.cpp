@@ -9,8 +9,9 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -20,6 +21,8 @@
 #include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/scheme_registry.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -51,30 +54,30 @@ namespace opencal
         /// the Domain/Zones geometry (3D → D3Q19/D3Q27, 2D → D2Q9).
         LatticeTag detect_lattice(cfg::View root_view)
         {
-            auto explicit_str =
-                core::get_val_or<std::string>(root_view, "Physics.Lattice", std::string{});
-            if (!explicit_str.empty())
+            const auto explicit_str =
+                paramweave::get_if_present<paramweave::PhysicsLatticeKey>(root_view);
+            if (explicit_str && !explicit_str->empty())
             {
-                if (explicit_str == "D2Q5")
+                if (*explicit_str == "D2Q5")
                     return LatticeTag::D2Q5;
-                if (explicit_str == "D2Q9")
+                if (*explicit_str == "D2Q9")
                     return LatticeTag::D2Q9;
-                if (explicit_str == "D3Q7")
+                if (*explicit_str == "D3Q7")
                     return LatticeTag::D3Q7;
-                if (explicit_str == "D3Q19")
+                if (*explicit_str == "D3Q19")
                     return LatticeTag::D3Q19;
-                if (explicit_str == "D3Q27")
+                if (*explicit_str == "D3Q27")
                     return LatticeTag::D3Q27;
             }
 
             bool is_3d = false;
-            if (auto domain = root_view.subobj("Domain"))
             {
-                const auto size = core::get_vec_or<core::real_t, 3>(*domain, "Size");
+                const auto size = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_or_default<paramweave::DomainSizeKey>(root_view));
                 is_3d = size[2] > 0.0f;
             }
 
-            auto zones_obj = root_view.subobj("Zones");
+            auto zones_obj = paramweave::get_if_present<paramweave::ZonesKey>(root_view);
             if (zones_obj)
             {
                 auto zones_arr = zones_obj->array_view();
@@ -91,34 +94,48 @@ namespace opencal
                         auto zv = zones_obj->at(i);
                         if (!zv)
                             continue;
-                        auto geom = zv->subobj("geometry");
-                        if (!geom)
-                            continue;
-                        auto gt = core::get_opt<std::string>(geom.value(), "type");
+                        auto gt = paramweave::get_if_present<paramweave::ZonesAnyGeometryTypeKey>(
+                            zv.value());
                         if (!gt || *gt == "Plane")
                             continue;
 
                         has_geometry = true;
                         if (*gt == "Box")
                         {
-                            auto lo = core::get_vec_or<core::real_t, 3>(geom.value(), "min");
-                            auto hi = core::get_vec_or<core::real_t, 3>(geom.value(), "max");
-                            vmin_z = std::min(vmin_z, lo[2]);
-                            vmax_z = std::max(vmax_z, hi[2]);
+                            const auto lower = core::Vector<core::real_t, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryMinKey>(
+                                    zv.value())
+                                    .value_or(std::vector<double>{}));
+                            const auto upper = core::Vector<core::real_t, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryMaxKey>(
+                                    zv.value())
+                                    .value_or(std::vector<double>{}));
+                            vmin_z = std::min(vmin_z, lower[2]);
+                            vmax_z = std::max(vmax_z, upper[2]);
                         }
                         else if (*gt == "Sphere")
                         {
-                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t r =
-                                core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                            const auto c = core::Vector<core::real_t, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(
+                                    zv.value())
+                                    .value_or(std::vector<double>{}));
+                            const core::real_t r = static_cast<core::real_t>(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(
+                                    zv.value())
+                                    .value_or(0.0));
                             vmin_z = std::min(vmin_z, c[2] - r);
                             vmax_z = std::max(vmax_z, c[2] + r);
                         }
                         else if (*gt == "Cylinder")
                         {
-                            auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                            core::real_t h =
-                                core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
+                            const auto c = core::Vector<core::real_t, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(
+                                    zv.value())
+                                    .value_or(std::vector<double>{}));
+                            const core::real_t h = static_cast<core::real_t>(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryHeightKey>(
+                                    zv.value())
+                                    .value_or(0.0));
                             vmin_z = std::min(vmin_z, c[2] - h * 0.5f);
                             vmax_z = std::max(vmax_z, c[2] + h * 0.5f);
                         }
@@ -137,7 +154,7 @@ namespace opencal
                 // The moment representation advances D3Q27; the distribution
                 // path keeps its historical D3Q19 default.
                 const std::string representation =
-                    core::get_val_or<std::string>(root_view, "Physics.Representation", "Pdf");
+                    paramweave::get_or_default<paramweave::PhysicsRepresentationKey>(root_view);
                 return representation == "Moment" ? LatticeTag::D3Q27 : LatticeTag::D3Q19;
             }
 
@@ -246,7 +263,7 @@ namespace opencal
         assembly_->io_queue = std::make_shared<io::AsyncExportQueue>(config_.io_threads);
 
         const std::string model_name =
-            core::get_val_or<std::string>(config_.root, "Physics.Model", "IsothermalFlow");
+            paramweave::get_or_default<paramweave::PhysicsModelKey>(config_.root);
         auto model = create_model(model_name, config_.root);
         ASSERT_ENSURE(model != nullptr, ConfigValidationFailed, "Physics.Model",
                       "Unknown model: " + model_name);

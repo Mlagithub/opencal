@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/domain/flag_field.hpp>

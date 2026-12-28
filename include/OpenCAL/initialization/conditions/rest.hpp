@@ -1,8 +1,11 @@
 #pragma once
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/initialization/initial_condition_registry.hpp>
+
+#include <paramweave/parameter.h>
 
 namespace opencal::initialization
 {
@@ -18,10 +21,14 @@ namespace opencal::initialization
 
         void apply(const InitContext &ctx, InitialFieldSet &f) const override
         {
-            const auto rho = core::get_val_or<double>(ctx.params, "rho", core::RHO_0);
-            const auto ux = core::get_val_or<double>(ctx.params, "ux", 0.0);
-            const auto uy = core::get_val_or<double>(ctx.params, "uy", 0.0);
-            const auto uz = core::get_val_or<double>(ctx.params, "uz", 0.0);
+            const auto rho =
+                paramweave::get_or_default<paramweave::InitialconditionRhoKey>(ctx.params);
+            const auto ux =
+                paramweave::get_or_default<paramweave::InitialconditionUxKey>(ctx.params);
+            const auto uy =
+                paramweave::get_or_default<paramweave::InitialconditionUyKey>(ctx.params);
+            const auto uz =
+                paramweave::get_or_default<paramweave::InitialconditionUzKey>(ctx.params);
 
             for (core::Index i = 0; i < f.n; ++i)
             {

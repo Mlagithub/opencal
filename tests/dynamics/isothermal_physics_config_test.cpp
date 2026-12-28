@@ -7,7 +7,7 @@
 //  the view is the Physics subtree itself (not an empty or root view), and
 //  that a PDF collision operator consumes it.
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/dynamics/pdf_collision_config.hpp>
 #include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/physics/isothermal_flow.hpp>
@@ -101,15 +101,15 @@ Physics:
             EXPECT_EQ(physics.path(), (std::vector<std::string>{"Physics"}));
             EXPECT_FALSE(physics.subobj("Physics"));
 
-            expect_close(core::get_val_or<double>(physics, "Re", -1.0), 100.0);
-            expect_close(core::get_val_or<double>(physics, "SmagorinskyCs", -1.0), 0.17);
-            expect_close(core::get_val_or<double>(physics, "WaleCw", -1.0), 0.37);
+            expect_close(paramweave::get<paramweave::PhysicsReKey>(physics), 100.0);
+            expect_close(paramweave::get<paramweave::PhysicsSmagorinskycsKey>(physics), 0.17);
+            expect_close(paramweave::get<paramweave::PhysicsWalecwKey>(physics), 0.37);
 
-            const auto force = core::get_vec_or<core::real_t, 3>(physics, "BodyForce",
-                                                                 core::Vector<core::real_t, 3>{});
-            expect_close(static_cast<double>(force[0]), 1.0e-6);
-            expect_close(static_cast<double>(force[1]), 2.0e-6);
-            expect_close(static_cast<double>(force[2]), 0.0);
+            const auto force = paramweave::get<paramweave::PhysicsBodyforceKey>(physics);
+            ASSERT_EQ(force.size(), 3u);
+            expect_close(force[0], 1.0e-6);
+            expect_close(force[1], 2.0e-6);
+            expect_close(force[2], 0.0);
         }
 
         TEST(IsothermalPhysicsConfig, CollisionOperatorReadsBodyForceFromTheView)

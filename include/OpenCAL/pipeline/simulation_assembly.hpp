@@ -36,7 +36,6 @@ namespace opencal::backend
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
-#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/export_sink.hpp>

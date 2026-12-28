@@ -9,7 +9,8 @@
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/decomposition/greedy_balancer.hpp>
@@ -53,6 +54,8 @@
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #endif
+
+#include <paramweave/parameter.h>
 
 #include <utility>
 
@@ -147,8 +150,9 @@ namespace opencal
             auto &sim = ctx.sim;
             ctx.pdf_stream_partitions.assign(sim.blocks.size(), nullptr);
 
-            const std::string traversal_name = core::get_val_or<std::string>(
-                ctx.root, "Execution.InnerOuterTraversalOrder", std::string("RowMajor"));
+            const std::string traversal_name =
+                paramweave::get_or_default<paramweave::ExecutionInneroutertraversalorderKey>(
+                    ctx.root);
             domain::NodeTraversalOrder traversal_order = domain::NodeTraversalOrder::RowMajor;
             if (traversal_name == "RowMajor")
                 traversal_order = domain::NodeTraversalOrder::RowMajor;
@@ -907,7 +911,7 @@ namespace opencal
             auto &s = ctx.spec;
             auto &sim = ctx.sim;
             const std::string sgs_type =
-                core::get_val_or<std::string>(ctx.root, "Physics.Sgs", "None");
+                paramweave::get_or_default<paramweave::PhysicsSgsKey>(ctx.root);
 
             auto make_sweep = [&](core::IPdfEngine &step,
                                   auto span) -> std::shared_ptr<core::ISweep>
@@ -920,8 +924,8 @@ namespace opencal
                 return std::make_shared<pipeline::DynamicsSweep>(step, span);
             };
 
-            const auto body_force_cfg = core::get_vec_or<core::real_t, 3>(
-                ctx.root, "Physics.BodyForce", core::Vector<core::real_t, 3>{});
+            const auto body_force_cfg = core::Vector<core::real_t, 3>::from_config(
+                paramweave::get_or_default<paramweave::PhysicsBodyforceKey>(ctx.root));
             bool has_body_force = false;
             for (int d = 0; d < 3; ++d)
                 has_body_force = has_body_force || body_force_cfg[d] != core::real_t(0);
@@ -1415,8 +1419,9 @@ namespace opencal
             if (ctx.use_mpi && !ctx.local_domain.blocks.empty())
             {
                 auto transport = communication::create_transport(ctx.local_domain.blocks);
-                auto pack_mode = core::get_val_or<std::string>(
-                    ctx.root, "Execution.Communication.PdfMode", std::string("FullPdf"));
+                const std::string pack_mode =
+                    paramweave::get_or_default<paramweave::ExecutionCommunicationPdfmodeKey>(
+                        ctx.root);
 
                 std::unique_ptr<pipeline::pdf::IHaloPackStrategy> pack_strat;
 #ifdef OPENCAL_ENABLE_CUDA

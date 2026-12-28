@@ -1,8 +1,11 @@
 #include "convergence_builder.hpp"
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <filesystem>
 #include <memory>
@@ -47,9 +50,10 @@ namespace opencal::pipeline
             interval = 100;
 
         const std::string configured_path =
-            core::get_val_or<std::string>(root, "Execution.Convergence.OutputPath", std::string{});
+            paramweave::get_if_present<paramweave::ExecutionConvergenceOutputpathKey>(root)
+                .value_or(std::string{});
         const core::Index warmup = static_cast<core::Index>(
-            core::get_val_or<int64_t>(root, "Execution.Convergence.Warmup", 200));
+            paramweave::get_or_default<paramweave::ExecutionConvergenceWarmupKey>(root));
 
         // 每个分支只创建一个监控，样例可以整体移动进去。
         std::visit(

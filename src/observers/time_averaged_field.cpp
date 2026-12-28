@@ -1,10 +1,13 @@
 #include <OpenCAL/observers/time_averaged_field.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <charconv>
 #include <memory>
@@ -150,7 +153,7 @@ namespace opencal::observers
         // 交付入口与采样累加分开取：前者是配置期的值语义句柄，后者按块分配。
         sink_ = args.sim.export_sink();
         start_step_ = static_cast<core::Index>(
-            core::get_val_or<int64_t>(args.config, "start_step", int64_t(1000)));
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyStartStepKey>(args.config));
 
         // Extract prefix from output_path
         auto pos = args.output_path.rfind('.');

@@ -2,7 +2,8 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
@@ -16,6 +17,8 @@
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 #include <OpenCAL/observers/strouhal_number.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <array>
 #include <cstddef>
@@ -40,7 +43,7 @@ namespace opencal::pipeline
         std::vector<ObserverEntry> parse_observers(cfg::View root)
         {
             std::vector<ObserverEntry> entries;
-            auto list = root.lookup("Execution.Observers");
+            auto list = paramweave::get_if_present<paramweave::ExecutionObserversKey>(root);
             if (!list)
                 return entries;
             auto array = list->array_view();
@@ -52,7 +55,9 @@ namespace opencal::pipeline
                 if (!item)
                     continue;
                 ObserverEntry entry;
-                entry.type = core::get_val_or<std::string>(item.value(), "type", std::string{});
+                entry.type = paramweave::get_if_present<paramweave::ExecutionObserversAnyTypeKey>(
+                                 item.value())
+                                 .value_or(std::string{});
                 if (entry.type.empty())
                     continue;
                 entry.config = item.value();
@@ -98,9 +103,12 @@ namespace opencal::pipeline
         for (const auto &entry : parse_observers(root))
         {
             const core::Index interval = static_cast<core::Index>(
-                core::get_val_or<int64_t>(entry.config, "interval", int64_t(100)));
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyIntervalKey>(
+                    entry.config));
             const std::string configured =
-                core::get_val_or<std::string>(entry.config, "output_path", std::string{});
+                paramweave::get_if_present<paramweave::ExecutionObserversAnyOutputPathKey>(
+                    entry.config)
+                    .value_or(std::string{});
             const std::string out_path = resolve_output_path(output_dir, configured, entry.type);
 
             ObserverFactoryArgs fargs{entry.config, interval, out_path,    output_dir, sim,

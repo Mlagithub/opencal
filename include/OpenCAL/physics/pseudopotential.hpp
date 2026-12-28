@@ -12,7 +12,8 @@
 //  rho_init (default density for nodes without a material) defaults to
 //  the lower detected density, and can be overridden in Physics.
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -23,6 +24,8 @@
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 
@@ -53,17 +56,26 @@ namespace opencal
 
         void configure(cfg::View full_config) override
         {
-            auto phys = full_config.subobj("Physics");
+            auto phys = paramweave::get_if_present<paramweave::PhysicsKey>(full_config);
             cfg::View pv = phys ? *phys : full_config;
 
-            G_ = core::get_val_or<double>(pv, "G", -5.0);
-            gravity_ = core::get_val_or<double>(pv, "gravity", -5e-6);
-            eos_type_ = core::get_val_or<std::string>(pv, "EOS", "ShanChen");
+            G_ = paramweave::get_or_default<paramweave::PhysicsGKey>(pv);
+            const paramweave::NumberOrVector gravity_cfg =
+                paramweave::get_or_default<paramweave::PhysicsGravityKey>(pv);
+            if (gravity_cfg.is_number)
+                gravity_ = gravity_cfg.number;
+            else if (gravity_cfg.values.size() > 1)
+                gravity_ = gravity_cfg.values[1];
+            else if (!gravity_cfg.values.empty())
+                gravity_ = gravity_cfg.values[0];
+            else
+                gravity_ = 0.0;
+            eos_type_ = paramweave::get_or_default<paramweave::PhysicsEosKey>(pv);
 
             // ---- Detect density range from Materials --------------------------
             double mat_rho_min = 1e30, mat_rho_max = -1e30;
             bool mat_found = false;
-            if (auto mat = full_config.subobj("Materials"))
+            if (auto mat = paramweave::get_if_present<paramweave::MaterialsKey>(full_config))
             {
                 auto obj = mat->object_view();
                 if (obj && *obj)
@@ -73,30 +85,30 @@ namespace opencal
                         auto sub = std::get_if<std::shared_ptr<const cfg::Object>>(&val);
                         if (!sub || !*sub)
                             continue;
-                        auto it = (*sub)->props.find("density");
-                        if (it != (*sub)->props.end())
+                        const cfg::View mat_view(*sub);
+                        auto density =
+                            paramweave::get_if_present<paramweave::MaterialsAnyDensityKey>(
+                                mat_view);
+                        if (density && *density > 0.0)
                         {
-                            if (auto pd = std::get_if<double>(&it->second))
-                            {
-                                double d = *pd;
-                                if (d > 0.0)
-                                {
-                                    mat_rho_min = std::min(mat_rho_min, d);
-                                    mat_rho_max = std::max(mat_rho_max, d);
-                                    mat_found = true;
-                                }
-                            }
+                            mat_rho_min = std::min(mat_rho_min, *density);
+                            mat_rho_max = std::max(mat_rho_max, *density);
+                            mat_found = true;
                         }
                     }
                 }
             }
 
-            // rho_init: Physics override > lowest material density > 1.0
-            rho_init_ = core::get_val_or<double>(pv, "rho_init", mat_found ? mat_rho_min : 1.0);
+            // rho_init: Physics override > lowest material density > schema default
+            if (auto rho_init_cfg = paramweave::get_if_present<paramweave::PhysicsRhoInitKey>(pv))
+                rho_init_ = *rho_init_cfg;
+            else
+                rho_init_ =
+                    mat_found ? mat_rho_min : paramweave::PhysicsRhoInitKey::default_value();
 
             // wall_psi: Physics explicit value > auto-computed from density range
-            wall_psi_ = core::get_opt<double>(pv, "wall_psi");
-            coupling_wall_psi_ = core::get_val_or<double>(pv, "wall_psi", 1.0);
+            wall_psi_ = paramweave::get_if_present<paramweave::PhysicsWallPsiKey>(pv);
+            coupling_wall_psi_ = paramweave::get_or_default<paramweave::PhysicsWallPsiKey>(pv);
             if (!wall_psi_.has_value() && mat_found && mat_rho_max > mat_rho_min + 0.01)
             {
                 auto eos = make_eos();

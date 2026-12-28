@@ -12,7 +12,7 @@
 //  observer's `configure()` receives, so it cannot be hidden behind the class.
 
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/pipeline/distribution_spec.hpp>

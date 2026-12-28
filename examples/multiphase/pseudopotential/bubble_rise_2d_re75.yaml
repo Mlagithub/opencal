@@ -23,6 +23,7 @@ Physics:
   Re: 75.0
   G: -5.0
   gravity: -2e-4
+  wall_psi: 1.0
 
 Execution:
   MaxSteps: 20000

@@ -1,8 +1,11 @@
 #pragma once
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/initialization/initial_condition_registry.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cmath>
 
@@ -20,7 +23,8 @@ namespace opencal::initialization
         void apply(const InitContext &ctx, InitialFieldSet &f) const override
         {
             constexpr double kPi = 3.14159265358979323846;
-            const double u0 = core::get_val_or<double>(ctx.params, "u0", 0.05);
+            const double u0 =
+                paramweave::get_or_default<paramweave::InitialconditionU0Key>(ctx.params);
             // 波长按整个域算：MPI 下每块只拿到一部分格点，用本块尺寸会让各块
             // 取样到不同波长的场。
             const auto dn_x = ctx.domain_nx > 0 ? ctx.domain_nx : ctx.nx;

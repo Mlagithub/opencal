@@ -1,9 +1,12 @@
 #pragma once
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cmath>
 #include <cstddef>
@@ -32,12 +35,15 @@ namespace opencal::observers
         void configure_impl(const pipeline::ObserverFactoryArgs &args) override
         {
             configure_csv(std::string(args.output_path), args.interval, {"StrouhalNumber"});
-            ref_len_ =
-                static_cast<core::real_t>(core::get_val_or<double>(args.config, "ref_length", 1.0));
-            ref_vel_ =
-                static_cast<core::real_t>(core::get_val_or<double>(args.config, "ref_vel", 1.0));
+            ref_len_ = static_cast<core::real_t>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyRefLengthKey>(
+                    args.config));
+            ref_vel_ = static_cast<core::real_t>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyRefVelKey>(
+                    args.config));
             window_size_ = static_cast<core::Index>(
-                core::get_val_or<int64_t>(args.config, "window_size", int64_t(500)));
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyWindowSizeKey>(
+                    args.config));
             sampler_.configure(args);
         }
 

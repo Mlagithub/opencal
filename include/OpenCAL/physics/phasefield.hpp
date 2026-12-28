@@ -11,8 +11,9 @@
 //  Registered as "PhaseField" in ModelRegistry.
 // ============================================================================
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
@@ -33,6 +34,8 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cmath>
 
@@ -73,32 +76,38 @@ namespace opencal
         // ===================================================================
         void configure(cfg::View full_config) override
         {
-            auto phys = full_config.subobj("Physics");
+            auto phys = paramweave::get_if_present<paramweave::PhysicsKey>(full_config);
             cfg::View pv = phys ? *phys : full_config;
 
             // --- PhaseField 子结构 ---
-            auto pf_opt = pv.subobj("PhaseField");
+            auto pf_opt = paramweave::get_if_present<paramweave::PhysicsPhasefieldKey>(pv);
             cfg::View pf = pf_opt ? *pf_opt : pv;
 
-            beta_ = core::get_val_or<double>(pf, "beta", 1.0);
-            kappa_ = core::get_val_or<double>(pf, "kappa", 0.01);
-            M_ = core::get_val_or<double>(pf, "M", 0.1);
-            theta_eq_deg_ = core::get_val_or<double>(pf, "theta_eq", 90.0);
+            beta_ = paramweave::get_or_default<paramweave::PhysicsPhasefieldBetaKey>(pf);
+            kappa_ = paramweave::get_or_default<paramweave::PhysicsPhasefieldKappaKey>(pf);
+            M_ = paramweave::get_or_default<paramweave::PhysicsPhasefieldMKey>(pf);
+            theta_eq_deg_ = paramweave::get_or_default<paramweave::PhysicsPhasefieldThetaEqKey>(pf);
 
             // ── Infer φ_A, φ_B, ρ_A, ρ_B from Materials ──
-            if (auto mats = full_config.subobj("Materials"))
+            if (auto mats = paramweave::get_if_present<paramweave::MaterialsKey>(full_config))
             {
                 auto obj = mats->object_view();
                 if (obj && *obj)
                 {
                     bool first = true;
-                    for (const auto &[name, val] : (*obj)->props)
+                    for (const auto &entry : (*obj)->props)
                     {
-                        auto mat_cfg = mats->subobj(name);
-                        if (!mat_cfg)
+                        auto sub = std::get_if<std::shared_ptr<const cfg::Object>>(&entry.second);
+                        if (!sub || !*sub)
                             continue;
-                        double pv_m = core::get_val_or<double>(*mat_cfg, "phase_value", 0.0);
-                        double d_m = core::get_val_or<double>(*mat_cfg, "density", 1.0);
+                        const cfg::View mat_cfg(*sub);
+                        double pv_m =
+                            paramweave::get_if_present<paramweave::MaterialsAnyPhaseValueKey>(
+                                mat_cfg)
+                                .value_or(0.0);
+                        double d_m =
+                            paramweave::get_if_present<paramweave::MaterialsAnyDensityKey>(mat_cfg)
+                                .value_or(1.0);
                         if (first)
                         {
                             phi_A_ = phi_B_ = pv_m;
@@ -124,41 +133,32 @@ namespace opencal
 
             // Gravity: vector from unified Physics block [gx, gy, gz]
             {
-                auto g = core::get_vec_or<double, 3>(pv, "gravity", {0, 0, 0});
-                gravity_[0] = g[0];
-                gravity_[1] = g[1];
-                gravity_[2] = g[2];
+                const auto gravity_cfg =
+                    paramweave::get_or_default<paramweave::PhysicsGravityKey>(pv);
+                gravity_[0] = 0.0;
+                gravity_[1] = 0.0;
+                gravity_[2] = 0.0;
+                if (!gravity_cfg.is_number)
+                {
+                    for (std::size_t j = 0; j < gravity_cfg.values.size() && j < 3; ++j)
+                        gravity_[j] = gravity_cfg.values[j];
+                }
             }
 
             // Constant body force (e.g., Poiseuille driving force) from Physics block
             {
-                body_force_x_ = 0.0;
-                body_force_y_ = 0.0;
-                body_force_z_ = 0.0;
-                if (auto v = pv.lookup("BodyForce"))
-                {
-                    auto arr = v.value().array_view();
-                    if (arr)
-                    {
-                        for (size_t j = 0; j < arr->size() && j < 3; ++j)
-                        {
-                            auto child = v.value().at(j);
-                            double val = child ? core::get_val_or<double>(child.value(), 0.0) : 0.0;
-                            if (j == 0)
-                                body_force_x_ = val;
-                            else if (j == 1)
-                                body_force_y_ = val;
-                            else
-                                body_force_z_ = val;
-                        }
-                    }
-                }
+                const auto body_force =
+                    paramweave::get_or_default<paramweave::PhysicsBodyforceKey>(pv);
+                body_force_x_ = body_force.size() > 0 ? body_force[0] : 0.0;
+                body_force_y_ = body_force.size() > 1 ? body_force[1] : 0.0;
+                body_force_z_ = body_force.size() > 2 ? body_force[2] : 0.0;
             }
 
-            consistent_flux_ = core::get_val_or<bool>(pf, "consistent_flux", false);
+            consistent_flux_ =
+                paramweave::get_or_default<paramweave::PhysicsPhasefieldConsistentFluxKey>(pf);
 
             // Equation selection (AllenCahn / CahnHilliard)
-            equation_ = core::get_val_or<std::string>(pf, "Equation", "AllenCahn");
+            equation_ = paramweave::get_or_default<paramweave::PhysicsPhasefieldEquationKey>(pf);
 
             // --- Viscosity comes from the shared unit system (Config::units) ---
             // Physics.Re is the only input; tau is applied in initialize_fields().
@@ -171,54 +171,58 @@ namespace opencal
 
             // Parse droplet zone bounds for smooth initialization
             has_droplet_zone_ = false;
-            auto zones_opt = full_config.lookup("Zones");
-            if (zones_opt)
+            if (auto zones_opt = paramweave::get_if_present<paramweave::ZonesKey>(full_config))
             {
                 auto arr = zones_opt->array_view();
                 if (arr)
                 {
                     for (size_t i = 0; i < arr->size(); ++i)
                     {
-                        auto zone = zones_opt->at(i);
-                        if (zone)
+                        auto zone_opt = zones_opt->at(i);
+                        if (!zone_opt)
+                            continue;
+                        const cfg::View zone = zone_opt.value();
+                        const std::string zone_name =
+                            paramweave::get_if_present<paramweave::ZonesAnyNameKey>(zone).value_or(
+                                "");
+                        if (zone_name != "droplet")
+                            continue;
+                        if (!paramweave::get_if_present<paramweave::ZonesAnyGeometryKey>(zone))
+                            continue;
+                        const std::string geom_type =
+                            paramweave::get_if_present<paramweave::ZonesAnyGeometryTypeKey>(zone)
+                                .value_or("");
+                        if (geom_type == "Box")
                         {
-                            std::string zone_name =
-                                core::get_val_or<std::string>(*zone, "name", "");
-                            if (zone_name == "droplet")
-                            {
-                                auto geom = zone->lookup("geometry");
-                                if (geom)
-                                {
-                                    std::string geom_type =
-                                        core::get_val_or<std::string>(*geom, "type", "");
-                                    if (geom_type == "Box")
-                                    {
-                                        core::Vector<double, 3> d_min =
-                                            core::get_vec_or<double, 3>(*geom, "min", {0, 0, 0});
-                                        core::Vector<double, 3> d_max =
-                                            core::get_vec_or<double, 3>(*geom, "max", {0, 0, 0});
-                                        droplet_min_[0] = d_min[0];
-                                        droplet_min_[1] = d_min[1];
-                                        droplet_min_[2] = d_min[2];
-                                        droplet_max_[0] = d_max[0];
-                                        droplet_max_[1] = d_max[1];
-                                        droplet_max_[2] = d_max[2];
-                                        droplet_geom_type_ = "Box";
-                                        has_droplet_zone_ = true;
-                                        break;
-                                    }
-                                    else if (geom_type == "Cylinder" || geom_type == "Sphere")
-                                    {
-                                        droplet_center_ = core::get_vec_or<double, 3>(
-                                            *geom, "center", {0.5, 0.5, 0.0});
-                                        droplet_radius_ =
-                                            core::get_val_or<double>(*geom, "radius", 0.25);
-                                        droplet_geom_type_ = geom_type;
-                                        has_droplet_zone_ = true;
-                                        break;
-                                    }
-                                }
-                            }
+                            const auto d_min = core::Vector<double, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryMinKey>(zone)
+                                    .value_or(std::vector<double>{}));
+                            const auto d_max = core::Vector<double, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryMaxKey>(zone)
+                                    .value_or(std::vector<double>{}));
+                            droplet_min_[0] = d_min[0];
+                            droplet_min_[1] = d_min[1];
+                            droplet_min_[2] = d_min[2];
+                            droplet_max_[0] = d_max[0];
+                            droplet_max_[1] = d_max[1];
+                            droplet_max_[2] = d_max[2];
+                            droplet_geom_type_ = "Box";
+                            has_droplet_zone_ = true;
+                            break;
+                        }
+                        else if (geom_type == "Cylinder" || geom_type == "Sphere")
+                        {
+                            droplet_center_ = core::Vector<double, 3>::from_config(
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(
+                                    zone)
+                                    .value_or(std::vector<double>{0.5, 0.5, 0.0}));
+                            droplet_radius_ =
+                                paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(
+                                    zone)
+                                    .value_or(0.25);
+                            droplet_geom_type_ = geom_type;
+                            has_droplet_zone_ = true;
+                            break;
                         }
                     }
                 }

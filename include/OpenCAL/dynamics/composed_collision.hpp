@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
@@ -8,6 +9,7 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <configweave/config.h>
+#include <paramweave/parameter.h>
 
 #include <array>
 #include <cstdint>
@@ -84,23 +86,12 @@ namespace opencal::dynamics
 
         void configure(const cfg::View &cfg)
         {
-            if (auto v = cfg.lookup("BodyForce"))
-            {
-                auto arr = v->array_view();
-                if (arr)
-                {
-                    for (size_t j = 0; j < arr->size() && j < 3; ++j)
-                    {
-                        auto child = v->at(j);
-                        if (child)
-                        {
-                            auto val = child->get_number();
-                            if (val)
-                                body_force_[j] = static_cast<core::real_t>(*val);
-                        }
-                    }
-                }
-            }
+            if (!cfg.value_type().has_value())
+                return;
+            const auto body_force =
+                paramweave::get_or_default<paramweave::PhysicsBodyforceKey>(cfg);
+            for (size_t j = 0; j < body_force.size() && j < 3; ++j)
+                body_force_[j] = static_cast<core::real_t>(body_force[j]);
             if constexpr (CollisionOp::has_sgs)
             {
                 if constexpr (CollisionOp::sgs_variant == SgsVariant::Smagorinsky)
@@ -108,19 +99,14 @@ namespace opencal::dynamics
                     // Only an explicit key overrides the coefficient; an absent
                     // key keeps whatever the model was constructed with (which is
                     // the shared default unless the caller chose otherwise).
-                    if (auto cs = cfg.lookup("SmagorinskyCs"))
-                    {
-                        if (auto value = cs->get_number())
-                            collision_.sgs_model.set_Cs(static_cast<core::real_t>(*value));
-                    }
+                    if (auto value =
+                            paramweave::get_if_present<paramweave::PhysicsSmagorinskycsKey>(cfg))
+                        collision_.sgs_model.set_Cs(static_cast<core::real_t>(*value));
                 }
                 else if constexpr (CollisionOp::sgs_variant == SgsVariant::Wale)
                 {
-                    if (auto cw = cfg.lookup("WaleCw"))
-                    {
-                        if (auto value = cw->get_number())
-                            collision_.sgs_model.set_Cw(static_cast<core::real_t>(*value));
-                    }
+                    if (auto value = paramweave::get_if_present<paramweave::PhysicsWalecwKey>(cfg))
+                        collision_.sgs_model.set_Cw(static_cast<core::real_t>(*value));
                 }
             }
         }

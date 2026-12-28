@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <vector>
 
 namespace opencal::core
 {
@@ -33,6 +34,18 @@ namespace opencal::core
                     break;
                 data[idx++] = val;
             }
+        }
+
+        /// Convert a schema numeric array into a fixed-size vector.  Entries past
+        /// the array length keep `fallback`, and extra entries are ignored.
+        static Vector from_config(const std::vector<double> &values, Vector fallback = {})
+        {
+            Vector result = fallback;
+            const int count =
+                static_cast<int>((std::min)(static_cast<std::size_t>(D), values.size()));
+            for (int i = 0; i < count; ++i)
+                result.data[i] = static_cast<T>(values[i]);
+            return result;
         }
 
         constexpr int size() const noexcept

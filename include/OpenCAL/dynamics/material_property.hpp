@@ -10,14 +10,16 @@
 //  reads the POD entry and evaluates it inline, so it never allocates and never
 //  performs a virtual call.
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <configweave/config.h>
+#include <paramweave/parameter.h>
 
 #include <cmath>
 #include <cstddef>
@@ -195,27 +197,32 @@ namespace opencal::dynamics
 
         explicit CarreauViscosityProperty(cfg::View config)
         {
-            const auto zero_shear = core::get_opt<core::real_t>(config, "mu0");
+            const auto zero_shear =
+                paramweave::get_if_present<paramweave::MaterialsAnyViscosityModelMu0Key>(config);
             ASSERT_ENSURE(zero_shear.has_value(), ConfigValidationFailed,
                           "Materials.viscosity_model.mu0",
                           "Carreau viscosity model requires a numeric 'mu0'");
-            const auto infinite_shear = core::get_opt<core::real_t>(config, "mu_inf");
+            const auto infinite_shear =
+                paramweave::get_if_present<paramweave::MaterialsAnyViscosityModelMuInfKey>(config);
             ASSERT_ENSURE(infinite_shear.has_value(), ConfigValidationFailed,
                           "Materials.viscosity_model.mu_inf",
                           "Carreau viscosity model requires a numeric 'mu_inf'");
-            const auto relaxation_time = core::get_opt<core::real_t>(config, "lambda");
+            const auto relaxation_time =
+                paramweave::get_if_present<paramweave::MaterialsAnyViscosityModelLambdaKey>(config);
             ASSERT_ENSURE(relaxation_time.has_value(), ConfigValidationFailed,
                           "Materials.viscosity_model.lambda",
                           "Carreau viscosity model requires a numeric 'lambda'");
-            const auto exponent = core::get_opt<core::real_t>(config, "exponent");
+            const auto exponent =
+                paramweave::get_if_present<paramweave::MaterialsAnyViscosityModelExponentKey>(
+                    config);
             ASSERT_ENSURE(exponent.has_value(), ConfigValidationFailed,
                           "Materials.viscosity_model.exponent",
                           "Carreau viscosity model requires a numeric 'exponent'");
 
-            parameters_.zero_shear_viscosity = *zero_shear;
-            parameters_.infinite_shear_viscosity = *infinite_shear;
-            parameters_.relaxation_time = *relaxation_time;
-            parameters_.exponent = *exponent;
+            parameters_.zero_shear_viscosity = static_cast<core::real_t>(*zero_shear);
+            parameters_.infinite_shear_viscosity = static_cast<core::real_t>(*infinite_shear);
+            parameters_.relaxation_time = static_cast<core::real_t>(*relaxation_time);
+            parameters_.exponent = static_cast<core::real_t>(*exponent);
             validate();
         }
 
@@ -271,18 +278,20 @@ namespace opencal::dynamics
         {
             target.regist("Carreau", [](cfg::View config)
                           { return std::make_unique<CarreauViscosityProperty>(config); });
-            target.regist(
-                "Constant",
-                [](cfg::View config)
-                {
-                    const auto viscosity = core::get_opt<core::real_t>(config, "viscosity");
-                    ASSERT_ENSURE(viscosity.has_value() && std::isfinite(*viscosity) &&
-                                      *viscosity > core::real_t(0),
-                                  ConfigValidationFailed, "Materials.viscosity_model.viscosity",
-                                  "Constant viscosity model requires a "
-                                  "finite positive 'viscosity'");
-                    return std::make_unique<ConstantViscosityProperty>(*viscosity);
-                });
+            target.regist("Constant",
+                          [](cfg::View config)
+                          {
+                              const auto viscosity = paramweave::get_if_present<
+                                  paramweave::MaterialsAnyViscosityModelViscosityKey>(config);
+                              ASSERT_ENSURE(viscosity.has_value() && std::isfinite(*viscosity) &&
+                                                *viscosity > 0.0,
+                                            ConfigValidationFailed,
+                                            "Materials.viscosity_model.viscosity",
+                                            "Constant viscosity model requires a "
+                                            "finite positive 'viscosity'");
+                              return std::make_unique<ConstantViscosityProperty>(
+                                  static_cast<core::real_t>(*viscosity));
+                          });
             return true;
         }(registry);
         (void)initialized;

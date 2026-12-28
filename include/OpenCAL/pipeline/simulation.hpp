@@ -10,7 +10,6 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
-#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -33,14 +32,6 @@
 
 namespace opencal
 {
-
-    // ============================================================================
-    //  ParamValue + param_get — keeps existing definitions (compat w/ distribution_spec.hpp)
-    // ============================================================================
-
-    // ParamValue and param_get now live in core/config_utils.hpp
-    using core::ParamValue;
-
     // ============================================================================
     //  Simulation — de-templated unified API
     // ============================================================================

@@ -7,7 +7,7 @@ Materials:
   fluid_B: { density: 0.0012, phase_value: 1.0 }    # air (~830:1 ratio)
 
 Domain:
-  Resolution: [200, 100]
+  Resolution: 200
 
 Physics:
   Model: "PhaseField"

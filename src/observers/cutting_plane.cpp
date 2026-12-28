@@ -1,7 +1,10 @@
 #include <OpenCAL/observers/cutting_plane.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/io/logger.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <array>
@@ -17,10 +20,10 @@ namespace opencal::observers
     {
         configure_csv(std::string(args.output_path), args.interval, build_columns());
 
-        plane_axis_ =
-            static_cast<int>(core::get_val_or<int64_t>(args.config, "plane_axis", int64_t(2)));
+        plane_axis_ = static_cast<int>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyPlaneAxisKey>(args.config));
         plane_pos_ = static_cast<core::Index>(
-            core::get_val_or<int64_t>(args.config, "plane_pos", int64_t(0)));
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyPlanePosKey>(args.config));
 
         ASSERT_ENSURE(plane_axis_ >= 0 && plane_axis_ < 3, InvalidArgument, "CuttingPlane",
                       "plane_axis must be 0, 1 or 2");

@@ -1,7 +1,10 @@
 #include <OpenCAL/observers/flow_rate.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/io/logger.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <array>
 #include <optional>
@@ -13,15 +16,16 @@ namespace opencal::observers
 
     void FlowRateObserver::configure_impl(const pipeline::ObserverFactoryArgs &args)
     {
-        const int axis =
-            static_cast<int>(core::get_val_or<int64_t>(args.config, "axis", int64_t(2)));
+        const int axis = static_cast<int>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyFlowrateAxisKey>(
+                args.config));
         ASSERT_ENSURE(axis >= 0 && axis < 3, InvalidArgument, "FlowRate", "axis must be 0, 1 or 2");
         const core::LatticeBox global = domain::GridGeometry(args.sim.global_domain).box();
         const core::Index extents[3]{static_cast<core::Index>(global.hi.x),
                                      static_cast<core::Index>(global.hi.y),
                                      static_cast<core::Index>(global.hi.z)};
-        const core::Index pos =
-            static_cast<core::Index>(core::get_val_or<int64_t>(args.config, "pos", int64_t(0)));
+        const core::Index pos = static_cast<core::Index>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyPosKey>(args.config));
         ASSERT_ENSURE(pos < extents[static_cast<std::size_t>(axis)], InvalidArgument, "FlowRate",
                       "plane position exceeds axis extent " +
                           std::to_string(extents[static_cast<std::size_t>(axis)]));
@@ -29,8 +33,8 @@ namespace opencal::observers
         normal_ = core::Vector<core::real_t, 3>{0, 0, 0};
         normal_[static_cast<std::size_t>(axis)] = 1;
 
-        face_area_ =
-            static_cast<core::real_t>(core::get_val_or<double>(args.config, "face_area", 1.0));
+        face_area_ = static_cast<core::real_t>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyFaceAreaKey>(args.config));
 
         targets_ = make_sample_targets(args.sim, args.services);
         const SamplingView sampling;

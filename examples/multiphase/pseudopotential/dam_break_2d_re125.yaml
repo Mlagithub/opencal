@@ -16,6 +16,8 @@ Physics:
   # 旧默认 tau = 0.8 → nu_lat = 0.1；Re = 0.05*250/0.1 = 125
   Re: 125.0
   L0: 1.0
+  gravity: -5e-6
+  wall_psi: 1.0
 
 Execution:
   MaxSteps: 10000

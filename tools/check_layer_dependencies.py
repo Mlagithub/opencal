@@ -110,7 +110,8 @@ def check_layers(errors):
         exceptions = LEGACY_EXCEPTIONS.get(rel, set())
         for header in included_headers(path):
             target_layer = opencal_layer(header)
-            if not target_layer or target_layer in allowed or header in exceptions:
+            if (not target_layer or target_layer in allowed or target_layer == "config"
+                    or header in exceptions):
                 continue
             # io/logger.hpp is the only cross-cutting header accepted by the
             # communication layer; other io headers must stay out.
@@ -127,7 +128,7 @@ def check_domain_and_core(errors):
         if layer == "domain":
             for header in included_headers(path):
                 target = opencal_layer(header)
-                if target and target != "domain" and target != "core":
+                if target and target != "domain" and target != "core" and target != "config":
                     errors.append(
                         f"{path.relative_to(ROOT)} includes {header} outside the domain layer"
                     )
@@ -137,6 +138,7 @@ def check_domain_and_core(errors):
             for header in included_headers(path):
                 target = opencal_layer(header)
                 if (target and target != "core" and header not in exceptions
+                        and target != "config"
                         and header != "OpenCAL/io/logger.hpp"):
                     errors.append(
                         f"{rel} includes {header} from a non-core layer"

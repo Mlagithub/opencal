@@ -4,17 +4,27 @@
 #
 # Conventions:
 #   - `type`       — one of: bool, int64, number, string, view,
-#                    vector_int64, vector_number, vector_string
+#                    vector_int64, vector_number, vector_string,
+#                    number_or_vector_number
 #   - `required`   — if true, the parameter MUST be present in the config file
 #   - `default`    — fallback value when the parameter is absent
 #   - `enum`       — for string-type parameters: list of all valid values
 #   - `min` / `max`— numeric range constraints (validated at load time)
 #   - `description`— human-readable documentation
+#   - `shape`      — for view entries: object (default), array, or map
+#   - `fields`     — structured child schema for object/array/map view entries;
+#                    array/map element schemas are matched through `*` in paths
+#   - `variants`   — optional discriminator-specific field schemas for an object,
+#                    array element, or map value (`key` selects the discriminator,
+#                    `values.<Variant>.fields` declares that variant's fields)
+#   - `allow_yaml_bool` — allow YAML 1.1 boolean scalars inside a vector_string
+#                    (the scalar `y` is parsed as boolean true by the loader)
 #
-# Sections marked `type: view` are structural containers or dynamic arrays
-# whose internal schema is documented in comments rather than as flat leaves.
+# Fixed object entries may also be written with their child entries directly
+# nested under the view node (for example Domain.Refinement).
 
 Domain:
+  type: view
   Resolution:
     type: int64
     required: true
@@ -24,6 +34,7 @@ Domain:
     type: vector_string
     required: false
     default: []
+    allow_yaml_bool: true
     description: Periodic axes. Each element must be "x", "y", or "z".
   Size:
     type: vector_number
@@ -88,31 +99,69 @@ Domain:
 Materials:
   type: view
   required: false
+  shape: map
   description: >
     Named material property bundles referenced by Zones. Each key is a
     material name; each value is an object with the physical properties the
-    runtime actually consumes:
-      density       — density
-      viscosity     — constant kinematic viscosity (optional)
-      temperature   — wall temperature (thermal models)
-      phase_value   — order-parameter value (phase-field models)
-      viscosity_model — optional field-dependent viscosity evaluator:
-        type: Carreau
-        mu0: 0.02       # zero-shear viscosity
-        mu_inf: 0.002   # infinite-shear viscosity
-        lambda: 1.0     # relaxation time
-        exponent: 0.5   # power-law exponent n
-    A viscosity_model entry takes precedence over a constant viscosity value.
-    Example:
-      Materials:
-        water:   { density: 1000, phase_value: -1.0 }
-        air:     { density: 1.2, phase_value: 1.0 }
-        hot_wall: { temperature: 373 }
-        cold_wall: { temperature: 273 }
-        shear_thinning:
-          viscosity_model: { type: Carreau, mu0: 0.02, mu_inf: 0.002, lambda: 1.0, exponent: 0.5 }
+    runtime actually consumes.
+  fields:
+    density:
+      type: number
+      description: Density used by the material.
+    viscosity:
+      type: number
+      description: Constant kinematic viscosity (optional).
+    temperature:
+      type: number
+      description: Wall temperature (thermal models).
+    thermal_diffusivity:
+      type: number
+      description: Thermal diffusivity for thermal models.
+    phase_value:
+      type: number
+      description: Order-parameter value (phase-field models).
+    contact_angle:
+      type: number
+      description: Equilibrium contact angle in degrees (phase-field wetting).
+    viscosity_model:
+      type: view
+      shape: object
+      description: Field-dependent viscosity evaluator; takes precedence over a constant viscosity value.
+      fields:
+        type:
+          type: string
+          required: true
+          description: Registered material property evaluator type.
+      variants:
+        key: type
+        values:
+          Carreau:
+            fields:
+              mu0:
+                type: number
+                required: true
+                description: Zero-shear viscosity.
+              mu_inf:
+                type: number
+                required: true
+                description: Infinite-shear viscosity.
+              lambda:
+                type: number
+                required: true
+                description: Relaxation time.
+              exponent:
+                type: number
+                required: true
+                description: Power-law exponent.
+          Constant:
+            fields:
+              viscosity:
+                type: number
+                required: true
+                description: Constant viscosity for the Constant evaluator.
 
 Physics:
+  type: view
   # ── Model selection ──
   Lattice:
     type: string
@@ -202,6 +251,22 @@ Physics:
       Explicit Boussinesq buoyancy coefficient. A positive value overrides
       the coefficient derived from Ra, viscosity and thermal diffusivity;
       0 derives it from those quantities and the global domain height.
+  T_ref:
+    type: number
+    required: false
+    description: Reference temperature for Boussinesq buoyancy; defaults to the mean of the wall temperatures.
+  gravity_dir:
+    type: int64
+    required: false
+    default: 1
+    min: 0
+    max: 2
+    description: Axis along which buoyancy/gravity acts (0=x, 1=y, 2=z).
+  ThermalDynamics:
+    type: string
+    required: false
+    default: "ThermalBGK"
+    description: Collision operator used by the temperature scalar block.
   # ── Pseudopotential multiphase ──
   G:
     type: number
@@ -209,10 +274,13 @@ Physics:
     default: -5.0
     description: Shan-Chen interaction strength (negative = attraction). More negative = stronger surface tension.
   gravity:
-    type: vector_number
+    type: number_or_vector_number
     required: false
     default: [0.0, 0.0, 0.0]
-    description: Gravitational acceleration [gx, gy, gz].
+    description: >-
+      Gravitational acceleration. A three-component vector [gx, gy, gz] is
+      used by the phase-field model; the pseudopotential model accepts the
+      legacy scalar form applied along its gravity axis.
   wall_psi:
     type: number
     required: false
@@ -311,6 +379,7 @@ Physics:
     description: Constant body force applied to all fluid nodes [fx, fy, fz]
 
 Execution:
+  type: view
   MaxSteps:
     type: int64
     required: false
@@ -385,6 +454,9 @@ Execution:
       never mid-step. Small payloads stay synchronous regardless of this value.
   # ── Convergence monitoring ──
   Convergence:
+    type: view
+    required: false
+    description: Convergence monitoring settings.
     Enabled:
       type: bool
       required: false
@@ -432,6 +504,9 @@ Execution:
       description: "CSV file for convergence history (relative paths resolve under the case output directory). Defaults: residual.csv for Absolute/Trend, no file for Statistics unless set"
   # ── Restart snapshots ──
   Checkpoint:
+    type: view
+    required: false
+    description: Periodic restart snapshot settings.
     Enabled:
       type: bool
       required: false
@@ -468,58 +543,379 @@ Execution:
         flag field and the step/parity clock.  Observers' internal Series are
         not part of it, so a resumed run restarts their output series.
   # ── In-situ observers ──
-  # Array of observer specifications.  Each entry is an object with:
-  #   type:        string (required)  — registered observer class name
-  #   interval:    int    (default 100) — sampling period in steps
-  #   output_path: string (optional)  — output path under the case output dir
-  # Observer-specific keys (coordinates are global lattice indices, so the same
-  # case keeps its probe positions under any block decomposition):
-  #   PointProbe:        probe_idx (global flat node index), or x/y/z
-  #   LineProbe:         axis (0/1/2), x/y/z (transverse indices),
-  #                      start/end (inclusive range along the axis)
-  #   FlowRate:          axis (0/1/2), pos (index along the axis), face_area
-  #   ForceCoefficients: zones (BounceBack 区域名列表，取力范围),
-  #                      ref_velocity, ref_area,
-  #                      flow_dir_x, flow_dir_y, flow_dir_z
-  #   MomentumExchangeForce: zones
-  #   StrouhalNumber:    ref_length, ref_vel, window_size
-  #   MassFlowRate:      normal_dir, plane_pos
-  #   CuttingPlane:      plane_axis, plane_pos
-  #   TimeAveragedField: start_step
-  # Supported observer types (registered via core::Registry):
-  #   FieldSnapshot, PerformanceObserver,
-  #   KineticEnergy, KineticEnergySpectrum, Enstrophy, PointProbe, LineProbe,
-  #   FlowRate, ForceCoefficients, MassFlowRate, StrouhalNumber,
-  #   CuttingPlane, TimeAveragedField
+  # Array of observer specifications. Common fields are declared below; each
+  # observer type contributes its own fields through `variants`.
   Observers:
     type: view
     required: false
+    shape: array
     description: Array of in-situ observer specifications
     default: []
+    fields:
+      type:
+        type: string
+        description: Registered observer class name.
+      interval:
+        type: int64
+        required: false
+        default: 100
+        min: 1
+        description: Sampling period in steps.
+      output_path:
+        type: string
+        description: Output path under the case output directory.
+    variants:
+      key: type
+      values:
+        FieldSnapshot:
+          fields: {}
+        PerformanceObserver:
+          fields: {}
+        KineticEnergy:
+          fields: {}
+        KineticEnergySpectrum:
+          fields: {}
+        Enstrophy:
+          fields: {}
+        PointProbe:
+          fields:
+            probe_idx:
+              type: int64
+              description: Global flat node index.
+            x:
+              type: int64
+              default: 0
+              description: Global x lattice index.
+            y:
+              type: int64
+              default: 0
+              description: Global y lattice index.
+            z:
+              type: int64
+              default: 0
+              description: Global z lattice index.
+        LineProbe:
+          fields:
+            axis:
+              type: int64
+              default: 1
+              description: Axis the probe line runs along (0/1/2).
+            x:
+              type: int64
+              default: 0
+              description: Global x lattice index.
+            y:
+              type: int64
+              default: 0
+              description: Global y lattice index.
+            z:
+              type: int64
+              default: 0
+              description: Global z lattice index.
+            start:
+              type: int64
+              default: -1
+              description: Inclusive start index along the axis (-1 = axis start).
+            end:
+              type: int64
+              default: -1
+              description: Inclusive end index along the axis (-1 = axis end).
+        FlowRate:
+          fields:
+            axis:
+              type: int64
+              default: 2
+              description: Plane normal axis (0/1/2).
+            pos:
+              type: int64
+              default: 0
+              description: Index along the normal axis.
+            face_area:
+              type: number
+              default: 1.0
+              description: Face area per lattice node.
+        ForceCoefficients:
+          fields:
+            zones:
+              type: vector_string
+              default: []
+              description: BounceBack zone names contributing to the force.
+            ref_velocity:
+              type: number
+              default: 1.0
+              description: Reference velocity.
+            ref_area:
+              type: number
+              default: 1.0
+              description: Reference area.
+            flow_dir_x:
+              type: number
+              default: 1.0
+              description: Flow direction x component.
+            flow_dir_y:
+              type: number
+              default: 0.0
+              description: Flow direction y component.
+            flow_dir_z:
+              type: number
+              default: 0.0
+              description: Flow direction z component.
+        MomentumExchangeForce:
+          fields:
+            zones:
+              type: vector_string
+              default: []
+              description: BounceBack zone names contributing to the force.
+        MomentumExchange:
+          fields:
+            zones:
+              type: vector_string
+              default: []
+              description: BounceBack zone names contributing to the force.
+        StrouhalNumber:
+          fields:
+            zones:
+              type: vector_string
+              default: []
+              description: BounceBack zone names contributing to the force.
+            ref_length:
+              type: number
+              default: 1.0
+              description: Reference length.
+            ref_vel:
+              type: number
+              default: 1.0
+              description: Reference velocity.
+            window_size:
+              type: int64
+              default: 500
+              min: 1
+              description: Number of recent Cl samples used for period estimation.
+            flow_dir_x:
+              type: number
+              default: 1.0
+              description: Flow direction x component.
+            flow_dir_y:
+              type: number
+              default: 0.0
+              description: Flow direction y component.
+            flow_dir_z:
+              type: number
+              default: 0.0
+              description: Flow direction z component.
+        MassFlowRate:
+          fields:
+            normal_dir:
+              type: int64
+              default: 0
+              description: Plane normal axis (0/1/2).
+            plane_pos:
+              type: int64
+              default: 0
+              description: Index along the normal axis.
+        CuttingPlane:
+          fields:
+            plane_axis:
+              type: int64
+              default: 2
+              description: Plane normal axis (0/1/2).
+            plane_pos:
+              type: int64
+              default: 0
+              description: Index along the normal axis.
+        TimeAveragedField:
+          fields:
+            start_step:
+              type: int64
+              default: 1000
+              min: 0
+              description: First step included in the running average.
 
 # ── Initial condition ──
 InitialCondition:
   type: view
   required: false
+  shape: object
   description: >
     Initial condition specification.  If omitted, ModelDefault applies and the
     model keeps its own default state (IsothermalFlow: equilibrium at rest).
     A node either describes one condition (`type` plus its parameters) or
     lists several under `conditions:`; they are applied in order, so a later
-    condition overrides an earlier one on the nodes it writes.  Built-in types
-    and their parameters:
-      ModelDefault:      no-op, keep the model's default state
-      Equilibrium:       alias for Rest
-      Rest:              { rho: 1.0, ux: 0, uy: 0, uz: 0 }
-      UniformFlow:       { velocity: [ux, uy, uz], rho: 1.0,
-                           perturbation_amplitude: 0,
-                           perturbation_wavenumber: 0 }
-      TaylorGreenVortex: { u0: 0.05 }
-    `region` selects which nodes a condition may write: `all` (default) or
-    `fluid` (solid nodes keep the model default).  Custom types are
-    registered via the core::Registry system.
+    condition overrides an earlier one on the nodes it writes.  `region`
+    selects which nodes a condition may write: `all` (default) or `fluid`
+    (solid nodes keep the model default).
   default:
     type: "ModelDefault"
+  fields:
+    type:
+      type: string
+      default: "ModelDefault"
+      description: Registered initial condition type.
+    region:
+      type: string
+      default: "all"
+      enum: ["all", "fluid"]
+      description: Which nodes the condition may write.
+    conditions:
+      type: view
+      shape: array
+      description: Ordered list of initial conditions.
+      fields:
+        type:
+          type: string
+          default: "ModelDefault"
+          description: Registered initial condition type.
+        region:
+          type: string
+          default: "all"
+          enum: ["all", "fluid"]
+          description: Which nodes the condition may write.
+      variants:
+        key: type
+        values:
+          ModelDefault:
+            fields: {}
+          Equilibrium:
+            fields:
+              rho:
+                type: number
+                default: 1.0
+                description: Rest density.
+              ux:
+                type: number
+                default: 0.0
+                description: Rest velocity x component.
+              uy:
+                type: number
+                default: 0.0
+                description: Rest velocity y component.
+              uz:
+                type: number
+                default: 0.0
+                description: Rest velocity z component.
+          Rest:
+            fields:
+              rho:
+                type: number
+                default: 1.0
+                description: Rest density.
+              ux:
+                type: number
+                default: 0.0
+                description: Rest velocity x component.
+              uy:
+                type: number
+                default: 0.0
+                description: Rest velocity y component.
+              uz:
+                type: number
+                default: 0.0
+                description: Rest velocity z component.
+          UniformFlow:
+            fields:
+              velocity:
+                type: vector_number
+                default: [0.0, 0.0, 0.0]
+                description: Uniform flow velocity [ux, uy, uz].
+              rho:
+                type: number
+                default: 1.0
+                description: Uniform density.
+              perturbation_amplitude:
+                type: number
+                default: 0.0
+                description: Transverse velocity perturbation amplitude.
+              perturbation_wavenumber:
+                type: number
+                default: 0.0
+                description: Transverse perturbation wavenumber.
+              perturbation_amplitude_z:
+                type: number
+                default: 0.0
+                description: Out-of-plane perturbation amplitude.
+              perturbation_wavenumber_z:
+                type: number
+                default: 0.0
+                description: Out-of-plane perturbation wavenumber.
+          TaylorGreenVortex:
+            fields:
+              u0:
+                type: number
+                default: 0.05
+                description: Initial velocity amplitude.
+  variants:
+    key: type
+    values:
+      ModelDefault:
+        fields: {}
+      Equilibrium:
+        fields:
+          rho:
+            type: number
+            default: 1.0
+            description: Rest density.
+          ux:
+            type: number
+            default: 0.0
+            description: Rest velocity x component.
+          uy:
+            type: number
+            default: 0.0
+            description: Rest velocity y component.
+          uz:
+            type: number
+            default: 0.0
+            description: Rest velocity z component.
+      Rest:
+        fields:
+          rho:
+            type: number
+            default: 1.0
+            description: Rest density.
+          ux:
+            type: number
+            default: 0.0
+            description: Rest velocity x component.
+          uy:
+            type: number
+            default: 0.0
+            description: Rest velocity y component.
+          uz:
+            type: number
+            default: 0.0
+            description: Rest velocity z component.
+      UniformFlow:
+        fields:
+          velocity:
+            type: vector_number
+            default: [0.0, 0.0, 0.0]
+            description: Uniform flow velocity [ux, uy, uz].
+          rho:
+            type: number
+            default: 1.0
+            description: Uniform density.
+          perturbation_amplitude:
+            type: number
+            default: 0.0
+            description: Transverse velocity perturbation amplitude.
+          perturbation_wavenumber:
+            type: number
+            default: 0.0
+            description: Transverse perturbation wavenumber.
+          perturbation_amplitude_z:
+            type: number
+            default: 0.0
+            description: Out-of-plane perturbation amplitude.
+          perturbation_wavenumber_z:
+            type: number
+            default: 0.0
+            description: Out-of-plane perturbation wavenumber.
+      TaylorGreenVortex:
+        fields:
+          u0:
+            type: number
+            default: 0.05
+            description: Initial velocity amplitude.
 
 # ============================================================================
 # Zones — geometry & boundary condition definitions
@@ -530,120 +926,25 @@ InitialCondition:
 # bounding boxes when Domain.Size is omitted.
 #
 # Each zone is an object with these fields:
-#
 #   name      : string (required)
-#     Human-readable zone name, used in log messages and observer references.
-#
-#   boundary  : string (required)
-#     Boundary condition type.  Must be one of:
-#       BounceBack          — no-slip wall (half-way bounce-back)
-#       MovingWall          — moving no-slip wall (lid-driven cavity)
-#       CurvedWall          — curved solid boundary (uses InterpolatedBB + LinkDetector)
-#       VelocityInlet       — prescribed velocity inlet (NEE method)
-#       VelocityInlet_NEE   — same inlet, pinned to the NEE stencil on every backend
-#       ZeroGradientOutlet  — zero-gradient outflow (copy from interior)
-#       ConvectiveOutlet    — convective outflow (vortex-friendly)
-#       ConvectiveOutflow   — alias for ConvectiveOutlet
-#       PressureOutlet      — 定压出口（密度校正）：给速度入口一个密度基准，
-#                             否则速度入口 + 被动出口会让平均密度一直漂移。
-#                             Box 区域只应覆盖流体出口节点：在 Moment 表示下，
-#                             若像常见通道算例那样把整条出口边（含上下壁面行）
-#                             都圈进来，壁面/固体节点的 donor 是固体，装配期
-#                             会被严格拒绝，需把出口区域裁到流体行。
-#       Symmetry            — symmetry / slip boundary
-#       Periodic            — periodic boundary (usually handled via with_periodic)
-#
-#   geometry  : object (required)
-#     Geometric shape.  The `type` field selects the shape; remaining fields
-#     depend on the type:
-#
-#     Box:
-#       type: "Box"
-#       min:  [x0, y0, z0]   — lower corner (core::real_t array, length 2 or 3)
-#       max:  [x1, y1, z1]   — upper corner (core::real_t array, length 2 or 3)
-#
-#     Cylinder:
-#       type: "Cylinder"
-#       center: [cx, cy, cz] — center point (core::real_t array)
-#       radius: r             — radius (core::real_t)
-#       axis:   "x"|"y"|"z"  — cylinder axis (string, default "z")
-#       height: h             — total height along axis (core::real_t, 0 = infinite)
-#
-#     Sphere:
-#       type: "Sphere"
-#       center: [cx, cy, cz] — center point (core::real_t array)
-#       radius: r             — radius (core::real_t)
-#
-#     Plane:
-#       type: "Plane"
-#       origin: [ox, oy, oz] — a point on the plane (core::real_t array)
-#       normal: [nx, ny, nz] — outward-pointing normal (core::real_t array)
-#       (Plane indicators have infinite extent and are skipped by compute_grid)
-#
-#     STL:
-#       type: "STL"
-#       file: "path/to/solid.stl" — binary STL whose bounding box sizes the
-#                                    domain; nodes inside the closed surface
-#                                    become this zone's flag.  Relative paths
-#                                    resolve against the working directory.
-#       translate: [dx, dy, dz] — optional rigid offset in metres (default 0)
-#       (The mesh must be watertight: interior classification uses even-odd
-#        ray casting, so a hole lets the fluid leak into the solid.  Nodes
-#        within half a lattice cell of the surface are flagged as well, so
-#        parts thinner than one cell survive the voxelization.)
-#
-#   velocity  : [vx, vy, vz]  (core::real_t array, optional)
-#     Target velocity for MovingWall, VelocityInlet.
-#     Required when boundary is MovingWall or VelocityInlet.
-#     有 profile 时它表示入口平均速度（剖面会按 1.5 倍峰值重新分布）。
-#
-#   profile   : object (optional)
-#     VelocityInlet 的入口形状，两个键都可省略：
-#       kind       : "parabolic" — 沿 axis 的抛物线剖面，两端为 0、中心 1.5 倍，
-#                    范围取 patch 在该轴上的实际跨度；省略 = 均匀入口
-#       axis       : int（默认 1）— 速度沿哪个轴变化
-#       ramp_steps : int（默认 0）— 入口速度的余弦爬升步数。阶跃入口会在
-#                    进出口之间激起声学驻波，通量/阻力统计会一直振荡
-#
-#   density   : core::real_t (optional, default 1.0)
-#     Target density for PressureOutlet boundary.
-#     In the Moment representation the PressureOutlet zone must cover fluid
-#     outlet nodes only: a node whose donor is a solid (for example a
-#     full-height outlet strip that includes the wall rows) is rejected at
-#     assembly, so trim the box to the fluid rows when walls share the outlet
-#     face.
-#
-#   wall_dir  : int (optional, default 1)
-#     Direction from boundary node toward interior (+1 or -1 along wall_axis).
-#     Used by VelocityInlet, ZeroGradientOutlet, ConvectiveOutlet and
-#     PressureOutlet.
-#
-#   wall_axis : int (optional, default 0)
-#     Axis normal to the boundary face: 0 = x, 1 = y, 2 = z.
-#     Used by VelocityInlet, ZeroGradientOutlet, ConvectiveOutlet and
-#     PressureOutlet.
-#
-# Example:
-#   Zones:
-#     - name: "walls"
-#       geometry: { type: "Box", min: [0, 0, 0], max: [99, 99, 0] }
-#       boundary: "BounceBack"
-#     - name: "moving_lid"
-#       geometry: { type: "Box", min: [0, 99, 0], max: [99, 99, 0] }
-#       boundary: "MovingWall"
-#       velocity: [0.05, 0.0, 0.0]
-#     - name: "cylinder"
-#       geometry: { type: "Cylinder", center: [50, 50, 0], radius: 5, height: 10 }
-#       boundary: "CurvedWall"
-#     - name: "inlet"
-#       geometry: { type: "Plane", origin: [0, 0, 0], normal: [1, 0, 0] }
-#       boundary: "VelocityInlet"
-#       velocity: [0.05, 0.0, 0.0]
+#   boundary  : string (required) — BounceBack, MovingWall, CurvedWall,
+#               VelocityInlet, VelocityInlet_NEE, ZeroGradientOutlet,
+#               ConvectiveOutlet, ConvectiveOutflow, PressureOutlet, Symmetry,
+#               Periodic
+#   geometry  : object selected by `type` (Box, Cylinder, Sphere, Plane, STL)
+#   velocity  : [vx, vy, vz] (optional, target velocity for MovingWall/VelocityInlet)
+#   profile   : optional inlet profile { kind, axis, ramp_steps }
+#   density   : optional target density for PressureOutlet (default 1.0)
+#   wall_dir  : optional direction toward interior (+1 or -1, default 1)
+#   wall_axis : optional boundary face normal axis (0/1/2, default 0)
+#   temperature : optional wall temperature override
+#   material  : optional material name override
 # ============================================================================
 Zones:
   type: view
   required: false
-  description: Array of geometric zone definitions (see documentation above)
+  shape: array
+  description: Array of geometric zone definitions
   default:
     - name: "example_bounce_back"
       boundary: "BounceBack"
@@ -689,3 +990,121 @@ Zones:
         type: "Plane"
         origin: [0, 50, 0]
         normal: [0, -1, 0]
+  fields:
+    name:
+      type: string
+      description: Human-readable zone name.
+    boundary:
+      type: string
+      description: Boundary condition type.
+    geometry:
+      type: view
+      shape: object
+      description: Geometric shape selected by `type`.
+      fields:
+        type:
+          type: string
+          description: Geometry shape type.
+      variants:
+        key: type
+        values:
+          Box:
+            fields:
+              min:
+                type: vector_number
+                required: true
+                description: Lower corner [x0, y0, z0].
+              max:
+                type: vector_number
+                required: true
+                description: Upper corner [x1, y1, z1].
+          Cylinder:
+            fields:
+              center:
+                type: vector_number
+                required: true
+                description: Center point [cx, cy, cz].
+              radius:
+                type: number
+                required: true
+                description: Cylinder radius.
+              axis:
+                type: string
+                default: "z"
+                description: Cylinder axis ("x", "y", or "z").
+              height:
+                type: number
+                default: 0.0
+                description: Total height along the axis (0 = infinite).
+          Sphere:
+            fields:
+              center:
+                type: vector_number
+                required: true
+                description: Center point [cx, cy, cz].
+              radius:
+                type: number
+                required: true
+                description: Sphere radius.
+          Plane:
+            fields:
+              origin:
+                type: vector_number
+                required: true
+                description: A point on the plane [ox, oy, oz].
+              normal:
+                type: vector_number
+                required: true
+                description: Outward-pointing normal [nx, ny, nz].
+          STL:
+            fields:
+              file:
+                type: string
+                required: true
+                description: Path to a binary STL mesh.
+              translate:
+                type: vector_number
+                default: [0.0, 0.0, 0.0]
+                description: Rigid translation applied to the mesh in metres.
+    velocity:
+      type: vector_number
+      default: [0.0, 0.0, 0.0]
+      description: Target velocity for MovingWall or VelocityInlet.
+    profile:
+      type: view
+      shape: object
+      description: Optional inlet velocity profile.
+      fields:
+        kind:
+          type: string
+          default: ""
+          description: Profile kind ("parabolic"; empty = uniform).
+        axis:
+          type: int64
+          default: 1
+          description: Axis along which the profile varies.
+        ramp_steps:
+          type: int64
+          default: 0
+          min: 0
+          description: Cosine ramp-up length in steps.
+    density:
+      type: number
+      default: 1.0
+      description: Target density for PressureOutlet.
+    wall_dir:
+      type: int64
+      default: 1
+      description: Direction from boundary node toward interior.
+    wall_axis:
+      type: int64
+      default: 0
+      description: Axis normal to the boundary face (0/1/2).
+    temperature:
+      type: number
+      default: 0.0
+      description: Wall temperature override.
+    material:
+      type: string
+      default: ""
+      description: Material name override.

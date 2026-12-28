@@ -8,7 +8,7 @@ Materials:
   # At = (1.5-0.5)/(1.5+0.5) = 0.5
 
 Domain:
-  Resolution: [150, 600]
+  Resolution: 150
 
 Physics:
   Model: "PhaseField"

@@ -3,8 +3,9 @@
 //  isothermal_flow.hpp — IsothermalFlowModel (weakly compressible, N=1)
 // ============================================================================
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -12,6 +13,8 @@
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 
@@ -36,28 +39,23 @@ namespace opencal
 
         void configure(cfg::View full_config) override
         {
-            auto phys = full_config.subobj("Physics");
+            auto phys = paramweave::get_if_present<paramweave::PhysicsKey>(full_config);
             cfg::View pv = phys ? *phys : full_config;
 
             body_force_ = std::nullopt;
-            if (auto v = pv.lookup("BodyForce"))
+            if (auto v = paramweave::get_if_present<paramweave::PhysicsBodyforceKey>(pv))
             {
-                auto arr = v.value().array_view();
-                if (arr && arr->size() >= Lattice::D)
+                if (v->size() >= static_cast<std::size_t>(Lattice::D))
                 {
                     core::Vector<core::real_t, 3> bf{};
-                    for (size_t j = 0; j < arr->size() && j < 3; ++j)
-                    {
-                        auto child = v.value().at(j);
-                        if (child)
-                            bf[j] = core::get_val_or<core::real_t>(child.value(), 0.0f);
-                    }
+                    for (std::size_t j = 0; j < v->size() && j < 3; ++j)
+                        bf[j] = static_cast<core::real_t>((*v)[j]);
                     body_force_ = bf;
                 }
             }
-            dynamics_type_ = core::get_val_or<std::string>(pv, "Dynamics", "BGK");
+            dynamics_type_ = paramweave::get_or_default<paramweave::PhysicsDynamicsKey>(pv);
             const std::string representation =
-                core::get_val_or<std::string>(pv, "Representation", "Pdf");
+                paramweave::get_or_default<paramweave::PhysicsRepresentationKey>(pv);
             representation_ =
                 representation == "Moment" ? RepresentationKind::Moment : RepresentationKind::Pdf;
             // Keep the Physics view alive: the collision operator reads body

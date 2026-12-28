@@ -5,8 +5,9 @@
 //
 //  Registered as "ThermalConvection" in ModelRegistry.
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
@@ -21,6 +22,8 @@
 #include <OpenCAL/pipeline/simulation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/state_factory.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cstdint>
 #include <optional>
@@ -79,15 +82,15 @@ namespace opencal
 
         void configure(cfg::View full_config) override
         {
-            auto phys = full_config.subobj("Physics");
+            auto phys = paramweave::get_if_present<paramweave::PhysicsKey>(full_config);
             cfg::View pv = phys ? *phys : full_config;
 
-            Ra_ = core::get_val_or<double>(pv, "Ra", 0.0);
-            Pr_ = core::get_val_or<double>(pv, "Pr", 0.71);
+            Ra_ = paramweave::get_or_default<paramweave::PhysicsRaKey>(pv);
+            Pr_ = paramweave::get_or_default<paramweave::PhysicsPrKey>(pv);
             thermal_dynamics_type_ =
-                core::get_val_or<std::string>(pv, "ThermalDynamics", "ThermalBGK");
+                paramweave::get_or_default<paramweave::PhysicsThermaldynamicsKey>(pv);
             const std::string representation =
-                core::get_val_or<std::string>(pv, "Representation", "Pdf");
+                paramweave::get_or_default<paramweave::PhysicsRepresentationKey>(pv);
             representation_ =
                 representation == "Moment" ? RepresentationKind::Moment : RepresentationKind::Pdf;
 
@@ -96,15 +99,15 @@ namespace opencal
 
             OPENCAL_INFO("ThermalConvection: Ra=", Ra_, " Pr=", Pr_,
                          " ThermalDynamics=", thermal_dynamics_type_);
-            configured_g_beta_ = core::get_val_or<double>(pv, "g_beta", 0.0);
+            configured_g_beta_ = paramweave::get_or_default<paramweave::PhysicsGBetaKey>(pv);
             // 显式正值在配置阶段就写入唯一解析值，耦合注册无需等待初始化；
             // 非正值留待初始化按全局高度与瑞利数推导。
             if (configured_g_beta_ > 0.0)
                 g_beta_ = configured_g_beta_;
-            if (auto t_ref = core::get_opt<double>(pv, "T_ref"))
+            if (auto t_ref = paramweave::get_if_present<paramweave::PhysicsTRefKey>(pv))
                 configured_T_ref_ = *t_ref;
             coupling_gravity_dir_ =
-                static_cast<int>(core::get_val_or<int64_t>(pv, "gravity_dir", int64_t(1)));
+                static_cast<int>(paramweave::get_or_default<paramweave::PhysicsGravityDirKey>(pv));
             ASSERT_ENSURE(coupling_gravity_dir_ >= 0 && coupling_gravity_dir_ <= 2,
                           ConfigValidationFailed, "Physics.gravity_dir",
                           "ThermalConvection: gravity_dir must be 0 (x), 1 (y) or 2 (z)");

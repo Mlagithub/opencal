@@ -51,6 +51,7 @@ add_executable(opencal_tests
     test_grid_validation.cpp
     test_moment_gpu_parity.cpp
     test_geometry_builder.cpp
+    test_config_schema.cpp
     test_pdf_collision_operator.cpp
     test_pdf_stability.cpp
     test_pdf_single_buffer_pipeline.cpp
@@ -189,6 +190,10 @@ if(Python3_Interpreter_FOUND)
         NAME GeometryLayerDependencies
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/check_layer_dependencies.py)
+    add_test(
+        NAME ConfigPathGate
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/check_config_paths.py)
     if(OPENCAL_ENABLE_MPI AND MPIEXEC_EXECUTABLE)
         add_test(
             NAME CutLinkGeometryParity

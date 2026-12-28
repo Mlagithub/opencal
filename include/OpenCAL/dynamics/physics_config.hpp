@@ -10,12 +10,14 @@
 //  from drifting apart, and what makes an omitted constant produce the same
 //  number on the PDF and Moment paths.
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/sgs/sgs_constants.hpp>
 
 #include <configweave/config.h>
+#include <paramweave/parameter.h>
 
 #include <stdexcept>
 #include <string>
@@ -110,14 +112,24 @@ namespace opencal::dynamics
     inline NormalizedPhysics parse_physics_config(const cfg::View &view)
     {
         cfg::View physics = view;
-        if (auto sub = view.subobj("Physics"))
+        if (auto sub = paramweave::get_if_present<paramweave::PhysicsKey>(view))
             physics = *sub;
 
-        const std::string dynamics = core::get_val_or<std::string>(physics, "Dynamics", "BGK");
-        const std::string sgs = core::get_val_or<std::string>(physics, "Sgs", "None");
+        const std::string dynamics =
+            paramweave::get_or_default<paramweave::PhysicsDynamicsKey>(physics);
+        const std::string sgs = paramweave::get_or_default<paramweave::PhysicsSgsKey>(physics);
+        // Direct callers may hand over an unvalidated view whose constant is not
+        // numeric; keep the shared fallback instead of failing normalization.
+        auto constant_or = [&](const auto &key, core::real_t fallback)
+        {
+            auto value = paramweave::try_get(physics, key);
+            if (value)
+                return static_cast<core::real_t>(*value);
+            return fallback;
+        };
         const core::real_t smagorinsky_cs =
-            physics_constant_or(physics, "SmagorinskyCs", kDefaultSmagorinskyCs);
-        const core::real_t wale_cw = physics_constant_or(physics, "WaleCw", kDefaultWaleCw);
+            constant_or(paramweave::PhysicsSmagorinskycsKey{}, kDefaultSmagorinskyCs);
+        const core::real_t wale_cw = constant_or(paramweave::PhysicsWalecwKey{}, kDefaultWaleCw);
 
         return normalize_physics(dynamics, sgs, smagorinsky_cs, wale_cw);
     }

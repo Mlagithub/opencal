@@ -10,7 +10,6 @@
 //  Resolution-driven:  Dx = L0 / Resolution, then N = round(extent / Dx) + 1.
 
 #include <OpenCAL/core/config.hpp>
-#include <OpenCAL/core/config_utils.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <configweave/config.h>

@@ -1,14 +1,17 @@
 #include <OpenCAL/observers/mass_flow_rate.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+
+#include <paramweave/parameter.h>
 
 namespace opencal::observers
 {
 
     void MassFlowRate::configure_impl(const pipeline::ObserverFactoryArgs &args)
     {
-        normal_dir_ =
-            static_cast<int>(core::get_val_or<int64_t>(args.config, "normal_dir", int64_t(0)));
+        normal_dir_ = static_cast<int>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyNormalDirKey>(args.config));
         ASSERT_ENSURE(normal_dir_ >= 0 && normal_dir_ < 3, InvalidArgument, "MassFlowRate",
                       "normal_dir must be 0, 1 or 2");
 
@@ -17,7 +20,7 @@ namespace opencal::observers
                                      static_cast<core::Index>(global.hi.y),
                                      static_cast<core::Index>(global.hi.z)};
         const core::Index pos = static_cast<core::Index>(
-            core::get_val_or<int64_t>(args.config, "plane_pos", int64_t(0)));
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyPlanePosKey>(args.config));
         ASSERT_ENSURE(pos < extents[static_cast<std::size_t>(normal_dir_)], InvalidArgument,
                       "MassFlowRate",
                       "plane position exceeds axis extent " +

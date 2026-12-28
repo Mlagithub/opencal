@@ -83,7 +83,6 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/communication/mpi_environment.hpp
     include/OpenCAL/core/assert_policy.hpp
     include/OpenCAL/core/config.hpp
-    include/OpenCAL/core/config_utils.hpp
     include/OpenCAL/core/constants.hpp
     include/OpenCAL/core/enums.hpp
     include/OpenCAL/core/face_direction.hpp

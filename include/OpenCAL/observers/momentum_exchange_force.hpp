@@ -1,12 +1,15 @@
 #pragma once
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/force_snapshot.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <optional>
@@ -30,19 +33,8 @@ namespace opencal::observers
 
             // Zones are named explicitly because a channel's own walls would
             // otherwise dominate the measured force.
-            std::vector<std::string> zone_filter;
-            if (auto zones = args.config.lookup("zones"))
-            {
-                if (auto array = zones->array_view())
-                {
-                    for (std::size_t k = 0; k < array->size(); ++k)
-                    {
-                        if (auto item = zones->at(k))
-                            zone_filter.push_back(
-                                core::get_val_or<std::string>(item.value(), std::string{}));
-                    }
-                }
-            }
+            const std::vector<std::string> zone_filter =
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyZonesKey>(args.config);
 
             // 壁面可以落在任意一块上，甚至分属多个 rank：视图、标志场与节点表
             // 都按块各取一份，采样时只累加，归约留到最后做一次。

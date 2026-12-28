@@ -1,4 +1,5 @@
 ﻿#include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -15,6 +16,8 @@
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <cctype>
@@ -45,24 +48,27 @@ namespace opencal::initialization
             auto parse_one = [](cfg::View view)
             {
                 ParsedCondition condition;
-                condition.type = core::get_val_or<std::string>(view, "type", "ModelDefault");
+                condition.type =
+                    paramweave::get_or_default<paramweave::InitialconditionTypeKey>(view);
                 condition.params = view;
 
-                auto region = core::get_val_or<std::string>(view, "region", "all");
+                auto region =
+                    paramweave::get_or_default<paramweave::InitialconditionRegionKey>(view);
                 std::transform(region.begin(), region.end(), region.begin(),
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 condition.region = (region == "fluid") ? InitRegion::Fluid : InitRegion::All;
                 return condition;
             };
 
-            auto init_view = root.subobj("InitialCondition");
+            auto init_view = paramweave::get_if_present<paramweave::InitialconditionKey>(root);
             if (!init_view)
             {
                 result.push_back(ParsedCondition{});
                 return result;
             }
 
-            auto conditions = init_view->subobj("conditions");
+            auto conditions =
+                paramweave::get_if_present<paramweave::InitialconditionConditionsKey>(*init_view);
             if (conditions)
             {
                 auto array = conditions->array_view();
@@ -80,7 +86,7 @@ namespace opencal::initialization
                 }
             }
 
-            result.push_back(parse_one(init_view.value()));
+            result.push_back(parse_one(*init_view));
             return result;
         }
 

@@ -1,5 +1,9 @@
 #include <OpenCAL/observers/line_probe.hpp>
 
+#include <OpenCAL/config/lbm_keys.hpp>
+
+#include <paramweave/parameter.h>
+
 #include <algorithm>
 #include <array>
 
@@ -13,12 +17,18 @@ namespace opencal::observers
                                     static_cast<core::Index>(global_box.hi.y),
                                     static_cast<core::Index>(global_box.hi.z)};
         LineSpec spec;
-        spec.axis = static_cast<int>(core::get_val_or<int64_t>(args.config, "axis", int64_t(1)));
-        spec.x = static_cast<core::Index>(core::get_val_or<int64_t>(args.config, "x", int64_t(0)));
-        spec.y = static_cast<core::Index>(core::get_val_or<int64_t>(args.config, "y", int64_t(0)));
-        spec.z = static_cast<core::Index>(core::get_val_or<int64_t>(args.config, "z", int64_t(0)));
-        spec.start = core::get_val_or<int64_t>(args.config, "start", int64_t(-1));
-        spec.end = core::get_val_or<int64_t>(args.config, "end", int64_t(-1));
+        spec.axis = static_cast<int>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyLineprobeAxisKey>(
+                args.config));
+        spec.x = static_cast<core::Index>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyXKey>(args.config));
+        spec.y = static_cast<core::Index>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyYKey>(args.config));
+        spec.z = static_cast<core::Index>(
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyZKey>(args.config));
+        spec.start =
+            paramweave::get_or_default<paramweave::ExecutionObserversAnyStartKey>(args.config);
+        spec.end = paramweave::get_or_default<paramweave::ExecutionObserversAnyEndKey>(args.config);
 
         ASSERT_ENSURE(spec.axis >= 0 && spec.axis < 3, InvalidArgument, "LineProbe",
                       "axis must be 0, 1 or 2");

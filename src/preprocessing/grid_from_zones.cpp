@@ -1,12 +1,16 @@
 #include <OpenCAL/preprocessing/grid_from_zones.hpp>
 
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/preprocessing/stl_parser.hpp>
 
+#include <paramweave/parameter.h>
+
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace opencal::preprocessing
 {
@@ -22,16 +26,15 @@ namespace opencal::preprocessing
             auto zv = zones_view.at(i);
             if (!zv)
                 continue;
-            auto geom = zv->subobj("geometry");
-            if (!geom)
-                continue;
-            auto gt = core::get_opt<std::string>(geom.value(), "type");
+            auto gt = paramweave::get_if_present<paramweave::ZonesAnyGeometryTypeKey>(zv.value());
             if (!gt)
                 continue;
 
             if (*gt == "Cylinder" || *gt == "Sphere")
             {
-                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                const core::real_t r = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(zv.value())
+                        .value_or(0.0));
                 if (r > 0.0f)
                 {
                     auto L0 = 2.0 * static_cast<double>(r);
@@ -82,26 +85,34 @@ namespace opencal::preprocessing
             auto zv = zones_view.at(i);
             if (!zv)
                 continue;
-            auto geom = zv->subobj("geometry");
-            if (!geom)
-                continue;
-            auto gt = core::get_opt<std::string>(geom.value(), "type");
+            auto gt = paramweave::get_if_present<paramweave::ZonesAnyGeometryTypeKey>(zv.value());
             if (!gt || *gt == "Plane")
                 continue;
 
             if (*gt == "Box")
             {
-                if (!geom->lookup("min") || !geom->lookup("max"))
+                auto min_cfg =
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryMinKey>(zv.value());
+                auto max_cfg =
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryMaxKey>(zv.value());
+                if (!min_cfg || !max_cfg)
                     continue;
-                update_bounds(core::get_vec_or<core::real_t, 3>(geom.value(), "min"),
-                              core::get_vec_or<core::real_t, 3>(geom.value(), "max"));
+                update_bounds(core::Vector<core::real_t, 3>::from_config(*min_cfg),
+                              core::Vector<core::real_t, 3>::from_config(*max_cfg));
             }
             else if (*gt == "Cylinder")
             {
-                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
-                core::real_t h = core::get_val_or<core::real_t>(geom.value(), "height", 0.0f);
-                std::string s_ax = core::get_val_or<std::string>(geom.value(), "axis", "z");
+                const auto c = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(zv.value())
+                        .value_or(std::vector<double>{}));
+                const core::real_t r = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(zv.value())
+                        .value_or(0.0));
+                const core::real_t h = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryHeightKey>(zv.value())
+                        .value_or(0.0));
+                const std::string s_ax =
+                    paramweave::get_or_default<paramweave::ZonesAnyGeometryAxisKey>(zv.value());
                 core::real_t hh = h * 0.5f;
                 core::Vector<core::real_t, 3> ext{r, r, r};
                 if (s_ax == "x")
@@ -115,8 +126,12 @@ namespace opencal::preprocessing
             }
             else if (*gt == "Sphere")
             {
-                auto c = core::get_vec_or<core::real_t, 3>(geom.value(), "center");
-                core::real_t r = core::get_val_or<core::real_t>(geom.value(), "radius", 0.0f);
+                const auto c = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryCenterKey>(zv.value())
+                        .value_or(std::vector<double>{}));
+                const core::real_t r = static_cast<core::real_t>(
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryRadiusKey>(zv.value())
+                        .value_or(0.0));
                 update_bounds({c[0] - r, c[1] - r, c[2] - r}, {c[0] + r, c[1] + r, c[2] + r});
             }
             else if (*gt == "STL")
@@ -124,14 +139,17 @@ namespace opencal::preprocessing
                 // 网格的包围盒就是该 zone 的几何范围；读一次文件即可，
                 // 与编译阶段建立 BVH 的解析互不影响。
                 const std::string file =
-                    core::get_val_or<std::string>(geom.value(), "file", std::string{});
+                    paramweave::get_if_present<paramweave::ZonesAnyGeometryFileKey>(zv.value())
+                        .value_or(std::string{});
                 if (file.empty())
                     continue;
                 const auto stl = STLParser::parse_binary(file);
                 if (stl.triangles.empty())
                     continue;
                 auto placed = stl;
-                const auto offset = core::get_vec_or<core::real_t, 3>(geom.value(), "translate");
+                const auto offset = core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_or_default<paramweave::ZonesAnyGeometryTranslateKey>(
+                        zv.value()));
                 if (offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f)
                     translate(placed, offset);
                 update_bounds(placed.min_bound, placed.max_bound);

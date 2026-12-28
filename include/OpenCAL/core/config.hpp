@@ -21,7 +21,9 @@
 
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <string>
+#include <string_view>
 #include <variant>
 
 namespace opencal
@@ -135,5 +137,15 @@ namespace opencal
     /// the signed coordinate range, and the node product cannot overflow a
     /// storage index.  Throws ConfigValidationFailed on any violation.
     void validate_grid_spec(const GridSpec &grid);
+
+    /// Convert axis name string to index: "x"/"X"→0, "y"/"Y"→1, "z"/"Z"→2, default →2.
+    inline int axis_index(std::string_view ax)
+    {
+        if (ax == "x" || ax == "X")
+            return 0;
+        if (ax == "y" || ax == "Y")
+            return 1;
+        return 2;
+    }
 
 } // namespace opencal

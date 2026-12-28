@@ -1,8 +1,11 @@
 #pragma once
 
-#include <OpenCAL/core/config_utils.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
+#include <OpenCAL/core/config.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
 #include <OpenCAL/initialization/initial_condition_registry.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cmath>
 
@@ -19,18 +22,26 @@ namespace opencal::initialization
 
         void apply(const InitContext &ctx, InitialFieldSet &f) const override
         {
-            const auto v = core::get_vec_or<core::real_t, 3>(ctx.params, "velocity", {});
-            const double amp = core::get_val_or<double>(ctx.params, "perturbation_amplitude", 0.0);
-            const double k = core::get_val_or<double>(ctx.params, "perturbation_wavenumber", 0.0);
+            const auto v = core::Vector<core::real_t, 3>::from_config(
+                paramweave::get_or_default<paramweave::InitialconditionVelocityKey>(ctx.params));
+            const double amp =
+                paramweave::get_or_default<paramweave::InitialconditionPerturbationAmplitudeKey>(
+                    ctx.params);
+            const double k =
+                paramweave::get_or_default<paramweave::InitialconditionPerturbationWavenumberKey>(
+                    ctx.params);
             // 展向扰动：上面的 sin(k*gy(y)) 只依赖 y，三维算例里它是严格展向不变
             // 的（z 方向被周期化后 z 不变解仍是精确解），三维失稳只能从舍入误差
             // 长起来，Re=3900 的算例实测要 2–4 万步才到 O(1)。给一个单位量级
             // 的展向正弦种子能把这段等待省掉。默认 0，二维算例行为完全不变。
             const double amp_z =
-                core::get_val_or<double>(ctx.params, "perturbation_amplitude_z", 0.0);
+                paramweave::get_or_default<paramweave::InitialconditionPerturbationAmplitudeZKey>(
+                    ctx.params);
             const double kz =
-                core::get_val_or<double>(ctx.params, "perturbation_wavenumber_z", 0.0);
-            const double rho = core::get_val_or<double>(ctx.params, "rho", core::RHO_0);
+                paramweave::get_or_default<paramweave::InitialconditionPerturbationWavenumberZKey>(
+                    ctx.params);
+            const double rho =
+                paramweave::get_or_default<paramweave::InitialconditionRhoKey>(ctx.params);
 
             for (core::Index z = 0; z < ctx.nz; ++z)
             {

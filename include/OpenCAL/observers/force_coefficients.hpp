@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/constants.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
@@ -8,6 +9,8 @@
 #include <OpenCAL/observers/force_snapshot.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <array>
@@ -45,30 +48,22 @@ namespace opencal::observers
 
             if constexpr (Lattice::D >= 1)
                 flow_dir_[0] = static_cast<core::real_t>(
-                    core::get_val_or<double>(args.config, "flow_dir_x", 1.0));
+                    paramweave::get_or_default<paramweave::ExecutionObserversAnyFlowDirXKey>(
+                        args.config));
             if constexpr (Lattice::D >= 2)
                 flow_dir_[1] = static_cast<core::real_t>(
-                    core::get_val_or<double>(args.config, "flow_dir_y", 0.0));
+                    paramweave::get_or_default<paramweave::ExecutionObserversAnyFlowDirYKey>(
+                        args.config));
             if constexpr (Lattice::D >= 3)
                 flow_dir_[2] = static_cast<core::real_t>(
-                    core::get_val_or<double>(args.config, "flow_dir_z", 0.0));
+                    paramweave::get_or_default<paramweave::ExecutionObserversAnyFlowDirZKey>(
+                        args.config));
 
             // Collect boundary indices from BounceBack zones.  A channel also has
             // no-slip walls, whose friction is one to two orders of magnitude above
             // the body drag, so the zone names must be able to single out the body.
-            std::vector<std::string> zone_filter;
-            if (auto zones = args.config.lookup("zones"))
-            {
-                if (auto array = zones->array_view())
-                {
-                    for (std::size_t k = 0; k < array->size(); ++k)
-                    {
-                        if (auto item = zones->at(k))
-                            zone_filter.push_back(
-                                core::get_val_or<std::string>(item.value(), std::string{}));
-                    }
-                }
-            }
+            const std::vector<std::string> zone_filter =
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyZonesKey>(args.config);
 
             if (moment_ == nullptr)
             {
@@ -229,13 +224,15 @@ namespace opencal::observers
             sampler_.configure(args);
 
             core::real_t ref_vel = static_cast<core::real_t>(
-                core::get_val_or<double>(args.config, "ref_velocity", 1.0));
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyRefVelocityKey>(
+                    args.config));
             // Both the accumulated wall force and this area are in lattice units, so
             // Cd = F / (0.5 rho U^2 A) is dimensionless without a dx conversion.
             // Passing a physical area silently scales every coefficient by dx^-2
             // (for a 16-cell diameter that is a factor of 256).
-            core::real_t ref_area =
-                static_cast<core::real_t>(core::get_val_or<double>(args.config, "ref_area", 1.0));
+            core::real_t ref_area = static_cast<core::real_t>(
+                paramweave::get_or_default<paramweave::ExecutionObserversAnyRefAreaKey>(
+                    args.config));
             q_ = 0.5 * core::RHO_0 * ref_vel * ref_vel * ref_area;
         }
 

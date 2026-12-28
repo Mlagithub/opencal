@@ -15,6 +15,7 @@
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -48,6 +49,8 @@
 #include <OpenCAL/preprocessing/cut_link_plan.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <algorithm>
 #include <array>
@@ -891,8 +894,8 @@ namespace opencal
             constexpr int dim = Lattice::D;
             constexpr bool has_sgs = !std::is_same_v<SgsModel, dynamics::relaxation::NoSgs>;
 
-            state.reconstruction_order =
-                static_cast<int>(core::get_val_or<int64_t>(root, "Physics.ReconstructionOrder", 3));
+            state.reconstruction_order = static_cast<int>(
+                paramweave::get_or_default<paramweave::PhysicsReconstructionorderKey>(root));
             auto *sim = state.sim;
             for (std::size_t local_block_index = 0; local_block_index < sim->num_local_blocks();
                  ++local_block_index)
@@ -1429,7 +1432,8 @@ namespace opencal
             LatticeTag tag = dim == 2 ? LatticeTag::D2Q9 : LatticeTag::D3Q27;
 
             const std::string requested =
-                core::get_val_or<std::string>(root, "Physics.Lattice", "");
+                paramweave::get_if_present<paramweave::PhysicsLatticeKey>(root).value_or(
+                    std::string{});
             if (!requested.empty())
             {
                 if (requested == "D2Q9")
@@ -1449,8 +1453,9 @@ namespace opencal
             // subgrid model, so an illegal combination is rejected before any block or
             // halo structure is built and every backend sees the same capability rules.
             const dynamics::NormalizedPhysics physics = dynamics::parse_physics_config(root);
-            const core::Vector<core::real_t, 3> body_force = core::get_vec_or<core::real_t, 3>(
-                root, "Physics.BodyForce", core::Vector<core::real_t, 3>{});
+            const core::Vector<core::real_t, 3> body_force =
+                core::Vector<core::real_t, 3>::from_config(
+                    paramweave::get_or_default<paramweave::PhysicsBodyforceKey>(root));
             bool has_body_force = false;
             for (int d = 0; d < dim; ++d)
                 has_body_force = has_body_force || body_force[d] != core::real_t(0);
