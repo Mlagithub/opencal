@@ -387,19 +387,22 @@ Zones: []
             auto *pdf_scheme = dynamic_cast<scheme::PdfScheme *>(assembly.scheme.get());
             ASSERT_NE(pdf_scheme, nullptr);
 
-            bool has_stream_inner = false;
-            bool has_inner_collision = false;
-            for (const auto &sweep : pdf_scheme->sweeps_for(SweepPhase::InnerCollision))
+            // 单缓冲 AA：内点边先原位流式、再内点碰撞，两者都排在 EndHalo 之前。
+            // 流式扫部必须排在碰撞扫部之前，否则碰撞读到的是未流式的槽位。
+            int stream_inner_pos = -1;
+            int inner_collision_pos = -1;
+            const auto &inner_sweeps = pdf_scheme->sweeps_for(SweepPhase::InnerCollision);
+            for (std::size_t i = 0; i < inner_sweeps.size(); ++i)
             {
-                if (sweep.label.find("gpu_stream_inner") != std::string::npos)
-                    has_stream_inner = true;
-                if (sweep.label.find("gpu_collision") != std::string::npos)
-                    has_inner_collision = true;
+                if (inner_sweeps[i].label.find("gpu_stream_inner") != std::string::npos &&
+                    stream_inner_pos < 0)
+                    stream_inner_pos = static_cast<int>(i);
+                if (inner_sweeps[i].label.find("gpu_collision") != std::string::npos &&
+                    inner_collision_pos < 0)
+                    inner_collision_pos = static_cast<int>(i);
             }
-            // 融合内核把拉取与碰撞合成一趟，内点扫部只保留碰撞，不再有独立
-            // 的流式扫部；内点碰撞仍排在 EndHalo 之前。
-            EXPECT_FALSE(has_stream_inner);
-            EXPECT_TRUE(has_inner_collision);
+            EXPECT_GE(stream_inner_pos, 0);
+            EXPECT_GT(inner_collision_pos, stream_inner_pos);
 
             ASSERT_FALSE(assembly.blocks.empty());
             auto &block = assembly.blocks.front();

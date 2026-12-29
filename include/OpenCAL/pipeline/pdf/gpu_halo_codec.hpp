@@ -13,7 +13,6 @@
 
 #ifdef OPENCAL_ENABLE_CUDA
 
-#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/communication/gpu_halo_stream.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
@@ -39,16 +38,13 @@ namespace opencal::pipeline::pdf
         /// 独立 halo 流与双向事件；为空时退回到计算流上顺序执行。
         std::shared_ptr<communication::GpuHaloStream> halo;
         core::real_t *d_pdf = nullptr;
-        /// Ping-pong holder used by the fused GPU step; when set, the codec
-        /// always reads/writes the active buffer instead of the fixed pointer.
-        std::shared_ptr<backend::GpuPdfMirror> pdf_mirror;
         core::real_t *d_macro = nullptr;
         core::Index num_nodes = 0;
         int q = 0;
 
         core::real_t *current_pdf() const noexcept
         {
-            return pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
+            return d_pdf;
         }
     };
 

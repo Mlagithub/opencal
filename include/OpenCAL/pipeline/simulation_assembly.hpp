@@ -11,7 +11,6 @@
 //    - macro_view, force_view, scalar_views — direct storage (not templated)
 //    - scheme (shared_ptr<IStepScheme>)
 
-#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
@@ -193,9 +192,6 @@ namespace opencal
 
             // ── Extra data bus (per-node scalar/vector/macro for collision) ──
             dynamics::ChannelStorage channels;
-
-            /// GPU ping-pong buffer holder (null on CPU-only distributions).
-            std::shared_ptr<backend::GpuPdfMirror> gpu_pdf_mirror;
         };
 
         // =========================================================================

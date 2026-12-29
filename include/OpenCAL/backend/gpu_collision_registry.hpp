@@ -43,7 +43,6 @@ namespace opencal::backend
         core::Index N_nodes;
         core::Index N_stride;
         int parity;
-        GpuGatherConfig gather; // offsets vs bounds-checked
     };
 
     using GpuCollisionLauncher = void (*)(const GpuCollisionLaunchArgs &, cudaStream_t);

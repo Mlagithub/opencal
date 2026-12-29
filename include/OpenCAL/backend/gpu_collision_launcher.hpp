@@ -43,7 +43,7 @@ namespace opencal::backend
         launch_composed_collision_kernel<Lattice, ComposedCollision>
             <<<blocks, threads, 0, stream>>>(args.d_pdfs, args.d_macro, args.d_force, args.d_params,
                                              args.d_err_mask, args.d_indices, args.N_nodes,
-                                             args.N_stride, args.parity, args.gather);
+                                             args.N_stride, args.parity);
         cudaError_t launch_err = cudaGetLastError();
         if (launch_err != cudaSuccess)
         {

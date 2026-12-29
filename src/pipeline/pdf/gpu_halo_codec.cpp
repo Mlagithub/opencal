@@ -322,7 +322,7 @@ namespace opencal::pipeline::pdf
                 continue;
             // 没有设备副本的分布仍由宿主推进，宿主就是它的权威状态，用宿主 codec
             // 交换才与它的推进位置一致。
-            if (b.d_pdf == nullptr && !b.pdf_mirror)
+            if (b.d_pdf == nullptr)
                 break;
             if (!communication::has_halo_kernel(dist.lattice_tag))
             {

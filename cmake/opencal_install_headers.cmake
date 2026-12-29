@@ -14,7 +14,6 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/backend/gpu_dynamics.hpp
     include/OpenCAL/backend/gpu_hip.hpp
     include/OpenCAL/backend/gpu_memory.hpp
-    include/OpenCAL/backend/gpu_pdf_mirror.hpp
     include/OpenCAL/backend/gpu_sweep.hpp
     include/OpenCAL/backend/gpu_sweep_boundary.hpp
     include/OpenCAL/backend/moment_gpu.hpp

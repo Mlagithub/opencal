@@ -30,41 +30,13 @@ namespace opencal::backend
     static constexpr uint64_t GPU_ERR_MACH_EXCEEDED = 1ULL << 2;
 
     // ============================================================================
-    //  GpuGatherConfig — how a kernel turns a node into its Q neighbour indices
-    // ============================================================================
-    //
-    //  每个块把自己的几何变换作为值参数传进内核，邻居偏移由该块的局部尺寸推导，
-    //  因此同一进程里的不同尺寸块各自使用自己的变换，不依赖进程级共享表。
-    //  内侧节点按块内偏移做一次加法；外侧节点贴着数组边界，必须按坐标回绕或在
-    //  越界方向退化成半程反弹，与宿主 gather_then_collapse 的无偏移路径逐行同义。
-    //  两套语义放在同一个核里，由启动参数选择，避免两份碰撞代码各自演化。
-
-    struct GpuGatherConfig
-    {
-        enum Mode : int
-        {
-            Offsets = 0,       ///< 按块内偏移取邻居（要求 Q 个邻居都在本块数组内）
-            BoundsChecked = 1, ///< 坐标回绕 + 越界方向半程反弹
-        };
-
-        domain::BlockTransform transform{};
-        int mode = Offsets;
-        /// 标志场（设备指针）。BoundsChecked 分支用它识别物理面包络：包络没有
-        /// 发送方，读到它等于读到一块无人更新的内存，必须与越界一样走壁面闭合。
-        const uint8_t *flags = nullptr;
-        /// Fused pull mode: read the pre-step parity slots of the source neighbours
-        /// directly instead of consuming streamed next-parity slots.  Removes the
-        /// separate in-place streaming pass from the GPU step.
-        bool fused_stream = false;
-        /// Output buffer for the fused mode.  Null keeps the legacy in-place write;
-        /// the ping-pong path points it at the other device buffer so reads of the
-        /// pre-step slots cannot race with writes of the next-parity slots.
-        core::real_t *d_pdfs_out = nullptr;
-    };
-
-    // ============================================================================
     //  Composed collision kernel (unified 6-param combinator path)
     // ============================================================================
+    //
+    //  The single-buffer distribution stores every direction in its parity slot;
+    //  the in-place streaming pass has already moved the streamed values into the
+    //  next-parity slots of each node, so the kernel reads and writes only the
+    //  node's own slots and needs no neighbour geometry.
     //
     //  ComposedCollision must be default-constructible and provide:
     //    __device__ void operator()(f_in, rho, u, force, d_params, f_out) const
@@ -80,8 +52,7 @@ namespace opencal::backend
                                              const core::real_t *d_force, const void *d_params,
                                              uint64_t *d_global_err_mask,
                                              const core::Index *d_indices, core::Index N_nodes,
-                                             core::Index N_stride, int parity,
-                                             GpuGatherConfig gather);
+                                             core::Index N_stride, int parity);
 
     // ============================================================================
     //  GpuStreamConfig — geometry needed by the in-place streaming pass
@@ -103,7 +74,14 @@ namespace opencal::backend
                               const core::real_t *d_force, const void *d_params,
                               uint64_t *d_err_mask, const core::Index *d_indices,
                               core::Index N_nodes, core::Index N_stride, int parity,
-                              GpuGatherConfig gather, cudaStream_t stream);
+                              cudaStream_t stream);
+
+    /// In-place AA-pattern streaming pass for the single-buffer distribution.
+    /// `stream_phase` selects the edges: 0 = inner-inner edges (overlaps the halo
+    /// wait), 1 = all remaining edges (runs after the boundary stage).
+    void launch_gpu_stream(LatticeTag lattice_tag, core::real_t *d_pdfs, core::Index N_total,
+                           const GpuStreamConfig &config, int parity, int stream_phase,
+                           cudaStream_t stream);
 
 } // namespace opencal::backend
 

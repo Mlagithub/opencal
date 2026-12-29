@@ -23,7 +23,6 @@
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/cuda_device_buffer.hpp>
 #include <OpenCAL/backend/gpu_collision.cuh>
-#include <OpenCAL/backend/gpu_pdf_mirror.hpp>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #endif
@@ -42,7 +41,6 @@ namespace opencal
         {
             LatticeTag lattice_tag = LatticeTag::D2Q9;
             core::real_t *d_pdf = nullptr;
-            std::shared_ptr<backend::GpuPdfMirror> pdf_mirror;
             core::real_t *d_macro = nullptr;
             const uint8_t *d_flags_ptr = nullptr;
             core::Index N_total = 0;

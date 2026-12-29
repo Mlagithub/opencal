@@ -527,13 +527,6 @@ namespace opencal
                                 DeviceFieldStorage::from_host(*d.force_storage, dev.gpu_id);
                         }
                         dev.distributions.push_back(std::move(dd));
-                        auto second_pdf = std::make_shared<DeviceFieldStorage>(
-                            blk.num_nodes(), d.pdf_storage()->num_components(), dev.gpu_id);
-                        auto pdf_mirror = std::make_shared<backend::GpuPdfMirror>();
-                        pdf_mirror->buffers[0] = dev.distributions.back().pdf_storage.data();
-                        pdf_mirror->buffers[1] = second_pdf->data();
-                        pdf_mirror->second_owner = second_pdf;
-                        d.gpu_pdf_mirror = pdf_mirror;
 
                         // 观测与断点读宿主副本，页锁定内存让 D2H 直接写进去。
                         dev.pinned_guards.push_back(
@@ -655,7 +648,6 @@ namespace opencal
                             GpuBoundaryDispatch boundary_dispatch;
                             boundary_dispatch.lattice_tag = lattice_tag;
                             boundary_dispatch.d_pdf = st.d_pdf;
-                            boundary_dispatch.pdf_mirror = pdf_mirror;
                             boundary_dispatch.d_macro = st.d_macro;
                             boundary_dispatch.d_flags_ptr = st.d_flags;
                             boundary_dispatch.N_total = N_total;
@@ -673,37 +665,55 @@ namespace opencal
                             static_cast<core::Index>(partition ? partition->late_nodes.size()
                                                                : idx_lists.outer_nodes().size());
 
-                        // gather 参数：每块携带自己的几何变换，内侧按块内偏移取邻居，
-                        // 外侧贴数组边界，必须按坐标回绕（周期轴）或在越界方向做半程反弹，
-                        // 与宿主无偏移路径同义。
-                        backend::GpuGatherConfig gather_cfg;
-                        gather_cfg.transform = block_transform;
-                        gather_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
-                        gather_cfg.fused_stream = true;
-                        auto gather_outer_cfg = gather_cfg;
-                        gather_outer_cfg.mode = backend::GpuGatherConfig::BoundsChecked;
-                        gather_outer_cfg.fused_stream = true;
-                        // 物理面包络的设备标志：外侧点拉取它时必须按壁面闭合，和宿主路径
-                        // 用同一份判据。
-                        gather_outer_cfg.flags = d_flags;
+                        // 单缓冲 AA：流式与碰撞分阶段，与宿主同序。流式扫部必须
+                        // 注册在同阶段的碰撞扫部之前。
+                        backend::GpuStreamConfig stream_cfg;
+                        stream_cfg.transform = block_transform;
+                        stream_cfg.flags = d_flags;
+                        stream_cfg.inner_mask = d_inner_mask;
+
+                        auto gpu_stream_inner = std::make_shared<backend::GpuStreamingSweep>();
+                        gpu_stream_inner->add_gpu(
+                            [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag](int parity,
+                                                                                 void *st_void)
+                            {
+                                backend::launch_gpu_stream(
+                                    lattice_tag, d_pdf, N_total, stream_cfg, parity,
+                                    /*stream_phase=*/0, static_cast<cudaStream_t>(st_void));
+                            },
+                            static_cast<void *>(dev.compute_stream));
+                        register_sweep(ctx, SweepPhase::InnerCollision, gpu_stream_inner,
+                                       "gpu_stream_inner");
+
+                        auto gpu_stream_outer = std::make_shared<backend::GpuStreamingSweep>();
+                        gpu_stream_outer->add_gpu(
+                            [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag](int parity,
+                                                                                 void *st_void)
+                            {
+                                backend::launch_gpu_stream(
+                                    lattice_tag, d_pdf, N_total, stream_cfg, parity,
+                                    /*stream_phase=*/1, static_cast<cudaStream_t>(st_void));
+                            },
+                            static_cast<void *>(dev.compute_stream));
+                        register_sweep(ctx, SweepPhase::OuterCollision, gpu_stream_outer,
+                                       "gpu_stream_outer");
 
                         // 一步里只有最后启动的那个内核负责同步并把发散标志读回宿主，
                         // 否则同一份 mask 会被读两次、同一步被同步两遍。
-                        auto attach_launchers =
-                            [&](backend::GpuCollisionSweep &sweep, bool use_inner_list,
-                                backend::GpuGatherConfig gather, bool reset_buffers, bool report)
+                        auto attach_launchers = [&](backend::GpuCollisionSweep &sweep,
+                                                    bool use_inner_list, bool reset_buffers,
+                                                    bool report)
                         {
                             const core::Index count = use_inner_list ? N_inner : N_outer;
                             // 设备 mask 的宿主镜像：scheme 在 Swap 阶段读它决定是否提交这一步。
                             auto err_slot = sweep.error_slot();
                             auto idx_list = use_inner_list ? st.d_inner_idx : st.d_outer_idx;
 
-                            auto launcher = [d_pdf = st.d_pdf, pdf_mirror, d_macro = st.d_macro,
-                                             d_force = st.d_force, d_params = st.d_params,
-                                             d_err_mask = st.d_err_mask, idx_list, count,
-                                             lattice_tag, collision, N_total, force_bytes_gpu,
-                                             gather, reset_buffers, report,
-                                             err_slot](int parity, void *st_void)
+                            auto launcher =
+                                [d_pdf = st.d_pdf, d_macro = st.d_macro, d_force = st.d_force,
+                                 d_params = st.d_params, d_err_mask = st.d_err_mask, idx_list,
+                                 count, lattice_tag, collision, N_total, force_bytes_gpu,
+                                 reset_buffers, report, err_slot](int parity, void *st_void)
                             {
                                 cudaStream_t stream = static_cast<cudaStream_t>(st_void);
 
@@ -715,19 +725,12 @@ namespace opencal
                                     *err_slot = 0;
                                 }
 
-                                auto launch_gather = gather;
-                                const core::real_t *current_pdf =
-                                    pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
-                                if (pdf_mirror)
-                                    launch_gather.d_pdfs_out = pdf_mirror->other_ptr();
-                                backend::launch_gpu_collision(
-                                    lattice_tag, collision, const_cast<core::real_t *>(current_pdf),
-                                    d_macro, d_force, d_params.get(), d_err_mask.get(),
-                                    idx_list.get(), count, N_total, parity, launch_gather, stream);
+                                backend::launch_gpu_collision(lattice_tag, collision, d_pdf,
+                                                              d_macro, d_force, d_params.get(),
+                                                              d_err_mask.get(), idx_list.get(),
+                                                              count, N_total, parity, stream);
                                 if (!report)
                                     return;
-                                if (pdf_mirror)
-                                    pdf_mirror->swap();
 
                                 cudaError_t sync_err = cudaStreamSynchronize(stream);
                                 if (sync_err != cudaSuccess)
@@ -754,13 +757,13 @@ namespace opencal
 
                         if (N_inner > 0)
                         {
-                            attach_launchers(*gpu_sweep, true, gather_cfg,
+                            attach_launchers(*gpu_sweep, true,
                                              /*reset_buffers=*/true, /*report=*/N_outer == 0);
                             register_sweep(ctx, SweepPhase::InnerCollision, gpu_sweep,
                                            "gpu_collision");
                         }
 
-                        // ── 外侧节点：同一个核的 bounds-checked 分支，独立的扫 ──
+                        // ── 外侧节点：独立的扫部，在边界之后运行 ──
                         if (N_outer > 0)
                         {
                             if (N_inner == 0)
@@ -768,7 +771,7 @@ namespace opencal
                                 // 没有内点扫部时把外侧碰撞挂到同一个扫部对象上：观测器
                                 // 的 D2H 脏标记只跟踪 ctx.gpu_collision_sweeps 里的对象，
                                 // 另建对象会让宏观场永远不被取回。
-                                attach_launchers(*gpu_sweep, false, gather_outer_cfg,
+                                attach_launchers(*gpu_sweep, false,
                                                  /*reset_buffers=*/true, /*report=*/true);
                                 register_sweep(ctx, SweepPhase::OuterCollision, gpu_sweep,
                                                "gpu_collision_outer");
@@ -788,7 +791,7 @@ namespace opencal
                                                                       d_params_shared.get());
                                         });
                                 }
-                                attach_launchers(*gpu_outer_sweep, false, gather_outer_cfg,
+                                attach_launchers(*gpu_outer_sweep, false,
                                                  /*reset_buffers=*/false, /*report=*/true);
                                 register_sweep(ctx, SweepPhase::OuterCollision, gpu_outer_sweep,
                                                "gpu_collision_outer");
@@ -817,11 +820,9 @@ namespace opencal
                                 cudaStreamSynchronize(stream0);
                             };
 
-                            fp.fetch_pdf = [d_pdf = st.d_pdf, pdf_mirror, h_pdf, sz_pdf, stream0]()
+                            fp.fetch_pdf = [d_pdf = st.d_pdf, h_pdf, sz_pdf, stream0]()
                             {
-                                core::real_t *source =
-                                    pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
-                                cudaMemcpyAsync(h_pdf->data(), source, sz_pdf,
+                                cudaMemcpyAsync(h_pdf->data(), d_pdf, sz_pdf,
                                                 cudaMemcpyDeviceToHost, stream0);
                                 cudaStreamSynchronize(stream0);
                             };
@@ -835,7 +836,6 @@ namespace opencal
                         binding.stream = dev.compute_stream;
                         binding.halo = dev.halo_stream;
                         binding.d_pdf = st.d_pdf;
-                        binding.pdf_mirror = pdf_mirror;
                         binding.d_macro = st.d_macro;
                         binding.num_nodes = blk.num_nodes();
                         binding.q = d.q();
@@ -1327,15 +1327,14 @@ namespace opencal
 
                                 bs->add_boundary(
                                     [launcher = entry->launcher, d_pdf = dispatch.d_pdf,
-                                     pdf_mirror = dispatch.pdf_mirror, d_macro = dispatch.d_macro,
-                                     d_flags_ptr = dispatch.d_flags_ptr, N_total = dispatch.N_total,
-                                     N_idx = N_indices, d_idx = d_idx_ptr, d_par = d_param_ptr,
-                                     Nx = blk.nx, Ny = blk.ny, Nz = blk.nz, PerX = blk.per_x,
-                                     PerY = blk.per_y, PerZ = blk.per_z](int parity, void *st_void)
+                                     d_macro = dispatch.d_macro, d_flags_ptr = dispatch.d_flags_ptr,
+                                     N_total = dispatch.N_total, N_idx = N_indices,
+                                     d_idx = d_idx_ptr, d_par = d_param_ptr, Nx = blk.nx,
+                                     Ny = blk.ny, Nz = blk.nz, PerX = blk.per_x, PerY = blk.per_y,
+                                     PerZ = blk.per_z](int parity, void *st_void)
                                     {
                                         backend::GpuBoundaryLaunchArgs args{};
-                                        args.d_pdfs =
-                                            pdf_mirror ? pdf_mirror->current_ptr() : d_pdf;
+                                        args.d_pdfs = d_pdf;
                                         args.d_macro = d_macro;
                                         args.d_flags = d_flags_ptr;
                                         args.d_indices = d_idx.get();
