@@ -1,54 +1,125 @@
 #pragma once
 // ============================================================================
-//  pdf_boundary_projector.hpp — spec → distribution boundary adapter
+//  pdf_boundary_projector.hpp — spec → distribution projection
 // ============================================================================
 //
-//  The distribution representation projects a shared BoundarySpec onto its
-//  lattice-typed condition registry.  Conditions register themselves by kind
-//  and consume only the spec, so adding a condition does not touch the zone
-//  parser or the block builder.
+//  The distribution representation projects a shared BoundaryConstraint with
+//  pure functions: one dispatch selects the constraint projection and the
+//  per-kind math lives in the constraint headers.  There is no per-kind
+//  condition class and no registration table; adding a constraint adds one
+//  constraint kind, its shared descriptor row and its projection function.
 
 #include <OpenCAL/boundaries/boundary_condition.hpp>
-#include <OpenCAL/boundaries/boundary_spec.hpp>
-#include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
-#include <OpenCAL/representation/pdf/view.hpp>
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
+#include <OpenCAL/boundaries/boundary_projector.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/convective_outflow.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/pressure_bc/pressure_outlet.hpp>
+#include <OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/nee.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_context.hpp>
+#include <OpenCAL/boundaries/pdf/wall/bounce_back.hpp>
+#include <OpenCAL/boundaries/pdf/wall/curved_wall.hpp>
+#include <OpenCAL/boundaries/pdf/wall/moving_wall.hpp>
 
-#include <memory>
+#include <type_traits>
 
 namespace opencal::boundaries::pdf
 {
 
-    template <typename Lattice>
-    using PdfBoundaryRegistry =
-        core::Registry<BoundaryKind, std::unique_ptr<DistributionBoundaryCondition>,
-                       opencal::representation::pdf::PdfView<Lattice> &,
-                       opencal::representation::pdf::MacroView &, const domain::FlagField &,
-                       const BoundarySpec &, core::Index, core::Index, core::Index>;
-
-    class PdfBoundaryProjector
+    template <typename Lattice> class PdfBoundaryProjector
     {
       public:
-        template <typename Lattice>
-        std::unique_ptr<DistributionBoundaryCondition> project(
-            opencal::representation::pdf::PdfView<Lattice> &pdfs,
-            opencal::representation::pdf::MacroView &macro, const domain::FlagField &flags,
-            const BoundarySpec &spec, core::Index nx, core::Index ny, core::Index nz) const
+        void project(const BoundaryConstraint &constraint, PdfBoundaryContext<Lattice> &ctx) const
         {
-            return PdfBoundaryRegistry<Lattice>::instance().try_create(spec.kind, pdfs, macro,
-                                                                       flags, spec, nx, ny, nz);
+            switch (constraint.kind)
+            {
+            case BoundaryConstraintKind::NoSlip:
+                if (constraint.spec.kind == BoundaryKind::CurvedWall)
+                    wall::project_curved_wall(constraint, ctx);
+                else
+                    wall::project_bounce_back(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::MovingNoSlip:
+                wall::project_moving_wall(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::PrescribedVelocity:
+                inlet_outlet::velocity_inlet::project_velocity_inlet(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::PrescribedPressure:
+                inlet_outlet::pressure_bc::project_pressure_outlet(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::ZeroGradient:
+                inlet_outlet::outflow::project_zero_gradient(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::Convective:
+                inlet_outlet::outflow::project_convective_outlet(constraint, ctx);
+                return;
+            case BoundaryConstraintKind::Periodic:
+            case BoundaryConstraintKind::Symmetry:
+                return;
+            }
         }
     };
 
-} // namespace opencal::boundaries::pdf
+    static_assert(BoundaryProjector<PdfBoundaryProjector<core::lattice::D2Q9>,
+                                    PdfBoundaryContext<core::lattice::D2Q9>>);
 
-// Register one distribution boundary projector for one lattice.  The argument
-// list is fixed by PdfBoundaryRegistry, so a new condition only names its
-// implementation, lattice, kind and unique tag.
-#define OPENCAL_REGISTER_PDF_BOUNDARY(Impl, Lat, Kind, suffix)                                     \
-    OPENCAL_REGISTER_BOUNDARY(                                                                     \
-        Impl, Lat,                                                                                 \
-        (opencal::representation::pdf::PdfView<Lat> &, opencal::representation::pdf::MacroView &,  \
-         const opencal::domain::FlagField &, const opencal::boundaries::BoundarySpec &,            \
-         opencal::core::Index, opencal::core::Index, opencal::core::Index),                        \
-        Kind, suffix)
+    template <typename Lattice>
+    void project_pdf_boundary(const BoundaryConstraint &constraint,
+                              PdfBoundaryContext<Lattice> &ctx)
+    {
+        PdfBoundaryProjector<Lattice>{}.project(constraint, ctx);
+    }
+
+    /// Sweep-facing adapter: one concrete condition type for every constraint.
+    /// The projector math stays a free function; this only rebuilds the
+    /// per-step context and forwards the ApplyBoundary stage.
+    template <typename Lattice>
+    class PdfBoundaryCondition final : public core::IBoundaryCondition<core::BoundaryContext>
+    {
+      public:
+        PdfBoundaryCondition(BoundaryConstraint constraint,
+                             opencal::representation::pdf::PdfStateLayer<Lattice> layer,
+                             opencal::representation::pdf::MacroView &macro,
+                             const domain::FlagField &flags, core::Index nx, core::Index ny,
+                             core::Index nz)
+            : constraint_(std::move(constraint)), layer_(layer), macro_(macro), flags_(flags),
+              nx_(nx), ny_(ny), nz_(nz)
+        {
+            if (constraint_.spec.kind == BoundaryKind::CurvedWall)
+            {
+                if constexpr (std::is_same_v<Lattice, core::lattice::D2Q9> ||
+                              std::is_same_v<Lattice, core::lattice::D3Q19> ||
+                              std::is_same_v<Lattice, core::lattice::D3Q27>)
+                    cut_links_ = wall::build_curved_wall_links<Lattice>(constraint_, flags_);
+            }
+        }
+
+        const char *name() const
+        {
+            return boundary_kind_name(constraint_.spec.kind);
+        }
+
+        void apply(StepStage stage, const core::BoundaryContext &context) override
+        {
+            if (stage != StepStage::ApplyBoundary)
+                return;
+            PdfBoundaryContext<Lattice> ctx{
+                layer_,     macro_, flags_,         nx_,
+                ny_,        nz_,    context.parity, static_cast<core::Index>(context.step),
+                &cut_links_};
+            project_pdf_boundary(constraint_, ctx);
+        }
+
+      private:
+        BoundaryConstraint constraint_;
+        opencal::representation::pdf::PdfStateLayer<Lattice> layer_;
+        opencal::representation::pdf::MacroView &macro_;
+        const domain::FlagField &flags_;
+        core::Index nx_;
+        core::Index ny_;
+        core::Index nz_;
+        BoundaryCutLinks cut_links_;
+    };
+
+} // namespace opencal::boundaries::pdf

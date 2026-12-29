@@ -20,6 +20,8 @@
 #include <memory>
 #include <string>
 
+#include "moment_assembler_state.hpp"
+
 namespace opencal::pipeline
 {
     template <class Lattice, class SgsModel> class MomentAssembler
@@ -34,7 +36,7 @@ namespace opencal::pipeline
         std::shared_ptr<core::IStepScheme> build();
 
       private:
-        struct BuildState;
+        using BuildState = MomentAssemblerState<Lattice, SgsModel>;
         void prepare_geometry(BuildState &state);
         void validate_configuration(BuildState &state);
         void collect_local_block_domains(BuildState &state);
@@ -62,4 +64,14 @@ namespace opencal::pipeline
         const core::Vector<core::real_t, 3> &body_force;
         SgsModel sgs;
     };
+
+    extern template class MomentAssembler<core::lattice::D2Q9, dynamics::relaxation::NoSgs>;
+    extern template class MomentAssembler<core::lattice::D2Q9, dynamics::SmagorinskySgs>;
+    extern template class MomentAssembler<core::lattice::D2Q9, dynamics::WaleSgs>;
+    extern template class MomentAssembler<core::lattice::D3Q19, dynamics::relaxation::NoSgs>;
+    extern template class MomentAssembler<core::lattice::D3Q19, dynamics::SmagorinskySgs>;
+    extern template class MomentAssembler<core::lattice::D3Q19, dynamics::WaleSgs>;
+    extern template class MomentAssembler<core::lattice::D3Q27, dynamics::relaxation::NoSgs>;
+    extern template class MomentAssembler<core::lattice::D3Q27, dynamics::SmagorinskySgs>;
+    extern template class MomentAssembler<core::lattice::D3Q27, dynamics::WaleSgs>;
 } // namespace opencal::pipeline

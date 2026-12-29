@@ -30,6 +30,7 @@
 //  lattice whose speed of sound differs from 1/3.  The functions are host and
 //  device callable, allocate nothing and touch only scalars and flat arrays.
 
+#include <OpenCAL/core/force_velocity.hpp>
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
@@ -37,20 +38,16 @@
 namespace opencal::dynamics::rules
 {
 
-    /// Physical velocity u + F / (2 rho).  A non-positive density carries no
-    /// meaningful force, so its velocity is left unchanged instead of producing an
-    /// infinity that would propagate through the update.
+    /// Physical velocity u + F / (2 rho).  The formula lives in
+    /// core/force_velocity.hpp so the representation layer and the collision
+    /// rules share one definition; this alias keeps the rule-side call sites
+    /// on their existing name.
     template <class Lattice>
     OPENCAL_HOST_DEV inline void effective_velocity(core::real_t rho, const core::real_t u[],
                                                     const core::real_t force[],
                                                     core::real_t u_phys[])
     {
-        constexpr int D = Lattice::D;
-        const core::real_t inv2rho =
-            rho > core::real_t(0) ? core::real_t(0.5) / rho : core::real_t(0);
-#pragma unroll
-        for (int d = 0; d < D; ++d)
-            u_phys[d] = u[d] + force[d] * inv2rho;
+        core::effective_velocity<Lattice>(rho, u, force, u_phys);
     }
 
     /// Velocity of the post-collision distribution: u + F / rho.  One full step

@@ -14,8 +14,11 @@
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/io/state_codec_moment.hpp>
+#include <OpenCAL/observers/macro_snapshot.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/sampling.hpp>
+#include <OpenCAL/observers/snapshot_service_base.hpp>
+#include <OpenCAL/observers/step_tagged_snapshot.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <algorithm>
@@ -34,71 +37,44 @@
 namespace opencal::pipeline::moment
 {
 
-    /// 宏观快照的生命周期标记：数据是否完整、属于哪一步、重建过几次。
-    ///
-    /// 与存储分开，是因为「重建中途失败」的行为需要能单独验证：开始重建时先
-    /// 撤销标记，只有整份数据写完才重新登记步号。异常穿出重建过程时，旧步的
-    /// 读取会落空，重建计数也不增加。
-    class StepTaggedSnapshot
-    {
-      public:
-        /// 开始重建：数据写完之前，缓冲区不代表任何一步。
-        void begin_rebuild()
-        {
-            ready_ = false;
-        }
-
-        /// 重建成功：登记数据所属的步，并计入一次重建。
-        void complete(core::Index step, int parity)
-        {
-            step_ = step;
-            parity_ = parity;
-            ready_ = true;
-            ++rebuilds_;
-        }
-
-        /// 已完整物化，且标记与期望的步一致。
-        bool matches(core::Index step, int parity) const
-        {
-            return ready_ && step == step_ && parity == parity_;
-        }
-
-        std::size_t rebuilds() const
-        {
-            return rebuilds_;
-        }
-
-      private:
-        core::Index step_ = 0;
-        int parity_ = 0;
-        bool ready_ = false;
-        std::size_t rebuilds_ = 0;
-    };
+    /// The snapshot lifecycle tag lives in observers/ so both representations
+    /// share one definition; the alias keeps the moment-scoped name working.
+    using observers::StepTaggedSnapshot;
 
     template <class Lattice, class SgsModel = opencal::dynamics::relaxation::NoSgs>
-    class MomentObservationServices final : public observers::IObservationServices,
-                                            public observers::IMomentServices
+    using MomentEngine = scheme::HOMEEngine<Lattice, core::real_t, core::real_t, SgsModel>;
+
+    template <class Lattice, class SgsModel = opencal::dynamics::relaxation::NoSgs>
+    using MomentSnapshot = observers::MacroSnapshot<
+        opencal::representation::moment::MomentState<MomentEngine<Lattice, SgsModel>::dim,
+                                                     core::real_t, core::real_t>,
+        typename MomentEngine<Lattice, SgsModel>::view_t>;
+
+    template <class Lattice, class SgsModel = opencal::dynamics::relaxation::NoSgs>
+    class MomentObservationServices final
+        : public observers::SnapshotServiceBase<MomentSnapshot<Lattice, SgsModel>>,
+          public observers::IMomentServices
     {
       public:
-        using Engine = scheme::HOMEEngine<Lattice, core::real_t, core::real_t, SgsModel>;
+        using Engine = MomentEngine<Lattice, SgsModel>;
+        using snapshot_t = MomentSnapshot<Lattice, SgsModel>;
+        using view_t = typename snapshot_t::view_t;
+        using state_t = typename snapshot_t::state_t;
 
         MomentObservationServices(Engine &engine, core::Index nodes, int dim, core::Index nx,
                                   core::Index ny, core::Index nz)
-            : engine_(engine), global_grid_(engine.grid_spec()), nodes_(nodes), dim_(dim),
+            : observers::SnapshotServiceBase<snapshot_t>(make_snapshots(engine)), engine_(engine),
+              global_grid_(engine.grid_spec()), nodes_(nodes), dim_(dim),
               nx_(global_grid_.dims().x), ny_(global_grid_.dims().y), nz_(global_grid_.dims().z)
         {
             ASSERT_ENSURE(nx_ == nx && ny_ == ny && nz_ == nz, ConfigValidationFailed,
                           "MomentObservationServices",
                           "engine global grid dimensions disagree with the reported extents");
             const int n_blocks = static_cast<int>(engine_.num_local_blocks());
-            snapshots_.reserve(static_cast<std::size_t>(n_blocks));
             block_geometries_.reserve(static_cast<std::size_t>(n_blocks));
             for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
             {
                 const auto &block_domain = engine_.block(local_block_index).block_domain;
-                snapshots_.push_back(
-                    std::make_unique<MacroSnapshot>(block_domain.total_nodes(), block_domain.nx(),
-                                                    block_domain.ny(), block_domain.nz()));
                 // 块几何只依赖引擎内稳定存放的块域与全局网格，构造期一次建好，
                 // 观测与能谱 staging 复用同一份换算，不再逐次重建。
                 block_geometries_.push_back(
@@ -118,27 +94,6 @@ namespace opencal::pipeline::moment
             return engine_;
         }
 
-        /// Common macro capability: both representations expose rho/u, so the
-        /// moment adapter can answer the same queries the PDF one does.
-        ///
-        /// 每个本地块独立持有快照缓冲区，按（块, 分布）回答；地址越界返回空
-        /// 而不是退回第 0 块。同一 (step, parity) 内首次访问重建整轮全部块，
-        /// 因此一个 interval 上多个 observer 触发的设备同步与宏观重算都只发生
-        /// 一次。返回的缓冲区自带步标记，`macro_at()` 只回答与标记一致的步。
-        std::optional<domain::MacroFieldView> macro(observers::MacroRef where = {}) const override
-        {
-            if (where.distribution != 0 || where.block >= snapshots_.size())
-                return std::nullopt;
-
-            // 快照归属于一个已提交的引擎状态：步号与层号（parity）共同标识它。
-            // 走完一步后两者都会变，缓存自然失效，不会把上一步的数据当成当前值。
-            const core::Index step = static_cast<core::Index>(engine_.step_index());
-            const int parity = engine_.current_parity();
-            if (!all_tagged(step, parity))
-                rebuild_all(step, parity);
-            return snapshots_[where.block]->at(step, parity);
-        }
-
         /// 表示字段视图导出：由 moment codec 从同一份宏观快照物化，供场快照
         /// 输出与 checkpoint 共用字段枚举。
         std::optional<domain::AnyFieldView> field_snapshot(
@@ -148,73 +103,13 @@ namespace opencal::pipeline::moment
                 return std::nullopt;
             const core::Index step = static_cast<core::Index>(engine_.step_index());
             const int parity = engine_.current_parity();
-            if (!all_tagged(step, parity))
-                rebuild_all(step, parity);
-            return snapshots_[where.block]->field_snapshot();
-        }
-
-        /// 按块读取已经物化的快照；缓冲区属于别的步（或尚未物化）时返回空，
-        /// 不触发重建。观察器不需要它，它存在是为了让「缓冲区只对当前步有效」
-        /// 成为可验证的约束，而不是只写在注释里。
-        std::optional<domain::MacroFieldView> macro_at(std::size_t block, core::Index step,
-                                                       int parity) const
-        {
-            if (block >= snapshots_.size())
+            if (!snapshots_[where.block]->matches(step, parity))
+                rebuild_slot(where.block, step, parity);
+            auto *view = snapshots_[where.block]->view();
+            if (view == nullptr)
                 return std::nullopt;
-            return snapshots_[block]->at(step, parity);
-        }
-
-        /// 单块调用的便捷入口：块号 0。多块调用方必须给出块号，否则无法区分
-        /// 同一 rank 上不同块的快照。
-        std::optional<domain::MacroFieldView> macro_at(core::Index step, int parity) const
-        {
-            return macro_at(0, step, parity);
-        }
-
-        /// 本步宏观快照的整轮重建（含设备同步）次数；命中缓存时不增加。
-        /// 整轮重建统一登记所有本地块，因此每个 (step, parity) 首次物化只计一次，
-        /// 与本地块数无关。
-        std::size_t macro_rebuilds() const
-        {
-            return round_rebuilds_;
-        }
-
-        /// 单块被登记为可用的次数：与整轮计数同增，按块查询可验证每块都真正
-        /// 写入了本轮数据，而不是只登记了第 0 块。
-        std::size_t macro_rebuilds(std::size_t block) const
-        {
-            return block < snapshots_.size() ? snapshots_[block]->rebuilds() : 0;
-        }
-
-        /// 本步触发 sync_to_host 的次数；同一 (step, parity) 内只加一。
-        std::size_t host_syncs() const
-        {
-            return host_syncs_;
-        }
-
-        /// 恢复快照可能落在与缓存相同的 (step, parity) 上：内容已被替换而键没变，
-        /// 必须撤销已物化的宏观快照与同步标记，让下一次读取重新同步并重建。
-        void state_restored() override
-        {
-            for (auto &snapshot : snapshots_)
-                snapshot->invalidate();
-            host_synced_ = false;
-        }
-
-        /// 保证当前 (step, parity) 的权威层已发布到主机。宏观快照、动能与
-        /// 能谱 staging 共用这一入口，同一步内至多同步一次。
-        void ensure_host_synced() const
-        {
-            const core::Index step = static_cast<core::Index>(engine_.step_index());
-            const int parity = engine_.current_parity();
-            if (host_synced_ && step == host_sync_step_ && parity == host_sync_parity_)
-                return;
-
-            engine_.sync_to_host();
-            host_sync_step_ = step;
-            host_sync_parity_ = parity;
-            host_synced_ = true;
-            ++host_syncs_;
+            io::MomentStateCodec<Engine::dim, core::real_t, core::real_t> codec(*view);
+            return codec.field_snapshot();
         }
 
         double kinetic_energy() const override
@@ -236,8 +131,7 @@ namespace opencal::pipeline::moment
                 try
                 {
                     parity = engine_.current_parity();
-                    if (!all_tagged(step, parity))
-                        rebuild_all(step, parity);
+                    ensure_all_tagged(step, parity);
                 }
                 catch (const std::exception &error)
                 {
@@ -313,8 +207,7 @@ namespace opencal::pipeline::moment
                 try
                 {
                     parity = engine_.current_parity();
-                    if (!all_tagged(step, parity))
-                        rebuild_all(step, parity);
+                    ensure_all_tagged(step, parity);
                 }
                 catch (const std::exception &error)
                 {
@@ -614,109 +507,51 @@ namespace opencal::pipeline::moment
         }
 
       private:
-        using view_t = typename Engine::view_t;
-        using state_t =
-            opencal::representation::moment::MomentState<Engine::dim, core::real_t, core::real_t>;
+        using Base = observers::SnapshotServiceBase<snapshot_t>;
+        using Base::ensure_all_tagged;
+        using Base::ensure_host_synced;
+        using Base::mark_slot;
+        using Base::snapshots_;
 
-        /// 跨步复用的宏观快照缓冲区，带步标记。
-        ///
-        /// 每步重建到同一份存储里，避免逐步分配；单缓冲足够的前提是「哪一步
-        /// 的数据」由标记决定而不是由缓冲区内容决定：所有读取都必须给出期望的
-        /// (step, parity)，与标记不符就返回空。重建开始先撤销标记、写完整份
-        /// 数据才登记新步，因此中途失败或步推进后旧视图都不会被当成当前值
-        /// 交出去；缓冲区本身何时被覆盖与读者看到的步号无关。
-        ///
-        /// 返回的视图借用这份缓冲，只对登记的那一步有效：调用方不得跨步持有，
-        /// 需要跨步留存必须当场拷出数值。
-        class MacroSnapshot
+        static std::vector<std::unique_ptr<snapshot_t>> make_snapshots(Engine &engine)
         {
-          public:
-            MacroSnapshot(core::Index nodes, core::Index nx, core::Index ny, core::Index nz)
-                : nx_(nx), ny_(ny), nz_(nz), nodes_(nodes)
+            std::vector<std::unique_ptr<snapshot_t>> snapshots;
+            const int n_blocks = static_cast<int>(engine.num_local_blocks());
+            snapshots.reserve(static_cast<std::size_t>(n_blocks));
+            for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
             {
+                const auto &block_domain = engine.block(local_block_index).block_domain;
+                snapshots.push_back(
+                    std::make_unique<snapshot_t>(block_domain.total_nodes(), block_domain.nx(),
+                                                 block_domain.ny(), block_domain.nz()));
             }
-
-            /// 读取标记一致且已物化的快照；否则返回空。
-            std::optional<domain::MacroFieldView> at(core::Index step, int parity) const
-            {
-                if (!tag_.matches(step, parity))
-                    return std::nullopt;
-                return domain::MacroFieldView(domain::AnyFieldView(*view_), nx_, ny_, nz_);
-            }
-
-            /// 准备写入：首次调用分配私有层。
-            ///
-            /// 重建完成前先撤销标记：中途异常时，缓冲区里是半份新数据，不能被
-            /// 当成任何一步的完整快照读出去。
-            view_t &prepare()
-            {
-                invalidate();
-                if (!state_)
-                    state_ = std::make_unique<state_t>(nodes_, 1);
-                if (!view_)
-                    view_ = std::make_unique<view_t>(*state_);
-                return *view_;
-            }
-
-            /// 撤销旧步标记；整轮重建开始前对所有块先调用，任何一块写入抛
-            /// 异常时其余块也不会残留上一轮的标记。
-            void invalidate()
-            {
-                tag_.begin_rebuild();
-            }
-
-            /// 物化完成，登记这份数据所属的步。
-            void mark(core::Index step, int parity)
-            {
-                tag_.complete(step, parity);
-            }
-
-            bool matches(core::Index step, int parity) const
-            {
-                return tag_.matches(step, parity);
-            }
-
-            core::Index num_nodes() const
-            {
-                return nodes_;
-            }
-            std::size_t rebuilds() const
-            {
-                return tag_.rebuilds();
-            }
-
-            std::optional<domain::AnyFieldView> field_snapshot() const
-            {
-                if (!view_)
-                    return std::nullopt;
-                io::MomentStateCodec<Engine::dim, core::real_t, core::real_t> codec(*view_);
-                return codec.field_snapshot();
-            }
-
-          private:
-            core::Index nx_ = 0, ny_ = 0, nz_ = 1;
-            core::Index nodes_ = 0;
-            std::unique_ptr<state_t> state_;
-            std::unique_ptr<view_t> view_;
-            StepTaggedSnapshot tag_;
-        };
-
-        bool all_tagged(core::Index step, int parity) const
-        {
-            if (snapshots_.empty())
-                return false;
-            for (const auto &snapshot : snapshots_)
-            {
-                if (!snapshot->matches(step, parity))
-                    return false;
-            }
-            return true;
+            return snapshots;
         }
 
-        void rebuild_all(core::Index step, int parity) const
+        std::optional<std::size_t> slot_of(observers::MacroRef where) const override
         {
-            for (auto &snapshot : snapshots_)
-                snapshot->invalidate();
+            if (where.distribution != 0 || where.block >= snapshots_.size())
+                return std::nullopt;
+            return where.block;
+        }
+
+        core::Index current_step() const override
+        {
+            return static_cast<core::Index>(engine_.step_index());
+        }
+
+        int current_parity() const override
+        {
+            return engine_.current_parity();
+        }
+
+        void sync_host() const override
+        {
+            engine_.sync_to_host();
+        }
+
+        void rebuild_slot(std::size_t slot, core::Index step, int parity) const override
+        {
             ensure_host_synced();
 
             // The stored velocity is the momentum velocity.  Observers see the
@@ -724,15 +559,13 @@ namespace opencal::pipeline::moment
             // correction is a pure output transformation, so it is written into a
             // private layer and leaves the simulation state untouched.
             const auto &force = engine_.body_force();
-            const int n_blocks = static_cast<int>(snapshots_.size());
-            for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
+            const int local_block_index = static_cast<int>(slot);
             {
-                auto &snapshot = *snapshots_[static_cast<std::size_t>(local_block_index)];
+                auto &snapshot = *snapshots_[slot];
                 auto &view = snapshot.prepare();
                 auto cur = engine_.block(local_block_index).current_view();
                 const auto &block_domain = engine_.block(local_block_index).block_domain;
-                const domain::BlockGeometry &geometry =
-                    *block_geometries_[static_cast<std::size_t>(local_block_index)];
+                const domain::BlockGeometry &geometry = *block_geometries_[slot];
                 // halo 节点不会被本步的 gather 写回，仍保留交换前的状态，不是
                 // 有效的当前步物理场；快照显式写零，使输出缓冲区对任意读者都有
                 // 确定值。内区格点按当前状态填充，采样与场输出只消费内区（或
@@ -771,9 +604,7 @@ namespace opencal::pipeline::moment
                                 view.set_pi(n, c, cur.pi(n, c));
                         }
             }
-            for (int local_block_index = 0; local_block_index < n_blocks; ++local_block_index)
-                snapshots_[static_cast<std::size_t>(local_block_index)]->mark(step, parity);
-            ++round_rebuilds_;
+            mark_slot(slot, step, parity);
         }
 
         Engine &engine_;
@@ -783,14 +614,8 @@ namespace opencal::pipeline::moment
         core::Index nx_;
         core::Index ny_;
         core::Index nz_;
-        mutable std::vector<std::unique_ptr<MacroSnapshot>> snapshots_;
-        /// 每块一份持久块几何，生命周期与引擎块域一致；与 snapshots_ 同序。
+        /// 每块一份持久块几何，生命周期与引擎块域一致；与基类 snapshots_ 同序。
         std::vector<std::unique_ptr<domain::BlockGeometry>> block_geometries_;
-        mutable bool host_synced_ = false;
-        mutable core::Index host_sync_step_ = 0;
-        mutable int host_sync_parity_ = 0;
-        mutable std::size_t host_syncs_ = 0;
-        mutable std::size_t round_rebuilds_ = 0;
     };
 
 } // namespace opencal::pipeline::moment

@@ -142,8 +142,9 @@ add_library(OpenCAL++ STATIC
     src/io/cli_args.cpp
     src/core/config.cpp
     src/pipeline/config_setup.cpp
-    src/boundaries/register_builtins.cpp
     src/pipeline/compile_case.cpp
+    src/pipeline/compile_phases.cpp
+    src/pipeline/refinement_spec.cpp
     src/pipeline/checkpoint.cpp
     src/pipeline/observation.cpp
     src/pipeline/convergence_builder.cpp
@@ -151,7 +152,14 @@ add_library(OpenCAL++ STATIC
     src/pipeline/simulation.cpp
     src/pipeline/moment/moment_block_projector.cpp
     src/pipeline/moment/moment_builder.cpp
+    src/pipeline/moment/moment_dispatch.cpp
     src/pipeline/pdf/pdf_builder.cpp
+    src/pipeline/pdf/pdf_boundaries.cpp
+    src/pipeline/pdf/pdf_classification.cpp
+    src/pipeline/pdf/pdf_collision_sweeps.cpp
+    src/pipeline/pdf/pdf_force_fields.cpp
+    src/pipeline/pdf/pdf_gpu_setup.cpp
+    src/pipeline/pdf/pdf_observers.cpp
     src/pipeline/pdf/halo_pack_cpu.cpp
     src/pipeline/pdf/gpu_halo_codec.cpp
     src/pipeline/pdf/mpi_halo_exchange.cpp

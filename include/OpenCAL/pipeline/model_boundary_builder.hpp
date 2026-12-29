@@ -15,7 +15,7 @@
 //  Representation note: the concrete sweeps write PDF populations, so this
 //  builder currently implements the PDF representation only.  A moment model
 //  that declares auxiliary-block boundaries will need its own installer over
-//  `IMomentBoundary`, not a reuse of these PDF sweeps.
+//  the moment projection context, not a reuse of these PDF sweeps.
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/physics/model_definition.hpp>

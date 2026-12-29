@@ -127,9 +127,8 @@ namespace opencal::scheme
         using grid_t = typename kernel_t::Grid;
         using storage_t = opencal::representation::moment::MomentStorage<dim, MacroT, PiT>;
         using view_t = opencal::representation::moment::MomentView<dim, MacroT, PiT>;
-        using boundary_t = boundaries::moment::IMomentBoundary<dim, MacroT, PiT>;
+        using boundary_t = boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>;
         using context_t = boundaries::moment::BoundaryContext<dim, MacroT, PiT>;
-        using registry_t = boundaries::moment::BoundaryRegistry<dim, MacroT, PiT>;
         using accumulator_t = domain::ForceAccumulator<dim>;
         using block_t = opencal::pipeline::MomentBlock<Lattice, MacroT, PiT, SgsModel>;
         using halo_t = IMomentHalo<Lattice, MacroT, PiT, SgsModel>;
@@ -1167,7 +1166,7 @@ namespace opencal::scheme
             if (device_handled_ && engine_->uses_gpu())
                 return;
             auto context = detail::make_moment_boundary_context(block_, step);
-            boundary_->apply(StepStage::Reconstruct, core::span<const core::Index>{}, context);
+            boundary_->apply(StepStage::Reconstruct, context);
         }
 
       private:
@@ -1206,7 +1205,7 @@ namespace opencal::scheme
             if (device_handled_ && engine_->uses_gpu())
                 return;
             auto context = detail::make_moment_boundary_context(block_, step);
-            boundary_->apply(StepStage::ApplyBoundary, core::span<const core::Index>{}, context);
+            boundary_->apply(StepStage::ApplyBoundary, context);
         }
 
       private:

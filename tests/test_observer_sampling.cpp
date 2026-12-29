@@ -1157,6 +1157,66 @@ namespace
         ASSERT_TRUE(services.macro(opencal::observers::MacroRef{1, 1}).has_value());
 
         EXPECT_EQ(services.macro_view_builds(), 3u);
+        // 三个槽位各物化一次；重复查询命中步标记，不再重建。
+        EXPECT_EQ(services.macro_rebuilds(), 3u);
+    }
+
+    /// 宏观快照按槽位懒重建：查询一个（块, 分布）只填充它自己，其他块保持未物化。
+    TEST(ObserverMacroSnapshot, PdfMacroQueryMaterialisesOnlyRequestedSlot)
+    {
+        opencal::SimulationAssembly sim;
+        sim.blocks.push_back(make_macro_block(2, 2));
+        sim.blocks.push_back(make_macro_block(2, 2));
+        add_macro_distribution(sim.blocks[1]);
+
+        fill_macro(sim.blocks[0], 0, real_t(1.0), real_t(0.0));
+        fill_macro(sim.blocks[1], 0, real_t(1.0), real_t(0.0));
+        fill_macro(sim.blocks[1], 1, real_t(1.0), real_t(0.0));
+
+        opencal::observers::PdfObservationServices services(sim);
+
+        ASSERT_TRUE(services.macro(opencal::observers::MacroRef{0, 0}).has_value());
+        EXPECT_EQ(services.macro_rebuilds(), 1u);
+        EXPECT_TRUE(services.macro_at(0, 0, 0).has_value());
+        EXPECT_FALSE(services.macro_at(1, 0, 0).has_value());
+        EXPECT_FALSE(services.macro_at(1, 1, 0).has_value());
+
+        ASSERT_TRUE(services.macro(opencal::observers::MacroRef{1, 1}).has_value());
+        EXPECT_EQ(services.macro_rebuilds(), 2u);
+        // 同一块的另一个分布（dist 0）未被请求，保持未物化；macro_at 按块定位
+        // 到该块的 dist 0 槽位。
+        EXPECT_FALSE(services.macro_at(1, 0, 0).has_value());
+    }
+
+    /// 含 halo 的块：PDF 快照与力矩表示同一契约，halo 节点写零、内区保留。
+    TEST(ObserverMacroSnapshot, PdfSnapshotZeroesHaloNodes)
+    {
+        opencal::SimulationAssembly sim;
+        auto block = make_macro_block(4, 4);
+        block.has_block_info = true;
+        block.info.block = opencal::domain::BlockDomain(0, 4, 4, 1, 1, 1, 0);
+        sim.blocks.push_back(std::move(block));
+        fill_macro(sim.blocks[0], 0, real_t(2.0), real_t(0.25));
+
+        opencal::observers::PdfObservationServices services(sim);
+        const auto snapshot = services.macro(opencal::observers::MacroRef{0, 0});
+        ASSERT_TRUE(snapshot.has_value());
+        for (Index y = 0; y < 4; ++y)
+            for (Index x = 0; x < 4; ++x)
+            {
+                const Index n = x + 4 * y;
+                const bool inner = x >= 1 && x < 3 && y >= 1 && y < 3;
+                if (inner)
+                {
+                    EXPECT_EQ(snapshot->rho(n), real_t(2));
+                    EXPECT_EQ(snapshot->ux(n), real_t(0.25));
+                }
+                else
+                {
+                    EXPECT_EQ(snapshot->rho(n), real_t(0));
+                    EXPECT_EQ(snapshot->ux(n), real_t(0));
+                }
+            }
     }
 
     /// 力矩表示整张网格就是唯一块：只有 (0, 0) 有答案，其它地址为空；同一
@@ -1326,14 +1386,16 @@ namespace
 
         const auto first = services.macro(opencal::observers::MacroRef{0, 0});
         ASSERT_TRUE(first.has_value());
+        // 按槽位懒重建：查询块 0 只物化块 0，块 1 保持未物化。
         EXPECT_EQ(services.macro_rebuilds(), 1u);
         EXPECT_EQ(services.macro_rebuilds(0), 1u);
-        EXPECT_EQ(services.macro_rebuilds(1), 1u);
+        EXPECT_EQ(services.macro_rebuilds(1), 0u);
         EXPECT_EQ(services.macro_rebuilds(2), 0u);
 
         const auto second = services.macro(opencal::observers::MacroRef{1, 0});
         ASSERT_TRUE(second.has_value());
-        EXPECT_EQ(services.macro_rebuilds(), 1u);
+        EXPECT_EQ(services.macro_rebuilds(), 2u);
+        EXPECT_EQ(services.macro_rebuilds(1), 1u);
         EXPECT_FALSE(services.macro(opencal::observers::MacroRef{2, 0}).has_value());
         EXPECT_FALSE(services.macro(opencal::observers::MacroRef{0, 1}).has_value());
         EXPECT_TRUE(services.macro_at(0, 0, 0).has_value());
@@ -1389,7 +1451,7 @@ namespace
                     }
         }
         EXPECT_NEAR(services.kinetic_energy(), expected_ek, kTestToleranceWide);
-        EXPECT_EQ(services.macro_rebuilds(), 1u);
+        EXPECT_EQ(services.macro_rebuilds(), 2u);
 
         opencal::observers::MomentSpectrumStage stage;
         services.stage_spectrum(stage);
@@ -1414,7 +1476,7 @@ namespace
                 EXPECT_NEAR(stage.velocity[2 * static_cast<std::size_t>(global) + 1], uy,
                             kTestTolerance);
             }
-        EXPECT_EQ(services.macro_rebuilds(), 1u);
+        EXPECT_EQ(services.macro_rebuilds(), 2u);
 
         // 两块同时切到另一层：原层标记失效，目标层按块重建一次。
         fill_two_block_layer(*engine, 1, real_t(0.25));
@@ -1422,11 +1484,17 @@ namespace
         engine->block(1).storage->set_current_index(1);
         const auto advanced = services.macro(opencal::observers::MacroRef{0, 0});
         ASSERT_TRUE(advanced.has_value());
-        EXPECT_EQ(services.macro_rebuilds(), 2u);
+        EXPECT_EQ(services.macro_rebuilds(), 3u);
         EXPECT_EQ(services.macro_rebuilds(0), 2u);
-        EXPECT_EQ(services.macro_rebuilds(1), 2u);
+        EXPECT_EQ(services.macro_rebuilds(1), 1u);
         EXPECT_FALSE(services.macro_at(0, 0, 0).has_value());
         EXPECT_TRUE(services.macro_at(0, 0, 1).has_value());
+        // 块 1 未被请求，旧层快照仍保持旧标记。
+        EXPECT_FALSE(services.macro_at(1, 0, 1).has_value());
+        const auto other_block = services.macro(opencal::observers::MacroRef{1, 0});
+        ASSERT_TRUE(other_block.has_value());
+        EXPECT_EQ(services.macro_rebuilds(), 4u);
+        EXPECT_EQ(services.macro_rebuilds(1), 2u);
         EXPECT_TRUE(services.macro_at(1, 0, 1).has_value());
         const auto &block0_domain = engine->block(0).block_domain;
         const opencal::domain::GridGeometry local_geometry0(block0_domain.nx(), block0_domain.ny(),

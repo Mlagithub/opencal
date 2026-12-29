@@ -1,3 +1,5 @@
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_context.hpp>
 #include <OpenCAL/boundaries/pdf/wall/bounce_back.hpp>
 #include <OpenCAL/boundaries/pdf/wall/interpolated_bb.hpp>
 #include <OpenCAL/boundaries/pdf/wall/moving_wall.hpp>
@@ -84,10 +86,31 @@ namespace opencal
             return core::span<const Index>(grid.wall.data(), grid.wall.size());
         }
 
-        void apply(core::IBoundaryCondition<core::BoundaryContext> &condition)
+        boundaries::BoundaryConstraint wall_constraint(
+            BoundaryKind kind, const PeriodicWallGrid &grid,
+            const std::array<core::real_t, 3> &velocity = {})
         {
-            condition.apply(StepStage::ApplyBoundary, core::span<const Index>{},
-                            core::BoundaryContext{0});
+            boundaries::BoundarySpec spec;
+            spec.kind = kind;
+            spec.velocity = velocity;
+            for (const Index node : grid.wall)
+                spec.patch.push_back({node, 0, false});
+            return boundaries::make_boundary_constraint(spec);
+        }
+
+        boundaries::pdf::PdfBoundaryContext<Lattice> make_context(PeriodicWallGrid &grid,
+                                                                  int parity = 0)
+        {
+            return boundaries::pdf::PdfBoundaryContext<Lattice>{
+                opencal::representation::pdf::PdfStateLayer<Lattice>(grid.view()),
+                grid.macro(),
+                grid.flags,
+                kNx,
+                kNy,
+                1,
+                parity,
+                0,
+                nullptr};
         }
 
         TEST(WallPeriodicNeighbour, BounceBackWritesWrappedDiagonalAtLeftEdge)
@@ -97,8 +120,9 @@ namespace opencal
             const core::real_t incoming = 3.25;
             pdfs.f(at(3, 1), Lattice::opp_at(kDiagMxPy), 0) = incoming;
 
-            boundaries::pdf::wall::BounceBack<Lattice> bc(pdfs, grid.flags, wall_span(grid));
-            apply(bc);
+            const auto constraint = wall_constraint(BoundaryKind::BounceBack, grid);
+            auto ctx = make_context(grid);
+            boundaries::pdf::wall::project_bounce_back(constraint, ctx);
 
             // x=0 的 (-1,+1) 必须回绕到 x=3；不回绕时该方向被跳过，值保持 0。
             EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), incoming, 1e-12);
@@ -106,7 +130,7 @@ namespace opencal
             EXPECT_DOUBLE_EQ(pdfs.f(at(0, 0), kMx, 0), 0.0);
             // x=3 的 (+1,+1) 回绕到 x=0。
             pdfs.f(at(0, 1), Lattice::opp_at(kDiagPxPy), 0) = 4.5;
-            apply(bc);
+            boundaries::pdf::wall::project_bounce_back(constraint, ctx);
             EXPECT_NEAR(pdfs.f(at(3, 0), kDiagPxPy, 0), 4.5, 1e-12);
         }
 
@@ -116,8 +140,9 @@ namespace opencal
             auto pdfs = grid.view();
             pdfs.f(at(3, 1), Lattice::opp_at(kDiagMxPy), 0) = 3.25;
 
-            boundaries::pdf::wall::BounceBack<Lattice> bc(pdfs, grid.flags, wall_span(grid));
-            apply(bc);
+            const auto constraint = wall_constraint(BoundaryKind::BounceBack, grid);
+            auto ctx = make_context(grid);
+            boundaries::pdf::wall::project_bounce_back(constraint, ctx);
 
             // 非周期轴越界就是没有邻居，不能读到对侧节点。
             EXPECT_DOUBLE_EQ(pdfs.f(at(0, 0), kDiagMxPy, 0), 0.0);
@@ -127,18 +152,16 @@ namespace opencal
         {
             PeriodicWallGrid grid(true);
             auto pdfs = grid.view();
-            auto macro = grid.macro();
             const core::real_t incoming = 3.25;
             pdfs.f(at(3, 1), Lattice::opp_at(kDiagMxPy), 0) = incoming;
 
-            core::Vector<core::real_t, Lattice::D> wall_u{};
-            wall_u[0] = 0.1;
-            boundaries::pdf::wall::MovingWall<Lattice> bc(pdfs, macro, grid.flags, wall_span(grid),
-                                                          wall_u);
-            apply(bc);
+            const auto constraint =
+                wall_constraint(BoundaryKind::MovingWall, grid, {0.1, 0.0, 0.0});
+            auto ctx = make_context(grid);
+            boundaries::pdf::wall::project_moving_wall(constraint, ctx);
 
             boundaries::pdf::wall::MovingWallOp<Lattice> op;
-            op.wall_u[0] = wall_u[0];
+            op.wall_u[0] = 0.1;
             op.wall_u[1] = 0.0;
             op.wall_u[2] = 0.0;
             const core::real_t expected = op.apply(kDiagMxPy, incoming, 1.0);
@@ -166,8 +189,9 @@ namespace opencal
             // fluid 在 x=0，c_i=(-1,+1)，第二个流体邻居回绕到 (3,2)。
             pdfs.f(at(3, 2), Lattice::opp_at(kDiagMxPy), 0) = 5.0;
 
-            boundaries::pdf::wall::InterpolatedBB<Lattice> bc(pdfs, links);
-            apply(bc);
+            auto ctx = make_context(grid);
+            ctx.cut_links = &links;
+            boundaries::pdf::wall::project_interpolated_bounce_back<Lattice>(links, ctx);
 
             EXPECT_NEAR(pdfs.f(wall, kDiagMxPy, 0), 3.5, 1e-12);
         }
@@ -182,9 +206,8 @@ namespace opencal
             pdfs.f(at(3, 1), refl, 0) = 4.0;
 
             constexpr core::real_t kPartialFraction = core::real_t(0.5);
-            boundaries::pdf::wall::PartialBB<Lattice> bc(
-                pdfs, grid.flags, wall_span(grid), kPartialFraction, core::FaceDirection::YPos);
-            apply(bc);
+            boundaries::pdf::wall::project_partial_bounce_back<Lattice>(
+                pdfs, grid.flags, wall_span(grid), kPartialFraction, core::FaceDirection::YPos, 0);
 
             // 0.5 反弹 + 0.5 镜面：回绕到 (3,1) 的流体邻居同时提供两项。
             EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), 3.0, 1e-12);
@@ -198,9 +221,8 @@ namespace opencal
             ASSERT_TRUE(refl >= 0);
             pdfs.f(at(3, 1), refl, 0) = 7.0;
 
-            boundaries::pdf::wall::SpecularReflection<Lattice> bc(pdfs, grid.flags, wall_span(grid),
-                                                                  core::FaceDirection::YNeg);
-            apply(bc);
+            boundaries::pdf::wall::project_specular_reflection<Lattice>(
+                pdfs, grid.flags, wall_span(grid), core::FaceDirection::YNeg, 0);
 
             EXPECT_NEAR(pdfs.f(at(0, 0), kDiagMxPy, 0), 7.0, 1e-12);
         }
@@ -213,9 +235,8 @@ namespace opencal
             ASSERT_TRUE(refl >= 0);
             pdfs.f(at(3, 1), refl, 0) = 7.0;
 
-            boundaries::pdf::wall::SpecularReflection<Lattice> bc(pdfs, grid.flags, wall_span(grid),
-                                                                  core::FaceDirection::YNeg);
-            apply(bc);
+            boundaries::pdf::wall::project_specular_reflection<Lattice>(
+                pdfs, grid.flags, wall_span(grid), core::FaceDirection::YNeg, 0);
 
             EXPECT_DOUBLE_EQ(pdfs.f(at(0, 0), kDiagMxPy, 0), 0.0);
         }

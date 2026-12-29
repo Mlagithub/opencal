@@ -56,6 +56,7 @@ add_executable(opencal_tests
     test_pdf_collision_operator.cpp
     test_pdf_stability.cpp
     test_pdf_single_buffer_pipeline.cpp
+    test_state_layer_conformance.cpp
     test_boundary_condition.cpp
     test_boundary_spec.cpp
     test_wall_periodic_neighbour.cpp
@@ -197,6 +198,10 @@ if(Python3_Interpreter_FOUND)
         NAME ConfigPathGate
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/check_config_paths.py)
+    add_test(
+        NAME RepresentationBranchGate
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/check_representation_branches.py)
     if(OPENCAL_ENABLE_MPI AND MPIEXEC_EXECUTABLE)
         add_test(
             NAME CutLinkGeometryParity

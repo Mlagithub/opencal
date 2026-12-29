@@ -1,132 +1,77 @@
 #pragma once
+// ============================================================================
+//  pressure_outlet.hpp — fixed-density outlet projection
+// ============================================================================
+//
+//  The outlet copies every population from its adjacent interior node and then
+//  distributes the density correction isotropically:
+//
+//      f_i += w_i * (rho_target - sum_i f_i)
+//
+//  The correction does not alter momentum.  This is deliberately not an
+//  anti-bounce-back: the pull engine never writes distributions into the
+//  boundary from the interior, so the reverse population on a boundary node is
+//  stale and an anti-bounce-back reading it would diverge.
 
-#include <OpenCAL/boundaries/boundary_condition.hpp>
-#include <OpenCAL/boundaries/boundary_spec.hpp>
-#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_context.hpp>
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/representation/pdf/view.hpp>
 
 #include <vector>
 
 namespace opencal::boundaries::pdf::inlet_outlet::pressure_bc
 {
 
-    /**
-     * @brief 定压出口：零梯度搬运 + 密度校正。
-     *
-     * 两步：
-     *   1. 所有分布取相邻内点的值（开放出口，稳定且不反射）；
-     *   2. 给每个方向加上 w_i·(ρ_target − Σf)，把该节点的密度钉到 ρ_target。
-     *      校正量按权重各向同性分配，所以不改变动量。
-     *
-     * 为什么不是反反弹：本工程的 PDF 引擎是 pull 型，内点从不把分布写进边界
-     * 节点，边界节点上的反向分布永远是陈旧值，反反弹（-f_ī + 2f^eq）读它就发散；
-     * 非平衡外推虽然能跑稳稳态量，但出口法向速度与内点强耦合，实测在出口处
-     * 振荡 ±50%。密度校正只约束标量，没有这条反馈路径。
-     *
-     * 为什么需要它：速度入口 + 零梯度/对流出口是一个没有密度基准的系统，
-     * 平均密度会一直往上漂（实测 20000 步涨到 1.43，进出口通量始终差 12%），
-     * 定压出口之后密度回到 1，进出口通量的差收敛到几个百分点以内。
-     *
-     * @tparam Lattice  Lattice descriptor (D2Q9, D3Q19, D3Q27).
-     */
-    template <typename Lattice> class PressureOutlet final : public DistributionBoundaryCondition
+    template <typename Lattice>
+    void project_pressure_outlet(const BoundaryConstraint &constraint,
+                                 PdfBoundaryContext<Lattice> &ctx)
     {
-      public:
-        PressureOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
-                       opencal::representation::pdf::MacroView &macro,
-                       const domain::FlagField &flag_field, core::span<const core::Index> indices,
-                       core::real_t rho_target, core::FaceDirection direction)
-            : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-              indices_(indices.begin(), indices.end()), rho_target_(rho_target),
-              direction_(direction)
+        const BoundarySpec &spec = constraint.spec;
+        const std::vector<core::Index> &indices = constraint.nodes;
+        const core::real_t rho_target = spec.rho;
+        const core::FaceDirection direction = spec.direction();
+
+        const core::LatticeIndex step = core::offset(direction);
+        int interior_dir = -1;
+        for (int d = 0; d < Lattice::Q; ++d)
         {
-        }
-
-        /// Projector constructor driven by the shared boundary spec.
-        PressureOutlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
-                       opencal::representation::pdf::MacroView &macro,
-                       const domain::FlagField &flag_field, const BoundarySpec &spec,
-                       core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
-            : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), indices_(spec.node_indices()),
-              rho_target_(spec.rho > 0 ? spec.rho : core::real_t(1)), direction_(spec.direction())
-        {
-        }
-
-        void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
-                   const core::BoundaryContext &context) override
-        {
-            if (stage != StepStage::ApplyBoundary)
-                return;
-            const int parity = context.parity;
-
-            const int interior_dir = interior_direction();
-            if (interior_dir < 0)
-                return;
-
-            const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
-                                                pdfs_.per_y(), pdfs_.per_z());
-            for (const core::Index idx : indices_)
+            if (Lattice::c[d][0] == step.x && Lattice::c[d][1] == step.y &&
+                (Lattice::D == 2 ? true : Lattice::c[d][2] == step.z))
             {
-                // 出口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
-                auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
-                if (!opt_adj || flag_field_.get_flag(*opt_adj) != NodeFlag::FLUID)
-                    continue;
-
-                const core::Index adj = *opt_adj;
-
-                core::real_t rho = 0;
-                for (int i = 0; i < Lattice::Q; ++i)
-                {
-                    const core::real_t f = pdfs_.f(adj, i, parity);
-                    pdfs_.f(idx, i, parity) = f;
-                    rho += f;
-                }
-
-                const core::real_t correction = rho_target_ - rho;
-                for (int i = 0; i < Lattice::Q; ++i)
-                    pdfs_.f(idx, i, parity) += Lattice::w_at(i) * correction;
-
-                macro_.rho(idx) = rho_target_;
-                macro_.template set_velocity<Lattice::D>(idx,
-                                                         macro_.template velocity<Lattice::D>(adj));
+                interior_dir = d;
+                break;
             }
         }
+        if (interior_dir < 0)
+            return;
 
-      private:
-        /// 边界 -> 内点的单位步方向对应的 lattice 方向索引。
-        int interior_direction() const
+        const domain::GridGeometry geometry(ctx.nx, ctx.ny, ctx.nz, ctx.layer.per_x(),
+                                            ctx.layer.per_y(), ctx.layer.per_z());
+        for (const core::Index idx : indices)
         {
-            const core::LatticeIndex step = core::offset(direction_);
-            for (int d = 0; d < Lattice::Q; ++d)
+            auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
+            if (!opt_adj || ctx.flags.get_flag(*opt_adj) != NodeFlag::FLUID)
+                continue;
+            const core::Index adj = *opt_adj;
+
+            core::real_t rho = 0;
+            for (int i = 0; i < Lattice::Q; ++i)
             {
-                if (Lattice::c[d][0] == step.x && Lattice::c[d][1] == step.y &&
-                    (Lattice::D == 2 ? true : Lattice::c[d][2] == step.z))
-                    return d;
+                const core::real_t f = ctx.layer.write(adj, i, ctx.parity);
+                ctx.layer.write(idx, i, ctx.parity) = f;
+                rho += f;
             }
-            return -1;
+
+            const core::real_t correction = rho_target - rho;
+            for (int i = 0; i < Lattice::Q; ++i)
+                ctx.layer.write(idx, i, ctx.parity) += Lattice::w_at(i) * correction;
+
+            ctx.macro.rho(idx) = rho_target;
+            ctx.macro.template set_velocity<Lattice::D>(
+                idx, ctx.macro.template velocity<Lattice::D>(adj));
         }
-
-        opencal::representation::pdf::PdfView<Lattice> &pdfs_;
-        opencal::representation::pdf::MacroView &macro_;
-        const domain::FlagField &flag_field_;
-        std::vector<core::Index> indices_;
-        core::real_t rho_target_;
-        core::FaceDirection direction_;
-    };
-
-    // ── Self-registration ────────────────────────────────────────────────
-    // NOLINTBEGIN(cert-err58-cpp)
-    OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D2Q9, BoundaryKind::PressureOutlet,
-                                  po_d2q9);
-    OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D3Q19,
-                                  BoundaryKind::PressureOutlet, po_d3q19);
-    OPENCAL_REGISTER_PDF_BOUNDARY(PressureOutlet, core::lattice::D3Q27,
-                                  BoundaryKind::PressureOutlet, po_d3q27);
-    // NOLINTEND(cert-err58-cpp)
+    }
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::pressure_bc

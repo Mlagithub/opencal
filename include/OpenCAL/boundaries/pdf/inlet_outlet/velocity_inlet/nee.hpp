@@ -1,17 +1,23 @@
 #pragma once
+// ============================================================================
+//  nee.hpp — non-equilibrium extrapolation velocity inlet projection
+// ============================================================================
+//
+//  The inlet reconstructs its populations as
+//
+//      f_i = f_i^eq(rho_adj, u_target) + (f_i(adj) - f_i^eq(adj))
+//
+//  using the non-equilibrium part of the adjacent interior fluid node.  The
+//  density is taken from the adjacent node while the velocity is prescribed;
+//  the macroscopic fields are updated so downstream conditions read the same
+//  state the inlet wrote.
 
-#include <OpenCAL/boundaries/boundary_condition.hpp>
-#include <OpenCAL/boundaries/boundary_spec.hpp>
-#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_context.hpp>
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
-#include <OpenCAL/core/registry.hpp>
-#include <OpenCAL/domain/block.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
-#include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
-#include <OpenCAL/representation/pdf/view.hpp>
 
 #include <cmath>
 #include <vector>
@@ -19,186 +25,96 @@
 namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
 {
 
-    /**
-     * @brief Non-Equilibrium Extrapolation (NEE) velocity inlet boundary.
-     *
-     * Reconstructs unknown populations at the inlet as:
-     *   f_i = f_i^eq(ρ_adj, u_target) + (f_i^neq)_adj
-     *
-     * where (f_i^neq)_adj is the non-equilibrium part from the adjacent
-     * interior fluid node.  This is more accurate and stable than simple
-     * equilibrium assignment.
-     *
-     * Reference: Zhao-Li Guo et al. (2002), "Non-equilibrium extrapolation
-     * method for velocity and pressure boundary conditions in the lattice
-     * Boltzmann method", Chinese Physics, 11(4):366.
-     *
-     * @tparam Lattice  Lattice descriptor.
-     */
-    template <typename Lattice> class NeeVelocityInlet : public DistributionBoundaryCondition
+    /// 目标速度按斜坡缩放；无斜坡时 ramp == 1，结果等于原值。
+    template <typename Lattice>
+    inline core::Vector<core::real_t, Lattice::D> scaled(
+        const core::Vector<core::real_t, Lattice::D> &u, core::real_t ramp)
     {
-      public:
-        /**
-         * @param pdfs       Distribution field.
-         * @param macro      Macroscopic field.
-         * @param flag_field Flag field (to find adjacent fluid nodes).
-         * @param indices    Inlet node indices.
-         * @param u_target   Target velocity (lattice units).
-         * @param direction  Face normal pointing from inlet to interior.
-         */
-        NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
-                         opencal::representation::pdf::MacroView &macro,
-                         const domain::FlagField &flag_field, core::span<const core::Index> indices,
-                         const core::Vector<core::real_t, Lattice::D> &u_target,
-                         core::FaceDirection direction)
-            : pdfs_(pdfs), macro_(macro), flag_field_(flag_field),
-              indices_(indices.begin(), indices.end()), u_target_(u_target), direction_(direction)
-        {
-        }
+        core::Vector<core::real_t, Lattice::D> out = u;
+        for (int d = 0; d < Lattice::D; ++d)
+            out[d] = u[d] * ramp;
+        return out;
+    }
 
-        /// Projector constructor driven by the shared boundary spec.
-        NeeVelocityInlet(opencal::representation::pdf::PdfView<Lattice> &pdfs,
-                         opencal::representation::pdf::MacroView &macro,
-                         const domain::FlagField &flag_field, const BoundarySpec &spec,
-                         core::Index /*Nx*/, core::Index /*Ny*/, core::Index /*Nz*/)
-            : pdfs_(pdfs), macro_(macro), flag_field_(flag_field), indices_(spec.node_indices()),
-              u_target_{}, direction_(spec.direction()), ramp_steps_(spec.ramp_steps)
-        {
-            for (int d = 0; d < Lattice::D && d < 3; ++d)
-                u_target_[d] = spec.velocity[static_cast<std::size_t>(d)];
+    /// 余弦斜坡：两端一阶导为零，所以阶跃不再激起进出口之间的声学驻波。
+    inline core::real_t ramped_fraction(int ramp_steps, core::Index step)
+    {
+        if (ramp_steps <= 0)
+            return 1;
+        if (step >= static_cast<core::Index>(ramp_steps))
+            return 1;
+        const auto s = static_cast<core::real_t>(step) / static_cast<core::real_t>(ramp_steps);
+        return core::real_t(0.5) *
+               (core::real_t(1) - std::cos(core::real_t(3.14159265358979323846) * s));
+    }
 
-            // 剖面在投影期已展开成逐节点速度：入口节点集合在编译后不再变化，
-            // 每步重算剖面只会给内层循环多加一次查表。
-            if (!spec.node_velocity.empty())
+    template <typename Lattice>
+    void project_velocity_inlet(const BoundaryConstraint &constraint,
+                                PdfBoundaryContext<Lattice> &ctx)
+    {
+        const BoundarySpec &spec = constraint.spec;
+        const std::vector<core::Index> &indices = constraint.nodes;
+        const core::FaceDirection direction = spec.direction();
+
+        core::Vector<core::real_t, Lattice::D> u_target{};
+        for (int d = 0; d < Lattice::D && d < 3; ++d)
+            u_target[d] = spec.velocity[static_cast<std::size_t>(d)];
+
+        // 剖面在投影期已展开成逐节点速度，且节点集合在编译后不再变化：
+        // 循环里直接读 spec.node_velocity，不再每步拷一份到局部容器。
+        const bool per_node_velocity = !spec.node_velocity.empty();
+
+        const core::real_t ramp = ramped_fraction(spec.ramp_steps, ctx.step);
+        const core::LatticeIndex interior_step = core::offset(direction);
+        int interior_dir = -1;
+        for (int d = 0; d < Lattice::Q; ++d)
+        {
+            if (Lattice::c[d][0] == interior_step.x && Lattice::c[d][1] == interior_step.y &&
+                (Lattice::D == 2 ? true : Lattice::c[d][2] == interior_step.z))
             {
-                node_u_.resize(indices_.size(), u_target_);
-                for (std::size_t i = 0; i < indices_.size(); ++i)
-                    for (int d = 0; d < Lattice::D; ++d)
-                        node_u_[i][d] = spec.node_velocity[i][static_cast<std::size_t>(d)];
+                interior_dir = d;
+                break;
             }
         }
 
-        void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
-                   const core::BoundaryContext &context) override
+        // A missing mapping would index the lattice direction array with -1.
+        if (interior_dir < 0)
+            return;
+
+        const domain::GridGeometry geometry(ctx.nx, ctx.ny, ctx.nz, ctx.layer.per_x(),
+                                            ctx.layer.per_y(), ctx.layer.per_z());
+        for (std::size_t k = 0; k < indices.size(); ++k)
         {
-            if (stage != StepStage::ApplyBoundary)
-                return;
-            const int parity = context.parity;
-            const core::real_t ramp = ramped_fraction(static_cast<core::Index>(context.step));
-            // Precompute the "gather" direction to reach the adjacent interior node.
-            const core::LatticeIndex interior_step = core::offset(direction_);
-            int interior_dir = -1;
-            for (int d = 0; d < Lattice::Q; ++d)
+            const core::Index idx = indices[k];
+            core::Vector<core::real_t, Lattice::D> u_base = u_target;
+            if (per_node_velocity)
             {
-                if (Lattice::c[d][0] == interior_step.x && Lattice::c[d][1] == interior_step.y &&
-                    (Lattice::D == 2 ? true : Lattice::c[d][2] == interior_step.z))
-                {
-                    interior_dir = d;
-                    break;
-                }
+                for (int d = 0; d < Lattice::D; ++d)
+                    u_base[d] = spec.node_velocity[k][static_cast<std::size_t>(d)];
+            }
+            const auto u_node = scaled<Lattice>(u_base, ramp);
+            auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
+            if (!opt_adj)
+                continue;
+
+            const core::Index adj = *opt_adj;
+            if (ctx.flags.get_flag(adj) != NodeFlag::FLUID)
+                continue;
+
+            const core::real_t rho_adj = ctx.macro.rho(adj);
+            const core::real_t rho = rho_adj;
+            const auto u_adj = ctx.macro.template velocity<Lattice::D>(adj);
+            for (int i = 0; i < Lattice::Q; ++i)
+            {
+                const core::real_t feq_boundary = dynamics::compute_feq<Lattice>(i, rho, u_node);
+                const core::real_t feq_adj = dynamics::compute_feq<Lattice>(i, rho_adj, u_adj);
+                const core::real_t f_adj = ctx.layer.write(adj, i, ctx.parity);
+                ctx.layer.write(idx, i, ctx.parity) = feq_boundary + (f_adj - feq_adj);
             }
 
-            // A missing mapping would index the lattice direction array with -1.
-            if (interior_dir < 0)
-                return;
-
-            const domain::GridGeometry geometry(pdfs_.nx(), pdfs_.ny(), pdfs_.nz(), pdfs_.per_x(),
-                                                pdfs_.per_y(), pdfs_.per_z());
-            for (std::size_t k = 0; k < indices_.size(); ++k)
-            {
-                const core::Index idx = indices_[k];
-                const auto &u_node =
-                    node_u_.empty() ? scaled(u_target_, ramp) : scaled(node_u_[k], ramp);
-                // Find adjacent interior fluid node
-                // 入口面与周期方向相交时，边缘节点要靠回绕才能找到内点邻居。
-                auto opt_adj = geometry.neighbor_index<Lattice>(idx, interior_dir);
-                if (!opt_adj)
-                    continue;
-
-                core::Index adj = *opt_adj;
-                if (flag_field_.get_flag(adj) != NodeFlag::FLUID)
-                    continue;
-
-                // Read density from adjacent node (velocity is enforced)
-                core::real_t rho_adj = macro_.rho(adj);
-                core::real_t rho = rho_adj;
-
-                // NEE: f_i(inlet) = f_i^eq(rho, u_target) + (f_i(adj) - f_i^eq(adj))
-                for (int i = 0; i < Lattice::Q; ++i)
-                {
-                    core::real_t feq_boundary = dynamics::compute_feq<Lattice>(i, rho, u_node);
-
-                    auto u_adj = macro_.template velocity<Lattice::D>(adj);
-                    core::real_t feq_adj = dynamics::compute_feq<Lattice>(i, rho_adj, u_adj);
-                    core::real_t f_adj = pdfs_.f(adj, i, parity);
-                    core::real_t f_neq = f_adj - feq_adj;
-
-                    pdfs_.f(idx, i, parity) = feq_boundary + f_neq;
-                }
-
-                // Store macroscopic state at the inlet
-                macro_.rho(idx) = rho;
-                macro_.template set_velocity<Lattice::D>(idx, u_node);
-            }
+            ctx.macro.rho(idx) = rho;
+            ctx.macro.template set_velocity<Lattice::D>(idx, u_node);
         }
-
-      private:
-        /// 目标速度按斜坡缩放；无斜坡时 ramp == 1，结果等于原值。
-        static core::Vector<core::real_t, Lattice::D> scaled(
-            const core::Vector<core::real_t, Lattice::D> &u, core::real_t ramp)
-        {
-            core::Vector<core::real_t, Lattice::D> out = u;
-            for (int d = 0; d < Lattice::D; ++d)
-                out[d] = u[d] * ramp;
-            return out;
-        }
-
-        /// 余弦斜坡：两端一阶导为零，所以阶跃不再激起进出口之间的声学驻波。
-        core::real_t ramped_fraction(core::Index step) const
-        {
-            if (ramp_steps_ <= 0)
-                return 1;
-            if (step >= static_cast<core::Index>(ramp_steps_))
-                return 1;
-            const auto s = static_cast<core::real_t>(step) / static_cast<core::real_t>(ramp_steps_);
-            return core::real_t(0.5) *
-                   (core::real_t(1) - std::cos(core::real_t(3.14159265358979323846) * s));
-        }
-
-        opencal::representation::pdf::PdfView<Lattice> &pdfs_;
-        opencal::representation::pdf::MacroView &macro_;
-        const domain::FlagField &flag_field_;
-        std::vector<core::Index> indices_;
-        core::Vector<core::real_t, Lattice::D> u_target_;
-        /// 剖面入口的逐节点速度，与 indices_ 同序；空表示均匀入口。
-        std::vector<core::Vector<core::real_t, Lattice::D>> node_u_;
-        core::FaceDirection direction_;
-        /// 0 表示入口速度不爬升，第一步就是目标速度。
-        int ramp_steps_ = 0;
-    };
-
-    // ── Self-registration ────────────────────────────────────────────────
-    // NOLINTBEGIN(cert-err58-cpp)
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5,
-                                  BoundaryKind::VelocityInlet, vi_d2q5);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q5,
-                                  BoundaryKind::NeeVelocityInlet, vine_d2q5);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9,
-                                  BoundaryKind::VelocityInlet, vi_d2q9);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D2Q9,
-                                  BoundaryKind::NeeVelocityInlet, vine_d2q9);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7,
-                                  BoundaryKind::VelocityInlet, vi_d3q7);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q7,
-                                  BoundaryKind::NeeVelocityInlet, vine_d3q7);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19,
-                                  BoundaryKind::VelocityInlet, vi_d3q19);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q19,
-                                  BoundaryKind::NeeVelocityInlet, vine_d3q19);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27,
-                                  BoundaryKind::VelocityInlet, vi_d3q27);
-    OPENCAL_REGISTER_PDF_BOUNDARY(NeeVelocityInlet, core::lattice::D3Q27,
-                                  BoundaryKind::NeeVelocityInlet, vine_d3q27);
-    // NOLINTEND(cert-err58-cpp)
+    }
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet

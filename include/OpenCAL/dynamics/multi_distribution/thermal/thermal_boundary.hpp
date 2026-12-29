@@ -50,8 +50,7 @@ namespace opencal::dynamics::thermal
         {
         }
 
-        void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
-                   const core::BoundaryContext &context) override
+        void apply(StepStage stage, const core::BoundaryContext &context) override
         {
             if (stage != StepStage::ApplyBoundary)
                 return;

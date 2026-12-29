@@ -24,6 +24,7 @@
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/representation/pdf/state.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
+#include <OpenCAL/representation/state_layer.hpp>
 #ifdef OPENCAL_ENABLE_CUDA
 #include <OpenCAL/backend/gpu_assembly.hpp>
 #else
@@ -135,6 +136,12 @@ namespace opencal
             std::shared_ptr<domain::FieldStorage> &pdf_storage()
             {
                 return state->storage();
+            }
+
+            /// Hot-path state-layer adapter over this distribution's PDF view.
+            template <typename L> opencal::representation::pdf::PdfStateLayer<L> state_layer()
+            {
+                return opencal::representation::pdf::PdfStateLayer<L>(pdf_view<L>());
             }
 
             /// Read-only cold-path view over this distribution's stored state.

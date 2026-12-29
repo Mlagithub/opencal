@@ -2,6 +2,7 @@
 // 边界种类行为特征与注册表：投影器只通过特征查询读取供体策略与校验策略，
 // 新增边界种类向统一注册表登记特征即可，不需要修改几何或投影核心。
 
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/moment/boundary.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
@@ -117,6 +118,13 @@ namespace opencal::boundaries::moment
         return {};
     }
 
+    /// 内置边界种类是否读取供体，由共享约束描述符唯一决定。注册表只保存该
+    /// 种类专属的校验策略，内置行不再各写一份布尔值。
+    inline bool builtin_reads_donor(BoundaryKind kind)
+    {
+        return boundary_constraint_descriptor(boundary_constraint_kind(kind)).reads_donor;
+    }
+
     using MomentBoundaryTraitsRegistry = core::Registry<BoundaryKind, BoundaryKindTraits>;
 
     inline MomentBoundaryTraitsRegistry &moment_boundary_traits_registry()
@@ -128,26 +136,45 @@ namespace opencal::boundaries::moment
     /// 通量的种类不读取供体，也要登记，使投影器对任意 BoundaryKind 都能回答
     /// “是否需要校验供体”，不必在调用点另列白名单。
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::VelocityInlet,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_velocity_inlet);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::VelocityInlet),
+                                               nullptr}),
+                           moment_traits_velocity_inlet);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::NeeVelocityInlet,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_nee_velocity_inlet);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::NeeVelocityInlet),
+                                               nullptr}),
+                           moment_traits_nee_velocity_inlet);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::Periodic,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_periodic);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::Periodic),
+                                               nullptr}),
+                           moment_traits_periodic);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::BounceBack,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_bounce_back);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::BounceBack),
+                                               nullptr}),
+                           moment_traits_bounce_back);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::MovingWall,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_moving_wall);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::MovingWall),
+                                               nullptr}),
+                           moment_traits_moving_wall);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::CurvedWall,
-                           (BoundaryKindTraits{false, nullptr}), moment_traits_curved_wall);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::CurvedWall),
+                                               nullptr}),
+                           moment_traits_curved_wall);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::ZeroGradientOutlet,
-                           (BoundaryKindTraits{true, nullptr}), moment_traits_zero_gradient);
+                           (BoundaryKindTraits{
+                               builtin_reads_donor(BoundaryKind::ZeroGradientOutlet), nullptr}),
+                           moment_traits_zero_gradient);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::ConvectiveOutlet,
-                           (BoundaryKindTraits{true, nullptr}), moment_traits_convective);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::ConvectiveOutlet),
+                                               nullptr}),
+                           moment_traits_convective);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::PressureOutlet,
-                           (BoundaryKindTraits{true, &validate_pressure_outlet_patch}),
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::PressureOutlet),
+                                               &validate_pressure_outlet_patch}),
                            moment_traits_pressure_outlet);
     OPENCAL_REGISTER_VALUE(moment_boundary_traits_registry(), BoundaryKind::Symmetry,
-                           (BoundaryKindTraits{true, nullptr}), moment_traits_symmetry);
+                           (BoundaryKindTraits{builtin_reads_donor(BoundaryKind::Symmetry),
+                                               nullptr}),
+                           moment_traits_symmetry);
 
     /// 运行时注册自定义边界种类特征的唯一入口；表构造时从注册表生成快照。
     inline void register_moment_boundary_traits(BoundaryKind kind, BoundaryKindTraits traits)

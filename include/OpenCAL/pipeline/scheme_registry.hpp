@@ -59,7 +59,22 @@ namespace opencal::pipeline
         Observation &observations;
     };
 
-    /// Representation → scheme builder.  One builder per representation.
+    /// Per-representation cold-path factory bundle.
+    ///
+    /// A representation owns its compiler bundle and exports it as a value;
+    /// the registry only stores and looks up bundles by representation, so it
+    /// never names a representation itself.  `prepare_fine_level` is the
+    /// optional hook a representation with static refinement implements to
+    /// create its fine-level assembly before the scheme is built; null means
+    /// the representation has no refinement.
+    struct RepresentationCompiler
+    {
+        RepresentationKind representation = RepresentationKind::Pdf;
+        std::shared_ptr<core::IStepScheme> (*build)(SchemeBuildContext &) = nullptr;
+        void (*prepare_fine_level)(CompileContext &) = nullptr;
+    };
+
+    /// Representation → compiler bundle.  One bundle per representation.
     class SchemeRegistry
     {
       public:
@@ -67,18 +82,28 @@ namespace opencal::pipeline
 
         bool contains(RepresentationKind representation) const;
 
+        /// Cold-path registration of a compiler bundle.  Re-registering the
+        /// same representation replaces the bundle; tests use this to add a
+        /// fake representation without touching the registry source.
+        void regist(RepresentationKind representation, RepresentationCompiler compiler);
+        bool unregist(RepresentationKind representation);
+
+        /// Bundle registered for `representation`; throws when none exists.
+        RepresentationCompiler compiler(RepresentationKind representation) const;
+
         /// Builds the scheme selected by `ctx.spec.representation`.  Throws when
         /// the representation has no builder.
         std::shared_ptr<core::IStepScheme> create(SchemeBuildContext &ctx) const;
 
+        /// Runs the representation's assembly hook before scheme creation
+        /// (static refinement builds its fine-level assembly here).  A no-op
+        /// when the case has no refinement.
+        void prepare_assemblies(CompileContext &ctx) const;
+
       private:
-        using Registry = core::Registry<RepresentationKind, std::shared_ptr<core::IStepScheme>,
-                                        SchemeBuildContext &>;
+        using Registry = core::Registry<RepresentationKind, RepresentationCompiler>;
 
         SchemeRegistry();
-
-        static std::shared_ptr<core::IStepScheme> build_pdf(SchemeBuildContext &);
-        static std::shared_ptr<core::IStepScheme> build_moment(SchemeBuildContext &);
 
         Registry builders_;
     };

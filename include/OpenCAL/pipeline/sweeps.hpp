@@ -106,7 +106,7 @@ namespace opencal::pipeline
             if (!condition_)
                 return;
             condition_->apply(
-                StepStage::ApplyBoundary, core::span<const core::Index>{},
+                StepStage::ApplyBoundary,
                 core::BoundaryContext{current_parity, static_cast<std::uint64_t>(step)});
         }
 

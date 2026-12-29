@@ -1,3 +1,4 @@
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -46,7 +47,6 @@ namespace
     using View2 = opencal::representation::moment::MomentView<2, opencal::core::real_t,
                                                               opencal::core::real_t>;
     using Ctx2 = mb::BoundaryContext<2, opencal::core::real_t, opencal::core::real_t>;
-    using Reg2 = mb::BoundaryRegistry<2, opencal::core::real_t, opencal::core::real_t>;
 
     constexpr double OMEGA = 1.9;
 
@@ -79,13 +79,21 @@ namespace
         return s;
     }
 
+    opencal::boundaries::BoundaryConstraint constraint_of(mb::BoundarySpec s)
+    {
+        return opencal::boundaries::make_boundary_constraint(std::move(s));
+    }
+
+    void apply_post(const opencal::boundaries::BoundaryConstraint &constraint, Storage2 &storage)
+    {
+        auto ctx = context(storage);
+        mb::project_moment_boundary(constraint, ctx, opencal::StepStage::ApplyBoundary);
+    }
+
 } // namespace
 
 TEST(MomentBoundaries, RegistryCreatesEveryKind)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     const std::array<BoundaryKind, 8> kinds{
         BoundaryKind::VelocityInlet,    BoundaryKind::ZeroGradientOutlet,
         BoundaryKind::ConvectiveOutlet, BoundaryKind::PressureOutlet,
@@ -95,34 +103,35 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
 
     for (BoundaryKind kind : kinds)
     {
-        ASSERT_TRUE(reg.contains(kind));
-        auto boundary = reg.create(kind, spec(kind));
-        EXPECT_NE(boundary, nullptr);
-        EXPECT_STREQ(boundary->name(), opencal::boundaries::boundary_kind_name(kind));
+        mb::BoundarySpec s = spec(kind);
+        if (kind == BoundaryKind::PressureOutlet)
+            s.rho = 1.0;
+        const auto constraint = constraint_of(s);
+        EXPECT_EQ(constraint.spec.kind, kind);
+        EXPECT_STREQ(opencal::boundaries::boundary_kind_name(constraint.spec.kind),
+                     opencal::boundaries::boundary_kind_name(kind));
     }
 
     EXPECT_THROW(opencal::boundaries::parse_boundary_kind("NotAKind"), std::invalid_argument);
-
-    Reg2 empty;
-    EXPECT_FALSE(empty.contains(BoundaryKind::VelocityInlet));
-    EXPECT_THROW(empty.create(BoundaryKind::VelocityInlet, spec(BoundaryKind::VelocityInlet)),
-                 std::runtime_error);
 }
 
 TEST(MomentBoundaries, RegistryWorksInThreeDimensions)
 {
-    mb::BoundaryRegistry<3, opencal::core::real_t, opencal::core::real_t> reg;
-    mb::register_builtin_boundaries(reg);
-    auto boundary = reg.create(BoundaryKind::BounceBack, spec(BoundaryKind::BounceBack));
-    EXPECT_NE(boundary, nullptr);
-    EXPECT_STREQ(boundary->name(), "BounceBack");
+    using Storage3 = opencal::representation::moment::MomentStorage<3, opencal::core::real_t,
+                                                                    opencal::core::real_t>;
+    using View3 = opencal::representation::moment::MomentView<3, opencal::core::real_t,
+                                                              opencal::core::real_t>;
+    using Ctx3 = mb::BoundaryContext<3, opencal::core::real_t, opencal::core::real_t>;
+    Storage3 storage(N);
+    mb::BoundarySpec s = spec(BoundaryKind::BounceBack);
+    const auto constraint = constraint_of(s);
+    Ctx3 ctx{View3(storage.current()), View3(storage.next()), 1.0, OMEGA, 0};
+    mb::project_moment_boundary(constraint, ctx, opencal::StepStage::ApplyBoundary);
+    EXPECT_STREQ(opencal::boundaries::boundary_kind_name(constraint.spec.kind), "BounceBack");
 }
 
 TEST(MomentBoundaries, VelocityInletWritesPrescribedState)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 9.0, 9.0, 9.0, 9.0);
 
@@ -132,9 +141,7 @@ TEST(MomentBoundaries, VelocityInletWritesPrescribedState)
     s.velocity = {0.3, -0.2, 0.0};
     s.patch.push_back({node, 0, false});
 
-    auto boundary = reg.create(BoundaryKind::VelocityInlet, s);
-    auto ctx = context(storage);
-    boundary->post_stream(ctx);
+    apply_post(constraint_of(s), storage);
 
     View2 nxt(storage.next());
     expect_close(nxt.rho(node), 1.2);
@@ -146,9 +153,6 @@ TEST(MomentBoundaries, VelocityInletWritesPrescribedState)
 
 TEST(MomentBoundaries, ZeroGradientCopiesDonor)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 1.0, 0.0, 0.0, 0.0);
 
@@ -166,9 +170,7 @@ TEST(MomentBoundaries, ZeroGradientCopiesDonor)
     mb::BoundarySpec s = spec(BoundaryKind::ZeroGradientOutlet);
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(BoundaryKind::ZeroGradientOutlet, s);
-    auto ctx = context(storage);
-    boundary->post_stream(ctx);
+    apply_post(constraint_of(s), storage);
 
     expect_close(nxt.rho(node), 1.5);
     expect_close(nxt.u(node, 0), 0.3);
@@ -180,9 +182,6 @@ TEST(MomentBoundaries, ZeroGradientCopiesDonor)
 
 TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 2.0, 0.0, 0.0, 0.0);
 
@@ -199,9 +198,7 @@ TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
     s.coefficient = 1.0;
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(BoundaryKind::ConvectiveOutlet, s);
-    auto ctx = context(storage);
-    boundary->post_stream(ctx);
+    apply_post(constraint_of(s), storage);
 
     expect_close(nxt.rho(node), 3.0);
     expect_close(nxt.u(node, 0), 0.3);
@@ -211,9 +208,6 @@ TEST(MomentBoundaries, ConvectiveBlendsOldAndDonor)
 
 TEST(MomentBoundaries, PressureOutletPinsDensityAndCopiesDonor)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 9.0, 9.0, 9.0, 9.0);
 
@@ -234,9 +228,7 @@ TEST(MomentBoundaries, PressureOutletPinsDensityAndCopiesDonor)
     s.patch.push_back({node, donor, true});
     s.patch.push_back({skipped, 0, false});
 
-    auto boundary = reg.create(BoundaryKind::PressureOutlet, s);
-    auto ctx = context(storage);
-    boundary->post_stream(ctx);
+    apply_post(constraint_of(s), storage);
 
     // The target density replaces the donor's density while momentum and
     // stress still come from the donor's next layer.
@@ -255,24 +247,17 @@ TEST(MomentBoundaries, PressureOutletPinsDensityAndCopiesDonor)
 
 TEST(MomentBoundaries, PressureOutletRejectsNonPositiveTargetDensity)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
-    Storage2 storage(N);
     mb::BoundarySpec s = spec(BoundaryKind::PressureOutlet);
     s.rho = 0.0;
     s.patch.push_back({0, 1, true});
 
-    // The constructor guards direct registry construction even when the
+    // Constraint normalization guards direct construction even when the
     // assembly-time check is bypassed.
-    EXPECT_THROW(reg.create(BoundaryKind::PressureOutlet, s), std::invalid_argument);
+    EXPECT_THROW(constraint_of(s), std::invalid_argument);
 }
 
 TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 1.0, 0.0, 0.0, 0.0);
 
@@ -291,9 +276,7 @@ TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
     s.axis = 0;
     s.patch.push_back({node, donor, true});
 
-    auto boundary = reg.create(BoundaryKind::Symmetry, s);
-    auto ctx = context(storage);
-    boundary->post_stream(ctx);
+    apply_post(constraint_of(s), storage);
 
     expect_close(nxt.rho(node), 1.1);
     expect_close(nxt.u(node, 0), -0.5);
@@ -305,9 +288,6 @@ TEST(MomentBoundaries, SymmetryMirrorsNormalComponent)
 
 TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
 {
-    Reg2 reg;
-    mb::register_builtin_boundaries(reg);
-
     Storage2 storage(N);
     fill(storage, 1.3, 0.2, -0.1, 0.07);
 
@@ -325,11 +305,7 @@ TEST(MomentBoundaries, WriteFreeConditionsLeaveStateUntouched)
     }
 
     for (BoundaryKind kind : {BoundaryKind::Periodic, BoundaryKind::BounceBack})
-    {
-        auto boundary = reg.create(kind, spec(kind));
-        auto ctx = context(storage);
-        boundary->post_stream(ctx);
-    }
+        apply_post(constraint_of(spec(kind)), storage);
 
     View2 v(storage.next());
     std::size_t k = 0;

@@ -4,15 +4,17 @@
 // ============================================================================
 //
 //  A zone names its condition with one string.  That string is resolved here,
-//  once, into BoundaryKind, and every registry afterwards selects on the enum.
-//  Keeping the table in one place is what makes "this configuration works with
-//  the Pdf representation but not the Moment one" a property of the registry
-//  contents rather than of a spelling difference between two name lists.
+//  once, into BoundaryKind; the shared constraint table maps the enum to the
+//  physical rule both representations project, and the capability table decides
+//  which representation/backend implements it.  Keeping the name table in one
+//  place is what makes "this configuration works with the Pdf representation
+//  but not the Moment one" a property of the capability table rather than of a
+//  spelling difference between two name lists.
 //
 //  Alternate spellings are accepted as aliases of the canonical kind.  An alias
-//  is deliberately not a second registration: registering both spellings would
-//  let the same physical condition carry two identities, and the two code paths
-//  would be free to drift apart again.
+//  is deliberately not a second kind: two spellings would let the same physical
+//  condition carry two identities, and the two code paths would be free to
+//  drift apart again.
 
 #include <OpenCAL/core/enums.hpp>
 

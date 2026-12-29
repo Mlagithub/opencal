@@ -29,6 +29,7 @@
 #include <OpenCAL/domain/field_storage.hpp>
 #include <OpenCAL/domain/storage_codec.hpp>
 
+#include <cstdint>
 #include <stdexcept>
 
 namespace opencal::representation::moment
@@ -115,6 +116,15 @@ namespace opencal::representation::moment
         void swap()
         {
             current_ ^= 1;
+            ++generation_;
+        }
+
+        /// Counts layer flips and restores.  An adapter that cached the layer
+        /// it points at compares this value to detect that the storage moved
+        /// underneath it instead of silently reading the other layer.
+        std::uint64_t generation() const
+        {
+            return generation_;
         }
 
         /// Physical layer index, independent of which one is current.  Used by
@@ -137,7 +147,11 @@ namespace opencal::representation::moment
         {
             if (index != 0 && index != 1)
                 throw std::invalid_argument("MomentStorage: layer index must be 0 or 1");
-            current_ = index;
+            if (current_ != index)
+            {
+                current_ = index;
+                ++generation_;
+            }
         }
 
         Index num_nodes() const
@@ -166,6 +180,7 @@ namespace opencal::representation::moment
       private:
         state_t states_[2];
         int current_ = 0;
+        std::uint64_t generation_ = 0;
         macro_params_t macro_params_{};
         pi_params_t pi_params_{};
     };

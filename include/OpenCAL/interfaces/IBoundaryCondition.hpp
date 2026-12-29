@@ -21,17 +21,18 @@ namespace opencal::core
     /**
      * @brief Boundary treatment bound to one patch.
      *
-     * Patch geometry is captured at construction, so applying the condition does
-     * not look up patch metadata per node.  The stage argument lets a condition
-     * contribute at the stage where its scheme expects it, so one list of
-     * conditions serves a push, pull or HOME update.
+     * Patch geometry is captured at construction (including the flat node list
+     * the projection iterates), so applying the condition does not look up
+     * patch metadata per node.  The stage argument lets a condition contribute
+     * at the stage where its scheme expects it, so one list of conditions
+     * serves a push, pull or HOME update.
      */
     template <class Context = BoundaryContext> class IBoundaryCondition
     {
       public:
         virtual ~IBoundaryCondition() = default;
 
-        virtual void apply(StepStage stage, span<const Index> nodes, const Context &context) = 0;
+        virtual void apply(StepStage stage, const Context &context) = 0;
     };
 
 } // namespace opencal::core

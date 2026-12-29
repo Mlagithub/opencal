@@ -46,10 +46,9 @@ namespace opencal::pipeline
         using grid_t = typename kernel_t::Grid;
         using storage_t = opencal::representation::moment::MomentStorage<dim, MacroT, PiT>;
         using view_t = opencal::representation::moment::MomentView<dim, MacroT, PiT>;
-        using boundary_t = boundaries::moment::IMomentBoundary<dim, MacroT, PiT>;
+        using boundary_t = boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>;
         using boundary_context_t = boundaries::moment::BoundaryContext<dim, MacroT, PiT>;
         using boundary_condition_t = core::IBoundaryCondition<boundary_context_t>;
-        using registry_t = boundaries::moment::BoundaryRegistry<dim, MacroT, PiT>;
         using BoundaryKind = ::opencal::BoundaryKind;
         using BoundarySpec = boundaries::moment::BoundarySpec;
 
@@ -70,7 +69,6 @@ namespace opencal::pipeline
               links(std::move(links_in)), storage(std::move(storage_in)),
               kernel(std::make_unique<kernel_t>(grid, solid, omega_in, sgs)), omega(omega_in)
         {
-            boundaries::moment::register_builtin_boundaries(registry);
             refresh_update_nodes();
 
             // Zones are addressable from the start, even before the first wall
@@ -104,30 +102,25 @@ namespace opencal::pipeline
         std::shared_ptr<boundary_condition_t> add_boundary(BoundaryKind kind,
                                                            const BoundarySpec &spec)
         {
-            auto boundary = registry.create(kind, spec);
+            auto constraint = boundaries::make_boundary_constraint(kind, spec);
             if (kind == BoundaryKind::MovingWall)
             {
-                auto *wall = dynamic_cast<boundaries::moment::MovingWall<dim, MacroT, PiT> *>(
-                    boundary.get());
-                if (wall != nullptr)
-                {
-                    const int zone = wall->zone_id();
-                    if (zone < 0)
-                        throw std::invalid_argument(
-                            "MomentBlock: wall velocity zone must be non-negative");
-                    if (static_cast<std::size_t>(zone) >= zone_wall_velocity.size())
-                        zone_wall_velocity.resize(static_cast<std::size_t>(zone) + 1);
-                    std::array<core::real_t, dim> u{};
-                    for (int d = 0; d < dim; ++d)
-                        u[d] = wall->velocity()[d];
-                    zone_wall_velocity[static_cast<std::size_t>(zone)] = u;
-                    if (static_cast<std::size_t>(zone) >= wall_force.zones.size())
-                        wall_force.zones.resize(static_cast<std::size_t>(zone) + 1);
-                }
+                const int zone = constraint.spec.zone_id;
+                if (zone < 0)
+                    throw std::invalid_argument(
+                        "MomentBlock: wall velocity zone must be non-negative");
+                if (static_cast<std::size_t>(zone) >= zone_wall_velocity.size())
+                    zone_wall_velocity.resize(static_cast<std::size_t>(zone) + 1);
+                std::array<core::real_t, dim> u{};
+                for (int d = 0; d < dim; ++d)
+                    u[d] = constraint.spec.velocity[static_cast<std::size_t>(d)];
+                zone_wall_velocity[static_cast<std::size_t>(zone)] = u;
+                if (static_cast<std::size_t>(zone) >= wall_force.zones.size())
+                    wall_force.zones.resize(static_cast<std::size_t>(zone) + 1);
             }
             auto condition =
                 std::make_shared<boundaries::moment::MomentBoundaryCondition<dim, MacroT, PiT>>(
-                    std::move(boundary));
+                    std::move(constraint));
             boundaries.push_back(condition);
             return condition;
         }
@@ -165,7 +158,6 @@ namespace opencal::pipeline
         std::unique_ptr<kernel_t> kernel;
         boundaries::moment::WallForceSink<dim> wall_force;
         std::vector<std::array<core::real_t, dim>> zone_wall_velocity;
-        registry_t registry;
         std::vector<std::shared_ptr<boundary_condition_t>> boundaries;
         std::vector<core::Index> update_nodes;
         /// Subset of update_nodes whose source stencil is fully local.

@@ -89,6 +89,10 @@ namespace opencal::observers
         virtual ~IObservationServices() = default;
 
         /// Optional moment extension.  Returns nullptr for other representations.
+        ///
+        /// 这是引擎原生量（动能、能谱 staging、壁面力），不是层概念的一部分：
+        /// 它依赖力矩引擎的块结构与全局归约，不随表示层抽象迁入 `StateLayer`。
+        /// 其他表示若将来提供同类量，通过各自的扩展接口返回，不扩 `StateLayer`。
         virtual const IMomentServices *moment() const
         {
             return nullptr;

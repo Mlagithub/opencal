@@ -1,72 +1,59 @@
 #pragma once
+// ============================================================================
+//  moment_boundary_condition.hpp — generic condition adapter for moment sweeps
+// ============================================================================
+//
+//  The moment update edits the layer being read before collision and the layer
+//  being produced after it, so a condition contributes at two stages:
+//
+//      Reconstruct   -> pre-stream projection
+//      ApplyBoundary -> post-stream projection
+//
+//  The projection math is a free function over the context; this adapter only
+//  forwards the stage and carries the normalized constraint.
 
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
 #include <OpenCAL/boundaries/moment/boundary.hpp>
+#include <OpenCAL/boundaries/moment/moment_boundary_projection.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/interfaces/IBoundaryCondition.hpp>
 
-#include <memory>
 #include <stdexcept>
 #include <utility>
 
 namespace opencal::boundaries::moment
 {
 
-    /**
-     * @brief Moment boundary expressed through the generic condition interface.
-     *
-     * The moment update edits the layer being read before collision and the layer
-     * being produced after it, so a condition contributes at two stages:
-     *   Reconstruct   -> pre_stream
-     *   ApplyBoundary -> post_stream
-     *
-     * The context is copied because the boundary writes through its views; the copy
-     * is two handles and a few scalars.
-     */
     template <int D, class MacroT, class PiT>
     class MomentBoundaryCondition final
         : public core::IBoundaryCondition<BoundaryContext<D, MacroT, PiT>>
     {
       public:
         using context_t = BoundaryContext<D, MacroT, PiT>;
-        using boundary_t = IMomentBoundary<D, MacroT, PiT>;
 
-        explicit MomentBoundaryCondition(std::unique_ptr<boundary_t> boundary)
-            : boundary_(std::move(boundary))
+        explicit MomentBoundaryCondition(BoundaryConstraint constraint)
+            : constraint_(std::move(constraint))
         {
-            if (!boundary_)
-            {
-                throw std::invalid_argument("MomentBoundaryCondition: boundary must not be null");
-            }
         }
 
         const char *name() const
         {
-            return boundary_->name();
-        }
-        boundary_t &boundary()
-        {
-            return *boundary_;
+            return boundaries::boundary_kind_name(constraint_.spec.kind);
         }
 
-        void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
-                   const context_t &context) override
+        const BoundaryConstraint &constraint() const
+        {
+            return constraint_;
+        }
+
+        void apply(StepStage stage, const context_t &context) override
         {
             context_t local = context;
-            switch (stage)
-            {
-            case StepStage::Reconstruct:
-                boundary_->pre_stream(local);
-                break;
-            case StepStage::ApplyBoundary:
-                boundary_->post_stream(local);
-                break;
-            default:
-                break;
-            }
+            project_moment_boundary(constraint_, local, stage);
         }
 
       private:
-        std::unique_ptr<boundary_t> boundary_;
+        BoundaryConstraint constraint_;
     };
 
 } // namespace opencal::boundaries::moment

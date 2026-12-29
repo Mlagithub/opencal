@@ -9,14 +9,9 @@
 //  constructors that define the existing boundary behaviour.
 
 #include <OpenCAL/boundaries/boundary_capabilities.hpp>
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
 #include <OpenCAL/boundaries/moment/boundaries.hpp>
-#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/convective_outflow.hpp>
-#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
-#include <OpenCAL/boundaries/pdf/inlet_outlet/pressure_bc/pressure_outlet.hpp>
-#include <OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/nee.hpp>
 #include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
-#include <OpenCAL/boundaries/pdf/wall/bounce_back.hpp>
-#include <OpenCAL/boundaries/pdf/wall/moving_wall.hpp>
 #include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
@@ -354,7 +349,6 @@ TEST(BoundarySpec, PdfProjectorMatchesDirectConditionsBitwise)
 {
     const std::vector<Index> nodes = boundary_nodes();
     const core::span<const Index> span(nodes.data(), nodes.size());
-    const core::FaceDirection direction = core::FaceDirection::XPos;
 
     const auto run = [&](const char *kind_name, const std::string &label)
     {
@@ -363,6 +357,8 @@ TEST(BoundarySpec, PdfProjectorMatchesDirectConditionsBitwise)
         const boundaries::BoundarySpec spec =
             boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 0);
         ASSERT_EQ(spec.kind, boundaries::parse_boundary_kind(kind_name));
+        const boundaries::BoundaryConstraint constraint =
+            boundaries::make_boundary_constraint(spec);
 
         PdfGrid projected_grid;
         PdfGrid reference_grid;
@@ -377,43 +373,23 @@ TEST(BoundarySpec, PdfProjectorMatchesDirectConditionsBitwise)
         auto reference_view = reference_grid.view();
         auto reference_macro = reference_grid.macro();
 
-        const boundaries::pdf::PdfBoundaryProjector projector;
-        auto projected = projector.project<Lattice>(projected_view, projected_macro,
-                                                    projected_grid.flags, spec, kNx, kNy, 1);
-        ASSERT_NE(projected, nullptr);
-
-        std::unique_ptr<boundaries::DistributionBoundaryCondition> reference;
-        if (spec.kind == opencal::BoundaryKind::BounceBack)
-            reference = std::make_unique<boundaries::pdf::wall::BounceBack<Lattice>>(
-                reference_view, reference_grid.flags, span);
-        else if (spec.kind == opencal::BoundaryKind::MovingWall)
-            reference = std::make_unique<boundaries::pdf::wall::MovingWall<Lattice>>(
-                reference_view, reference_macro, reference_grid.flags, span,
-                core::Vector<real_t, Lattice::D>{spec.velocity[0], spec.velocity[1]});
-        else if (spec.kind == opencal::BoundaryKind::VelocityInlet ||
-                 spec.kind == opencal::BoundaryKind::NeeVelocityInlet)
-            reference = std::make_unique<
-                boundaries::pdf::inlet_outlet::velocity_inlet::NeeVelocityInlet<Lattice>>(
-                reference_view, reference_macro, reference_grid.flags, span,
-                core::Vector<real_t, Lattice::D>{spec.velocity[0], spec.velocity[1]}, direction);
-        else if (spec.kind == opencal::BoundaryKind::ZeroGradientOutlet)
-            reference = std::make_unique<
-                boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<Lattice>>(
-                reference_view, span, direction);
-        else if (spec.kind == opencal::BoundaryKind::ConvectiveOutlet)
-            reference = std::make_unique<
-                boundaries::pdf::inlet_outlet::outflow::ConvectiveOutflow<Lattice>>(
-                reference_view, reference_macro, reference_grid.flags, span, direction,
-                to_vector(spec.velocity));
-        else if (spec.kind == opencal::BoundaryKind::PressureOutlet)
-            reference = std::make_unique<
-                boundaries::pdf::inlet_outlet::pressure_bc::PressureOutlet<Lattice>>(
-                reference_view, reference_macro, reference_grid.flags, span, spec.rho, direction);
-        ASSERT_NE(reference, nullptr);
-
+        boundaries::pdf::PdfBoundaryCondition<Lattice> condition(
+            constraint, opencal::representation::pdf::PdfStateLayer<Lattice>(projected_view),
+            projected_macro, projected_grid.flags, kNx, kNy, 1);
         const core::BoundaryContext context{0, 0};
-        projected->apply(opencal::StepStage::ApplyBoundary, core::span<const Index>{}, context);
-        reference->apply(opencal::StepStage::ApplyBoundary, core::span<const Index>{}, context);
+        condition.apply(opencal::StepStage::ApplyBoundary, context);
+
+        boundaries::pdf::PdfBoundaryContext<Lattice> direct_ctx{
+            opencal::representation::pdf::PdfStateLayer<Lattice>(reference_view),
+            reference_macro,
+            reference_grid.flags,
+            kNx,
+            kNy,
+            1,
+            0,
+            0,
+            nullptr};
+        boundaries::pdf::project_pdf_boundary(constraint, direct_ctx);
         expect_same_pdf_grid(projected_grid, reference_grid);
     };
 
@@ -424,6 +400,43 @@ TEST(BoundarySpec, PdfProjectorMatchesDirectConditionsBitwise)
     run("ZeroGradientOutlet", "ZeroGradientOutlet");
     run("ConvectiveOutlet", "ConvectiveOutlet");
     run("PressureOutlet", "PressureOutlet");
+}
+
+TEST(BoundarySpec, ConstraintCachesNodesAndValidatesPressureDensity)
+{
+    const std::vector<Index> nodes = boundary_nodes();
+    const core::span<const Index> span(nodes.data(), nodes.size());
+
+    {
+        preprocessing::ZoneDescriptor zone = make_zone("BounceBack");
+        const boundaries::BoundarySpec spec =
+            boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 0);
+        const boundaries::BoundaryConstraint constraint =
+            boundaries::make_boundary_constraint(spec);
+        ASSERT_EQ(constraint.nodes.size(), spec.patch.size());
+        for (std::size_t i = 0; i < spec.patch.size(); ++i)
+            EXPECT_EQ(constraint.nodes[i], spec.patch[i].node);
+    }
+
+    // Prescribed pressure needs a positive density target; the check is a
+    // zone-level field check so every rank reaches the same verdict.
+    {
+        preprocessing::ZoneDescriptor zone = make_zone("PressureOutlet");
+        zone.density = real_t(0);
+        const boundaries::BoundarySpec spec =
+            boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 0);
+        EXPECT_THROW(boundaries::validate_boundary_constraint_spec(spec), std::invalid_argument);
+        EXPECT_THROW(boundaries::make_boundary_constraint(spec), std::invalid_argument);
+    }
+
+    // Other kinds do not read the density field.
+    {
+        preprocessing::ZoneDescriptor zone = make_zone("VelocityInlet");
+        zone.density = real_t(0);
+        const boundaries::BoundarySpec spec =
+            boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 0);
+        EXPECT_NO_THROW(boundaries::validate_boundary_constraint_spec(spec));
+    }
 }
 
 TEST(BoundarySpec, PdfInletProfileAndRampUseSpecNodeVelocity)
@@ -437,19 +450,26 @@ TEST(BoundarySpec, PdfInletProfileAndRampUseSpecNodeVelocity)
     const boundaries::BoundarySpec spec =
         boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 0);
     ASSERT_EQ(spec.node_velocity.size(), nodes.size());
+    const boundaries::BoundaryConstraint constraint = boundaries::make_boundary_constraint(spec);
 
     PdfGrid grid;
     for (Index idx = 0; idx < kN; ++idx)
         grid.flags.set_flag(idx, opencal::NodeFlag::FLUID);
     auto view = grid.view();
     auto macro = grid.macro();
-    const boundaries::pdf::PdfBoundaryProjector projector;
-    auto condition = projector.project<Lattice>(view, macro, grid.flags, spec, kNx, kNy, 1);
-    ASSERT_NE(condition, nullptr);
+    boundaries::pdf::PdfBoundaryContext<Lattice> ctx{
+        opencal::representation::pdf::PdfStateLayer<Lattice>(view),
+        macro,
+        grid.flags,
+        kNx,
+        kNy,
+        1,
+        0,
+        2,
+        nullptr};
+    boundaries::pdf::project_pdf_boundary(constraint, ctx);
 
     const Index step = 2;
-    condition->apply(opencal::StepStage::ApplyBoundary, core::span<const Index>{},
-                     core::BoundaryContext{0, step});
     const real_t ramp = real_t(0.5) * (real_t(1) - std::cos(real_t(3.14159265358979323846) *
                                                             static_cast<real_t>(step) / real_t(4)));
     for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -465,13 +485,9 @@ TEST(BoundarySpec, ZoneParsedSpecDrivesMomentProjectors)
     using Storage = opencal::representation::moment::MomentStorage<2, real_t, real_t>;
     using View = opencal::representation::moment::MomentView<2, real_t, real_t>;
     using Context = boundaries::moment::BoundaryContext<2, real_t, real_t>;
-    using Registry = boundaries::moment::BoundaryRegistry<2, real_t, real_t>;
 
     const std::vector<Index> nodes = boundary_nodes();
     const core::span<const Index> span(nodes.data(), nodes.size());
-
-    Registry registry;
-    boundaries::moment::register_builtin_boundaries(registry);
 
     const auto run = [&](const char *kind_name)
     {
@@ -482,9 +498,16 @@ TEST(BoundarySpec, ZoneParsedSpecDrivesMomentProjectors)
         zone.profile.ramp_steps = 4;
         const boundaries::BoundarySpec spec =
             boundaries::make_boundary_spec(zone, span, kNx, kNy, 1, 2, 1);
-        auto boundary = registry.create(spec.kind, spec);
-        ASSERT_NE(boundary, nullptr);
-        EXPECT_STREQ(boundary->name(), boundaries::boundary_kind_name(spec.kind));
+        const boundaries::BoundaryConstraint constraint =
+            boundaries::make_boundary_constraint(spec);
+        EXPECT_EQ(constraint.kind,
+                  boundaries::boundary_constraint_kind(boundaries::parse_boundary_kind(kind_name)));
+        EXPECT_STREQ(boundaries::boundary_kind_name(constraint.spec.kind),
+                     boundaries::boundary_kind_name(boundaries::parse_boundary_kind(kind_name)));
+        Storage storage(kN);
+        Context context{View(storage.current()), View(storage.next()), real_t(1), real_t(1.9), 0};
+        boundaries::moment::project_moment_boundary(constraint, context,
+                                                    opencal::StepStage::ApplyBoundary);
     };
 
     run("VelocityInlet");
@@ -499,18 +522,19 @@ TEST(BoundarySpec, ZoneParsedSpecDrivesMomentProjectors)
     preprocessing::ZoneDescriptor wall_zone = make_zone("MovingWall");
     const boundaries::BoundarySpec wall_spec =
         boundaries::make_boundary_spec(wall_zone, span, kNx, kNy, 1, 2, 1);
-    auto wall_boundary = registry.create(wall_spec.kind, wall_spec);
-    auto *wall =
-        dynamic_cast<boundaries::moment::MovingWall<2, real_t, real_t> *>(wall_boundary.get());
-    ASSERT_NE(wall, nullptr);
-    EXPECT_EQ(wall->zone_id(), 1);
-    EXPECT_EQ(wall->velocity()[0], wall_spec.velocity[0]);
-    EXPECT_EQ(wall->velocity()[1], wall_spec.velocity[1]);
+    const boundaries::BoundaryConstraint wall_constraint =
+        boundaries::make_boundary_constraint(wall_spec);
+    EXPECT_EQ(wall_constraint.kind, boundaries::BoundaryConstraintKind::MovingNoSlip);
+    EXPECT_EQ(wall_constraint.spec.zone_id, 1);
+    EXPECT_EQ(wall_constraint.spec.velocity[0], wall_spec.velocity[0]);
+    EXPECT_EQ(wall_constraint.spec.velocity[1], wall_spec.velocity[1]);
 
-    // The parsed spec carries the prescribed state into the moment condition.
+    // The parsed spec carries the prescribed state into the moment projection.
     preprocessing::ZoneDescriptor inlet_zone = make_zone("VelocityInlet");
     const boundaries::BoundarySpec inlet_spec =
         boundaries::make_boundary_spec(inlet_zone, span, kNx, kNy, 1, 2, 1);
+    const boundaries::BoundaryConstraint inlet_constraint =
+        boundaries::make_boundary_constraint(inlet_spec);
     Storage storage(kN);
     View current(storage.current());
     View next(storage.next());
@@ -522,9 +546,9 @@ TEST(BoundarySpec, ZoneParsedSpecDrivesMomentProjectors)
         for (int c = 0; c < 3; ++c)
             current.set_pi(n, c, 0.3);
     }
-    auto boundary = registry.create(inlet_spec.kind, inlet_spec);
     Context context{current, next, real_t(1), real_t(1.9), 0};
-    boundary->post_stream(context);
+    boundaries::moment::project_moment_boundary(inlet_constraint, context,
+                                                opencal::StepStage::ApplyBoundary);
     for (const Index node : nodes)
     {
         EXPECT_EQ(next.rho(node), inlet_spec.rho);

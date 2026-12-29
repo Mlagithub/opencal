@@ -1,6 +1,7 @@
+#include <OpenCAL/boundaries/boundary_constraint.hpp>
 #include <OpenCAL/boundaries/boundary_kind.hpp>
 #include <OpenCAL/boundaries/moment/moment_boundary_condition.hpp>
-#include <OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp>
+#include <OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp>
 #include <OpenCAL/boundaries/zone_boundary.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
@@ -30,8 +31,7 @@ namespace opencal
             int parity = -1;
             StepStage last = StepStage::Update;
 
-            void apply(StepStage stage, core::span<const core::Index> /*nodes*/,
-                       const core::BoundaryContext &context) override
+            void apply(StepStage stage, const core::BoundaryContext &context) override
             {
                 if (stage != StepStage::ApplyBoundary)
                     return;
@@ -81,12 +81,10 @@ namespace opencal
         {
             CountingCondition condition;
 
-            condition.apply(StepStage::Reconstruct, core::span<const core::Index>{},
-                            core::BoundaryContext{1});
+            condition.apply(StepStage::Reconstruct, core::BoundaryContext{1});
             EXPECT_EQ(condition.calls, 0);
 
-            condition.apply(StepStage::ApplyBoundary, core::span<const core::Index>{},
-                            core::BoundaryContext{1});
+            condition.apply(StepStage::ApplyBoundary, core::BoundaryContext{1});
             EXPECT_EQ(condition.calls, 1);
             EXPECT_EQ(condition.parity, 1);
         }
@@ -98,6 +96,7 @@ namespace opencal
             const core::Index nodes = nx * ny;
             domain::FieldStorage storage(nodes, L::Q);
             representation::pdf::PdfView<L> pdfs(storage, nx, ny, 1);
+            domain::FlagField flags(nodes);
 
             const core::Index wall = 0;  // x = 0
             const core::Index donor = 1; // x = 1, the interior neighbour
@@ -107,36 +106,30 @@ namespace opencal
             for (int i = 0; i < L::Q; ++i)
                 pdfs.f(donor, i, 0) = 100.0 + i;
 
-            std::vector<core::Index> indices{wall};
-            boundaries::pdf::inlet_outlet::outflow::ZeroGradientOutlet<L> bc(
-                pdfs, indices, core::FaceDirection::XPos);
-            bc.apply(StepStage::ApplyBoundary, {}, core::BoundaryContext{0});
+            boundaries::BoundarySpec spec;
+            spec.kind = BoundaryKind::ZeroGradientOutlet;
+            spec.axis = 0;
+            spec.wall_dir = 1;
+            spec.patch.push_back({wall, 0, false});
+            const boundaries::BoundaryConstraint constraint =
+                boundaries::make_boundary_constraint(spec);
+            std::vector<core::real_t> rho(nodes), ux(nodes), uy(nodes), uz(nodes);
+            representation::pdf::MacroView macro(rho.data(), ux.data(), uy.data(), uz.data(), nodes,
+                                                 nx, ny, 1, false, false, false);
+            boundaries::pdf::PdfBoundaryContext<L> ctx{representation::pdf::PdfStateLayer<L>(pdfs),
+                                                       macro,
+                                                       flags,
+                                                       nx,
+                                                       ny,
+                                                       1,
+                                                       0,
+                                                       0,
+                                                       nullptr};
+            boundaries::pdf::project_pdf_boundary(constraint, ctx);
 
             for (int i = 0; i < L::Q; ++i)
                 EXPECT_DOUBLE_EQ(pdfs.f(wall, i, 0), pdfs.f(donor, i, 0));
         }
-
-        template <int D, class MacroT, class PiT>
-        struct CountingMomentBoundary final : boundaries::moment::IMomentBoundary<D, MacroT, PiT>
-        {
-            using context_t = boundaries::moment::BoundaryContext<D, MacroT, PiT>;
-
-            int pre = 0;
-            int post = 0;
-
-            const char *name() const override
-            {
-                return "Counting";
-            }
-            void pre_stream(context_t &) override
-            {
-                ++pre;
-            }
-            void post_stream(context_t &) override
-            {
-                ++post;
-            }
-        };
 
         TEST(BoundaryCondition, MomentConditionMapsStagesToHooks)
         {
@@ -151,26 +144,45 @@ namespace opencal
             static_assert(std::is_base_of_v<Base, Adapter>);
 
             D storage(4);
-            Context context{
+            auto cur = opencal::representation::moment::MomentView<2, opencal::core::real_t,
+                                                                   opencal::core::real_t>(
+                storage.current());
+            auto nxt =
                 opencal::representation::moment::MomentView<2, opencal::core::real_t,
-                                                            opencal::core::real_t>(
-                    storage.current()),
-                opencal::representation::moment::MomentView<2, opencal::core::real_t,
-                                                            opencal::core::real_t>(storage.next()),
-                core::real_t(1), core::real_t(1.9), 0};
+                                                            opencal::core::real_t>(storage.next());
+            for (core::Index node = 0; node < 4; ++node)
+            {
+                cur.set_rho(node, 1.0);
+                cur.set_u(node, 0, 0.0);
+                cur.set_u(node, 1, 0.0);
+                nxt.set_rho(node, 1.0);
+                nxt.set_u(node, 0, 0.0);
+                nxt.set_u(node, 1, 0.0);
+                for (int c = 0; c < 3; ++c)
+                    nxt.set_pi(node, c, 0.0);
+            }
+            Context context{cur, nxt, core::real_t(1), core::real_t(1.9), 0};
 
-            auto raw = std::make_unique<
-                CountingMomentBoundary<2, opencal::core::real_t, opencal::core::real_t>>();
-            auto *counter = raw.get();
-            Adapter condition(std::move(raw));
+            boundaries::BoundarySpec spec;
+            spec.kind = BoundaryKind::VelocityInlet;
+            spec.rho = 1.2;
+            spec.velocity = {0.3, -0.2, 0.0};
+            spec.patch.push_back({1, 0, false});
+            Adapter condition(boundaries::make_boundary_constraint(spec));
             Base &base = condition;
 
-            base.apply(StepStage::Reconstruct, core::span<const core::Index>{}, context);
-            base.apply(StepStage::ApplyBoundary, core::span<const core::Index>{}, context);
-            base.apply(StepStage::Update, core::span<const core::Index>{}, context);
-
-            EXPECT_EQ(counter->pre, 1);
-            EXPECT_EQ(counter->post, 1);
+            auto read_next = [&]()
+            {
+                return opencal::representation::moment::MomentView<2, opencal::core::real_t,
+                                                                   opencal::core::real_t>(
+                    storage.next());
+            };
+            base.apply(StepStage::Reconstruct, context);
+            EXPECT_EQ(read_next().rho(1), core::real_t(1.0));
+            base.apply(StepStage::ApplyBoundary, context);
+            EXPECT_EQ(read_next().rho(1), core::real_t(1.2));
+            base.apply(StepStage::Update, context);
+            EXPECT_EQ(read_next().rho(1), core::real_t(1.2));
         }
 
         TEST(BoundaryCondition, ZonePatchSharesDonorRules)
