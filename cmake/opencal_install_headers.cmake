@@ -102,6 +102,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/math/tensor.hpp
     include/OpenCAL/core/math/vector.hpp
     include/OpenCAL/core/registry.hpp
+    include/OpenCAL/core/run_status.hpp
     include/OpenCAL/core/safety_guards.hpp
     include/OpenCAL/core/static_for.hpp
     include/OpenCAL/core/timer.hpp

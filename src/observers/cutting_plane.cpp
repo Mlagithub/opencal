@@ -58,13 +58,14 @@ namespace opencal::observers
         const SamplingView sampling;
         for (auto &target : targets_)
         {
+            const int scale = target.refinement_scale;
             target.nodes = sampling.collect_nodes(
                 target,
-                [this, pos](int global_x, int global_y, int global_z)
+                [this, pos, scale](int global_x, int global_y, int global_z)
                 {
                     const std::array<int, 3> c{global_x, global_y, global_z};
-                    return static_cast<core::Index>(c[static_cast<std::size_t>(plane_axis_)]) ==
-                           pos;
+                    return static_cast<core::Index>(c[static_cast<std::size_t>(plane_axis_)] /
+                                                    scale) == pos;
                 });
         }
     }
@@ -100,13 +101,14 @@ namespace opencal::observers
                 core::real_t local_max = 0.0;
                 for (auto idx : target.nodes)
                 {
-                    rho_sum += view.rho(idx);
+                    rho_sum += view.rho(idx) * target.surface_weight;
                     const core::real_t u2 = view.ux(idx) * view.ux(idx) +
                                             view.uy(idx) * view.uy(idx) +
                                             view.uz(idx) * view.uz(idx);
                     local_max = std::max(local_max, u2);
                 }
-                node_count += static_cast<core::real_t>(target.nodes.size());
+                node_count +=
+                    static_cast<core::real_t>(target.nodes.size()) * target.surface_weight;
                 max_speed = std::max(max_speed, std::sqrt(local_max));
             }
         }

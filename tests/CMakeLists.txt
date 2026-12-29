@@ -5,6 +5,7 @@ add_executable(opencal_tests
     test_block.cpp
     test_storage_precision.cpp
     test_step_schedule.cpp
+    test_run_status.cpp
     test_driver_observer_gating.cpp
     test_model_definition.cpp
     test_install_headers.cpp
@@ -129,12 +130,14 @@ if(OPENCAL_ENABLE_CUDA)
         PRIVATE
             OpenCAL_Cuda
             gtest_main
+            yaml-cpp
     )
 else()
     target_link_libraries(opencal_tests
         PRIVATE
             OpenCAL++
             gtest_main
+            yaml-cpp
     )
 endif()
 

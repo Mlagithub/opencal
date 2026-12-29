@@ -2,6 +2,7 @@
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 
@@ -45,8 +46,13 @@ namespace opencal::observers
         if (mpi.enabled() && mpi.rank() != 0)
             return;
         csv_file_.open(path);
-        if (csv_file_.is_open())
-            csv_file_ << "Step,ResidualL2,ResidualLinf,MaxVelocity\n";
+        // Opening is part of the run's I/O contract: a residual series that
+        // silently never existed would make a convergence verdict unauditable.
+        ASSERT_ENSURE(csv_file_.is_open(), FileWriteError, "ConvergenceMonitor",
+                      "cannot open CSV output file '" + path + "'");
+        csv_file_ << "Step,ResidualL2,ResidualLinf,MaxVelocity\n";
+        ASSERT_ENSURE(csv_file_.good(), FileWriteError, "ConvergenceMonitor",
+                      "failed to write CSV header to '" + path + "'");
     }
 
     std::optional<std::vector<domain::MacroFieldView>> ConvergenceMonitor::sample_views() const
@@ -107,6 +113,7 @@ namespace opencal::observers
             {
                 const auto &view = (*views)[b];
                 const auto &nodes = samples_[b].nodes;
+                const core::real_t weight = samples_[b].volume_weight;
                 const std::size_t n = sampled_count(samples_[b], view);
                 for (std::size_t i = 0; i < n; ++i, ++slot)
                 {
@@ -124,8 +131,10 @@ namespace opencal::observers
 
                     const core::real_t d2 = dux * dux + duy * duy + duz * duz;
                     const core::real_t v2 = ux * ux + uy * uy + uz * uz;
-                    diff_sq += d2;
-                    vel_sq += v2;
+                    // Volume-weighted sums: a fine cell carries 1/2^dim of a
+                    // base cell, so the L2 norm is grid-independent.
+                    diff_sq += d2 * weight;
+                    vel_sq += v2 * weight;
                     max_diff = std::max(max_diff, std::sqrt(d2));
                     max_vel = std::max(max_vel, std::sqrt(v2));
                 }
@@ -242,7 +251,11 @@ namespace opencal::observers
         OPENCAL_INFO("Step ", step, "  residual=", res, " (L2)  linf=", residual_linf_);
 
         if (csv_file_.is_open())
+        {
             csv_file_ << step << ',' << res << ',' << residual_linf_ << ',' << g_max_vel << '\n';
+            ASSERT_ENSURE(csv_file_.good(), FileWriteError, "ConvergenceMonitor",
+                          "failed to write CSV row at step " + std::to_string(step));
+        }
     }
 
 } // namespace opencal::observers

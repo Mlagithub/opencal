@@ -120,7 +120,12 @@ namespace opencal::observers::naming
     /// 只有当所有 rank 对「文件名要不要带块号」得出同一结论时，PVTI 清单的引用
     /// 才与本 rank 写出的文件对得上。串行运行时本地块列表同样参与判定，本进程
     /// 持有多块也不会互相覆盖。
-    inline bool multi_block_output(const SimulationAssembly &sim)
+    /// Whether the blocks of one level share a channel and therefore need a
+    /// block suffix to stay distinct.  Ignores the refinement level: a
+    /// composite grid writes its coarse and fine blocks to different snapshot
+    /// channels, so the presence of a fine level alone must not rename the
+    /// coarse files.
+    inline bool level_multi_block(const SimulationAssembly &sim)
     {
         if (sim.blocks.size() > 1)
             return true;
@@ -128,6 +133,19 @@ namespace opencal::observers::naming
         for (const auto &block : sim.mpi_blocks)
             if (++per_rank[block.owner_rank] > 1)
                 return true;
+        return false;
+    }
+
+    inline bool multi_block_output(const SimulationAssembly &sim)
+    {
+        if (level_multi_block(sim))
+            return true;
+        // A composite grid carries two levels with distinct block ids: outputs
+        // that mix both levels in one channel (e.g. time-averaged fields) need
+        // the block suffix even when each level has a single block.
+        if (sim.fine_level &&
+            (!sim.fine_level->blocks.empty() || !sim.fine_level->mpi_blocks.empty()))
+            return true;
         return false;
     }
 

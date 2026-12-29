@@ -7,6 +7,7 @@
 #include <OpenCAL/io/checksum.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -152,6 +153,39 @@ namespace opencal::io
                "previous version before upgrading";
     }
 
+    /// Upper bounds applied before any allocation sized from a state file.
+    ///
+    /// A truncated or corrupted header can declare an arbitrary block, clock,
+    /// grid or name count; reserving or constructing from that number turns a
+    /// bad input into an allocation failure (or OOM) instead of a clean read
+    /// error.  Every count read from the file is checked against these limits
+    /// before the corresponding container or string is created.
+    inline constexpr std::uint64_t kStateMaxGridExtent = 1ull << 24;
+    inline constexpr std::uint32_t kStateMaxBlocks = 4096;
+    inline constexpr std::uint32_t kStateMaxLevelClocks = 64;
+    inline constexpr std::uint32_t kStateMaxNameLength = 256;
+    inline constexpr std::uint32_t kStateMaxRankCount = 1u << 20;
+
+    /// Reject a file-declared count that exceeds its limit before allocation.
+    inline void check_state_count(std::uint64_t count, std::uint64_t limit, const char *what)
+    {
+        if (count > limit)
+            throw std::runtime_error(std::string("checkpoint: ") + what + " " +
+                                     std::to_string(count) + " exceeds the limit " +
+                                     std::to_string(limit));
+    }
+
+    /// Read a length-prefixed name after checking its declared length.
+    inline std::string read_state_name(StateSource &source)
+    {
+        const std::uint32_t size = read_value<std::uint32_t>(source);
+        check_state_count(size, kStateMaxNameLength, "name length");
+        std::string name(size, '\0');
+        if (size != 0)
+            source.read(name.data(), size);
+        return name;
+    }
+
     inline void write_state_header_fields(StateSink &sink, const StateHeader &header)
     {
         write_value<std::uint32_t>(sink, header.real_size);
@@ -213,7 +247,8 @@ namespace opencal::io
         write_state_header_fields(sink, header);
     }
 
-    inline void read_state_header_fields(StateSource &source, StateHeader &header)
+    inline void read_state_header_fields(StateSource &source, StateHeader &header,
+                                         std::uint64_t max_blocks = kStateMaxBlocks)
     {
         header.real_size = read_value<std::uint32_t>(source);
         if (header.real_size != sizeof(core::real_t))
@@ -224,24 +259,46 @@ namespace opencal::io
         header.representation = static_cast<RepresentationKind>(read_value<std::uint8_t>(source));
         header.lattice_tag = read_value<std::uint32_t>(source);
         header.dimension = read_value<std::uint32_t>(source);
+        if (header.dimension > 3)
+            throw std::runtime_error("state codec: dimension " + std::to_string(header.dimension) +
+                                     " exceeds the limit 3");
 
         header.grid.nx = static_cast<core::Index>(read_value<std::uint64_t>(source));
         header.grid.ny = static_cast<core::Index>(read_value<std::uint64_t>(source));
         header.grid.nz = static_cast<core::Index>(read_value<std::uint64_t>(source));
+        check_state_count(header.grid.nx, kStateMaxGridExtent, "grid extent x");
+        check_state_count(header.grid.ny, kStateMaxGridExtent, "grid extent y");
+        check_state_count(header.grid.nz, kStateMaxGridExtent, "grid extent z");
         const std::uint32_t periodic_mask = read_value<std::uint32_t>(source);
         header.grid.periodic_x = (periodic_mask & 1u) != 0;
         header.grid.periodic_y = (periodic_mask & 2u) != 0;
         header.grid.periodic_z = (periodic_mask & 4u) != 0;
         for (int axis = 0; axis < 3; ++axis)
+        {
             header.grid.domain_min[axis] = read_value<core::real_t>(source);
+            if (!std::isfinite(static_cast<double>(header.grid.domain_min[axis])))
+                throw std::runtime_error("state codec: non-finite domain origin");
+        }
         for (int axis = 0; axis < 3; ++axis)
+        {
             header.grid.spacing[axis] = read_value<core::real_t>(source);
+            if (!std::isfinite(static_cast<double>(header.grid.spacing[axis])))
+                throw std::runtime_error("state codec: non-finite grid spacing");
+        }
 
         header.step = static_cast<core::Index>(read_value<std::uint64_t>(source));
         header.parity = static_cast<int>(read_value<std::int32_t>(source));
         header.rank = read_value<std::uint32_t>(source);
         header.rank_count = read_value<std::uint32_t>(source);
+        if (header.rank_count == 0 || header.rank_count > kStateMaxRankCount)
+            throw std::runtime_error("state codec: rank count " +
+                                     std::to_string(header.rank_count) + " exceeds the limit " +
+                                     std::to_string(kStateMaxRankCount));
+        if (header.rank >= header.rank_count)
+            throw std::runtime_error("state codec: rank " + std::to_string(header.rank) +
+                                     " is outside rank count " + std::to_string(header.rank_count));
         const std::uint32_t block_count = read_value<std::uint32_t>(source);
+        check_state_count(block_count, max_blocks, "block count");
         header.blocks.clear();
         header.blocks.reserve(block_count);
         for (std::uint32_t index = 0; index < block_count; ++index)
@@ -258,6 +315,16 @@ namespace opencal::io
             block.halo_y = static_cast<core::Index>(read_value<std::uint32_t>(source));
             block.halo_z = static_cast<core::Index>(read_value<std::uint32_t>(source));
             block.level = static_cast<core::Index>(read_value<std::uint32_t>(source));
+            check_state_count(block.offset_x, kStateMaxGridExtent, "block offset x");
+            check_state_count(block.offset_y, kStateMaxGridExtent, "block offset y");
+            check_state_count(block.offset_z, kStateMaxGridExtent, "block offset z");
+            check_state_count(block.nx, kStateMaxGridExtent, "block extent x");
+            check_state_count(block.ny, kStateMaxGridExtent, "block extent y");
+            check_state_count(block.nz, kStateMaxGridExtent, "block extent z");
+            check_state_count(block.halo_x, kStateMaxGridExtent, "block halo x");
+            check_state_count(block.halo_y, kStateMaxGridExtent, "block halo y");
+            check_state_count(block.halo_z, kStateMaxGridExtent, "block halo z");
+            check_state_count(block.level, kStateMaxLevelClocks, "block level");
             const std::uint32_t block_periodic = read_value<std::uint32_t>(source);
             block.periodic_x = (block_periodic & 1u) != 0;
             block.periodic_y = (block_periodic & 2u) != 0;
@@ -265,6 +332,7 @@ namespace opencal::io
             header.blocks.push_back(block);
         }
         const std::uint32_t level_clock_count = read_value<std::uint32_t>(source);
+        check_state_count(level_clock_count, kStateMaxLevelClocks, "level clock count");
         header.level_clocks.clear();
         header.level_clocks.reserve(level_clock_count);
         for (std::uint32_t index = 0; index < level_clock_count; ++index)
@@ -277,14 +345,15 @@ namespace opencal::io
         }
     }
 
-    inline StateHeader read_state_header(StateSource &source)
+    inline StateHeader read_state_header(StateSource &source,
+                                         std::uint64_t max_blocks = kStateMaxBlocks)
     {
         const std::uint64_t magic = read_value<std::uint64_t>(source);
         if (magic != kStateMagic)
             throw std::runtime_error("state codec: bad magic");
         StateHeader header;
         header.version = read_value<std::uint32_t>(source);
-        read_state_header_fields(source, header);
+        read_state_header_fields(source, header, max_blocks);
         return header;
     }
 

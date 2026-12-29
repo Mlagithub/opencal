@@ -1,6 +1,7 @@
 #include <OpenCAL/observers/statistics_convergence_monitor.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
@@ -61,9 +62,9 @@ namespace opencal::observers
                 const core::real_t ux = view->ux(idx);
                 const core::real_t uy = view->uy(idx);
                 const core::real_t uz = view->uz(idx);
-                local_sum += 0.5 * (ux * ux + uy * uy + uz * uz);
+                local_sum += 0.5 * (ux * ux + uy * uy + uz * uz) * sample.volume_weight;
             }
-            local_count += static_cast<core::real_t>(n);
+            local_count += static_cast<core::real_t>(n) * sample.volume_weight;
         }
 
         // 2. Global reduction: energy sum, fluid count and the missing-view flag
@@ -138,11 +139,15 @@ namespace opencal::observers
             csv::append_value(csv_row_, static_cast<double>(rel_std));
             csv_row_ += '\n';
             csv_file_.write(csv_row_.data(), static_cast<std::streamsize>(csv_row_.size()));
+            ASSERT_ENSURE(csv_file_.good(), FileWriteError, "StatisticsConvergenceMonitor",
+                          "failed to write CSV row at step " + std::to_string(step));
             if (++csv_rows_since_flush_ >= csv::kFlushEveryRows)
             {
                 OPENCAL_TRACE("StatisticsConvergenceMonitor: flush after ", csv::kFlushEveryRows,
                               " row(s)");
                 csv_file_.flush();
+                ASSERT_ENSURE(csv_file_.good(), FileWriteError, "StatisticsConvergenceMonitor",
+                              "failed to flush CSV output");
                 csv_rows_since_flush_ = 0;
             }
         }

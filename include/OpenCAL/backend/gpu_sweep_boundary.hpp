@@ -15,12 +15,14 @@
 #ifdef OPENCAL_ENABLE_CUDA
 
 #include <OpenCAL/backend/gpu_boundary.cuh>
+#include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <cuda_runtime.h>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace opencal::backend
@@ -69,8 +71,11 @@ namespace opencal::backend
                 cudaError_t launch_err = cudaGetLastError();
                 if (launch_err != cudaSuccess)
                 {
-                    OPENCAL_ERROR("GpuBoundarySweep: launcher ", i,
-                                  " failed: ", cudaGetErrorString(launch_err));
+                    // A boundary kernel that never launched leaves the wall or
+                    // inlet unwritten; continuing would silently produce a
+                    // physically wrong step, so this is a device failure.
+                    throw DeviceError("GpuBoundarySweep: launcher " + std::to_string(i) +
+                                      " failed: " + cudaGetErrorString(launch_err));
                 }
             }
         }

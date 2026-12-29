@@ -94,6 +94,20 @@ namespace opencal::pipeline
         /// enter the next collective check.
         void clear_pending_stability();
 
+        /// Force the deferred cross-rank stability reduction now.
+        ///
+        /// Every rank must call it at the same point (it is a collective when a
+        /// reduction is pending).  Returns false when the reduced mask is
+        /// non-zero; the crash and rollback handlers have then already run.
+        bool flush_pending_stability();
+
+        /// True once a step or pending reduction failed on a non-zero stability
+        /// mask.  Cleared at the next step entry, on restore and on success.
+        bool stability_failed() const
+        {
+            return stability_failed_;
+        }
+
         PerformanceRegistry &perf_registry()
         {
             return perf_registry_;
@@ -135,6 +149,7 @@ namespace opencal::pipeline
 
         bool last_step_committed_ = true;
         std::uint64_t last_error_mask_ = 0;
+        bool stability_failed_ = false;
     };
 
 } // namespace opencal::pipeline

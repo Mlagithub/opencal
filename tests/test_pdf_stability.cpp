@@ -55,6 +55,7 @@ namespace opencal::scheme
             int crash_calls = 0;
             int rollback_calls = 0;
             core::Index handler_step = 0;
+            bool stability_failed = false;
         };
 
         StabilityOutcome run_until_rejected(bool mpi_enabled, core::Index interval,
@@ -91,6 +92,7 @@ namespace opencal::scheme
                 {
                     outcome.completed = false;
                     outcome.exit_step = scheme.step_index();
+                    outcome.stability_failed = scheme.stability_failed();
                     return outcome;
                 }
             }
@@ -110,6 +112,7 @@ namespace opencal::scheme
             EXPECT_EQ(outcome.crash_mask, kInjectedMask);
             EXPECT_EQ(outcome.rollback_calls, 1);
             EXPECT_EQ(outcome.handler_step, kInjectedStep);
+            EXPECT_TRUE(outcome.stability_failed);
         }
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -133,6 +136,7 @@ namespace opencal::scheme
                 EXPECT_EQ(outcome.crash_mask, kInjectedMask);
                 EXPECT_EQ(outcome.rollback_calls, 1);
                 EXPECT_EQ(outcome.handler_step, expected_step);
+                EXPECT_TRUE(outcome.stability_failed);
             }
 
         } // namespace
@@ -215,6 +219,44 @@ namespace opencal::scheme
             EXPECT_EQ(scheme.step_index(), kInjectedStep + kIntervalTen);
             EXPECT_EQ(crash_calls, 0);
             EXPECT_EQ(rollback_calls, 0);
+            EXPECT_FALSE(scheme.stability_failed());
+        }
+
+        TEST(MpiStability, FlushPendingFailureReportsStabilityFailure)
+        {
+            const auto &mpi = ensure_mpi();
+            if (mpi.size() != 2)
+                GTEST_SKIP() << "run this case through mpiexec -n 2";
+
+            pipeline::PerformanceRegistry perf;
+            PdfScheme scheme(perf);
+            auto sweep = std::make_shared<ScriptedStabilitySweep>();
+            sweep->inject_ = mpi.rank() == 1;
+            sweep->inject_step_ = kInjectedStep;
+            scheme.add_sweep(SweepPhase::InnerCollision, sweep, "scripted-stability");
+            scheme.set_mpi_enabled(true);
+            scheme.set_stability_check_interval(kIntervalTen);
+
+            int crash_calls = 0;
+            int rollback_calls = 0;
+            scheme.set_crash_handler([&](std::uint64_t) { ++crash_calls; });
+            scheme.set_rollback_handler([&]() { ++rollback_calls; });
+
+            // The injected error stays pending because the check interval is
+            // ten steps; forcing the reduction must report it and mark the
+            // scheme as stability-failed so the driver reports Diverged.
+            for (int step = 0; step < static_cast<int>(kInjectedStep) + 1; ++step)
+                ASSERT_TRUE(execute_one_step(scheme));
+            EXPECT_FALSE(scheme.flush_pending_stability());
+            EXPECT_TRUE(scheme.stability_failed());
+            EXPECT_EQ(crash_calls, 1);
+            EXPECT_EQ(rollback_calls, 1);
+
+            // A later clean step and reduction clear the flag.
+            sweep->inject_ = false;
+            ASSERT_TRUE(execute_one_step(scheme));
+            EXPECT_TRUE(scheme.flush_pending_stability());
+            EXPECT_FALSE(scheme.stability_failed());
         }
 
         TEST(MpiStability, RestoreResetsCheckCadence)
@@ -255,6 +297,7 @@ namespace opencal::scheme
                 {
                     outcome.completed = false;
                     outcome.exit_step = scheme.step_index();
+                    outcome.stability_failed = scheme.stability_failed();
                     break;
                 }
             }

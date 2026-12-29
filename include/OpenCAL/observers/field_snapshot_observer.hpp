@@ -57,10 +57,17 @@ namespace opencal::observers
         std::vector<SampleTarget> targets_;
         /// 本进程输出的身份基准（rank / distributed / multi_block）。
         naming::PieceKey output_base_;
+        /// 细层通道的身份基准：每层各自判断是否需要块号后缀。
+        naming::PieceKey fine_output_base_;
         /// PVTI 需要的全局拓扑，配置期从装配体取一次。
         SnapshotLayout layout_;
+        /// Fine-level layout of a composite grid (empty for a uniform run).
+        SnapshotLayout fine_layout_;
+        /// True when the run has a static fine level; snapshots then write the
+        /// fine blocks to a second channel with the refined spacing.
+        bool composite_ = false;
         /// Physical spacing reported in the VTK header.
-        core::real_t dx_ = 1, dy_ = 1, dz_ = 1;
+        core::real_t spacing_x_ = 1, spacing_y_ = 1, spacing_z_ = 1;
         /// Zero-padding width, derived from Execution.MaxSteps.
         int index_width_ = 8;
     };

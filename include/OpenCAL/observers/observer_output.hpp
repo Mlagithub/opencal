@@ -18,8 +18,9 @@
 
 namespace opencal
 {
+    struct Config;
     struct SimulationAssembly;
-}
+} // namespace opencal
 
 namespace opencal::observers
 {
@@ -58,6 +59,36 @@ namespace opencal::observers
         };
         /// 全局一致的 piece 清单（来自分解拓扑）。
         std::vector<Piece> pieces;
+    };
+
+    /// Structured content of the run manifest (metadata.yaml).
+    ///
+    /// Every field is the value the run actually used, not a re-derivation
+    /// from the YAML: a manifest that disagrees with the simulation is worse
+    /// than no manifest at all.  Strings are YAML-escaped when rendered.
+    struct RunManifestInfo
+    {
+        core::Index nx = 0, ny = 0, nz = 0;
+        double Re = 0.0;
+        double tau = 0.0;
+        double omega = 0.0;
+        std::string representation;
+        std::string lattice;
+        std::string backend;
+        std::array<double, 3> body_force{0.0, 0.0, 0.0};
+        bool refinement_enabled = false;
+        int refinement_levels = 1;
+        int refinement_ratio = 2;
+        std::array<double, 3> refinement_min{0.0, 0.0, 0.0};
+        std::array<double, 3> refinement_max{0.0, 0.0, 0.0};
+        double refinement_tau = 0.0;
+        /// Fine-level global grid of the static hierarchy (zero when uniform).
+        core::Index fine_nx = 0, fine_ny = 0, fine_nz = 0;
+        /// Refinement box resolved to coarse-grid indices `[min, max)`.
+        std::array<int, 3> coarse_min{0, 0, 0};
+        std::array<int, 3> coarse_max{0, 0, 0};
+        /// Terminal run state the manifest describes (RunStatus name).
+        std::string status = "Completed";
     };
 
     /**
@@ -111,10 +142,7 @@ namespace opencal::observers
          *
          * @param name  Channel name (used as filename stem).
          * @param ext   File extension ("csv", "vti", "bin").
-         * @param columns  Column names (for CSV channels).
          */
-        void register_csv(const std::string &name, const std::vector<std::string> &columns);
-
         void register_vti(const std::string &name);
 
         // =========================================================================
@@ -162,6 +190,10 @@ namespace opencal::observers
         bool write_manifest(core::Index Nx = 0, core::Index Ny = 0, core::Index Nz = 0,
                             double Re = 0, double tau = 0);
 
+        /// Structured manifest: same file, with the physical configuration and
+        /// refinement description the run actually used.
+        bool write_manifest(const RunManifestInfo &info);
+
         // =========================================================================
         // Query
         // =========================================================================
@@ -180,8 +212,7 @@ namespace opencal::observers
         };
 
         /// 元数据文本：渲染在主线程完成，任务只写字节。
-        std::string render_manifest(core::Index Nx, core::Index Ny, core::Index Nz, double Re,
-                                    double tau) const;
+        std::string render_manifest(const RunManifestInfo &info) const;
 
         std::string output_dir_;
         std::map<std::string, Channel> channels_;
@@ -191,7 +222,12 @@ namespace opencal::observers
 
     /// Write the end-of-run manifest for the primary macro block, when present.
     /// Keeps output bookkeeping out of the Simulation facade.
+    /// `config` carries the resolved physical configuration (Re, backend,
+    /// representation, body force, refinement); pass nullptr when only the
+    /// assembly is known (library-level tests).  `status` is the terminal run
+    /// state recorded in the manifest.
     void write_run_manifest(const SimulationAssembly &sim, const std::string &output_dir,
-                            const std::string &channel = "field");
+                            const std::string &channel = "field", const Config *config = nullptr,
+                            const std::string &status = "Completed");
 
 } // namespace opencal::observers

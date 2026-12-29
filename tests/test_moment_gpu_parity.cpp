@@ -2067,12 +2067,12 @@ Zones: []
                 restart_params.load(restart_cfg.string());
 
                 auto reference = Simulation::init(ref_params.view(), "ckpt_case", ref_out.string());
-                ASSERT_TRUE(reference.run_to(12));
+                ASSERT_EQ(reference.run_to(12), RunStatus::Completed);
 
                 {
                     auto work =
                         Simulation::init(work_params.view(), "ckpt_case", work_out.string());
-                    ASSERT_TRUE(work.run_to(5));
+                    ASSERT_EQ(work.run_to(5), RunStatus::Completed);
                     if (via_pipeline)
                     {
                         ASSERT_TRUE(
@@ -2090,7 +2090,7 @@ Zones: []
                     Simulation::init(restart_params.view(), "ckpt_case", work_out.string());
                 EXPECT_EQ(restarted.assembly().driver->current_step(), static_cast<core::Index>(5));
                 EXPECT_EQ(restarted.assembly().driver->current_parity(), 1);
-                ASSERT_TRUE(restarted.run_to(12));
+                ASSERT_EQ(restarted.run_to(12), RunStatus::Completed);
 
                 reference.assembly().scheme->sync_host_state();
                 restarted.assembly().scheme->sync_host_state();

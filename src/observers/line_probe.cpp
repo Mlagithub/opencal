@@ -59,11 +59,14 @@ namespace opencal::observers
         for (std::size_t ti = 0; ti < targets_.size(); ++ti)
         {
             auto &target = targets_[ti];
+            const int scale = target.refinement_scale;
             auto nodes = sampling.collect_nodes(
                 target,
                 [&](int global_x, int global_y, int global_z)
                 {
-                    const std::array<int, 3> c{global_x, global_y, global_z};
+                    std::array<int, 3> c{global_x, global_y, global_z};
+                    for (int &coordinate : c)
+                        coordinate /= scale;
                     const auto axis = static_cast<std::size_t>(spec.axis);
                     if (static_cast<core::Index>(c[axis]) < first ||
                         static_cast<core::Index>(c[axis]) > last)
@@ -100,7 +103,7 @@ namespace opencal::observers
             views.push_back(sampling.live_macro(target));
 
         std::vector<core::real_t> vals;
-        vals.reserve(samples_.size() * 3);
+        vals.reserve(samples_.size() * 4);
         for (const auto &sample : samples_)
         {
             const auto &view = views[sample.target];
@@ -109,6 +112,7 @@ namespace opencal::observers
             vals.push_back(view->rho(sample.node));
             vals.push_back(view->ux(sample.node));
             vals.push_back(view->uy(sample.node));
+            vals.push_back(view->uz(sample.node));
         }
         return vals;
     }
@@ -127,14 +131,19 @@ namespace opencal::observers
         for (const auto &target : targets_)
             views.push_back(sampling.live_macro(target));
 
+        // A step with any missing macro view is dropped as a whole, matching
+        // compute(): writing only the blocks that happened to be available
+        // would silently produce a line with holes.
+        for (const auto &view : views)
+            if (!view)
+                return;
+
         // 整条线的所有行攒进同一块缓冲区再一次写出：逐行流插入会让每个值都走
         // 一遍格式化状态机，这条线越长开销越明显。
         row_.clear();
         for (const auto &sample : samples_)
         {
             const auto &view = views[sample.target];
-            if (!view)
-                continue;
             const core::LatticeIndex cell =
                 sampling.to_global(targets_[sample.target], sample.node);
             csv::append_int(row_, step);
@@ -150,6 +159,8 @@ namespace opencal::observers
             csv::append_value(row_, view->ux(sample.node));
             csv::append_separator(row_);
             csv::append_value(row_, view->uy(sample.node));
+            csv::append_separator(row_);
+            csv::append_value(row_, view->uz(sample.node));
             row_ += '\n';
         }
         flush_rows();

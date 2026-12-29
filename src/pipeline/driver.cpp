@@ -27,17 +27,30 @@ namespace opencal::pipeline
         // the step that detected divergence.
         if (!scheme.step_completed())
         {
-            if (diverged())
+            if (scheme.stability_failed() || diverged())
             {
                 OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
-                return {false, StopReason::Diverged};
+                return {false, StopReason::Diverged, RunStatus::Diverged};
             }
             if (converged())
             {
                 OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
-                return {false, StopReason::Converged};
+                return {false, StopReason::Converged, RunStatus::Converged};
             }
-            return {false, StopReason::None};
+            return {false, StopReason::None, RunStatus::StepRejected};
+        }
+
+        // A deferred cross-rank stability reduction must run before anything
+        // publishes this step (observers, snapshots, checkpoints), otherwise an
+        // error found on a non-check step could reach the output set unnoticed.
+        // The reduction is collective, so it is only paid on steps that actually
+        // schedule an observer.
+        if (has_scheduled_observer(scheme.step_index()) && !scheme.flush_pending_stability())
+        {
+            // A failed reduction means the reduced stability mask was non-zero:
+            // that is a numerical divergence, not a rejected input.
+            OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(scheme.step_index()));
+            return {false, StopReason::Diverged, RunStatus::Diverged};
         }
 
         step_ = scheme.step_index();
@@ -47,14 +60,14 @@ namespace opencal::pipeline
         if (diverged())
         {
             OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
-            return {true, StopReason::Diverged};
+            return {true, StopReason::Diverged, RunStatus::Diverged};
         }
         if (converged())
         {
             OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
-            return {true, StopReason::Converged};
+            return {true, StopReason::Converged, RunStatus::Converged};
         }
-        return {true, StopReason::None};
+        return {true, StopReason::None, RunStatus::Completed};
     }
 
     void Driver::configure_levels(const domain::BlockForest &forest,
@@ -178,11 +191,15 @@ namespace opencal::pipeline
                 const core::Index substeps = core::Index(1) << static_cast<unsigned>(plan.level);
                 for (core::Index substep = 0; substep < substeps; ++substep)
                 {
-                    // Fine substeps see the coarse state interpolated to their own
-                    // physical time: substep k starts at (k+1)/substeps of the
-                    // coarse step.
+                    // A fine substep starts from the coarse state at its own
+                    // physical time: substep k starts at k/substeps of the
+                    // coarse step, so the last substep ends exactly where the
+                    // coarse level is.  Starting one half-step ahead instead
+                    // would add an extra coarse increment to every fine
+                    // substep (a uniform body force would accelerate the fine
+                    // interface by half a step per step).
                     if (plan.level > 0 && level_before_substep_)
-                        level_before_substep_(plan.level, static_cast<int>(substep + 1),
+                        level_before_substep_(plan.level, static_cast<int>(substep),
                                               static_cast<int>(substeps));
                     if (!run_scheme_step(*plan.scheme))
                     {
@@ -206,17 +223,38 @@ namespace opencal::pipeline
 
         if (!completed)
         {
-            if (diverged())
+            bool stability_failed = false;
+            for (const LevelPlan &plan : levels_)
+                stability_failed = stability_failed || plan.scheme->stability_failed();
+            if (stability_failed || diverged())
             {
                 OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
-                return {false, StopReason::Diverged};
+                return {false, StopReason::Diverged, RunStatus::Diverged};
             }
             if (converged())
             {
                 OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
-                return {false, StopReason::Converged};
+                return {false, StopReason::Converged, RunStatus::Converged};
             }
-            return {false, StopReason::None};
+            return {false, StopReason::None, RunStatus::StepRejected};
+        }
+
+        // Every level must reduce its deferred stability mask before the step
+        // is published: a fine level that only checks every N steps would
+        // otherwise hand an unreduced state to the observers and the checkpoint.
+        if (has_scheduled_observer(level_clocks_.front().step))
+        {
+            for (const LevelPlan &plan : levels_)
+            {
+                if (!plan.scheme->flush_pending_stability())
+                {
+                    // The reduced mask was non-zero: report the numerical
+                    // divergence rather than an unclassified rejected step.
+                    OPENCAL_ERROR("DIVERGED at step ",
+                                  static_cast<long long>(level_clocks_.front().step));
+                    return {false, StopReason::Diverged, RunStatus::Diverged};
+                }
+            }
         }
 
         step_ = level_clocks_.front().step;
@@ -226,14 +264,24 @@ namespace opencal::pipeline
         if (diverged())
         {
             OPENCAL_ERROR("DIVERGED at step ", static_cast<long long>(step_));
-            return {true, StopReason::Diverged};
+            return {true, StopReason::Diverged, RunStatus::Diverged};
         }
         if (converged())
         {
             OPENCAL_INFO("Converged at step ", static_cast<long long>(step_));
-            return {true, StopReason::Converged};
+            return {true, StopReason::Converged, RunStatus::Converged};
         }
-        return {true, StopReason::None};
+        return {true, StopReason::None, RunStatus::Completed};
+    }
+
+    bool Driver::has_scheduled_observer(core::Index step) const
+    {
+        for (const auto &obs : observers_)
+        {
+            if (obs->should_execute(step))
+                return true;
+        }
+        return false;
     }
 
     void Driver::notify_observers(core::Index step, int parity)

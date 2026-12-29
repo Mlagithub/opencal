@@ -89,6 +89,8 @@ namespace opencal
         std::vector<communication::MpiBlockInfo> fine_local_blocks;
         /// Relaxation rate of the refined level.
         core::real_t fine_omega = 0;
+        /// Refinement ratio of the static hierarchy (1 for uniform runs).
+        int refinement_ratio = 1;
 
         // Material data owned by the compile transaction, moved into the assembly
         // when compilation finishes.  Per-block nodes resolve their zone through

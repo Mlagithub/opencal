@@ -137,6 +137,29 @@ namespace opencal::core
         virtual void reset_error_mask()
         {
         }
+
+        /// Force the deferred cross-rank stability reduction now.
+        ///
+        /// A scheme that reduces its stability mask only every N steps keeps
+        /// local findings pending in between.  Before a step is published
+        /// (observers, snapshots, checkpoints) or the run is finalized, the
+        /// driver calls this so a pending error cannot slip past the end of the
+        /// run.  The call is collective across ranks and returns false when the
+        /// reduction finds an error (the scheme has already run its crash and
+        /// rollback handlers).  Schemes without deferred checks return true.
+        virtual bool flush_pending_stability()
+        {
+            return true;
+        }
+
+        /// True when the most recent step (or the pending reduction) was rejected
+        /// by the stability mask rather than by a commit refusal.  A driver uses
+        /// this to report Diverged instead of StepRejected; the mask is a
+        /// numerical failure, not an invalid input.
+        virtual bool stability_failed() const
+        {
+            return false;
+        }
     };
 
 } // namespace opencal::core

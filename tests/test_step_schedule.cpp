@@ -169,12 +169,17 @@ namespace opencal
             auto first = driver.execute_step(scheme);
             EXPECT_TRUE(first.advanced);
             EXPECT_EQ(first.reason, StopReason::None);
+            EXPECT_FALSE(first.terminal());
+            EXPECT_EQ(first.status, RunStatus::Completed);
             EXPECT_EQ(driver.current_step(), 1u);
             EXPECT_EQ(driver.current_parity(), 1);
 
             // A scheme that rejects the Swap must not publish a step.
             scheme.committed = false;
-            EXPECT_FALSE(driver.execute_step(scheme).advanced);
+            auto rejected = driver.execute_step(scheme);
+            EXPECT_FALSE(rejected.advanced);
+            EXPECT_TRUE(rejected.terminal());
+            EXPECT_EQ(rejected.status, RunStatus::StepRejected);
             EXPECT_EQ(driver.current_step(), 1u);
         }
 
@@ -192,6 +197,17 @@ namespace opencal
             auto outcome = driver.execute_step(scheme);
             EXPECT_TRUE(outcome.advanced);
             EXPECT_EQ(outcome.reason, StopReason::Converged);
+            EXPECT_TRUE(outcome.terminal());
+            EXPECT_EQ(outcome.status, RunStatus::Converged);
+
+            // The stop reason and the terminal status must agree; the driver is
+            // the single source both the facade and the CLI read.
+            bool diverged = false;
+            driver.set_stop_conditions([] { return false; }, [&] { return diverged; });
+            diverged = true;
+            auto diverged_outcome = driver.execute_step(scheme);
+            EXPECT_EQ(diverged_outcome.reason, StopReason::Diverged);
+            EXPECT_EQ(diverged_outcome.status, RunStatus::Diverged);
         }
 
         TEST(StepSchedule, PdfSchemeIsAStepScheme)

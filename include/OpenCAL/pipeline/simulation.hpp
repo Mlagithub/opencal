@@ -10,6 +10,7 @@
 
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -62,17 +63,46 @@ namespace opencal
             return output_dir_;
         }
 
-        /// Advance exactly one step.  Returns false when a stop condition
-        /// fires (divergence / convergence) or the assembly is not ready.
+        /// Advance exactly one step.  Returns false once the run reached a
+        /// terminal state (stop condition, rejected step, cancellation or a
+        /// device failure); `status()` then names that state.  An exception
+        /// escaping the step is classified into `status()` before it is
+        /// rethrown, so both the exception and `status()` name the failure.
         bool step();
 
-        /// Advance until `target_step` committed steps have run, or a stop
-        /// condition fires.  This is the library entry point for staged runs
-        /// (checkpointing, in-process analysis, custom drivers).
-        bool run_to(core::Index target_step);
+        /// Advance until `target_step` committed steps have run, or a terminal
+        /// state is reached.  Returns the terminal state; Completed means the
+        /// target was reached without a stop condition.  This is the library
+        /// entry point for staged runs (checkpointing, in-process analysis,
+        /// custom drivers).  Exceptions from `step()` propagate unchanged.
+        RunStatus run_to(core::Index target_step);
 
-        /// initialize() + advance until Execution.MaxSteps or a stop.
-        void run();
+        /// Advance until Execution.MaxSteps, finalize and report.  Returns the
+        /// terminal state the CLI maps to its exit code.  Unlike `step()`, this
+        /// entry point never lets a step, I/O or device exception escape: it is
+        /// classified into the returned RunStatus and `finalize()` still runs so
+        /// queued outputs are drained and the manifest is written.
+        RunStatus run();
+
+        /// Ask the run to stop at the next step boundary.  The next step()
+        /// records RunStatus::Cancelled and returns false.
+        void request_cancel()
+        {
+            cancel_requested_ = true;
+        }
+
+        /// True once the run reached a terminal state.
+        bool has_status() const
+        {
+            return status_.has_value();
+        }
+
+        /// Terminal state of the run; Completed while the run may still
+        /// advance (check has_status()).
+        RunStatus status() const
+        {
+            return status_.value_or(RunStatus::Completed);
+        }
 
         /// 收尾：观察器 finalize → 排空 IO 队列 → 断点保留策略清理。
         /// run() 会调用它；分段驱动（step()/run_to()）的调用方也应显式调用，
@@ -111,8 +141,9 @@ namespace opencal
          *
          * @param num_nodes  Total lattice nodes (active).
          * @param steps      Total time steps executed.
+         * @param status     Terminal run state the summary reports.
          */
-        void report(core::Index num_nodes, core::Index steps) const;
+        void report(core::Index num_nodes, core::Index steps, RunStatus status) const;
 
         Config config_;
         std::string output_dir_;
@@ -122,6 +153,11 @@ namespace opencal
         /// 空文件。
         bool finalized_ = false;
         bool finalize_ok_ = true;
+        /// Terminal state once the run stopped; empty while steps may advance.
+        /// Written only by step() (or by run() when an exception classified a
+        /// terminal state), so every caller observes the same verdict.
+        std::optional<RunStatus> status_;
+        bool cancel_requested_ = false;
     };
 
 } // namespace opencal

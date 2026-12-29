@@ -1539,6 +1539,15 @@ namespace opencal::scheme
             return scheduler_.last_error_mask();
         }
 
+        bool flush_pending_stability() override
+        {
+            return scheduler_.flush_pending_stability();
+        }
+        bool stability_failed() const override
+        {
+            return scheduler_.stability_failed();
+        }
+
         void set_crash_handler(std::function<void(std::uint64_t)> dump_fn)
         {
             scheduler_.set_crash_handler(std::move(dump_fn));

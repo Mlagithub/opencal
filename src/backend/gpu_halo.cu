@@ -12,6 +12,11 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/lattice_slot.hpp>
+#include <OpenCAL/core/run_status.hpp>
+
+#include <cuda_runtime.h>
+
+#include <string>
 
 namespace opencal::communication
 {
@@ -19,7 +24,17 @@ namespace opencal::communication
     namespace
     {
         constexpr int kThreads = 256;
-    }
+
+        /// A halo kernel that failed to launch leaves the exchange buffer
+        /// untouched; report it as a device failure instead of letting the
+        /// step continue on stale halo data.
+        void check_halo_launch(cudaError_t status, const char *what)
+        {
+            if (status != cudaSuccess)
+                throw DeviceError(std::string("gpu halo: ") + what + ": " +
+                                  cudaGetErrorString(status));
+        }
+    } // namespace
 
     // ============================================================================
     //  launch_pack_halo_kernel
@@ -147,8 +162,9 @@ namespace opencal::communication
                 <<<blocks, kThreads, 0, stream>>>(d_nodes, n, d_pdfs, d_send, n_total, q, parity);
             break;
         default:
-            break;
+            return;
         }
+        check_halo_launch(cudaGetLastError(), "halo pack launch");
     }
 
     void launch_halo_unpack(LatticeTag tag, const core::Index *d_nodes, core::Index n,
@@ -171,8 +187,9 @@ namespace opencal::communication
                 d_nodes, n, d_recv, d_pdfs, d_macro, n_total, q, parity);
             break;
         default:
-            break;
+            return;
         }
+        check_halo_launch(cudaGetLastError(), "halo unpack launch");
     }
 
 } // namespace opencal::communication

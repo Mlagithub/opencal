@@ -386,9 +386,7 @@ namespace opencal::io
                 throw std::runtime_error("PdfStateCodec: scalar field count mismatch");
             for (std::uint32_t index = 0; index < scalar_count; ++index)
             {
-                const auto name_size = read_value<std::uint32_t>(source);
-                std::string name(name_size, '\0');
-                source.read(name.data(), name.size());
+                const std::string name = read_state_name(source);
                 auto it = scalars_->find(name);
                 if (it == scalars_->end())
                     throw std::runtime_error("PdfStateCodec: unknown scalar field '" + name + "'");

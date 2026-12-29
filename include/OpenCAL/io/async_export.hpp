@@ -33,8 +33,9 @@ namespace opencal::io
      *   - 普通通道：任务写互不相同的文件，完成顺序不影响内容；
      *   - 保序通道：单个线程按提交顺序执行，供追加型产物（能谱的
      *     `Step,Shell,Energy` 行）使用，保证同一输入两次运行的文件逐字节相同。
-     *     保序通道不看负载阈值也不受在途上限约束：一旦某一步的行已经排队，后一步
-     *     的行插到它前面就会破坏可复现性。
+     *     保序通道不看负载阈值，也不能回退到调用线程同步写：一旦某一步的行已经
+     *     排队，后一步的行插到它前面就会破坏可复现性。它与普通通道共用同一份
+     *     在途字节预算：超预算时提交方等待预算回落，而不是让 staging 无限增长。
      *
      * 负载阈值：小于阈值的普通任务在调用线程同步执行，小 CSV 这类写入不值得付排队
      * 与唤醒的开销。`num_threads == 0` 表示完全同步：所有任务都在调用线程执行。
@@ -84,6 +85,7 @@ namespace opencal::io
             }
             work_cv_.notify_all();
             group_cv_.notify_all();
+            done_cv_.notify_all();
             for (auto &worker : pool_workers_)
                 if (worker.joinable())
                     worker.join();
@@ -98,6 +100,9 @@ namespace opencal::io
                 OPENCAL_ERROR("AsyncExportQueue: destroyed without drain(); the "
                               "recorded write failure was never reported");
             }
+            if (dropped_.load() > 0)
+                OPENCAL_WARN("AsyncExportQueue: ", dropped_.load(),
+                             " artifact(s) submitted after shutdown were dropped");
         }
 
         AsyncExportQueue(const AsyncExportQueue &) = delete;
@@ -357,6 +362,11 @@ namespace opencal::io
             std::lock_guard<std::mutex> lock(mutex_);
             return pending_bytes_;
         }
+        /// 停止后提交而被丢弃的产物数（正常运行时为 0）。
+        std::uint64_t dropped_tasks() const
+        {
+            return dropped_.load();
+        }
 
       private:
         struct Item
@@ -413,18 +423,49 @@ namespace opencal::io
             const ArtifactClass cls = item.cls;
             bool queued = false;
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                // 保序通道既不看阈值也不受在途上限约束：小行一旦绕过队列直接写，
-                // 或大行被拉到调用线程写，都会插到已排队的行之前，同输入两次运行
-                // 就不再是同一份文件。
-                const bool below_threshold = !ordered && payload < threshold_;
-                const bool over_budget = !ordered && pending_bytes_ + payload > max_pending_bytes_;
-                if (!below_threshold && !over_budget)
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (stop_)
                 {
-                    lane(use_ordered_lane(ordered)).push(std::move(item));
-                    ++pending_;
-                    pending_bytes_ += payload;
-                    queued = true;
+                    ++dropped_;
+                    return;
+                }
+                if (ordered)
+                {
+                    // 保序任务不能像普通任务那样回退到调用线程：那会插到已经排队
+                    // 的行前面。它同样受在途字节上限约束，超限时等待预算回落；
+                    // 单份负载本身超过整个预算时，在队列空闲后放行，避免死锁。
+                    done_cv_.wait(lock,
+                                  [&]
+                                  {
+                                      return stop_ ||
+                                             pending_bytes_ + payload <= max_pending_bytes_ ||
+                                             (pending_bytes_ == 0 && payload > max_pending_bytes_);
+                                  });
+                    if (!stop_)
+                    {
+                        lane(true).push(std::move(item));
+                        ++pending_;
+                        pending_bytes_ += payload;
+                        queued = true;
+                    }
+                    else
+                    {
+                        ++dropped_;
+                    }
+                }
+                else
+                {
+                    // 普通通道：小任务在调用线程同步执行，超预算的任务也回退到
+                    // 调用线程，既不丢数据也不占更多 staging 内存。
+                    const bool below_threshold = payload < threshold_;
+                    const bool over_budget = pending_bytes_ + payload > max_pending_bytes_;
+                    if (!below_threshold && !over_budget)
+                    {
+                        lane(use_ordered_lane(false)).push(std::move(item));
+                        ++pending_;
+                        pending_bytes_ += payload;
+                        queued = true;
+                    }
                 }
             }
 
@@ -703,6 +744,7 @@ namespace opencal::io
         std::atomic<std::uint64_t> inline_{0};
         std::atomic<std::uint64_t> inline_bytes_{0};
         std::atomic<std::uint64_t> queued_{0};
+        std::atomic<std::uint64_t> dropped_{0};
     };
 
 } // namespace opencal::io

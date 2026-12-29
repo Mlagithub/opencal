@@ -178,6 +178,14 @@ namespace opencal::scheme
         {
             return scheduler_.last_error_mask();
         }
+        bool flush_pending_stability() override
+        {
+            return scheduler_.flush_pending_stability();
+        }
+        bool stability_failed() const override
+        {
+            return scheduler_.stability_failed();
+        }
 
         // =========================================================================
         // Registration — one entry point, phase-mapped

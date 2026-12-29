@@ -234,6 +234,56 @@ namespace opencal
         Converged
     };
 
+    /// Terminal state of one run.  The driver's StepOutcome is the only place
+    /// that decides a terminal state; the facade, the run manifest and the CLI
+    /// exit code all derive from it instead of re-deriving success from "no
+    /// exception was thrown".
+    enum class RunStatus : std::uint8_t
+    {
+        /// Reached the requested step count without a stop condition.
+        Completed,
+        /// A convergence monitor declared the run converged.
+        Converged,
+        /// The solution left the stable range or became non-finite.
+        Diverged,
+        /// A step was refused at its commit point (stability check or rollback)
+        /// without a divergence verdict.
+        StepRejected,
+        /// A device kernel launch or device runtime call failed.
+        DeviceError,
+        /// Output, checkpoint or manifest I/O failed.
+        IoError,
+        /// The case configuration or an argument was rejected before running.
+        InvalidInput,
+        /// The run stopped because the caller asked it to stop.
+        Cancelled,
+    };
+
+    /// Stable display name for a terminal run state.
+    inline const char *to_string(RunStatus status)
+    {
+        switch (status)
+        {
+        case RunStatus::Completed:
+            return "Completed";
+        case RunStatus::Converged:
+            return "Converged";
+        case RunStatus::Diverged:
+            return "Diverged";
+        case RunStatus::StepRejected:
+            return "StepRejected";
+        case RunStatus::DeviceError:
+            return "DeviceError";
+        case RunStatus::IoError:
+            return "IoError";
+        case RunStatus::InvalidInput:
+            return "InvalidInput";
+        case RunStatus::Cancelled:
+            return "Cancelled";
+        }
+        return "Unknown";
+    }
+
     // =============================================================================
     //  Sweep assembly phases (compile-time registration + timing buckets)
     // =============================================================================

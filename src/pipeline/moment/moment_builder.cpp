@@ -592,6 +592,12 @@ namespace opencal
                         ASSERT_ENSURE(dist != nullptr, ConfigValidationFailed,
                                       "ModelDefinition.blocks.name",
                                       "state factory did not create the declared block");
+                        // The manifest reads the relaxation time from the
+                        // assembly's resolved value: for Moment the engine omega
+                        // is the only place it is resolved, so record it here
+                        // instead of writing a diagnostic copy into the
+                        // distribution.
+                        assembly.resolved_tau = static_cast<double>(core::real_t(1) / state.omega);
                         auto &moment_state =
                             dist->template moment_state<dim, core::real_t, core::real_t>();
                         auto storage = moment_state.shared_storage();
@@ -1252,15 +1258,50 @@ namespace opencal
                 auto services = assembly.observation_services;
                 std::vector<observers::SampleTarget> samples =
                     observers::make_sample_targets(assembly, *services);
-                ASSERT_ENSURE(samples.size() == sim->num_local_blocks(), ConfigValidationFailed,
+                const std::size_t coarse_blocks = sim->num_local_blocks();
+                const std::size_t fine_blocks =
+                    assembly.fine_level != nullptr ? assembly.fine_level->blocks.size() : 0u;
+                ASSERT_ENSURE(samples.size() == coarse_blocks + fine_blocks, ConfigValidationFailed,
                               "SimulationAssembly",
                               "convergence targets do not match the local block count");
-                for (std::size_t local_block_index = 0; local_block_index < samples.size();
+                const observers::SamplingView sampling_view;
+                for (std::size_t local_block_index = 0; local_block_index < coarse_blocks;
                      ++local_block_index)
                 {
+                    auto &target = samples[local_block_index];
                     const auto &fluid_nodes =
                         sim->block(static_cast<int>(local_block_index)).update_nodes;
-                    samples[local_block_index].nodes.assign(fluid_nodes.begin(), fluid_nodes.end());
+                    if (!target.covered)
+                    {
+                        target.nodes.assign(fluid_nodes.begin(), fluid_nodes.end());
+                        continue;
+                    }
+                    // Composite grid: covered coarse cells belong to the fine
+                    // level and must not contribute to the residual.
+                    target.nodes.clear();
+                    for (const core::Index node : fluid_nodes)
+                    {
+                        const core::LatticeIndex cell = sampling_view.to_global(target, node);
+                        if (!target.covered->contains(cell))
+                            target.nodes.push_back(node);
+                    }
+                }
+                if (fine_blocks > 0)
+                {
+                    auto *fine_services = dynamic_cast<
+                        pipeline::moment::MomentObservationServices<Lattice, SgsModel> *>(
+                        assembly.fine_level->observation_services.get());
+                    ASSERT_ENSURE(fine_services != nullptr, ConfigValidationFailed,
+                                  "SimulationAssembly",
+                                  "the fine level has no moment observation services");
+                    for (std::size_t fine_index = 0; fine_index < fine_blocks; ++fine_index)
+                    {
+                        const auto &fluid_nodes = fine_services->engine()
+                                                      .block(static_cast<int>(fine_index))
+                                                      .update_nodes;
+                        samples[coarse_blocks + fine_index].nodes.assign(fluid_nodes.begin(),
+                                                                         fluid_nodes.end());
+                    }
                 }
                 pipeline::compile_convergence(spec, root, assembly, std::move(samples), output_dir,
                                               observations);
@@ -1341,26 +1382,50 @@ namespace opencal
             const dynamics::NormalizedPhysics &physics,
             const core::Vector<core::real_t, 3> &body_force, SgsModel sgs)
         {
+            if (!assembly.fine_level)
+                return pipeline::MomentAssembler<Lattice, SgsModel>(
+                           spec, root, model, prep, assembly, output_dir, observations, physics,
+                           body_force, sgs)
+                    .build();
+
+            using SchemeT = scheme::MomentScheme<Lattice, core::real_t, core::real_t, SgsModel>;
+            pipeline::Observation scratch_observations;
+            SimulationAssembly &fine_assembly = *assembly.fine_level;
+            // A lattice body force is a per-step velocity increment in lattice
+            // units: a_f = F * dt^2 / dx.  The fine level divides both dt and dx
+            // by the refinement ratio, so the same physical acceleration needs
+            // F_fine = F_coarse / ratio.
+            const int ratio =
+                fine_assembly.refinement_ratio > 1 ? fine_assembly.refinement_ratio : 2;
+            const core::Vector<core::real_t, 3> fine_body_force =
+                body_force * (core::real_t(1) / static_cast<core::real_t>(ratio));
+            // Build the fine level first: its observation services must exist
+            // before the coarse level compiles its observers, because composite
+            // sampling derives its targets from both levels.
+            auto fine = pipeline::MomentAssembler<Lattice, SgsModel>(
+                            spec, root, model, prep, fine_assembly, output_dir,
+                            scratch_observations, physics, fine_body_force, sgs)
+                            .build();
+            auto *fine_scheme = dynamic_cast<SchemeT *>(fine.get());
+            ASSERT_ENSURE(fine_scheme != nullptr, ConfigValidationFailed, "Domain.Refinement",
+                          "the fine level must be a Moment scheme of the configured lattice and "
+                          "subgrid model");
+            {
+                const GridSpec &fine_grid = fine_scheme->engine().grid_spec();
+                const int fine_dim = fine_grid.Nz > 1 ? 3 : 2;
+                fine_assembly.observation_services = std::make_shared<
+                    pipeline::moment::MomentObservationServices<Lattice, SgsModel>>(
+                    fine_scheme->engine(), fine_grid.Nx * fine_grid.Ny * fine_grid.Nz, fine_dim,
+                    fine_grid.Nx, fine_grid.Ny, fine_grid.Nz);
+            }
+
             auto coarse = pipeline::MomentAssembler<Lattice, SgsModel>(
                               spec, root, model, prep, assembly, output_dir, observations, physics,
                               body_force, sgs)
                               .build();
-            if (!assembly.fine_level)
-                return coarse;
-
-            pipeline::Observation scratch_observations;
-            SimulationAssembly &fine_assembly = *assembly.fine_level;
-            auto fine = pipeline::MomentAssembler<Lattice, SgsModel>(
-                            spec, root, model, prep, fine_assembly, output_dir,
-                            scratch_observations, physics, body_force, sgs)
-                            .build();
-
-            using SchemeT = scheme::MomentScheme<Lattice, core::real_t, core::real_t, SgsModel>;
             auto *coarse_scheme = dynamic_cast<SchemeT *>(coarse.get());
-            auto *fine_scheme = dynamic_cast<SchemeT *>(fine.get());
-            ASSERT_ENSURE(coarse_scheme != nullptr && fine_scheme != nullptr,
-                          ConfigValidationFailed, "Domain.Refinement",
-                          "both refinement levels must be Moment schemes of the same lattice and "
+            ASSERT_ENSURE(coarse_scheme != nullptr, ConfigValidationFailed, "Domain.Refinement",
+                          "the coarse level must be a Moment scheme of the configured lattice and "
                           "subgrid model");
             ASSERT_ENSURE(assembly.hierarchy_forest != nullptr, ConfigValidationFailed,
                           "Domain.Refinement", "refinement hierarchy forest is missing");

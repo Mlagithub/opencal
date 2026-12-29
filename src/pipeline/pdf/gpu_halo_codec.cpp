@@ -18,6 +18,7 @@
 
 #include <OpenCAL/communication/halo_pack.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #include <cstddef>
@@ -34,8 +35,8 @@ namespace opencal::pipeline::pdf
         void check_cuda(cudaError_t status, const char *what)
         {
             if (status != cudaSuccess)
-                throw std::runtime_error(std::string("gpu halo: ") + what + ": " +
-                                         cudaGetErrorString(status));
+                throw DeviceError(std::string("gpu halo: ") + what + ": " +
+                                  cudaGetErrorString(status));
         }
 
         /// 打包/解包一次的面节点数决定了临时缓冲大小；缓冲随最大的面增长后复用，

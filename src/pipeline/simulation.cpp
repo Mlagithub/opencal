@@ -13,6 +13,8 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/run_status.hpp>
+#include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
@@ -272,17 +274,20 @@ namespace opencal
         compile_case(config_, *model, *assembly_, output_dir_);
     }
 
-    void Simulation::report(core::Index num_nodes, core::Index steps) const
+    void Simulation::report(core::Index num_nodes, core::Index steps, RunStatus status) const
     {
         double wall_s = timer_.elapsed_seconds();
         double mlups = (wall_s > 0.0) ? static_cast<double>(num_nodes) *
                                             static_cast<double>(steps) * 1e-6 / wall_s
                                       : 0.0;
 
+        // The prefix up to "steps: <n>" is parsed by tools/verify.py for the
+        // throughput gate; the trailing status is what the operator sees when
+        // a run did not complete normally.
         std::ostringstream oss;
         oss << std::fixed << std::setprecision(2) << wall_s << "s"
             << ", MLUPS: " << std::setprecision(1) << mlups
-            << ", steps: " << static_cast<long long>(steps);
+            << ", steps: " << static_cast<long long>(steps) << ", status: " << to_string(status);
 
         OPENCAL_INFO("=== Simulation finished: ", oss.str(), " ===");
     }
@@ -305,7 +310,20 @@ namespace opencal
     bool Simulation::step()
     {
         if (!assembly_ || !assembly_->scheme)
+        {
+            status_ = RunStatus::InvalidInput;
             return false;
+        }
+        // Once a terminal state is recorded, a staged driver must not restart
+        // the loop: the verdict is final and repeated calls report no progress.
+        if (status_.has_value())
+            return false;
+
+        if (cancel_requested_)
+        {
+            status_ = RunStatus::Cancelled;
+            return false;
+        }
 
         auto &sim = *assembly_;
         const core::Index before = sim.driver->current_step();
@@ -316,37 +334,88 @@ namespace opencal
         }
         catch (const std::exception &error)
         {
+            // Classify before rethrowing so status() still names the failure
+            // if the caller catches the exception and inspects the run.
+            status_ = classify_exception(error);
             abort_parallel_job(config_.name, error.what());
             throw;
         }
         catch (...)
         {
+            status_ = RunStatus::InvalidInput;
             abort_parallel_job(config_.name, "unknown exception while stepping");
             throw;
         }
 
-        // A stop reason is reported by the driver; no progress also ends the
-        // staged run instead of spinning on a rejected step.
-        if (outcome.reason != StopReason::None)
+        // The driver is the only source of a terminal state: a stop condition
+        // (Converged/Diverged) or a refused commit (StepRejected).
+        if (outcome.terminal())
+        {
+            status_ =
+                outcome.status != RunStatus::Completed ? outcome.status : RunStatus::StepRejected;
             return false;
-        return sim.driver->current_step() > before;
+        }
+        if (sim.driver->current_step() <= before)
+        {
+            // No committed progress without a driver verdict still ends the
+            // staged run instead of spinning on the same step forever.
+            status_ = RunStatus::StepRejected;
+            return false;
+        }
+        return true;
     }
 
-    bool Simulation::run_to(core::Index target_step)
+    RunStatus Simulation::run_to(core::Index target_step)
     {
+        if (status_.has_value())
+            return *status_;
+        if (!assembly_ || !assembly_->driver || !assembly_->scheme)
+        {
+            status_ = RunStatus::InvalidInput;
+            return *status_;
+        }
+
         auto &sim = *assembly_;
         while (sim.driver->current_step() < target_step)
         {
             if (!step())
-                return false;
+                return status_.value_or(RunStatus::StepRejected);
         }
-        return true;
+        return RunStatus::Completed;
     }
 
     bool Simulation::save_checkpoint()
     {
         if (!assembly_ || !assembly_->driver)
+        {
+            status_ = RunStatus::InvalidInput;
             return false;
+        }
+        auto &sim = *assembly_;
+        if (sim.fine_level)
+        {
+            OPENCAL_ERROR("Simulation '", config_.name,
+                          "': static two-level refinement has no checkpoint encoding; "
+                          "refusing to save a snapshot that would hold only the coarse level");
+            return false;
+        }
+        // A pending cross-rank stability failure must be reduced before the
+        // snapshot is taken: a manual save on a step without a scheduled
+        // observer would otherwise persist a state the run itself rejects.
+        for (const auto &scheme : {sim.scheme, sim.auxiliary_scheme})
+        {
+            if (!scheme || scheme->flush_pending_stability())
+                continue;
+            // A failed reduction means the reduced stability mask was non-zero:
+            // that is a numerical divergence, not a rejected input.
+            const RunStatus pending = RunStatus::Diverged;
+            if (!status_.has_value())
+                status_ = pending;
+            OPENCAL_ERROR("Simulation '", config_.name,
+                          "': refusing to save a checkpoint after a pending stability failure (",
+                          to_string(pending), ")");
+            return false;
+        }
         return pipeline::save_checkpoint(*assembly_, assembly_->driver->current_step(),
                                          assembly_->driver->current_parity(), config_.checkpoint,
                                          output_dir_);
@@ -355,7 +424,17 @@ namespace opencal
     bool Simulation::restore_checkpoint()
     {
         if (!assembly_)
+        {
+            status_ = RunStatus::InvalidInput;
             return false;
+        }
+        if (assembly_->fine_level)
+        {
+            OPENCAL_ERROR("Simulation '", config_.name,
+                          "': static two-level refinement has no checkpoint encoding; "
+                          "refusing to restore a snapshot that would cover only the coarse level");
+            return false;
+        }
         pipeline::CheckpointSummary summary;
         if (!pipeline::restore_checkpoint(*assembly_, config_.checkpoint, output_dir_, summary))
             return false;
@@ -402,7 +481,30 @@ namespace opencal
         // 否则后续调用（含析构兜底）会静默返回「收尾成功」，而排空从未发生。
         try
         {
-            observers::write_run_manifest(sim, output_dir_);
+            // A deferred cross-rank stability reduction has to happen before
+            // the run publishes its final outputs or exits: a failure found on
+            // a non-check step would otherwise never reach the manifest or the
+            // exit code.  The call is collective, so every rank reaches it at
+            // the same point in finalize().
+            auto flush_scheme = [&](const std::shared_ptr<core::IStepScheme> &scheme)
+            {
+                if (!scheme || scheme->flush_pending_stability())
+                    return;
+                // A failed reduction means the reduced stability mask was
+                // non-zero: report divergence, not a generic rejected step.
+                const RunStatus pending = RunStatus::Diverged;
+                if (!status_.has_value())
+                    status_ = pending;
+                OPENCAL_ERROR("Simulation '", config_.name,
+                              "': a pending stability failure was reduced during finalize (",
+                              to_string(pending), ")");
+                finalize_ok_ = false;
+            };
+            flush_scheme(sim.scheme);
+            flush_scheme(sim.auxiliary_scheme);
+
+            observers::write_run_manifest(sim, output_dir_, "field", &config_,
+                                          to_string(status_.value_or(RunStatus::Completed)));
             if (sim.driver)
                 for (const auto &observer : sim.driver->observers())
                     observer->finalize();
@@ -411,6 +513,8 @@ namespace opencal
         {
             OPENCAL_ERROR("Simulation '", config_.name,
                           "': observer finalization failed: ", e.what());
+            if (!status_.has_value())
+                status_ = classify_exception(e);
             finalize_ok_ = false;
         }
         catch (...)
@@ -418,6 +522,8 @@ namespace opencal
             OPENCAL_ERROR("Simulation '", config_.name,
                           "': observer finalization failed with an unknown "
                           "exception");
+            if (!status_.has_value())
+                status_ = RunStatus::InvalidInput;
             finalize_ok_ = false;
         }
 
@@ -426,6 +532,8 @@ namespace opencal
         // sink 的 drain 是空操作。
         const bool drained = sim.export_sink().drain();
         finalize_ok_ = finalize_ok_ && drained;
+        if (!drained && !status_.has_value())
+            status_ = RunStatus::IoError;
 
         if (finalize_ok_ && config_.checkpoint.enabled)
             pipeline::cleanup_checkpoints(config_.checkpoint, output_dir_);
@@ -436,30 +544,61 @@ namespace opencal
         return finalize_ok_;
     }
 
-    void Simulation::run()
+    RunStatus Simulation::run()
     {
+        if (!assembly_ || !assembly_->scheme || !assembly_->driver)
+        {
+            status_ = RunStatus::InvalidInput;
+            return *status_;
+        }
+
         auto &sim = *assembly_;
         const core::Index max_steps = static_cast<core::Index>(config_.max_steps);
 
         OPENCAL_INFO("Starting main loop: ", static_cast<long long>(max_steps), " steps");
-        run_to(max_steps);
 
+        RunStatus result = RunStatus::Completed;
+        try
+        {
+            result = run_to(max_steps);
+        }
+        catch (const std::exception &error)
+        {
+            result = status_.has_value() ? *status_ : classify_exception(error);
+            status_ = result;
+            OPENCAL_ERROR("Simulation '", config_.name, "': step failed: ", error.what());
+        }
+        catch (...)
+        {
+            result = status_.has_value() ? *status_ : RunStatus::InvalidInput;
+            status_ = result;
+            OPENCAL_ERROR("Simulation '", config_.name, "': step failed with an unknown exception");
+        }
+
+        // Finalize unconditionally: queued outputs must be drained and the
+        // manifest written even when the run failed, so the output set names
+        // the terminal state instead of looking like a normal completion.
         const bool io_ok = finalize();
+        if (status_.has_value())
+            result = *status_;
+        else if (!io_ok)
+        {
+            status_ = RunStatus::IoError;
+            result = RunStatus::IoError;
+        }
+        else
+            status_ = result;
 
         core::Index fluid_nodes = 0;
         for (const auto &blk : sim.blocks)
             fluid_nodes += blk.index_lists ? blk.index_lists->fluid().size() : 0;
         this->report(fluid_nodes > 0 ? fluid_nodes : config_.grid.num_nodes(),
-                     sim.driver->current_step());
+                     sim.driver->current_step(), result);
         OPENCAL_INFO("Simulation '", config_.name, "' finished at step ",
-                     static_cast<long long>(sim.driver->current_step()));
+                     static_cast<long long>(sim.driver->current_step()), " with status ",
+                     to_string(result));
 
-        // 后台写盘失败必须让运行失败：静默继续会留下缺文件或旧文件的输出集，
-        // 看起来像一次正常完成的算例。
-        if (!io_ok)
-            throw std::runtime_error("Simulation '" + config_.name +
-                                     "': background I/O failed; see the ERROR log for the failing "
-                                     "step and the output set is incomplete");
+        return result;
     }
 
 } // namespace opencal

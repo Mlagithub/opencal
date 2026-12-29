@@ -7,6 +7,7 @@
 #include "core/geometry_data/node_flags.hpp"
 #include "core/geometry_data/surface_data.hpp"
 #include "core/math/vector.hpp"
+#include "core/run_status.hpp"
 #include "core/safety_guards.hpp"
 #include "core/types.hpp"
 #include "core/unit_conversion.hpp"

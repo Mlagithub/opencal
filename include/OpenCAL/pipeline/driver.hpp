@@ -11,6 +11,7 @@
 //  A scheme owns the stage work (and, for a distribution scheme, the sweeps).
 //  The driver never looks at a representation, a sweep or a collision operator.
 
+#include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
@@ -27,11 +28,25 @@
 namespace opencal::pipeline
 {
 
+    /// Result of one driver step attempt.  The driver is the only component
+    /// that turns a step outcome into a terminal RunStatus, so the facade,
+    /// the manifest and the CLI cannot disagree about why a run stopped.
     struct StepOutcome
     {
         /// The scheme committed a step (and observers were notified).
         bool advanced = false;
+        /// Why the step loop should stop; None while the loop may continue.
         StopReason reason = StopReason::None;
+        /// Terminal run state once `terminal()` is true.  A continuing step
+        /// leaves it at Completed, which is never consulted.
+        RunStatus status = RunStatus::Completed;
+
+        /// True when the run must not attempt another step: a stop condition
+        /// fired or the scheme refused to commit.
+        bool terminal() const
+        {
+            return !advanced || reason != StopReason::None;
+        }
     };
 
     /// One level of a static refinement hierarchy and the scheme that advances it.
@@ -203,6 +218,10 @@ namespace opencal::pipeline
         };
 
         void notify_observers(core::Index step, int parity);
+        /// True when at least one registered observer runs on `step`.  Used to
+        /// decide whether the deferred cross-rank stability reduction has to be
+        /// forced before the step is published.
+        bool has_scheduled_observer(core::Index step) const;
         bool run_scheme_step(core::IStepScheme &scheme);
         StepOutcome execute_hierarchy_step();
 

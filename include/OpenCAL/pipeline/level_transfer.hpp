@@ -21,6 +21,10 @@
 //  cells from the coarse stencil.  The same operation is used at the midpoint
 //  of the fine substep cycle with a linear blend of the coarse state before
 //  and after the coarse step.
+//
+//  Mass and momentum are exchanged only across the coarse/fine interface;
+//  the synchronizer never computes a global total or redistributes a global
+//  conservation defect over coarse-only cells.
 
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/grid_transfer_operator.hpp>
@@ -163,7 +167,6 @@ namespace opencal::pipeline
                 return;
             run_restriction();
             run_prolongation(core::real_t(1), /*use_snapshot=*/false);
-            apply_flux_correction();
         }
 
         /// Snapshot the coarse stencil cells before the coarse level advances
@@ -191,8 +194,6 @@ namespace opencal::pipeline
                 }
             }
             snapshot_valid_ = true;
-            compute_global_total(step_total_before_);
-            step_total_valid_ = true;
         }
 
         /// Prolongate the linearly interpolated coarse state at the given fine
@@ -869,88 +870,6 @@ namespace opencal::pipeline
                    const level_transfer_detail::CoordKey &right)
                 { return std::tie(left.x, left.y, left.z) < std::tie(right.x, right.y, right.z); });
 
-            // Coarse-only boundary cells receive the global mass/momentum flux
-            // correction; covered coarse cells are tracked so their volume can
-            // be excluded from the global total.
-            coarse_covered_nodes_.assign(global_blocks_.size(), {});
-            coarse_only_boundary_nodes_.assign(global_blocks_.size(), {});
-            for (std::size_t block_position = 0; block_position < global_blocks_.size();
-                 ++block_position)
-            {
-                const GlobalBlock &block = global_blocks_[block_position];
-                if (block.level != 0 || block.owner_rank != rank)
-                    continue;
-                const domain::BlockDomain &domain = block.domain;
-                const auto origin = memory_origin(domain);
-                const int nx = static_cast<int>(domain.nx());
-                const int ny = static_cast<int>(domain.ny());
-                for (core::Index node = 0; node < domain.total_nodes(); ++node)
-                {
-                    const int lx = static_cast<int>(node % static_cast<core::Index>(nx));
-                    const int ly = static_cast<int>((node / static_cast<core::Index>(nx)) %
-                                                    static_cast<core::Index>(ny));
-                    const int lz = static_cast<int>(
-                        node / (static_cast<core::Index>(nx) * static_cast<core::Index>(ny)));
-                    if (lx < static_cast<int>(domain.inner_x_begin()) ||
-                        lx >= static_cast<int>(domain.inner_x_end()) ||
-                        ly < static_cast<int>(domain.inner_y_begin()) ||
-                        ly >= static_cast<int>(domain.inner_y_end()) ||
-                        lz < static_cast<int>(domain.inner_z_begin()) ||
-                        lz >= static_cast<int>(domain.inner_z_end()))
-                        continue;
-                    const level_transfer_detail::CoordKey key{origin[0] + lx, origin[1] + ly,
-                                                              origin[2] + lz};
-                    if (covered.find(key) != covered.end())
-                    {
-                        coarse_covered_nodes_[block_position].push_back(node);
-                        continue;
-                    }
-                    bool adjacent = false;
-                    int stencil_count = 1;
-                    for (int axis = 0; axis < dim; ++axis)
-                        stencil_count *= 3;
-                    for (int code = 0; code < stencil_count && !adjacent; ++code)
-                    {
-                        int remaining = code;
-                        std::array<int, 3> offset{0, 0, 0};
-                        bool all_zero = true;
-                        for (int axis = 0; axis < dim; ++axis)
-                        {
-                            const int step = remaining % 3 - 1;
-                            remaining /= 3;
-                            offset[axis] = step;
-                            if (step != 0)
-                                all_zero = false;
-                        }
-                        if (all_zero)
-                            continue;
-                        std::array<int, 3> neighbor{key.x + offset[0], key.y + offset[1],
-                                                    key.z + offset[2]};
-                        for (int axis = 0; axis < 3; ++axis)
-                        {
-                            if (global_periodic_[axis])
-                                neighbor[axis] = level_transfer_detail::wrap_coordinate(
-                                    neighbor[axis], coarse_dims_[axis], true);
-                            else if (neighbor[axis] < 0 || neighbor[axis] >= coarse_dims_[axis])
-                            {
-                                neighbor = std::array<int, 3>{-1, -1, -1};
-                                break;
-                            }
-                        }
-                        if (neighbor[0] < 0)
-                            continue;
-                        if (covered.find(key_of(neighbor)) != covered.end())
-                            adjacent = true;
-                    }
-                    if (adjacent)
-                        coarse_only_boundary_nodes_[block_position].push_back(node);
-                }
-            }
-            for (const auto &nodes : coarse_only_boundary_nodes_)
-                local_boundary_count_ += static_cast<double>(nodes.size());
-            global_boundary_count_ = collective_ ? communication::global_sum(local_boundary_count_)
-                                                 : local_boundary_count_;
-
             // Per-block target lists and maps (only local blocks need the node
             // lists at run time; the index mapping stays global so entry
             // indices agree across ranks).
@@ -1276,6 +1195,25 @@ namespace opencal::pipeline
             build_messages(restrict_entries_, restrict_messages_, 1);
             build_messages(prolong_entries_, prolong_messages_, 1000);
 
+            // Pre-size the cross-rank payload buffers once: the synchronisation
+            // runs every coarse step and must not allocate on the hot path.
+            for (MessagePlan &message : restrict_messages_)
+            {
+                const std::size_t words = message.count * kBlockComponents;
+                if (message.source_rank == rank)
+                    message.send_buf.resize(words);
+                if (message.destination_rank == rank)
+                    message.recv_buf.resize(words);
+            }
+            for (MessagePlan &message : prolong_messages_)
+            {
+                const std::size_t words = message.count * kBlockComponents;
+                if (message.source_rank == rank)
+                    message.send_buf.resize(words);
+                if (message.destination_rank == rank)
+                    message.recv_buf.resize(words);
+            }
+
             // Per-rank interface payload bytes (send + receive entries).
             interface_payload_bytes_ = 0;
             interface_entry_count_ = 0;
@@ -1377,136 +1315,6 @@ namespace opencal::pipeline
             throw std::logic_error("MomentLevelSynchronizer: block is not local");
         }
 
-        /// Global conserved totals in fine-cell volume units: coarse-only
-        /// cells carry 2^dim fine volumes, fine cells carry one.
-        void compute_global_total(core::real_t *out)
-        {
-            for (int component = 0; component < 1 + dim; ++component)
-                out[component] = core::real_t(0);
-            const core::real_t coarse_volume =
-                static_cast<core::real_t>(1u << static_cast<unsigned>(dim));
-            const int rank = current_rank();
-            for (std::size_t block_position = 0; block_position < global_blocks_.size();
-                 ++block_position)
-            {
-                const GlobalBlock &block = global_blocks_[block_position];
-                if (block.owner_rank != rank)
-                    continue;
-                block_t &engine_block = block_for(block_position);
-                view_t view = engine_block.current_view();
-                if (block.level == 1)
-                {
-                    const domain::BlockDomain &domain = block.domain;
-                    const int nx = static_cast<int>(domain.nx());
-                    const int ny = static_cast<int>(domain.ny());
-                    for (core::Index node = 0; node < domain.total_nodes(); ++node)
-                    {
-                        const int lx = static_cast<int>(node % static_cast<core::Index>(nx));
-                        const int ly = static_cast<int>((node / static_cast<core::Index>(nx)) %
-                                                        static_cast<core::Index>(ny));
-                        const int lz = static_cast<int>(
-                            node / (static_cast<core::Index>(nx) * static_cast<core::Index>(ny)));
-                        if (lx < static_cast<int>(domain.inner_x_begin()) ||
-                            lx >= static_cast<int>(domain.inner_x_end()) ||
-                            ly < static_cast<int>(domain.inner_y_begin()) ||
-                            ly >= static_cast<int>(domain.inner_y_end()) ||
-                            lz < static_cast<int>(domain.inner_z_begin()) ||
-                            lz >= static_cast<int>(domain.inner_z_end()))
-                            continue;
-                        const core::real_t rho = view.rho(node);
-                        out[0] += rho;
-                        for (int axis = 0; axis < dim; ++axis)
-                            out[1 + axis] += rho * view.u(node, axis);
-                    }
-                }
-                else
-                {
-                    const domain::BlockDomain &domain = block.domain;
-                    const int nx = static_cast<int>(domain.nx());
-                    const int ny = static_cast<int>(domain.ny());
-                    for (core::Index node = 0; node < domain.total_nodes(); ++node)
-                    {
-                        const int lx = static_cast<int>(node % static_cast<core::Index>(nx));
-                        const int ly = static_cast<int>((node / static_cast<core::Index>(nx)) %
-                                                        static_cast<core::Index>(ny));
-                        const int lz = static_cast<int>(
-                            node / (static_cast<core::Index>(nx) * static_cast<core::Index>(ny)));
-                        if (lx < static_cast<int>(domain.inner_x_begin()) ||
-                            lx >= static_cast<int>(domain.inner_x_end()) ||
-                            ly < static_cast<int>(domain.inner_y_begin()) ||
-                            ly >= static_cast<int>(domain.inner_y_end()) ||
-                            lz < static_cast<int>(domain.inner_z_begin()) ||
-                            lz >= static_cast<int>(domain.inner_z_end()))
-                            continue;
-                        // Covered coarse cells are represented by the fine level.
-                        const bool is_covered =
-                            std::find(coarse_covered_nodes_[block_position].begin(),
-                                      coarse_covered_nodes_[block_position].end(),
-                                      node) != coarse_covered_nodes_[block_position].end();
-                        if (is_covered)
-                            continue;
-                        const core::real_t rho = view.rho(node);
-                        out[0] += rho * coarse_volume;
-                        for (int axis = 0; axis < dim; ++axis)
-                            out[1 + axis] += rho * view.u(node, axis) * coarse_volume;
-                    }
-                }
-            }
-        }
-
-        void apply_flux_correction()
-        {
-            if (!step_total_valid_ || global_boundary_count_ <= 0.0)
-            {
-                step_total_valid_ = false;
-                return;
-            }
-            core::real_t after[1 + kMaxDim] = {};
-            compute_global_total(after);
-            core::real_t delta[1 + kMaxDim] = {};
-            for (int component = 0; component < 1 + dim; ++component)
-            {
-                const core::real_t local_delta = after[component] - step_total_before_[component];
-                delta[component] =
-                    collective_ ? communication::global_sum(local_delta) : local_delta;
-            }
-            const core::real_t coarse_volume =
-                static_cast<core::real_t>(1u << static_cast<unsigned>(dim));
-            const core::real_t scale =
-                core::real_t(1) /
-                (static_cast<core::real_t>(global_boundary_count_) * coarse_volume);
-            const core::real_t drho = -delta[0] * scale;
-            core::real_t dmom[kMaxDim] = {};
-            for (int axis = 0; axis < dim; ++axis)
-                dmom[axis] = -delta[1 + axis] * scale;
-
-            for (std::size_t block_position = 0; block_position < global_blocks_.size();
-                 ++block_position)
-            {
-                if (global_blocks_[block_position].level != 0)
-                    continue;
-                if (coarse_only_boundary_nodes_[block_position].empty())
-                    continue;
-                block_t &block = block_for(block_position);
-                view_t view = block.current_view();
-                for (const core::Index node : coarse_only_boundary_nodes_[block_position])
-                {
-                    const core::real_t rho = view.rho(node);
-                    const core::real_t new_rho = rho + drho;
-                    view.set_rho(node, new_rho);
-                    if (new_rho > core::real_t(0))
-                    {
-                        for (int axis = 0; axis < dim; ++axis)
-                        {
-                            const core::real_t momentum = rho * view.u(node, axis) + dmom[axis];
-                            view.set_u(node, axis, momentum / new_rho);
-                        }
-                    }
-                }
-            }
-            step_total_valid_ = false;
-        }
-
         void run_restriction()
         {
             const int rank = current_rank();
@@ -1548,7 +1356,7 @@ namespace opencal::pipeline
                     const std::size_t words = message.count * kBlockComponents;
                     if (message.source_rank == rank)
                     {
-                        message.send_buf.resize(words);
+                        // Buffers are pre-sized at layout build time.
                         pack_restrict(message, message.send_buf.data());
                         transport_->isend(message.destination_rank, message.send_buf.data(),
                                           words * sizeof(core::real_t), message.tag);
@@ -1556,7 +1364,6 @@ namespace opencal::pipeline
                     }
                     if (message.destination_rank == rank)
                     {
-                        message.recv_buf.resize(words);
                         transport_->irecv(message.source_rank, message.recv_buf.data(),
                                           words * sizeof(core::real_t), message.tag);
                         posted = true;
@@ -1674,7 +1481,7 @@ namespace opencal::pipeline
                     const std::size_t words = message.count * kBlockComponents;
                     if (message.source_rank == rank)
                     {
-                        message.send_buf.resize(words);
+                        // Buffers are pre-sized at layout build time.
                         pack_prolong(message, message.send_buf.data(), alpha, use_snapshot);
                         transport_->isend(message.destination_rank, message.send_buf.data(),
                                           words * sizeof(core::real_t), message.tag);
@@ -1682,7 +1489,6 @@ namespace opencal::pipeline
                     }
                     if (message.destination_rank == rank)
                     {
-                        message.recv_buf.resize(words);
                         transport_->irecv(message.source_rank, message.recv_buf.data(),
                                           words * sizeof(core::real_t), message.tag);
                         posted = true;
@@ -1765,8 +1571,6 @@ namespace opencal::pipeline
         std::vector<ProlongEntry> prolong_entries_;
         std::vector<MessagePlan> restrict_messages_;
         std::vector<MessagePlan> prolong_messages_;
-        std::vector<std::vector<core::Index>> coarse_covered_nodes_;
-        std::vector<std::vector<core::Index>> coarse_only_boundary_nodes_;
         std::vector<std::vector<core::Index>> snapshot_nodes_;
         std::vector<std::vector<core::Index>> prolong_target_nodes_;
         std::vector<std::vector<core::Index>> restrict_target_nodes_;
@@ -1779,10 +1583,6 @@ namespace opencal::pipeline
         std::array<int, 3> fine_dims_{0, 0, 0};
         std::array<bool, 3> global_periodic_{false, false, false};
         bool snapshot_valid_ = false;
-        bool step_total_valid_ = false;
-        core::real_t step_total_before_[1 + kMaxDim] = {};
-        double local_boundary_count_ = 0.0;
-        double global_boundary_count_ = 0.0;
         bool interface_empty_ = true;
         std::size_t interface_payload_bytes_ = 0;
         std::size_t interface_entry_count_ = 0;

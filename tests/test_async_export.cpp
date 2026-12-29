@@ -337,6 +337,154 @@ namespace
         std::filesystem::remove_all(dir);
     }
 
+    TEST(AsyncExportQueue, OrderedLaneRespectsTheUnifiedByteBudget)
+    {
+        const std::string dir = make_temp_dir("ordered_budget");
+        std::filesystem::create_directories(dir);
+        const std::string path = dir + "/spectrum.csv";
+
+        opencal::io::AsyncExportQueue queue(2, /*threshold_bytes=*/1,
+                                            /*max_pending_bytes=*/4096);
+
+        // The first ordered task holds the ordered worker and occupies the
+        // whole budget.
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool released = false;
+        std::atomic<bool> started{false};
+        queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 1,
+                                 /*bytes=*/4096, path,
+                                 [&]()
+                                 {
+                                     {
+                                         std::unique_lock<std::mutex> lock(gate_mutex);
+                                         started = true;
+                                         gate.notify_all();
+                                         gate.wait(lock, [&] { return released; });
+                                     }
+                                     std::ofstream out(path, std::ios::app);
+                                     out << "1\n";
+                                     return static_cast<bool>(out);
+                                 }));
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            ASSERT_TRUE(
+                gate.wait_for(lock, std::chrono::seconds(10), [&] { return started.load(); }));
+        }
+
+        // The second ordered task cannot run inline (that would reorder the
+        // file), so it must wait for budget headroom instead of growing the
+        // staging memory past the limit.
+        std::atomic<bool> second_submitted{false};
+        std::thread submitter(
+            [&]()
+            {
+                queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 2,
+                                         /*bytes=*/4096, path,
+                                         [path]()
+                                         {
+                                             std::ofstream out(path, std::ios::app);
+                                             out << "2\n";
+                                             return static_cast<bool>(out);
+                                         }));
+                second_submitted = true;
+            });
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (!second_submitted.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        EXPECT_FALSE(second_submitted.load());
+        EXPECT_LE(queue.pending_bytes(), 4096u);
+
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            released = true;
+        }
+        gate.notify_all();
+        submitter.join();
+
+        EXPECT_EQ(queue.drain(), true);
+        EXPECT_EQ(queue.inline_tasks(), 0u);
+        EXPECT_EQ(queue.queued_tasks(), 2u);
+        EXPECT_EQ(queue.pending_bytes(), 0u);
+        EXPECT_EQ(read_file(path), "1\n2\n");
+        EXPECT_EQ(queue.dropped_tasks(), 0u);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST(AsyncExportQueue, SingleThreadOrderedLaneHonoursBudgetWithoutDeadlock)
+    {
+        const std::string dir = make_temp_dir("ordered_budget_single");
+        std::filesystem::create_directories(dir);
+        const std::string path = dir + "/spectrum.csv";
+
+        // One worker serves the ordered lane; ordinary tasks fall back to the
+        // same FIFO.  A blocked first task must still let the queue finish
+        // once the gate opens, and the budget wait must not deadlock the
+        // submitting thread.
+        opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/1,
+                                            /*max_pending_bytes=*/2048);
+
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool released = false;
+        std::atomic<bool> started{false};
+        queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 1,
+                                 /*bytes=*/2048, path,
+                                 [&]()
+                                 {
+                                     {
+                                         std::unique_lock<std::mutex> lock(gate_mutex);
+                                         started = true;
+                                         gate.notify_all();
+                                         gate.wait(lock, [&] { return released; });
+                                     }
+                                     std::ofstream out(path, std::ios::app);
+                                     out << "1\n";
+                                     return static_cast<bool>(out);
+                                 }));
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            ASSERT_TRUE(
+                gate.wait_for(lock, std::chrono::seconds(10), [&] { return started.load(); }));
+        }
+
+        // A second ordered task waits for budget; a third (ordinary) task is
+        // small enough to stay in the caller.
+        std::atomic<bool> second_submitted{false};
+        std::thread submitter(
+            [&]()
+            {
+                queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 2,
+                                         /*bytes=*/2048, path,
+                                         [path]()
+                                         {
+                                             std::ofstream out(path, std::ios::app);
+                                             out << "2\n";
+                                             return static_cast<bool>(out);
+                                         }));
+                second_submitted = true;
+            });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (!second_submitted.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        EXPECT_FALSE(second_submitted.load());
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            released = true;
+        }
+        gate.notify_all();
+        submitter.join();
+
+        EXPECT_TRUE(queue.drain());
+        EXPECT_EQ(queue.queued_tasks(), 2u);
+        EXPECT_EQ(queue.inline_tasks(), 0u);
+        EXPECT_EQ(queue.pending_bytes(), 0u);
+        EXPECT_EQ(queue.dropped_tasks(), 0u);
+        EXPECT_EQ(read_file(path), "1\n2\n");
+        std::filesystem::remove_all(dir);
+    }
+
     TEST(AsyncExportQueue, NonFatalFailureKeepsTheRunGoing)
     {
         opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/64);

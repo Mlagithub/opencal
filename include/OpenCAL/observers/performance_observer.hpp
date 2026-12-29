@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -191,8 +192,8 @@ namespace opencal::observers
             if (!csv_file_.is_open())
             {
                 csv_file_.open(csv_path_, std::ios::trunc);
-                if (!csv_file_.is_open())
-                    return;
+                ASSERT_ENSURE(csv_file_.is_open(), FileWriteError, "PerformanceObserver",
+                              "cannot open CSV output file '" + csv_path_ + "'");
 
                 csv_file_ << "Step,Wall_s,Session_s,MLUPS";
                 for (std::size_t i = 0; i < phase_values.size(); ++i)
@@ -202,6 +203,8 @@ namespace opencal::observers
                     csv_file_ << "," << s.label << "_us";
                 }
                 csv_file_ << "\n";
+                ASSERT_ENSURE(csv_file_.good(), FileWriteError, "PerformanceObserver",
+                              "failed to write CSV header to '" + csv_path_ + "'");
             }
 
             csv_row_.clear();
@@ -224,11 +227,15 @@ namespace opencal::observers
             }
             csv_row_ += '\n';
             csv_file_.write(csv_row_.data(), static_cast<std::streamsize>(csv_row_.size()));
+            ASSERT_ENSURE(csv_file_.good(), FileWriteError, "PerformanceObserver",
+                          "failed to write CSV row at step " + std::to_string(step));
 
             if (++rows_since_flush_ >= csv::kFlushEveryRows)
             {
                 OPENCAL_TRACE("PerformanceObserver: flush after ", csv::kFlushEveryRows, " row(s)");
                 csv_file_.flush();
+                ASSERT_ENSURE(csv_file_.good(), FileWriteError, "PerformanceObserver",
+                              "failed to flush CSV output '" + csv_path_ + "'");
                 rows_since_flush_ = 0;
             }
         }

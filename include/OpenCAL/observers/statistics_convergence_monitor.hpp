@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
@@ -97,14 +98,19 @@ namespace opencal::observers
             if (mpi.enabled() && mpi.rank() != 0)
                 return;
             csv_file_.open(path);
+            ASSERT_ENSURE(csv_file_.is_open(), FileWriteError, "StatisticsConvergenceMonitor",
+                          "cannot open CSV output file '" + path + "'");
         }
 
         /// 收尾把最后不到一批的样本行刷出去：CSV 走批量缓冲后，正常退出靠析构
         /// 兜底，被强杀时会丢掉尾部不足一批的行。
         void finalize() override
         {
-            if (csv_file_.is_open())
-                csv_file_.flush();
+            if (!csv_file_.is_open())
+                return;
+            csv_file_.flush();
+            ASSERT_ENSURE(csv_file_.good(), FileWriteError, "StatisticsConvergenceMonitor",
+                          "failed to flush CSV output during finalize");
         }
 
       private:

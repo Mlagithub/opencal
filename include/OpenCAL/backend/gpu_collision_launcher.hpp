@@ -13,6 +13,7 @@
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_collision_registry.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
 
@@ -46,8 +47,12 @@ namespace opencal::backend
         cudaError_t launch_err = cudaGetLastError();
         if (launch_err != cudaSuccess)
         {
-            OPENCAL_ERROR("Composed collision kernel launch failed: ", cudaGetErrorName(launch_err),
-                          " — ", cudaGetErrorString(launch_err));
+            // A failed launch means the collision step never ran; logging and
+            // continuing would advance the clock on stale state.  Report it as
+            // a device failure so the run terminates with DeviceError.
+            throw DeviceError(std::string("composed collision kernel launch failed: ") +
+                              cudaGetErrorName(launch_err) + " — " +
+                              cudaGetErrorString(launch_err));
         }
     }
 

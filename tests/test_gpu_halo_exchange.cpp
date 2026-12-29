@@ -991,7 +991,7 @@ Zones:
                                   cudaMemcpyHostToDevice),
                        "seed device error mask");
 
-            ASSERT_TRUE(sim.run_to(1));
+            ASSERT_EQ(sim.run_to(1), RunStatus::Completed);
 
             std::vector<real_t> after_reset(sentinel.size(), real_t(-1));
             cuda_check(cudaMemcpy(after_reset.data(), force_storage->data(), force_bytes,

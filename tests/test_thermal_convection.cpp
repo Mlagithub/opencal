@@ -473,7 +473,7 @@ Zones:
             fs::remove_all(output_dir);
 
             auto sim = Simulation::init(yaml.view(), "thermal_buoyancy", output_dir.string());
-            ASSERT_TRUE(sim.run_to(5));
+            ASSERT_EQ(sim.run_to(5), RunStatus::Completed);
             ASSERT_FALSE(sim.assembly().blocks.empty());
 
             double max_speed = 0.0;
@@ -510,7 +510,7 @@ Zones:
             for (Index i = 0; i < block.num_nodes(); ++i)
                 initial_temperature.push_back(temperature_at(block, i));
 
-            ASSERT_TRUE(sim.run_to(5));
+            ASSERT_EQ(sim.run_to(5), RunStatus::Completed);
             EXPECT_GT(block_moment_max_speed(block), 0.0);
 
             double max_temperature_change = 0.0;
@@ -545,8 +545,8 @@ Zones:
                 Simulation::init(pdf_yaml2.view(), "thermal_pdf_compare", pdf_dir.string());
             auto moment_sim =
                 Simulation::init(moment_yaml.view(), "thermal_moment_compare", moment_dir.string());
-            ASSERT_TRUE(pdf_sim.run_to(5));
-            ASSERT_TRUE(moment_sim.run_to(5));
+            ASSERT_EQ(pdf_sim.run_to(5), RunStatus::Completed);
+            ASSERT_EQ(moment_sim.run_to(5), RunStatus::Completed);
             ASSERT_EQ(pdf_sim.assembly().blocks.size(), moment_sim.assembly().blocks.size());
             auto &pdf_block = pdf_sim.assembly().blocks.front();
             auto &moment_block = moment_sim.assembly().blocks.front();
@@ -629,7 +629,7 @@ Zones:
             fs::remove_all(output_dir);
 
             auto sim = Simulation::init(yaml.view(), "thermal_mpi_buoyancy", output_dir.string());
-            ASSERT_TRUE(sim.run_to(5));
+            ASSERT_EQ(sim.run_to(5), RunStatus::Completed);
             ASSERT_FALSE(sim.assembly().blocks.empty());
 
             for (const auto &block : sim.assembly().blocks)
@@ -668,7 +668,7 @@ Zones:
                 for (Index i = 0; i < block.num_nodes(); ++i)
                     initial_temperature.push_back(temperature_at(block, i));
             }
-            ASSERT_TRUE(sim.run_to(5));
+            ASSERT_EQ(sim.run_to(5), RunStatus::Completed);
             std::size_t offset = 0;
             double max_temperature_change = 0.0;
             for (auto &block : sim.assembly().blocks)

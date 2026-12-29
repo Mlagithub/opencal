@@ -27,12 +27,11 @@ int main(int argc, char *argv[])
         std::string case_name = p.stem().string();
 
         auto sim = Simulation::init(params.view(), case_name, args.output_dir());
-        sim.run();
-        return 0;
+        return exit_code(sim.run());
     }
     catch (const std::exception &e)
     {
         OPENCAL_ERROR(e.what());
-        return 1;
+        return exit_code(classify_exception(e));
     }
 }

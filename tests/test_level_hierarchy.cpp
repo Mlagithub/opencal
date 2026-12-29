@@ -529,6 +529,31 @@ namespace opencal
             }
         }
 
+        /// AMR interface exchange is exempt from the bitwise MPI discipline:
+        /// the decomposed synchronizer batches interface entries through MPI
+        /// while the single-rank reference applies them directly, so the last
+        /// bit of a blended component may differ.  Everything above round-off
+        /// must still agree.
+        void expect_views_close(const View &actual, const View &expected, double tolerance,
+                                const char *label)
+        {
+            ASSERT_EQ(actual.num_nodes(), expected.num_nodes()) << label;
+            for (Index node = 0; node < expected.num_nodes(); ++node)
+            {
+                EXPECT_NEAR(static_cast<double>(actual.rho(node)),
+                            static_cast<double>(expected.rho(node)), tolerance)
+                    << label << " node " << node;
+                for (int axis = 0; axis < 2; ++axis)
+                    EXPECT_NEAR(static_cast<double>(actual.u(node, axis)),
+                                static_cast<double>(expected.u(node, axis)), tolerance)
+                        << label << " node " << node << " axis " << axis;
+                for (int component = 0; component < kNp; ++component)
+                    EXPECT_NEAR(static_cast<double>(actual.pi(node, component)),
+                                static_cast<double>(expected.pi(node, component)), tolerance)
+                        << label << " node " << node << " component " << component;
+            }
+        }
+
         TEST(TwoLevelStatic, MidRunRestartMatchesUninterrupted)
         {
             SingleBlockFixture reference(true);
@@ -753,19 +778,51 @@ namespace opencal
             return totals;
         }
 
-        TEST(PartialRefinement, InterfaceSyncConservesMassAndMomentum)
+        TEST(PartialRefinement, InterfaceSyncConservesCompositeTotalsLocally)
         {
             PartialFixture fixture(8, 2, 6, 1, false, 0, false);
             EXPECT_FALSE(fixture.sync->interface_empty());
             EXPECT_GT(fixture.sync->interface_payload_bytes(), 0u);
+
+            // A coarse-only cell directly adjacent to the refined box: the
+            // deleted global flux correction redistributed the total onto these
+            // boundary cells, while the local interface transfer must leave them
+            // untouched.
+            const auto coarse_node_at = [&](int global_x, int global_y) -> Index
+            {
+                Block &block = fixture.coarse_scheme->engine().block(0);
+                const domain::GridGeometry geometry(fixture.coarse_grid);
+                const domain::BlockDomain block_domain = block.domain();
+                const domain::BlockGeometry block_geometry(block_domain, geometry);
+                Index found = std::numeric_limits<Index>::max();
+                block_geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &global, Index node)
+                    {
+                        if (global.x == global_x && global.y == global_y)
+                            found = node;
+                    });
+                EXPECT_NE(found, std::numeric_limits<Index>::max());
+                return found;
+            };
+            const Index boundary_node = coarse_node_at(fixture.lower - 1, fixture.lower);
+            const double boundary_rho_before = static_cast<double>(
+                fixture.coarse_scheme->engine().block(0).current_view().rho(boundary_node));
+
             const GlobalTotals before = global_totals(fixture);
-            for (int step = 0; step < 4; ++step)
-                ASSERT_TRUE(fixture.driver.execute_step(*fixture.coarse_scheme).advanced);
+            fixture.sync->begin_coarse_step();
+            fixture.sync->synchronize();
             const GlobalTotals after = global_totals(fixture);
-            EXPECT_NEAR(after.mass, before.mass, 1e-11);
-            EXPECT_NEAR(after.momentum[0], before.momentum[0], 1e-11);
-            EXPECT_NEAR(after.momentum[1], before.momentum[1], 1e-11);
+            // Restriction only rewrites covered coarse cells (excluded from the
+            // composite total) and prolongation conserves each parent's child
+            // sum, so one interface exchange preserves the composite totals.
+            EXPECT_NEAR(after.mass, before.mass, 1e-12);
+            EXPECT_NEAR(after.momentum[0], before.momentum[0], 1e-12);
+            EXPECT_NEAR(after.momentum[1], before.momentum[1], 1e-12);
             EXPECT_GT(std::abs(before.mass - 1.0), 0.0);
+
+            const double boundary_rho_after = static_cast<double>(
+                fixture.coarse_scheme->engine().block(0).current_view().rho(boundary_node));
+            EXPECT_EQ(boundary_rho_after, boundary_rho_before);
         }
 
         TEST(PartialRefinement, MidpointInterpolationBlendsCoarseStates)
@@ -1059,27 +1116,13 @@ namespace opencal
                         if (reference_block.domain().block_id() != block_id)
                             continue;
                         found = true;
-                        // The flux correction reduces a global sum across ranks,
-                        // so the distributed run may differ from the local
-                        // reference at roundoff level.
-                        View actual = distributed_block.current_view();
-                        View expected = reference_block.current_view();
-                        ASSERT_EQ(actual.num_nodes(), expected.num_nodes()) << label;
-                        for (Index node = 0; node < expected.num_nodes(); ++node)
-                        {
-                            EXPECT_NEAR(static_cast<double>(actual.rho(node)),
-                                        static_cast<double>(expected.rho(node)), 1e-12)
-                                << label << " node " << node;
-                            for (int axis = 0; axis < 2; ++axis)
-                                EXPECT_NEAR(static_cast<double>(actual.u(node, axis)),
-                                            static_cast<double>(expected.u(node, axis)), 1e-12)
-                                    << label << " node " << node << " axis " << axis;
-                            for (int component = 0; component < kNp; ++component)
-                                EXPECT_NEAR(static_cast<double>(actual.pi(node, component)),
-                                            static_cast<double>(expected.pi(node, component)),
-                                            1e-12)
-                                    << label << " node " << node << " component " << component;
-                        }
+                        // The interface transfer is a pure local exchange; the
+                        // decomposed run may only differ in the last bit of a
+                        // blended component (MPI batches the entries).  This is
+                        // the single registered exemption from the bitwise
+                        // multi-rank rule (FIX.md section 2 item 6).
+                        expect_views_close(distributed_block.current_view(),
+                                           reference_block.current_view(), 1e-12, label);
                     }
                     EXPECT_TRUE(found) << label << " block " << block_id;
                 }

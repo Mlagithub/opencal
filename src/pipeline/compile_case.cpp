@@ -570,9 +570,47 @@ namespace opencal
             ASSERT_ENSURE(ctx.model.definition().blocks.size() == 1, ConfigValidationFailed,
                           "Domain.Refinement",
                           "static two-level refinement supports single-distribution models only");
-            ASSERT_ENSURE(!ctx.spec.checkpoint.enabled, ConfigValidationFailed, "Domain.Refinement",
-                          "periodic checkpointing is not supported for static two-level "
-                          "refinement yet");
+            ASSERT_ENSURE(!ctx.spec.checkpoint.enabled && !ctx.spec.checkpoint.restart,
+                          ConfigValidationFailed, "Domain.Refinement",
+                          "periodic checkpointing and restart are not supported for static "
+                          "two-level refinement yet");
+            // Open and moving boundaries are not coupled to the static hierarchy
+            // yet: accepting them would silently produce a solution that differs
+            // from the uniform grid, so reject the combination before any block
+            // is allocated.  Only a uniform constant body force (Physics.BodyForce)
+            // is validated: each level receives the lattice-unit force matching
+            // its spacing, covered by the constant-force equivalence regression
+            // test.  Model-specific couplings generate spatially varying forces
+            // or extra scalar fields and are not validated with refinement.
+            ASSERT_ENSURE(ctx.model.coupling_specs().empty(), ConfigValidationFailed,
+                          "Domain.Refinement",
+                          "model couplings (non-uniform forces or extra scalar fields) are not "
+                          "supported with static two-level refinement; only the uniform "
+                          "Physics.BodyForce is validated");
+            ASSERT_ENSURE(ctx.prep.has_value(), ConfigValidationFailed, "Domain.Refinement",
+                          "preprocessing metadata is required to validate boundaries");
+            for (const auto &zd : ctx.prep->zones)
+            {
+                if (zd.boundary_kind.empty())
+                    continue;
+                BoundaryKind kind;
+                try
+                {
+                    kind = boundaries::parse_boundary_kind(zd.boundary_kind);
+                }
+                catch (const std::invalid_argument &)
+                {
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "Domain.Refinement",
+                                  "unknown boundary '" + zd.boundary_kind + "' on zone '" +
+                                      zd.name + "' with static two-level refinement");
+                }
+                const bool supported =
+                    kind == BoundaryKind::BounceBack || kind == BoundaryKind::Periodic;
+                ASSERT_ENSURE(supported, ConfigValidationFailed, "Domain.Refinement",
+                              "static two-level refinement does not support boundary '" +
+                                  zd.boundary_kind + "' on zone '" + zd.name +
+                                  "'; only BounceBack and Periodic are validated");
+            }
             const auto min_v = core::Vector<core::real_t, 3>::from_config(*min_cfg);
             const auto max_v = core::Vector<core::real_t, 3>::from_config(*max_cfg);
             const int ratio = static_cast<int>(
@@ -688,6 +726,8 @@ namespace opencal
             const bool has_refinement = parse_refinement_spec(ctx, refinement);
             ctx.refinement_enabled = has_refinement;
             ctx.use_explicit_blocks = has_refinement;
+            if (has_refinement)
+                ctx.refinement_ratio = refinement.ratio;
 
             // ── Read decomposition spec from YAML ────────────────────
             domain::BlockDecompositionSpec bspec;
@@ -1041,7 +1081,9 @@ namespace opencal
             fine_assembly->refinement_level = 1;
             fine_assembly->auxiliary = true;
             fine_assembly->omega_override = ctx.fine_omega;
+            fine_assembly->refinement_ratio = ctx.refinement_ratio;
             fine_assembly->hierarchy_forest = ctx.hierarchy_forest;
+            sim.refinement_ratio = ctx.refinement_ratio;
             fine_assembly->driver = std::make_unique<pipeline::Driver>();
             sim.fine_level = fine_assembly;
 

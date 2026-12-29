@@ -348,7 +348,7 @@ namespace opencal::observers
                     core::real_t n_inv = 1.0 / (n - 1.0);
                     core::real_t k_local =
                         0.5 * (acc.Ruu[idx] + acc.Rvv[idx] + acc.Rww[idx]) * n_inv;
-                    total_k += k_local;
+                    total_k += k_local * acc.target.volume_weight;
 
                     core::real_t R_max =
                         (std::max)({std::abs(acc.Ruu[idx]), std::abs(acc.Rvv[idx]),

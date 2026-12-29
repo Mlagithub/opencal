@@ -111,6 +111,13 @@ namespace opencal::pipeline::moment
             return this;
         }
 
+        /// Engine whose state this adapter exposes.  The coarse builder uses it
+        /// to read the fine level's committed update nodes for residual sampling.
+        const Engine &engine() const
+        {
+            return engine_;
+        }
+
         /// Common macro capability: both representations expose rho/u, so the
         /// moment adapter can answer the same queries the PDF one does.
         ///

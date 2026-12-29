@@ -7,6 +7,7 @@
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/checkpoint.hpp>
 #include <OpenCAL/io/checkpoint_codec_pdf.hpp>
+#include <OpenCAL/io/state_codec.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/pipeline/time_step_manager.hpp>
@@ -21,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -476,6 +478,146 @@ namespace opencal
             expect_target_untouched();
 
             std::filesystem::remove_all(dir);
+        }
+
+        TEST(AssemblyCheckpoint, OversizedHeaderCountsAreRejectedBeforeAllocation)
+        {
+            io::StateHeader header;
+            header.grid.nx = 4;
+            header.grid.ny = 4;
+            header.grid.nz = 1;
+            header.step = 7;
+            header.parity = 0;
+
+            std::string bytes;
+            {
+                std::ostringstream out(std::ios::out | std::ios::binary);
+                io::OstreamStateSink sink(out);
+                io::write_state_header(sink, header);
+                bytes = out.str();
+            }
+            ASSERT_GE(bytes.size(), 8u);
+
+            const auto expect_rejected = [](const std::string &stream_bytes, const char *needle)
+            {
+                std::istringstream in(stream_bytes, std::ios::in | std::ios::binary);
+                io::IstreamStateSource source(in);
+                try
+                {
+                    (void)io::read_state_header(source);
+                    ADD_FAILURE() << "expected rejection for " << needle;
+                }
+                catch (const std::runtime_error &error)
+                {
+                    EXPECT_NE(std::string(error.what()).find(needle), std::string::npos)
+                        << error.what();
+                }
+            };
+
+            // A corrupted header can declare any count; the reader must reject
+            // it before reserving memory for that many entries.
+            {
+                std::string bad = bytes;
+                const std::uint32_t huge = 0xFFFFFFFFu;
+                std::memcpy(bad.data() + bad.size() - 8, &huge, sizeof(huge));
+                expect_rejected(bad, "block count");
+            }
+            {
+                std::string bad = bytes;
+                const std::uint32_t huge = 0xFFFFFFFFu;
+                std::memcpy(bad.data() + bad.size() - 4, &huge, sizeof(huge));
+                expect_rejected(bad, "level clock count");
+            }
+
+            // A payload name length is likewise validated before the string is
+            // allocated.
+            {
+                std::string name_bytes(4, '\0');
+                const std::uint32_t huge = 0xFFFFFFFFu;
+                std::memcpy(name_bytes.data(), &huge, sizeof(huge));
+                std::istringstream in(name_bytes, std::ios::in | std::ios::binary);
+                io::IstreamStateSource source(in);
+                try
+                {
+                    (void)io::read_state_name(source);
+                    ADD_FAILURE() << "expected an oversized name length to be rejected";
+                }
+                catch (const std::runtime_error &error)
+                {
+                    EXPECT_NE(std::string(error.what()).find("name length"), std::string::npos)
+                        << error.what();
+                }
+            }
+        }
+
+        TEST(AssemblyCheckpoint, MalformedHeaderFieldsAreRejected)
+        {
+            const auto expect_rejected = [](const io::StateHeader &header, const char *needle)
+            {
+                std::ostringstream out(std::ios::out | std::ios::binary);
+                io::OstreamStateSink sink(out);
+                io::write_state_header(sink, header);
+                std::istringstream in(out.str(), std::ios::in | std::ios::binary);
+                io::IstreamStateSource source(in);
+                try
+                {
+                    (void)io::read_state_header(source);
+                    ADD_FAILURE() << "expected rejection for " << needle;
+                }
+                catch (const std::runtime_error &error)
+                {
+                    EXPECT_NE(std::string(error.what()).find(needle), std::string::npos)
+                        << error.what();
+                }
+            };
+
+            io::StateHeader base;
+            base.grid.nx = 4;
+            base.grid.ny = 4;
+            base.grid.nz = 1;
+            base.rank = 0;
+            base.rank_count = 1;
+
+            {
+                io::StateHeader bad = base;
+                bad.dimension = 4;
+                expect_rejected(bad, "dimension");
+            }
+            {
+                io::StateHeader bad = base;
+                bad.grid.spacing[1] = std::numeric_limits<core::real_t>::quiet_NaN();
+                expect_rejected(bad, "non-finite grid spacing");
+            }
+            {
+                io::StateHeader bad = base;
+                bad.grid.domain_min[0] = std::numeric_limits<core::real_t>::infinity();
+                expect_rejected(bad, "non-finite domain origin");
+            }
+            {
+                io::StateHeader bad = base;
+                bad.rank_count = 0;
+                expect_rejected(bad, "rank count");
+            }
+            {
+                io::StateHeader bad = base;
+                bad.rank = 2;
+                bad.rank_count = 2;
+                expect_rejected(bad, "outside rank count");
+            }
+            {
+                io::StateHeader bad = base;
+                io::StateBlockLayout block;
+                block.nx = (1ull << 25);
+                bad.blocks.push_back(block);
+                expect_rejected(bad, "block extent x");
+            }
+            {
+                io::StateHeader bad = base;
+                io::StateBlockLayout block;
+                block.level = 1000;
+                bad.blocks.push_back(block);
+                expect_rejected(bad, "block level");
+            }
         }
 
         TEST(AssemblyCheckpoint, VersionTwoFileWithFnvChecksumIsRejected)

@@ -29,6 +29,7 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
+#include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/dynamics/rules/central_moment_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
@@ -59,11 +60,13 @@ namespace opencal::backend
 
         /// CUDA 调用的统一检查：Moment 设备引擎的缓冲分配、拷贝与内核启动都走
         /// runtime API，所有错误必须带上下文字符串抛出，避免只留下一句失败返回。
+        /// 抛 DeviceError 而不是普通运行时错误：调用方据此把运行终态判为
+        /// DeviceError（独立退出码），而不是误报成配置输入错误。
         inline void cuda_ok(cudaError_t status, const char *what)
         {
             if (status != cudaSuccess)
-                throw std::runtime_error(std::string("moment gpu: ") + what + ": " +
-                                         cudaGetErrorString(status));
+                throw DeviceError(std::string("moment gpu: ") + what + ": " +
+                                  cudaGetErrorString(status));
         }
 
         /// 设备上一段连续缓冲：n_comp 行 × stride 个元素（分量主序）。

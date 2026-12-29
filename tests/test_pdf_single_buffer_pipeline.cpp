@@ -319,7 +319,7 @@ Zones: []
                                                   macro.rho(deep_inner) != before_rho;
                                           });
 
-            ASSERT_TRUE(sim.run_to(1));
+            ASSERT_EQ(sim.run_to(1), RunStatus::Completed);
             EXPECT_TRUE(begin_seen);
             EXPECT_TRUE(end_seen);
             EXPECT_TRUE(inner_collided_before_end);
@@ -418,7 +418,7 @@ Zones: []
                                               inner_collided_before_end =
                                                   macro.ux(deep_inner) != before_ux;
                                           });
-            ASSERT_TRUE(sim.run_to(1));
+            ASSERT_EQ(sim.run_to(1), RunStatus::Completed);
             EXPECT_TRUE(inner_collided_before_end);
 
             std::error_code error;
@@ -445,8 +445,8 @@ Zones: []
             auto mixed = Simulation::init(mixed_yaml.view(), "mixed_cpu", mixed_dir.string());
             ASSERT_EQ(mixed.assembly().blocks.size(), 2u);
             ASSERT_NE(mixed.assembly().blocks[0].nx, mixed.assembly().blocks[1].nx);
-            ASSERT_TRUE(reference.run_to(3));
-            ASSERT_TRUE(mixed.run_to(3));
+            ASSERT_EQ(reference.run_to(3), RunStatus::Completed);
+            ASSERT_EQ(mixed.run_to(3), RunStatus::Completed);
             reference.assembly().scheme->sync_host_state();
             mixed.assembly().scheme->sync_host_state();
 
@@ -483,8 +483,8 @@ Zones: []
             auto mixed = Simulation::init(mixed_yaml.view(), "mixed_gpu", mixed_dir.string());
             ASSERT_EQ(mixed.assembly().blocks.size(), 2u);
             ASSERT_NE(mixed.assembly().blocks[0].nx, mixed.assembly().blocks[1].nx);
-            ASSERT_TRUE(reference.run_to(3));
-            ASSERT_TRUE(mixed.run_to(3));
+            ASSERT_EQ(reference.run_to(3), RunStatus::Completed);
+            ASSERT_EQ(mixed.run_to(3), RunStatus::Completed);
             reference.assembly().scheme->sync_host_state();
             mixed.assembly().scheme->sync_host_state();
 

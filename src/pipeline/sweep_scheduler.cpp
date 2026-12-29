@@ -136,6 +136,39 @@ namespace opencal::pipeline
     {
         pending_error_mask_ = 0;
         steps_since_stability_check_ = 0;
+        stability_failed_ = false;
+    }
+
+    bool SweepScheduler::flush_pending_stability()
+    {
+        // Single-rank execution already resolved every step's mask at Swap.
+        if (!mpi_enabled_)
+            return true;
+        // The step counter advances once per attempted step on every rank, so
+        // a zero counter means every rank has just reduced: no collective is
+        // needed and skipping it cannot make ranks disagree.
+        if (steps_since_stability_check_ == 0)
+            return true;
+
+        std::uint64_t global_error_mask = pending_error_mask_;
+#ifdef OPENCAL_ENABLE_MPI
+        auto &ctx = compi::Context::for_comm(MPI_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, &global_error_mask, 1, MPI_UINT64_T, MPI_BOR, ctx.comm());
+#endif
+        pending_error_mask_ = 0;
+        steps_since_stability_check_ = 0;
+
+        if (global_error_mask)
+        {
+            stability_failed_ = true;
+            if (crash_handler_)
+                crash_handler_(global_error_mask);
+            if (rollback_handler_)
+                rollback_handler_();
+            return false;
+        }
+        stability_failed_ = false;
+        return true;
     }
 
     void SweepScheduler::execute(StepStage stage, int parity, core::Index step)
@@ -145,6 +178,7 @@ namespace opencal::pipeline
         case StepStage::Reconstruct:
             // A step starts committed; Swap is the only stage that can withdraw it.
             last_step_committed_ = true;
+            stability_failed_ = false;
             reset_error_masks();
             if (reconstruct_hook_)
                 reconstruct_hook_();
@@ -211,6 +245,7 @@ namespace opencal::pipeline
     bool SweepScheduler::stability_ok()
     {
         last_error_mask_ = 0;
+        stability_failed_ = false;
         for (const auto &bucket : buckets_)
         {
             for (const auto &entry : bucket)
@@ -228,6 +263,7 @@ namespace opencal::pipeline
             steps_since_stability_check_ = 0;
             if (last_error_mask_)
             {
+                stability_failed_ = true;
                 if (crash_handler_)
                     crash_handler_(last_error_mask_);
                 if (rollback_handler_)
@@ -258,12 +294,14 @@ namespace opencal::pipeline
 
         if (global_error_mask)
         {
+            stability_failed_ = true;
             if (crash_handler_)
                 crash_handler_(global_error_mask);
             if (rollback_handler_)
                 rollback_handler_();
             return false;
         }
+        stability_failed_ = false;
         return true;
     }
 

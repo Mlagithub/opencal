@@ -29,14 +29,17 @@ namespace opencal::observers
         targets_ = make_sample_targets(args.sim, args.services);
         const SamplingView sampling;
         for (auto &target : targets_)
+        {
+            const int scale = target.refinement_scale;
             target.nodes = sampling.collect_nodes(
                 target,
-                [this, pos](int global_x, int global_y, int global_z)
+                [this, pos, scale](int global_x, int global_y, int global_z)
                 {
                     const std::array<int, 3> c{global_x, global_y, global_z};
-                    return static_cast<core::Index>(c[static_cast<std::size_t>(normal_dir_)]) ==
-                           pos;
+                    return static_cast<core::Index>(c[static_cast<std::size_t>(normal_dir_)] /
+                                                    scale) == pos;
                 });
+        }
 
         configure_csv(std::string(args.output_path), args.interval, {"MassFlowRate"});
     }
@@ -74,7 +77,7 @@ namespace opencal::observers
                 else
                     u_n = view->uz(idx);
 
-                mfr += rho * u_n;
+                mfr += rho * u_n * target.surface_weight;
             }
         }
 

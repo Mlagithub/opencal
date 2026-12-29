@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/csv_format.hpp>
@@ -80,6 +81,8 @@ namespace opencal::observers
                 return;
             flush_rows();
             out_.flush();
+            ASSERT_ENSURE(out_.good(), FileWriteError, "CsvTimeSeriesObserver",
+                          "failed to flush CSV output during finalize");
         }
 
       protected:
@@ -114,10 +117,14 @@ namespace opencal::observers
                 return;
             out_.write(row_.data(), static_cast<std::streamsize>(row_.size()));
             row_.clear();
+            ASSERT_ENSURE(out_.good(), FileWriteError, "CsvTimeSeriesObserver",
+                          "failed to write CSV output");
             if (++rows_since_flush_ >= csv::kFlushEveryRows)
             {
                 OPENCAL_TRACE("CsvObserver: flush after ", csv::kFlushEveryRows, " row(s)");
                 out_.flush();
+                ASSERT_ENSURE(out_.good(), FileWriteError, "CsvTimeSeriesObserver",
+                              "failed to flush CSV output");
                 rows_since_flush_ = 0;
             }
         }
@@ -143,6 +150,8 @@ namespace opencal::observers
                     out_ << "," << col;
                 }
                 out_ << "\n";
+                ASSERT_ENSURE(out_.good(), FileWriteError, "CsvTimeSeriesObserver",
+                              "failed to write CSV header");
             }
         }
 
@@ -182,6 +191,11 @@ namespace opencal::observers
             if (should_open)
             {
                 out_.open(final_path);
+                // A probe that cannot open its file used to leave the run
+                // "successful" with no time series; opening is part of the
+                // run's I/O contract and must fail the run instead.
+                ASSERT_ENSURE(out_.is_open(), FileWriteError, "CsvTimeSeriesObserver",
+                              "cannot open CSV output file '" + final_path + "'");
                 write_header(columns);
             }
         }

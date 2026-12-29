@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -58,6 +59,31 @@ namespace opencal::observers
         return std::make_shared<BlockGeometryHandle>(block.domain(), grid);
     }
 
+    namespace detail
+    {
+        /// Base-grid cells covered by the static fine level.
+        ///
+        /// The fine level replaces these coarse cells: sampling a composite grid
+        /// must skip them on the coarse level (they hold only the last restricted
+        /// state) and weight the fine cells by their volume relative to a base
+        /// cell.
+        struct CoveredRegion
+        {
+            core::LatticeIndex min{0, 0, 0};
+            core::LatticeIndex max{0, 0, 0}; // exclusive
+
+            bool contains(int x, int y, int z) const
+            {
+                return x >= min.x && x < max.x && y >= min.y && y < max.y && z >= min.z &&
+                       z < max.z;
+            }
+            bool contains(const core::LatticeIndex &cell) const
+            {
+                return contains(cell.x, cell.y, cell.z);
+            }
+        };
+    } // namespace detail
+
     /// 本 rank 上一块要采样的范围：块视图加上块内的本地内存下标。
     ///
     /// 宏观场的取数入口在配置期绑定成闭包：PDF 绑定到服务的（块, 分布）地址，
@@ -85,6 +111,20 @@ namespace opencal::observers
         /// 该片的附加数组：副分布宏观场（前缀为分布名）与块上的标量场，只由
         /// 快照消费。为空表示该片没有附加字段。
         std::function<std::vector<std::pair<std::string, domain::AnyFieldView>>()> extras;
+        /// Static refinement level of the target (0 = base, 1 = fine).
+        int refinement_level = 0;
+        /// Base-grid cells per target cell along each axis (1 for base, 2 for fine).
+        int refinement_scale = 1;
+        /// Volume of one sampled cell relative to a base-grid cell: 1 for level 0,
+        /// 1 / 2^dim for level 1.  Integral observers multiply per-node
+        /// contributions by this weight.
+        core::real_t volume_weight = core::real_t(1);
+        /// Area of one sampled cell face relative to a base-grid cell face: 1 for
+        /// level 0, 1 / 2^(dim-1) for level 1.  Plane fluxes use this weight.
+        core::real_t surface_weight = core::real_t(1);
+        /// Covered base-grid region; set on level-0 targets of a composite grid
+        /// so covered coarse cells are skipped.
+        std::shared_ptr<const detail::CoveredRegion> covered;
     };
 
     namespace detail
@@ -99,6 +139,58 @@ namespace opencal::observers
                           ConfigValidationFailed, "Observers.Sampling",
                           "assembly has no resolved global domain geometry");
             return std::make_shared<domain::GridGeometry>(sim.global_domain);
+        }
+
+        /// Derive the covered base-grid box from the level-1 blocks of the
+        /// hierarchy.  Static refinement is a single aligned box, so the union
+        /// of the fine inner cells maps to one rectangular base-grid region.
+        inline std::shared_ptr<const CoveredRegion> build_covered_region(
+            const SimulationAssembly &sim)
+        {
+            if (!sim.fine_level)
+                return nullptr;
+            const domain::GridGeometry fine_geometry(sim.fine_level->global_domain);
+            int min_x = std::numeric_limits<int>::max();
+            int min_y = std::numeric_limits<int>::max();
+            int min_z = std::numeric_limits<int>::max();
+            int max_x = std::numeric_limits<int>::min();
+            int max_y = std::numeric_limits<int>::min();
+            int max_z = std::numeric_limits<int>::min();
+            auto visit = [&](const domain::BlockDomain &block_domain)
+            {
+                const domain::BlockGeometry geometry(block_domain, fine_geometry);
+                geometry.for_each_inner_cell(
+                    [&](const core::LatticeIndex &, const core::LatticeIndex &global, core::Index)
+                    {
+                        min_x = std::min(min_x, global.x);
+                        min_y = std::min(min_y, global.y);
+                        min_z = std::min(min_z, global.z);
+                        max_x = std::max(max_x, global.x);
+                        max_y = std::max(max_y, global.y);
+                        max_z = std::max(max_z, global.z);
+                    });
+            };
+            if (sim.hierarchy_forest)
+            {
+                for (const auto &block : sim.hierarchy_forest->blocks())
+                    if (block->level() == 1)
+                        visit(*block);
+            }
+            else
+            {
+                for (const auto &block_state : sim.fine_level->blocks)
+                {
+                    const domain::BlockDomain block_domain = block_state.domain();
+                    visit(block_domain);
+                }
+            }
+            if (max_x < min_x || max_y < min_y || max_z < min_z)
+                return nullptr;
+            auto region = std::make_shared<CoveredRegion>();
+            // Fine cells are aligned in pairs to their parent base cell.
+            region->min = {min_x / 2, min_y / 2, min_z / 2};
+            region->max = {max_x / 2 + 1, max_y / 2 + 1, max_z / 2 + 1};
+            return region;
         }
 
     } // namespace detail
@@ -128,44 +220,76 @@ namespace opencal::observers
         }
 
         const auto grid = detail::make_shared_grid_geometry(sim);
-        targets.reserve(sim.blocks.size());
-        for (std::size_t local_block_index = 0; local_block_index < sim.blocks.size();
-             ++local_block_index)
+        const bool composite = sim.fine_level != nullptr &&
+                               sim.fine_level->observation_services != nullptr &&
+                               !sim.fine_level->blocks.empty();
+        const std::shared_ptr<const detail::CoveredRegion> covered =
+            composite ? detail::build_covered_region(sim) : nullptr;
+        targets.reserve(sim.blocks.size() +
+                        (composite ? sim.fine_level->blocks.size() : std::size_t{0}));
+        auto append_level = [&](const std::vector<SimulationAssembly::BlockState> &blocks,
+                                const IObservationServices &level_services,
+                                const std::shared_ptr<const domain::GridGeometry> &level_grid,
+                                int refinement_level, int refinement_scale,
+                                core::real_t volume_weight, core::real_t surface_weight,
+                                const std::shared_ptr<const detail::CoveredRegion> &level_covered)
         {
-            const auto &blk = sim.blocks[local_block_index];
-            SampleTarget target;
-            target.block = &blk;
-            target.block_index = local_block_index;
-            target.grid_geometry = grid;
-            const domain::BlockDomain domain = blk.domain();
-            if (grid && domain.nx() > 0 && domain.ny() > 0)
-                target.block_geometry = make_block_geometry_handle(blk, *grid);
-            const IObservationServices *svc = &services;
-            target.macro =
-                [svc, block_index = target.block_index, distribution = target.distribution]()
-            { return svc->macro(MacroRef{block_index, distribution}); };
-            target.field_snapshot =
-                [svc, block_index = target.block_index, distribution = target.distribution]()
-            { return svc->field_snapshot(MacroRef{block_index, distribution}); };
-            target.extras = [svc, local_block_index, block = &blk]()
+            const IObservationServices *svc = &level_services;
+            for (std::size_t local_block_index = 0; local_block_index < blocks.size();
+                 ++local_block_index)
             {
-                // 数组顺序与逐分布遍历一致：每块的标量场紧跟在该分布的宏观场
-                // 之后，主分布的宏观场由 PieceSpec 单独提供。
-                std::vector<std::pair<std::string, domain::AnyFieldView>> fields;
-                for (std::size_t d = 0; d < block->distributions.size(); ++d)
+                const auto &blk = blocks[local_block_index];
+                SampleTarget target;
+                target.block = &blk;
+                target.block_index = local_block_index;
+                target.grid_geometry = level_grid;
+                const domain::BlockDomain domain = blk.domain();
+                if (level_grid && domain.nx() > 0 && domain.ny() > 0)
+                    target.block_geometry = make_block_geometry_handle(blk, *level_grid);
+                target.refinement_level = refinement_level;
+                target.refinement_scale = refinement_scale;
+                target.volume_weight = volume_weight;
+                target.surface_weight = surface_weight;
+                target.covered = level_covered;
+                target.macro =
+                    [svc, block_index = target.block_index, distribution = target.distribution]()
+                { return svc->macro(MacroRef{block_index, distribution}); };
+                target.field_snapshot =
+                    [svc, block_index = target.block_index, distribution = target.distribution]()
+                { return svc->field_snapshot(MacroRef{block_index, distribution}); };
+                target.extras = [svc, local_block_index, block = &blk]()
                 {
-                    const auto &dist = block->distributions[d];
-                    if (d > 0)
+                    // 数组顺序与逐分布遍历一致：每块的标量场紧跟在该分布的宏观场
+                    // 之后，主分布的宏观场由 PieceSpec 单独提供。
+                    std::vector<std::pair<std::string, domain::AnyFieldView>> fields;
+                    for (std::size_t d = 0; d < block->distributions.size(); ++d)
                     {
-                        if (auto macro = svc->macro(MacroRef{local_block_index, d}))
-                            fields.emplace_back(dist.name + "_", macro->field());
+                        const auto &dist = block->distributions[d];
+                        if (d > 0)
+                        {
+                            if (auto macro = svc->macro(MacroRef{local_block_index, d}))
+                                fields.emplace_back(dist.name + "_", macro->field());
+                        }
+                        for (const auto &scalar : dist.scalar_views)
+                            fields.emplace_back(std::string{}, domain::AnyFieldView(scalar.second));
                     }
-                    for (const auto &scalar : dist.scalar_views)
-                        fields.emplace_back(std::string{}, domain::AnyFieldView(scalar.second));
-                }
-                return fields;
-            };
-            targets.push_back(std::move(target));
+                    return fields;
+                };
+                targets.push_back(std::move(target));
+            }
+        };
+        append_level(sim.blocks, services, grid, 0, 1, core::real_t(1), core::real_t(1), covered);
+        if (composite)
+        {
+            const auto &fine = *sim.fine_level;
+            const auto fine_grid = std::make_shared<domain::GridGeometry>(fine.global_domain);
+            const int dim = fine.global_domain.Nz > 1 ? 3 : 2;
+            const core::real_t volume_weight =
+                core::real_t(1) / static_cast<core::real_t>(1 << dim);
+            const core::real_t surface_weight =
+                core::real_t(1) / static_cast<core::real_t>(1 << (dim - 1));
+            append_level(fine.blocks, *fine.observation_services, fine_grid, 1, 2, volume_weight,
+                         surface_weight, nullptr);
         }
         return targets;
     }
@@ -211,7 +335,18 @@ namespace opencal::observers
                 if (target.block == nullptr || !target.block->index_lists)
                     continue;
                 const auto fluid = target.block->index_lists->fluid();
-                target.nodes.assign(fluid.begin(), fluid.end());
+                if (!target.covered)
+                {
+                    target.nodes.assign(fluid.begin(), fluid.end());
+                    continue;
+                }
+                target.nodes.clear();
+                for (const core::Index node : fluid)
+                {
+                    const core::LatticeIndex cell = to_global(target, node);
+                    if (!target.covered->contains(cell))
+                        target.nodes.push_back(node);
+                }
             }
         }
 
@@ -253,6 +388,10 @@ namespace opencal::observers
         domain::MemoryLookup to_local(const SampleTarget &target,
                                       const core::LatticeIndex &global_cell) const
         {
+            // A covered coarse cell belongs to the fine level in a composite
+            // grid; callers probing the base grid must not read its stale value.
+            if (target.covered && target.covered->contains(global_cell))
+                return {};
             if (target.block == nullptr)
             {
                 if (!target.grid_geometry || !target.grid_geometry->box().contains(global_cell))
@@ -295,6 +434,8 @@ namespace opencal::observers
                 [&](const core::LatticeIndex &, const core::LatticeIndex &global,
                     core::Index memory_index)
                 {
+                    if (target.covered && target.covered->contains(global))
+                        return;
                     if (pred(global.x, global.y, global.z))
                         nodes.push_back(memory_index);
                 });
@@ -329,6 +470,7 @@ namespace opencal::observers
         }
 
         /// 本 rank 实际推进的格点数：各块自有区（不含 halo、不含相邻块副本）之和。
+        /// 静态加密的细层块同样被推进，必须计入分母，否则复合网格的吞吐被高估。
         ///
         /// 性能吞吐的分母必须是本进程推进的格子数。用全局格点数除以本 rank 的墙钟会
         /// 把吞吐按 rank 数放大，读起来像是每个进程都在推进整张网格。
@@ -337,6 +479,9 @@ namespace opencal::observers
             core::Index nodes = 0;
             for (const auto &blk : sim.blocks)
                 nodes += blk.domain().num_inner_nodes();
+            if (sim.fine_level != nullptr)
+                for (const auto &blk : sim.fine_level->blocks)
+                    nodes += blk.domain().num_inner_nodes();
             return nodes;
         }
 

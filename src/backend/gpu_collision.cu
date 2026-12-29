@@ -332,49 +332,6 @@ namespace opencal::backend
         }
     }
 
-    template <typename Lattice>
-    static void launch_gpu_pdf_stream_typed(core::real_t *d_pdfs, core::Index N_total,
-                                            GpuStreamConfig config, int parity,
-                                            PdfStreamPhase phase, cudaStream_t stream)
-    {
-        const int threads = 256;
-        const int blocks = static_cast<int>((N_total + threads - 1) / threads);
-        const int phase_value = phase == PdfStreamPhase::InnerEdges ? 0 : 1;
-        launch_pdf_stream_kernel<Lattice>
-            <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity, phase_value);
-    }
-
-    void launch_gpu_pdf_stream(LatticeTag tag, core::real_t *d_pdfs, core::Index N_total,
-                               GpuStreamConfig config, int parity, PdfStreamPhase phase,
-                               cudaStream_t stream)
-    {
-        switch (tag)
-        {
-        case LatticeTag::D2Q5:
-            launch_gpu_pdf_stream_typed<core::lattice::D2Q5>(d_pdfs, N_total, config, parity, phase,
-                                                             stream);
-            break;
-        case LatticeTag::D3Q7:
-            launch_gpu_pdf_stream_typed<core::lattice::D3Q7>(d_pdfs, N_total, config, parity, phase,
-                                                             stream);
-            break;
-        case LatticeTag::D2Q9:
-            launch_gpu_pdf_stream_typed<core::lattice::D2Q9>(d_pdfs, N_total, config, parity, phase,
-                                                             stream);
-            break;
-        case LatticeTag::D3Q19:
-            launch_gpu_pdf_stream_typed<core::lattice::D3Q19>(d_pdfs, N_total, config, parity,
-                                                              phase, stream);
-            break;
-        case LatticeTag::D3Q27:
-            launch_gpu_pdf_stream_typed<core::lattice::D3Q27>(d_pdfs, N_total, config, parity,
-                                                              phase, stream);
-            break;
-        default:
-            break;
-        }
-    }
-
     // ============================================================================
     //  launch_gpu_collision — host-callable kernel dispatch
     // ============================================================================

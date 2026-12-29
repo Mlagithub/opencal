@@ -52,8 +52,12 @@ namespace opencal::observers
         const SamplingView sampling;
         for (auto &target : targets_)
         {
-            const domain::MemoryLookup local =
-                sampling.to_local(target, core::LatticeIndex{global_x, global_y, global_z});
+            // A covered coarse cell belongs to the fine level; the probe reads
+            // the lower-left fine child so the refined region is sampled at its
+            // own resolution instead of the stale coarse value.
+            const int scale = target.refinement_scale;
+            const domain::MemoryLookup local = sampling.to_local(
+                target, core::LatticeIndex{global_x * scale, global_y * scale, global_z * scale});
             if (local.status == domain::MemoryLookupStatus::Ambiguous)
             {
                 const core::Index block_id =

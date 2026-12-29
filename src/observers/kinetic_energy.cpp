@@ -7,9 +7,15 @@ namespace opencal::observers
 
     std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*parity*/) const
     {
+        // A composite grid must exclude covered coarse cells and weight fine
+        // cells by their volume, so the native per-engine sum is only valid for
+        // a single-level grid.
+        bool composite = false;
+        for (const auto &target : targets_)
+            composite = composite || target.refinement_level > 0;
         // Prefer the representation-native quantity when it exists; otherwise
         // integrate the common macro view.
-        if (moment_ != nullptr)
+        if (moment_ != nullptr && !composite)
             return {static_cast<core::real_t>(moment_->kinetic_energy())};
 
         core::real_t ek = 0.0;
@@ -29,7 +35,7 @@ namespace opencal::observers
                 const core::real_t ux = view->ux(idx);
                 const core::real_t uy = view->uy(idx);
                 const core::real_t uz = view->uz(idx);
-                ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz);
+                ek += 0.5 * rho * (ux * ux + uy * uy + uz * uz) * target.volume_weight;
             }
         }
 

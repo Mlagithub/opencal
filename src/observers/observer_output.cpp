@@ -8,7 +8,9 @@
 
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace opencal::observers
@@ -16,6 +18,58 @@ namespace opencal::observers
 
     namespace
     {
+
+        /// Quote a string as a YAML double-quoted scalar.  Windows paths carry
+        /// backslashes, which are escape introducers inside double quotes: an
+        /// unescaped `D:\work\out` is not a parseable YAML scalar, so the
+        /// manifest of every Windows run used to be unreadable.
+        std::string yaml_quote(std::string_view value)
+        {
+            std::string quoted;
+            quoted.reserve(value.size() + 2);
+            quoted.push_back('"');
+            for (const char c : value)
+            {
+                switch (c)
+                {
+                case '\\':
+                    quoted += "\\\\";
+                    break;
+                case '"':
+                    quoted += "\\\"";
+                    break;
+                case '\n':
+                    quoted += "\\n";
+                    break;
+                case '\r':
+                    quoted += "\\r";
+                    break;
+                case '\t':
+                    quoted += "\\t";
+                    break;
+                default:
+                    quoted.push_back(c);
+                    break;
+                }
+            }
+            quoted.push_back('"');
+            return quoted;
+        }
+
+        std::string yaml_number(double value)
+        {
+            if (value == 0.0)
+                return "0";
+            std::ostringstream out;
+            out << std::setprecision(17) << value;
+            return out.str();
+        }
+
+        std::string yaml_vector(const std::array<double, 3> &values)
+        {
+            return "[" + yaml_number(values[0]) + ", " + yaml_number(values[1]) + ", " +
+                   yaml_number(values[2]) + "]";
+        }
 
         /// 一块 VTI piece 的快照骨架：文件名、extent 与 Spacing 都由主线程定稿，
         /// 字段数组随后拷进来。几何构造与写入器共用 VtkImageSnapshot::piece，
@@ -45,22 +99,6 @@ namespace opencal::observers
         : output_dir_(output_dir), sink_(sink)
     {
         std::filesystem::create_directories(output_dir_);
-    }
-
-    void ObserverOutput::register_csv(const std::string &name,
-                                      const std::vector<std::string> &columns)
-    {
-        channels_[name] = {name, "csv", columns};
-        // Create CSV file with header
-        std::string fname = output_dir_ + "/" + name + ".csv";
-        std::ofstream out(fname);
-        if (out.is_open())
-        {
-            out << "Step";
-            for (auto &c : columns)
-                out << "," << c;
-            out << "\n";
-        }
     }
 
     void ObserverOutput::register_vti(const std::string &name)
@@ -102,26 +140,44 @@ namespace opencal::observers
         return write_vti_snapshot(channel, macro, step, 1.0, 1.0, 1.0, fields, 8, key);
     }
 
-    std::string ObserverOutput::render_manifest(core::Index Nx, core::Index Ny, core::Index Nz,
-                                                double Re, double tau) const
+    std::string ObserverOutput::render_manifest(const RunManifestInfo &info) const
     {
         std::ostringstream out;
         out << "# OpenCAL Observer Output Manifest\n"
-            << "output_dir: \"" << output_dir_ << "\"\n"
-            << "grid: [" << Nx << ", " << Ny << ", " << Nz << "]\n"
-            << "Re: " << Re << "\n"
-            << "tau: " << tau
-            << "\n"
+            << "output_dir: " << yaml_quote(output_dir_) << "\n"
+            << "grid: [" << info.nx << ", " << info.ny << ", " << info.nz << "]\n"
+            << "Re: " << yaml_number(info.Re) << "\n"
+            << "tau: " << yaml_number(info.tau) << "\n"
+            << "omega: " << yaml_number(info.omega) << "\n"
+            << "representation: " << yaml_quote(info.representation) << "\n"
+            << "lattice: " << yaml_quote(info.lattice) << "\n"
+            << "backend: " << yaml_quote(info.backend) << "\n"
+            << "body_force: " << yaml_vector(info.body_force) << "\n"
+            << "status: " << yaml_quote(info.status) << "\n"
+            << "refinement:\n"
+            << "  enabled: " << (info.refinement_enabled ? "true" : "false") << "\n"
+            << "  levels: " << info.refinement_levels << "\n"
+            << "  ratio: " << info.refinement_ratio << "\n"
+            << "  min: " << yaml_vector(info.refinement_min) << "\n"
+            << "  max: " << yaml_vector(info.refinement_max) << "\n"
+            << "  tau: " << yaml_number(info.refinement_tau) << "\n"
+            << "  coarse_min: [" << info.coarse_min[0] << ", " << info.coarse_min[1] << ", "
+            << info.coarse_min[2] << "]\n"
+            << "  coarse_max: [" << info.coarse_max[0] << ", " << info.coarse_max[1] << ", "
+            << info.coarse_max[2] << "]\n"
+            << "  fine_grid: [" << info.fine_nx << ", " << info.fine_ny << ", " << info.fine_nz
+            << "]\n"
             // 文件名规则写进元数据：分解运行时后缀随拓扑变化，后处理不该靠猜。
             << "naming:\n"
-            << "  piece: \"" << naming::kPiecePattern << "\"\n"
-            << "  time_average: \"" << naming::kTimeAveragedPattern << "\"\n"
-            << "  performance: \"" << naming::kPerformancePattern << "\"\n"
+            << "  piece: " << yaml_quote(naming::kPiecePattern) << "\n"
+            << "  time_average: " << yaml_quote(naming::kTimeAveragedPattern) << "\n"
+            << "  performance: " << yaml_quote(naming::kPerformancePattern) << "\n"
+            << "  composite_block_suffix: " << (info.refinement_enabled ? "true" : "false") << "\n"
             << "channels:\n";
         for (auto &[name, ch] : channels_)
         {
-            out << "  - name: \"" << name << "\"\n"
-                << "    format: \"" << ch.ext << "\"\n";
+            out << "  - name: " << yaml_quote(name) << "\n"
+                << "    format: " << yaml_quote(ch.ext) << "\n";
             if (!ch.columns.empty())
             {
                 out << "    columns: [";
@@ -129,7 +185,7 @@ namespace opencal::observers
                 {
                     if (i > 0)
                         out << ", ";
-                    out << "\"" << ch.columns[i] << "\"";
+                    out << yaml_quote(ch.columns[i]);
                 }
                 out << "]\n";
             }
@@ -137,11 +193,10 @@ namespace opencal::observers
         return out.str();
     }
 
-    bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz, double Re,
-                                        double tau)
+    bool ObserverOutput::write_manifest(const RunManifestInfo &info)
     {
         const std::string fname = output_dir_ + "/metadata.yaml";
-        const std::string body = render_manifest(Nx, Ny, Nz, Re, tau);
+        const std::string body = render_manifest(info);
 
         // 元数据是后处理解析命名与网格的依据：缺文件后处理就无从开始，因此按
         // 正式输出处理——写失败让运行失败，不再静默返回。
@@ -149,6 +204,19 @@ namespace opencal::observers
                                           [fname, body]()
                                           { return io::write_text_file_atomic(fname, body); }));
         return true;
+    }
+
+    bool ObserverOutput::write_manifest(core::Index Nx, core::Index Ny, core::Index Nz, double Re,
+                                        double tau)
+    {
+        RunManifestInfo info;
+        info.nx = Nx;
+        info.ny = Ny;
+        info.nz = Nz;
+        info.Re = Re;
+        info.tau = tau;
+        info.omega = tau > 0.0 ? 1.0 / tau : 0.0;
+        return write_manifest(info);
     }
 
     bool ObserverOutput::write_vti_snapshot(const std::string &channel,

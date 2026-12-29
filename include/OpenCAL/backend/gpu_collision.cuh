@@ -94,13 +94,6 @@ namespace opencal::backend
         const uint8_t *inner_mask = nullptr;
     };
 
-    /// Move one phase of a distribution from the current parity layout to the
-    /// streamed next parity layout in place. Must run on the compute stream before
-    /// the collision kernel that consumes that phase.
-    void launch_gpu_pdf_stream(LatticeTag tag, core::real_t *d_pdfs, core::Index N_total,
-                               GpuStreamConfig config, int parity, PdfStreamPhase phase,
-                               cudaStream_t stream);
-
     // ============================================================================
     //  launch_gpu_collision — host-callable kernel dispatch
     // ============================================================================

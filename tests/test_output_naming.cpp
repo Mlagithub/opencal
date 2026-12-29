@@ -994,6 +994,40 @@ namespace
             EXPECT_EQ(sim.blocks[i].domain().num_inner_nodes(), 16u);
         }
         EXPECT_EQ(opencal::observers::SamplingView().owning_node_count(sim), 32u);
+
+        // 静态加密的细层块也被推进：分母必须把细层自有区计入，否则复合网格
+        // 的 MLUPS 被高估。
+        sim.fine_level = std::make_shared<opencal::SimulationAssembly>();
+        sim.fine_level->blocks.resize(1);
+        sim.fine_level->blocks[0].distributed = true;
+        sim.fine_level->blocks[0].info.block = BlockDomain(0, 8, 4, 1, 1, 0, 0);
+        sim.fine_level->blocks[0].nx = 8;
+        sim.fine_level->blocks[0].ny = 4;
+        sim.fine_level->blocks[0].nz = 1;
+        EXPECT_EQ(sim.fine_level->blocks[0].domain().num_inner_nodes(), 24u);
+        EXPECT_EQ(opencal::observers::SamplingView().owning_node_count(sim), 56u);
+    }
+
+    /// 复合网格的混合层输出（时间平均场）沿用块后缀，单层快照则按层各自判定：
+    /// 两层共享块号，只有混合通道必须带后缀避免覆盖。
+    TEST(OutputNaming, CompositeOutputUsesBlockSuffixOnlyForMixedChannels)
+    {
+        opencal::SimulationAssembly sim;
+        sim.blocks.resize(1);
+        sim.blocks[0].nx = 4;
+        sim.blocks[0].ny = 4;
+        sim.blocks[0].nz = 1;
+        EXPECT_FALSE(opencal::observers::naming::multi_block_output(sim));
+        EXPECT_FALSE(opencal::observers::naming::level_multi_block(sim));
+
+        sim.fine_level = std::make_shared<opencal::SimulationAssembly>();
+        sim.fine_level->blocks.resize(1);
+        sim.fine_level->blocks[0].nx = 4;
+        sim.fine_level->blocks[0].ny = 4;
+        sim.fine_level->blocks[0].nz = 1;
+        EXPECT_TRUE(opencal::observers::naming::multi_block_output(sim));
+        EXPECT_FALSE(opencal::observers::naming::level_multi_block(sim));
+        EXPECT_FALSE(opencal::observers::naming::level_multi_block(*sim.fine_level));
     }
 
     /// 元数据只有 rank 0 写；力矩表示没有常驻宏观视图，也必须产出 naming 段。

@@ -173,6 +173,18 @@ namespace opencal::pipeline
                 bytes(data, count * sizeof(core::real_t));
             }
 
+            /// Length-prefixed name: the declared length is validated before
+            /// the string is allocated.
+            std::string name()
+            {
+                const auto size = value<std::uint32_t>();
+                io::check_state_count(size, io::kStateMaxNameLength, "name length");
+                std::string text(size, '\0');
+                if (size != 0)
+                    bytes(text.data(), size);
+                return text;
+            }
+
             void skip(std::size_t size) override
             {
                 std::array<char, 4096> chunk{};
@@ -272,9 +284,7 @@ namespace opencal::pipeline
         std::optional<int> read_distribution(Reader &reader, SimulationAssembly::Distribution &d,
                                              core::Index num_nodes, bool apply)
         {
-            const auto name_size = reader.value<std::uint32_t>();
-            std::string name(name_size, '\0');
-            reader.bytes(name.data(), name.size());
+            const std::string name = reader.name();
             const auto lattice = reader.value<std::uint32_t>();
             const auto representation =
                 static_cast<RepresentationKind>(reader.value<std::uint8_t>());
@@ -327,9 +337,7 @@ namespace opencal::pipeline
                     static_cast<std::size_t>(num_nodes) * sizeof(core::real_t);
                 for (std::uint32_t s = 0; s < n_scalars; ++s)
                 {
-                    const auto scalar_size = reader.value<std::uint32_t>();
-                    std::string scalar(scalar_size, '\0');
-                    reader.bytes(scalar.data(), scalar.size());
+                    const std::string scalar = reader.name();
                     auto it = d.scalar_views.find(scalar);
                     if (it == d.scalar_views.end())
                         throw std::runtime_error("checkpoint: unknown scalar field '" + scalar +
@@ -685,9 +693,7 @@ namespace opencal::pipeline
                         ", case=" + std::to_string(blk->distributions.size()) + ")");
                 for (auto &d : blk->distributions)
                 {
-                    const auto name_size = io::read_value<std::uint32_t>(source);
-                    std::string name(name_size, '\0');
-                    source.read(name.data(), name.size());
+                    const std::string name = io::read_state_name(source);
                     const auto lattice = io::read_value<std::uint32_t>(source);
                     const auto representation =
                         static_cast<RepresentationKind>(io::read_value<std::uint8_t>(source));
@@ -733,6 +739,7 @@ namespace opencal::pipeline
             summary.step = static_cast<core::Index>(reader.value<std::uint64_t>());
             summary.parity = static_cast<int>(reader.value<std::int32_t>());
             const std::uint32_t n_blocks = reader.value<std::uint32_t>();
+            io::check_state_count(n_blocks, sim.blocks.size(), "block count");
             const std::uint32_t rank = reader.value<std::uint32_t>();
             const std::uint32_t size = reader.value<std::uint32_t>();
             auto &mpi = communication::MpiGuard::instance();
@@ -843,7 +850,9 @@ namespace opencal::pipeline
                 reader.feed_checksum(&version, sizeof(version));
                 io::StateHeader file;
                 file.version = version;
-                io::read_state_header_fields(reader, file);
+                // The limit follows the compiled assembly so a legitimate case
+                // with more than the generic cap still reads its own snapshot.
+                io::read_state_header_fields(reader, file, sim.blocks.size());
                 validate_assembly_header(sim, file);
                 CheckpointSummary summary;
                 summary.step = file.step;
@@ -1033,6 +1042,14 @@ namespace opencal::pipeline
     {
         if (!sim.driver)
             return false;
+        // The snapshot encoder only walks the coarse assembly; accepting a
+        // refined simulation here would silently persist a coarse-only state.
+        if (sim.fine_level)
+        {
+            OPENCAL_ERROR("Checkpoint: static two-level refinement has no checkpoint "
+                          "encoding; refusing to save a coarse-only snapshot");
+            return false;
+        }
         io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         AssemblyCheckpointCodec codec(sim, step, parity);
         return manager.save(step, codec);
@@ -1049,6 +1066,15 @@ namespace opencal::pipeline
     bool restore_checkpoint(SimulationAssembly &sim, const CheckpointSpec &spec,
                             const std::string &output_dir, CheckpointSummary &summary)
     {
+        // The decoder only covers the coarse assembly; restoring a refined run
+        // would leave the fine level at its initial state while reporting a
+        // successful restart.
+        if (sim.fine_level)
+        {
+            OPENCAL_ERROR("Checkpoint: static two-level refinement has no checkpoint "
+                          "encoding; refusing to restore a coarse-only snapshot");
+            return false;
+        }
         io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         const auto steps = manager.list();
         const bool local_had_files = !steps.empty();

@@ -182,8 +182,12 @@ namespace opencal::pipeline
         // 一次求和把这条装配不变量变成所有 rank 共同的判定。
         const std::size_t local_targets =
             observers::make_sample_targets(sim, *sim.observation_services).size();
-        const std::size_t expected_blocks =
+        std::size_t expected_blocks =
             sim.mpi_blocks.empty() ? std::size_t(1) : sim.mpi_blocks.size();
+        if (sim.fine_level != nullptr)
+            expected_blocks += sim.fine_level->mpi_blocks.empty()
+                                   ? sim.fine_level->blocks.size()
+                                   : sim.fine_level->mpi_blocks.size();
         const core::real_t target_total =
             communication::global_sum(static_cast<core::real_t>(local_targets));
         ASSERT_ENSURE(target_total == static_cast<core::real_t>(expected_blocks),

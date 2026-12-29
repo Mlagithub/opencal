@@ -517,6 +517,11 @@ namespace opencal
         /// Relaxation-rate override for a refined level: same physical
         /// viscosity at half the spacing gives tau_f = 0.5 + 2*(tau_c - 0.5).
         std::optional<core::real_t> omega_override;
+        /// Relaxation time the builder resolved for this level (0 = not
+        /// recorded; PDF falls back to the distribution's configured tau).
+        double resolved_tau = 0.0;
+        /// Refinement ratio of the static hierarchy (1 for uniform runs).
+        int refinement_ratio = 1;
         /// Root forest of the configured hierarchy (null for uniform cases).
         std::shared_ptr<domain::BlockForest> hierarchy_forest;
     };
