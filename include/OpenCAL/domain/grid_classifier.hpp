@@ -23,6 +23,7 @@
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -72,6 +73,10 @@ namespace opencal::domain
             /// downstream filters (VTK, observers).
             std::vector<PointClass> point_classes;
 
+            /// Link closure table for the block's lattice directions.  Filled
+            /// by build_links<L>() after build_inner_outer<L>().
+            LinkTable link_table;
+
             /// Counters for diagnostics.
             core::Index num_mpi_halos = 0;
             core::Index num_physical_envelopes = 0;
@@ -111,6 +116,18 @@ namespace opencal::domain
         static void build_inner_outer(
             Result &result, core::Index nx, core::Index ny, core::Index nz,
             NodeTraversalOrder traversal_order = NodeTraversalOrder::RowMajor);
+
+        // =========================================================================
+        //  Stage 3 — build the per-node link closure table for Lattice
+        // =========================================================================
+        //
+        //  Must run after build_inner_outer<Lattice>() so both endpoints know
+        //  whether they belong to the inner list.  The table resolves every
+        //  direction once through resolve_link() and is consumed unchanged by
+        //  the host and device streaming kernels.
+        template <typename Lattice>
+        static void build_links(Result &result, const BlockDomain &block,
+                                const GridSpec &global_grid);
     };
 
 } // namespace opencal::domain

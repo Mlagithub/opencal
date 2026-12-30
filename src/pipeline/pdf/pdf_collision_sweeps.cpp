@@ -117,6 +117,7 @@ namespace opencal
                     pdf->configure(ctx.model.physics_config());
                     // 碰撞拉取要靠标志场识别物理面包络；必须在任何一步执行前绑定。
                     pdf->set_flag_field(blk.flag_field.get());
+                    pdf->set_link_table(d.link_table.get());
                     if (material_per_node)
                         pdf->set_material_properties(blk.material_properties,
                                                      blk.material_ids.data());

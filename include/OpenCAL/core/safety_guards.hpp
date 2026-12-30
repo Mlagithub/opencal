@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/stability_mask.hpp>
 
 #include <cmath>
 #include <sstream>
@@ -59,31 +60,23 @@ namespace opencal::core
 #endif
 
 // =============================================================================
-// Physical safety guards �?controlled by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
-// Detects divergence: negative density, NaN, local Mach number �?c_s.
+// Physical safety mask — always enabled.
+// Detects divergence: non-positive density, NaN density, local Mach number >= c_s.
 //
-// CONSTRAINT D: These guards MUST use vectorized reduction masks
-// (err_mask |= ...) rather than per-element branching, so they do not
-// break CPU SIMD or GPU warp-level vectorization.
+// CONSTRAINT D: The mask MUST use vectorized reduction masks (err_mask |= ...)
+// rather than per-element branching, so it does not break CPU SIMD or GPU
+// warp-level vectorization.  CPU and GPU kernels call the same shared
+// host/device helper so both produce identical bits.
 //
 // Usage (inside collision collapse phase, where rho & u are in registers):
 //   err_mask |= ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq);
-//
-// NOTE: The design document refers to this macro as ASSERT_LBM_STABLE.
-// The _MASK suffix in the implementation name emphasizes that this
-// returns a bitmask to be OR-ed into an error accumulator, rather than
-// performing a standalone branch/abort.
 // =============================================================================
-#ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
 #define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq)                                                   \
-    ((static_cast<uint64_t>((rho) <= 0.0)) | (static_cast<uint64_t>(std::isnan(rho)) << 1) |       \
-     (static_cast<uint64_t>((u_sq) >= (cs_sq)) << 2))
-#else
-#define ASSERT_LBM_STABLE_MASK(rho, u_sq, cs_sq) (0ULL)
-#endif
+    (::opencal::core::stability_mask((rho), (u_sq), (cs_sq)))
 
 // =============================================================================
 // Hot-path stability diagnostic — guarded by OPENCAL_ENABLE_HOT_SAFETY_GUARDS.
+// Only logging is controlled by the option; the mask above is always computed.
 //
 // Two variants:
 //   OPENCAL_HOT_STABILITY_CHECK      — full check (rho<=0, NaN, Ma>1)

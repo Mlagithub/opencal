@@ -55,6 +55,7 @@ namespace opencal::pipeline
                 {
                     pdf->configure(model.physics_config());
                     pdf->set_flag_field(blk.flag_field.get());
+                    pdf->set_link_table(d.link_table.get());
                     pdf->set_channels(&d.channels);
                 }
 

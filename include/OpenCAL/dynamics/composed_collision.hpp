@@ -116,6 +116,11 @@ namespace opencal::dynamics
             return {body_force_[0], body_force_[1], body_force_[2]};
         }
 
+        void set_body_force(const core::Vector<core::real_t, 3> &force)
+        {
+            body_force_ = force;
+        }
+
         CollisionOp &collision()
         {
             return collision_;

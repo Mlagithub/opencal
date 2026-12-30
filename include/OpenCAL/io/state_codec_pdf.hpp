@@ -308,11 +308,13 @@ namespace opencal::io
             const bool has_force = read_value<std::uint8_t>(source) != 0;
             const auto scalar_count = read_value<std::uint32_t>(source);
 
+            const int target_parity =
+                container_ == StateContainer::Assembly ? parity_ : file.parity;
             if (apply)
             {
                 for (int q = 0; q < Q; ++q)
                     for (core::Index i = 0; i < nodes; ++i)
-                        pdfs_->write(i, q, file.parity) = read_value<core::real_t>(source);
+                        pdfs_->write(i, q, target_parity) = read_value<core::real_t>(source);
             }
             else
             {

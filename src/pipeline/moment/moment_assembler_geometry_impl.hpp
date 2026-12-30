@@ -16,6 +16,8 @@
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
+#include <utility>
+
 #include "moment_assembler.hpp"
 #include "moment_builder_support.hpp"
 
@@ -353,6 +355,32 @@ namespace opencal::pipeline
                                             classify_result, blk.nx, blk.ny, blk.nz,
                                             domain::NodeTraversalOrder::RowMajor);
                                     });
+            }
+            if (!blk.distributions.empty())
+            {
+                std::vector<std::pair<LatticeTag, std::shared_ptr<domain::LinkTable>>> tables;
+                for (auto &d : blk.distributions)
+                {
+                    std::shared_ptr<domain::LinkTable> table;
+                    for (const auto &existing : tables)
+                        if (existing.first == d.lattice_tag)
+                            table = existing.second;
+                    if (!table)
+                    {
+                        dispatch_by_lattice(d.lattice_tag,
+                                            [&](auto lat)
+                                            {
+                                                using L = typename decltype(lat)::type;
+                                                domain::GridClassifier::build_links<L>(
+                                                    classify_result, classify_block,
+                                                    assembly.global_domain);
+                                            });
+                        table = std::make_shared<domain::LinkTable>(
+                            std::move(classify_result.link_table));
+                        tables.emplace_back(d.lattice_tag, table);
+                    }
+                    d.link_table = table;
+                }
             }
             blk.flag_field =
                 std::make_shared<domain::FlagField>(std::move(classify_result.flag_field));

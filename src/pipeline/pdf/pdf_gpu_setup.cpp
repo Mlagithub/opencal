@@ -225,8 +225,6 @@ namespace opencal
                 asm_.halo_stream->create(gpu_id);
             }
             DeviceAssembly &dev = sim.device_assemblies.front();
-            const domain::GridGeometry global_geometry(ctx.global_domain);
-
             // 每块各自上传标志场、建立自己的设备分布副本与扫部；设备组装只有
             // 一个，分布按块顺序追加，索引与布局都由各块自己的尺寸决定。
             for (std::size_t block_ordinal = 0; block_ordinal < sim.blocks.size(); ++block_ordinal)
@@ -235,9 +233,6 @@ namespace opencal
 
                 auto &blk = ctx.block();
                 auto &idx_lists = *blk.index_lists;
-                const domain::BlockDomain block_domain = blk.domain();
-                const domain::BlockTransform block_transform =
-                    domain::BlockGeometry(block_domain, global_geometry).transform();
 
                 // Upload flag field to device (RAII via CudaDeviceBuffer)
                 std::size_t flag_bytes =
@@ -252,18 +247,6 @@ namespace opencal
                 auto partition = block_ordinal < ctx.pdf_stream_partitions.size()
                                      ? ctx.pdf_stream_partitions[block_ordinal]
                                      : nullptr;
-                const uint8_t *d_inner_mask = nullptr;
-                if (partition)
-                {
-                    std::vector<uint8_t> host_mask(blk.num_nodes(), 0);
-                    for (core::Index node : partition->inner_nodes)
-                        host_mask[static_cast<std::size_t>(node)] = 1;
-                    backend::CudaDeviceBuffer mask_buf(host_mask.data(), host_mask.size());
-                    uint8_t *raw_mask = static_cast<uint8_t *>(mask_buf.release());
-                    blk.d_inner_mask_guard =
-                        std::shared_ptr<uint8_t>(raw_mask, [](uint8_t *p) { cudaFree(p); });
-                    d_inner_mask = raw_mask;
-                }
 
                 // Track per-distribution GPU state
                 struct GpuDistState
@@ -276,7 +259,7 @@ namespace opencal
                     std::shared_ptr<core::Index> d_inner_idx;
                     std::shared_ptr<core::Index> d_outer_idx;
                     const uint8_t *d_flags = nullptr;
-                    const uint8_t *d_inner_mask = nullptr;
+                    std::shared_ptr<void> d_links;
                 };
 
                 for (int i = 0; i < static_cast<int>(blk.distributions.size()); ++i)
@@ -334,7 +317,18 @@ namespace opencal
                         st.d_macro = dd.macro_storage.data();
                         st.d_force = dd.force_storage ? dd.force_storage->data() : nullptr;
                         st.d_flags = d_flags;
-                        st.d_inner_mask = d_inner_mask;
+
+                        // Per-distribution link table: one device array shared by
+                        // both streaming phases and identical to the host table.
+                        ASSERT_ENSURE(
+                            d.link_table != nullptr, ConfigValidationFailed, "Execution.Backend",
+                            "distribution '" + d.name + "' has no link table for GPU streaming");
+                        const std::size_t link_bytes =
+                            static_cast<std::size_t>(d.link_table->node_count()) *
+                            d.link_table->entry_size();
+                        backend::CudaDeviceBuffer link_buf(d.link_table->data(), link_bytes);
+                        st.d_links =
+                            std::shared_ptr<void>(link_buf.release(), [](void *p) { cudaFree(p); });
 
                         // Collision parameters
                         st.d_params = make_collision_params_device(collision_type, d, s);
@@ -450,15 +444,15 @@ namespace opencal
                     // 单缓冲 AA：流式与碰撞分阶段，与宿主同序。流式扫部必须
                     // 注册在同阶段的碰撞扫部之前。
                     backend::GpuStreamConfig stream_cfg;
-                    stream_cfg.transform = block_transform;
-                    stream_cfg.flags = d_flags;
-                    stream_cfg.inner_mask = d_inner_mask;
+                    stream_cfg.link_table = st.d_links.get();
+                    stream_cfg.split_phases = partition != nullptr;
 
                     auto gpu_stream_inner = std::make_shared<backend::GpuStreamingSweep>();
                     gpu_stream_inner->add_gpu(
-                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag](int parity,
-                                                                             void *st_void)
+                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
+                         keep_links = st.d_links](int parity, void *st_void)
                         {
+                            (void)keep_links;
                             backend::launch_gpu_stream(
                                 lattice_tag, d_pdf, N_total, stream_cfg, parity,
                                 /*stream_phase=*/0, static_cast<cudaStream_t>(st_void));
@@ -469,9 +463,10 @@ namespace opencal
 
                     auto gpu_stream_outer = std::make_shared<backend::GpuStreamingSweep>();
                     gpu_stream_outer->add_gpu(
-                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag](int parity,
-                                                                             void *st_void)
+                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
+                         keep_links = st.d_links](int parity, void *st_void)
                         {
+                            (void)keep_links;
                             backend::launch_gpu_stream(
                                 lattice_tag, d_pdf, N_total, stream_cfg, parity,
                                 /*stream_phase=*/1, static_cast<cudaStream_t>(st_void));

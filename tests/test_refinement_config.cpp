@@ -158,6 +158,83 @@ namespace opencal
             return cells;
         }
 
+        std::vector<CellSample> composite_pdf_cells(SimulationAssembly &assembly)
+        {
+            std::vector<CellSample> cells;
+            auto append = [&](SimulationAssembly &part, int level, const GridSpec &grid)
+            {
+                const domain::GridGeometry geometry(grid);
+                for (auto &block_state : part.blocks)
+                {
+                    if (block_state.distributions.empty())
+                        continue;
+                    auto &distribution = block_state.distributions.front();
+                    if (!distribution.macro_view)
+                        continue;
+                    const auto &macro = *distribution.macro_view;
+                    const domain::BlockDomain block_domain = block_state.domain();
+                    const domain::BlockGeometry block_geometry(block_domain, geometry);
+                    block_geometry.for_each_inner_cell(
+                        [&](const core::LatticeIndex &, const core::LatticeIndex &,
+                            core::Index node)
+                        {
+                            cells.push_back({level, static_cast<double>(macro.rho(node)),
+                                             static_cast<double>(macro.ux(node)),
+                                             static_cast<double>(macro.uy(node))});
+                        });
+                }
+            };
+            append(assembly, 0, assembly.global_domain);
+            if (assembly.fine_level)
+                append(*assembly.fine_level, 1, assembly.fine_level->global_domain);
+            return cells;
+        }
+
+        TEST(RefinementConfig, PdfProductionSimulationBuildsTwoLevelsAndRuns)
+        {
+            const ParsedYaml yaml("pdf_runs",
+                                  refinement_yaml("Pdf", "[0.25, 0.25, 0.0]", "[0.75, 0.75, 0.0]"));
+            const fs::path output_dir = temp_output_dir("pdf_runs");
+            auto sim = Simulation::init(yaml.view(), "refinement_pdf_runs", output_dir.string());
+            auto &assembly = sim.assembly();
+            ASSERT_NE(assembly.fine_level, nullptr);
+            ASSERT_FALSE(assembly.blocks.empty());
+            ASSERT_FALSE(assembly.fine_level->blocks.empty());
+            EXPECT_EQ(assembly.blocks.front().domain().level(), 0);
+            EXPECT_EQ(assembly.fine_level->blocks.front().domain().level(), 1);
+            EXPECT_TRUE(assembly.driver->has_level_hierarchy());
+
+            ASSERT_EQ(sim.run_to(3), RunStatus::Completed);
+            const std::vector<CellSample> cells = composite_pdf_cells(assembly);
+            EXPECT_FALSE(cells.empty());
+            double max_speed = 0.0;
+            for (const CellSample &cell : cells)
+            {
+                ASSERT_TRUE(std::isfinite(cell.rho)) << "level " << cell.level;
+                ASSERT_TRUE(std::isfinite(cell.ux)) << "level " << cell.level;
+                ASSERT_TRUE(std::isfinite(cell.uy)) << "level " << cell.level;
+                max_speed = std::max(max_speed, std::abs(cell.ux) + std::abs(cell.uy));
+            }
+            EXPECT_GT(max_speed, 0.0);
+
+            ASSERT_TRUE(sim.save_checkpoint());
+            const fs::path checkpoint_dir = output_dir / "checkpoints";
+            EXPECT_TRUE(fs::exists(checkpoint_dir)) << checkpoint_dir.string();
+
+            ASSERT_TRUE(sim.finalize());
+            std::ifstream manifest(output_dir / "metadata.yaml", std::ios::binary);
+            ASSERT_TRUE(manifest.is_open());
+            const std::string text((std::istreambuf_iterator<char>(manifest)),
+                                   std::istreambuf_iterator<char>());
+            EXPECT_NE(text.find("refinement:\n  enabled: true"), std::string::npos) << text;
+            EXPECT_NE(text.find("  levels: 2"), std::string::npos) << text;
+            EXPECT_NE(text.find("representation: \"Pdf\""), std::string::npos) << text;
+            EXPECT_NE(text.find("- name: \"field_fine\""), std::string::npos) << text;
+
+            std::error_code error;
+            fs::remove_all(output_dir, error);
+        }
+
         TEST(RefinementConfig, ProductionSimulationBuildsTwoLevelsAndRuns)
         {
             const ParsedYaml yaml(
@@ -213,7 +290,7 @@ namespace opencal
             fs::remove_all(output_dir, error);
         }
 
-        TEST(RefinementConfig, RejectsLibraryCheckpoints)
+        TEST(RefinementConfig, LibraryCheckpointRoundTripsBothLevels)
         {
             const ParsedYaml yaml(
                 "ckpt", refinement_yaml("Moment", "[0.25, 0.25, 0.0]", "[0.75, 0.75, 0.0]"));
@@ -221,30 +298,57 @@ namespace opencal
             auto sim = Simulation::init(yaml.view(), "refinement_ckpt", output_dir.string());
             ASSERT_NE(sim.assembly().fine_level, nullptr);
 
-            // The snapshot encoder only walks the coarse assembly, so the
-            // library entry points must refuse a refined run instead of
-            // silently writing or restoring a coarse-only state.
-            EXPECT_FALSE(sim.save_checkpoint());
+            ASSERT_EQ(sim.run_to(1), RunStatus::Completed);
+            const std::vector<CellSample> saved_cells = composite_cells(sim.assembly());
+            const auto saved_clocks = sim.assembly().driver->level_clocks();
+            ASSERT_TRUE(sim.save_checkpoint());
             const fs::path checkpoint_dir = output_dir / "checkpoints";
-            EXPECT_FALSE(fs::exists(checkpoint_dir)) << checkpoint_dir.string();
-            EXPECT_FALSE(sim.restore_checkpoint());
+            EXPECT_TRUE(fs::exists(checkpoint_dir)) << checkpoint_dir.string();
+
+            ASSERT_EQ(sim.run_to(3), RunStatus::Completed);
+            ASSERT_TRUE(sim.restore_checkpoint());
+            EXPECT_EQ(sim.assembly().driver->current_step(), 1u);
+            const auto restored_clocks = sim.assembly().driver->level_clocks();
+            ASSERT_EQ(restored_clocks.size(), saved_clocks.size());
+            for (std::size_t i = 0; i < saved_clocks.size(); ++i)
+            {
+                EXPECT_EQ(restored_clocks[i].level, saved_clocks[i].level);
+                EXPECT_EQ(restored_clocks[i].step, saved_clocks[i].step);
+                EXPECT_EQ(restored_clocks[i].parity, saved_clocks[i].parity);
+            }
+            const std::vector<CellSample> restored_cells = composite_cells(sim.assembly());
+            ASSERT_EQ(restored_cells.size(), saved_cells.size());
+            for (std::size_t i = 0; i < saved_cells.size(); ++i)
+            {
+                EXPECT_EQ(restored_cells[i].level, saved_cells[i].level);
+                EXPECT_NEAR(restored_cells[i].rho, saved_cells[i].rho, 1e-12);
+                EXPECT_NEAR(restored_cells[i].ux, saved_cells[i].ux, 1e-12);
+                EXPECT_NEAR(restored_cells[i].uy, saved_cells[i].uy, 1e-12);
+            }
 
             std::error_code error;
             fs::remove_all(output_dir, error);
         }
 
         std::string constant_force_yaml(bool refined, const std::string &force,
-                                        const std::string &zones = "Zones: []\n")
+                                        const std::string &zones = "Zones: []\n",
+                                        bool periodic = true,
+                                        const std::string &refinement_min = "[0.25, 0.25, 0.0]",
+                                        const std::string &refinement_max = "[0.75, 0.75, 0.0]")
         {
             std::string yaml = "Domain:\n"
                                "  Resolution: 16\n"
-                               "  Size: [1.0, 1.0, 0.0]\n"
-                               "  Periodic: [\"x\", \"y\"]\n";
+                               "  Size: [1.0, 1.0, 0.0]\n";
+            yaml += periodic ? "  Periodic: [\"x\", \"y\"]\n" : "  Periodic: []\n";
             if (refined)
             {
                 yaml += "  Refinement:\n"
-                        "    Min: [0.25, 0.25, 0.0]\n"
-                        "    Max: [0.75, 0.75, 0.0]\n"
+                        "    Min: " +
+                        refinement_min +
+                        "\n"
+                        "    Max: " +
+                        refinement_max +
+                        "\n"
                         "    Ratio: 2\n";
             }
             yaml += "Physics:\n"
@@ -357,63 +461,89 @@ namespace opencal
             fs::remove_all(output_dir, error);
         }
 
-        TEST(RefinementConfig, RejectsUnsupportedRepresentationAndMisalignedBox)
+        TEST(RefinementConfig, RejectsMisalignedBox)
         {
             const fs::path output_dir = temp_output_dir("rejects");
+            const ParsedYaml yaml(
+                "misaligned", refinement_yaml("Moment", "[0.251, 0.25, 0.0]", "[0.75, 0.75, 0.0]"));
+            try
             {
-                const ParsedYaml yaml(
-                    "pdf", refinement_yaml("Pdf", "[0.25, 0.25, 0.0]", "[0.75, 0.75, 0.0]"));
-                EXPECT_THROW(Simulation::init(yaml.view(), "refinement_pdf", output_dir.string()),
-                             ConfigValidationFailed);
+                auto sim =
+                    Simulation::init(yaml.view(), "refinement_misaligned", output_dir.string());
+                FAIL() << "a misaligned refinement box must be rejected";
             }
+            catch (const ConfigValidationFailed &error)
             {
-                const ParsedYaml yaml("misaligned", refinement_yaml("Moment", "[0.251, 0.25, 0.0]",
-                                                                    "[0.75, 0.75, 0.0]"));
-                try
-                {
-                    auto sim =
-                        Simulation::init(yaml.view(), "refinement_misaligned", output_dir.string());
-                    FAIL() << "a misaligned refinement box must be rejected";
-                }
-                catch (const ConfigValidationFailed &error)
-                {
-                    const std::string message = error.what();
-                    EXPECT_NE(message.find("Domain.Refinement"), std::string::npos) << message;
-                }
+                const std::string message = error.what();
+                EXPECT_NE(message.find("Domain.Refinement"), std::string::npos) << message;
             }
             std::error_code error;
             fs::remove_all(output_dir, error);
         }
 
-        TEST(RefinementConfig, RejectsOpenAndMovingBoundariesWithRefinement)
+        TEST(RefinementConfig, AllowsOpenBoundariesAndRejectsMovingOrZeroGradient)
         {
-            const fs::path output_dir = temp_output_dir("reject_boundaries");
-            const char *const zones =
+            const fs::path output_dir = temp_output_dir("boundaries");
+            const char *const inlet =
+                "Zones:\n"
+                "  - name: \"domain_extent\"\n"
+                "    geometry: { type: \"Box\", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "  - name: \"inlet\"\n"
+                "    geometry: { type: \"Box\", min: [0.0, 0.0, 0.0], max: [0.03125, 1.0, 0.0] }\n"
+                "    boundary: \"VelocityInlet\"\n"
+                "    velocity: [0.05, 0.0, 0.0]\n"
+                "    density: 1.0\n";
+            const char *const pressure =
+                "Zones:\n"
+                "  - name: \"domain_extent\"\n"
+                "    geometry: { type: \"Box\", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "  - name: \"outlet\"\n"
+                "    geometry: { type: \"Box\", min: [0.96875, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "    boundary: \"PressureOutlet\"\n"
+                "    density: 1.0\n"
+                "    wall_axis: 0\n"
+                "    wall_dir: -1\n";
+            const char *const convective =
+                "Zones:\n"
+                "  - name: \"domain_extent\"\n"
+                "    geometry: { type: \"Box\", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "  - name: \"outlet\"\n"
+                "    geometry: { type: \"Box\", min: [0.96875, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "    boundary: \"ConvectiveOutlet\"\n"
+                "    velocity: [0.05, 0.0, 0.0]\n"
+                "    wall_axis: 0\n"
+                "    wall_dir: -1\n";
+            const char *const allowed[] = {inlet, pressure, convective};
+            const char *const allowed_tags[] = {"velocity_inlet", "pressure_outlet",
+                                                "convective_outlet"};
+            for (int i = 0; i < 3; ++i)
+            {
+                const ParsedYaml yaml(allowed_tags[i],
+                                      constant_force_yaml(true, "", allowed[i], false,
+                                                          "[0.0, 0.0, 0.0]", "[1.0, 1.0, 0.0]"));
+                auto sim = Simulation::init(yaml.view(), allowed_tags[i], output_dir.string());
+                EXPECT_EQ(sim.run_to(1), RunStatus::Completed) << allowed_tags[i];
+            }
+            const char *const rejected[] = {
                 "Zones:\n"
                 "  - name: \"lid\"\n"
                 "    geometry: { type: \"Box\", min: [0.0, 1.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
                 "    boundary: \"MovingWall\"\n"
-                "    velocity: [0.05, 0.0, 0.0]\n";
-            const char *const inlet =
-                "Zones:\n"
-                "  - name: \"inlet\"\n"
-                "    geometry: { type: \"Box\", min: [0.0, 0.0, 0.0], max: [0.0, 1.0, 0.0] }\n"
-                "    boundary: \"VelocityInlet\"\n"
-                "    velocity: [0.05, 0.0, 0.0]\n";
-            const char *const outlet =
+                "    velocity: [0.05, 0.0, 0.0]\n",
                 "Zones:\n"
                 "  - name: \"outlet\"\n"
-                "    geometry: { type: \"Box\", min: [1.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
-                "    boundary: \"ZeroGradientOutlet\"\n";
-            const char *const cases[] = {zones, inlet, outlet};
-            const char *const tags[] = {"moving_wall", "velocity_inlet", "outlet"};
-            for (int i = 0; i < 3; ++i)
+                "    geometry: { type: \"Box\", min: [0.9375, 0.0, 0.0], max: [1.0, 1.0, 0.0] }\n"
+                "    boundary: \"ZeroGradientOutlet\"\n"};
+            const char *const rejected_tags[] = {"moving_wall", "zero_gradient_outlet"};
+            for (int i = 0; i < 2; ++i)
             {
-                const ParsedYaml yaml(tags[i], constant_force_yaml(true, "", cases[i]));
+                const ParsedYaml yaml(rejected_tags[i],
+                                      constant_force_yaml(true, "", rejected[i], false,
+                                                          "[0.0, 0.0, 0.0]", "[1.0, 1.0, 0.0]"));
                 try
                 {
-                    auto sim = Simulation::init(yaml.view(), tags[i], output_dir.string());
-                    FAIL() << "boundary combination " << tags[i] << " must be rejected";
+                    auto sim = Simulation::init(yaml.view(), rejected_tags[i], output_dir.string());
+                    FAIL() << "boundary combination " << rejected_tags[i] << " must be rejected";
                 }
                 catch (const ConfigValidationFailed &error)
                 {

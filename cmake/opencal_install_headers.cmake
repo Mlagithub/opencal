@@ -90,6 +90,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/registry.hpp
     include/OpenCAL/core/run_status.hpp
     include/OpenCAL/core/safety_guards.hpp
+    include/OpenCAL/core/stability_mask.hpp
     include/OpenCAL/core/static_for.hpp
     include/OpenCAL/core/timer.hpp
     include/OpenCAL/core/types.hpp
@@ -115,6 +116,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/domain/grid_classifier.hpp
     include/OpenCAL/domain/grid_geometry.hpp
     include/OpenCAL/domain/index_lists.hpp
+    include/OpenCAL/domain/link_table.hpp
     include/OpenCAL/domain/macro_field_view.hpp
     include/OpenCAL/domain/neighbor_offsets.hpp
     include/OpenCAL/domain/storage_codec.hpp
@@ -265,6 +267,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/pipeline/pdf/gpu_halo_codec.hpp
     include/OpenCAL/pipeline/pdf/halo_pack_cpu.hpp
     include/OpenCAL/pipeline/pdf/halo_pack_pdf.hpp
+    include/OpenCAL/pipeline/pdf/pdf_level_transfer.hpp
     include/OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp
     include/OpenCAL/pipeline/moment/moment_observation_services.hpp
     include/OpenCAL/pipeline/moment_block.hpp

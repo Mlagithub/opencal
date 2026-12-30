@@ -143,6 +143,8 @@ namespace opencal
             domain::GridClassifier::build_inner_outer<Lattice3>(
                 morton_tile, block.nx(), block.ny(), block.nz(),
                 domain::NodeTraversalOrder::MortonTile);
+            domain::GridClassifier::build_links<Lattice3>(row_major, block, spec);
+            domain::GridClassifier::build_links<Lattice3>(morton_tile, block, spec);
 
             auto to_vector = [](core::span<const core::Index> nodes)
             { return std::vector<core::Index>(nodes.begin(), nodes.end()); };
@@ -189,7 +191,7 @@ namespace opencal
                 [&](PdfView3 &pdf, MacroView3 &macro, const domain::GridClassifier::Result &result)
             {
                 opencal::representation::pdf::stream_pdf_in_place<Lattice3>(pdf, 0,
-                                                                            &result.flag_field);
+                                                                            result.link_table);
                 Operator3 op(macro, Collision3(1.8));
                 dynamics::PdfCollisionContext<Lattice3> context;
                 context.parity = 0;
@@ -238,6 +240,16 @@ namespace opencal
 
             ThermalDynamics dyn(g, std::make_unique<dynamics::thermal::ThermalBgkOperator<TL>>(
                                        temperature, macro, 1.0));
+            const domain::BlockDomain block(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+            domain::FlagField flags(block.total_nodes());
+            opencal::GridSpec spec;
+            spec.Nx = nx;
+            spec.Ny = ny;
+            spec.Nz = 1;
+            auto classified = domain::GridClassifier::classify_points(block, flags, spec);
+            domain::GridClassifier::build_inner_outer<TL>(classified, nx, ny, 1);
+            domain::GridClassifier::build_links<TL>(classified, block, spec);
+            dyn.set_link_table(&classified.link_table);
             EXPECT_EQ(dyn.schedule().size(), 1u);
 
             dyn.stream(0, PdfStreamPhase::RemainingEdges);
@@ -290,7 +302,19 @@ namespace opencal
                     old[static_cast<std::size_t>(x) * L::Q + q] = value;
                 }
 
-            opencal::representation::pdf::stream_pdf_in_place<L>(pdfs, 0, nullptr);
+            const domain::BlockDomain block(0, nx, ny, nz, 0, 0, 0, 0, 0, 0, 0, true, true, per_z);
+            domain::FlagField flags(block.total_nodes());
+            opencal::GridSpec spec;
+            spec.Nx = nx;
+            spec.Ny = ny;
+            spec.Nz = nz;
+            spec.per_x = true;
+            spec.per_y = true;
+            spec.per_z = per_z;
+            auto classified = domain::GridClassifier::classify_points(block, flags, spec);
+            domain::GridClassifier::build_inner_outer<L>(classified, nx, ny, nz);
+            domain::GridClassifier::build_links<L>(classified, block, spec);
+            opencal::representation::pdf::stream_pdf_in_place<L>(pdfs, 0, classified.link_table);
 
             const domain::GridGeometry geometry(nx, ny, nz, true, true, per_z);
             for (core::Index x = 0; x < n; ++x)
@@ -324,6 +348,7 @@ namespace opencal
             domain::GridClassifier::Result classified =
                 domain::GridClassifier::classify_points(block, flags, spec);
             domain::GridClassifier::build_inner_outer<L>(classified, nx, ny, nz);
+            domain::GridClassifier::build_links<L>(classified, block, spec);
 
             const auto partition = opencal::representation::pdf::make_stream_partition<L>(
                 classified.index_lists, nx, ny, nz);
@@ -349,10 +374,10 @@ namespace opencal
                                                                  split_storage.padded_nodes());
 
             opencal::representation::pdf::stream_pdf_in_place<L>(full_view, 0,
-                                                                 &classified.flag_field);
+                                                                 classified.link_table);
 
             opencal::representation::pdf::stream_pdf_in_place<L>(
-                split_view, 0, &classified.flag_field, &partition, PdfStreamPhase::InnerEdges);
+                split_view, 0, classified.link_table, &partition, PdfStreamPhase::InnerEdges);
             for (core::Index node = 0; node < total; ++node)
             {
                 if (partition.is_inner_node(node))
@@ -362,7 +387,7 @@ namespace opencal
                                      before[static_cast<std::size_t>(slot) * total + node]);
             }
             opencal::representation::pdf::stream_pdf_in_place<L>(
-                split_view, 0, &classified.flag_field, &partition, PdfStreamPhase::RemainingEdges);
+                split_view, 0, classified.link_table, &partition, PdfStreamPhase::RemainingEdges);
 
             const std::size_t bytes = static_cast<std::size_t>(total) * L::Q * sizeof(core::real_t);
             EXPECT_EQ(std::memcmp(full_storage.data(), split_storage.data(), bytes), 0);
@@ -388,9 +413,13 @@ namespace opencal
             spec.Nx = nx;
             spec.Ny = ny;
             spec.Nz = nz;
+            spec.per_x = per_x;
+            spec.per_y = per_y;
+            spec.per_z = per_z;
             domain::GridClassifier::Result classified =
                 domain::GridClassifier::classify_points(block, flags, spec);
             domain::GridClassifier::build_inner_outer<L>(classified, nx, ny, nz);
+            domain::GridClassifier::build_links<L>(classified, block, spec);
             const auto partition = opencal::representation::pdf::make_stream_partition<L>(
                 classified.index_lists, nx, ny, nz);
 
@@ -412,11 +441,11 @@ namespace opencal
                     }
 
                 opencal::representation::pdf::stream_pdf_in_place<L>(reference_view, parity,
-                                                                     &classified.flag_field);
-                backend::stream_pdf_in_place<L>(parallel_view, parity, &classified.flag_field,
+                                                                     classified.link_table);
+                backend::stream_pdf_in_place<L>(parallel_view, parity, classified.link_table,
                                                 &partition, PdfStreamPhase::InnerEdges,
                                                 BackendKind::CpuOmp);
-                backend::stream_pdf_in_place<L>(parallel_view, parity, &classified.flag_field,
+                backend::stream_pdf_in_place<L>(parallel_view, parity, classified.link_table,
                                                 &partition, PdfStreamPhase::RemainingEdges,
                                                 BackendKind::CpuOmp);
 

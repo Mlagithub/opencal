@@ -17,6 +17,7 @@
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/interfaces/IPdfEngine.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
@@ -83,6 +84,8 @@ namespace opencal
             LatticeTag lattice_tag;
             /// Storage representation this block was allocated for.
             RepresentationKind representation = RepresentationKind::Pdf;
+            /// Per-block link closure table for this distribution's lattice.
+            std::shared_ptr<const domain::LinkTable> link_table;
 
             // ── Capabilities ──────────────────────────────────────────────
             bool has_macro_fields;

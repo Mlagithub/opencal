@@ -43,8 +43,10 @@ namespace opencal
     };
 
     inline constexpr RepresentationCapability kRepresentationCapabilities[] = {
-        {RepresentationKind::Pdf, false, 0, 0, false, false, 0, false, nullptr},
-        {RepresentationKind::Moment, true, 2, 2, false, false, 1, false, "BounceBack,Periodic"},
+        {RepresentationKind::Pdf, true, 2, 2, true, false, 1, false,
+         "BounceBack,Periodic,VelocityInlet,PressureOutlet,ConvectiveOutlet"},
+        {RepresentationKind::Moment, true, 2, 2, true, false, 1, false,
+         "BounceBack,Periodic,VelocityInlet,PressureOutlet,ConvectiveOutlet"},
     };
 
     inline constexpr const RepresentationCapability &representation_capability(

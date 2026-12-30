@@ -12,7 +12,7 @@
 
 #include <OpenCAL/backend/executor.hpp>
 #include <OpenCAL/core/enums.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 #include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
@@ -25,12 +25,12 @@ namespace opencal::backend
     /// the backend or the thread count.
     template <typename Lattice>
     void stream_pdf_in_place(representation::pdf::PdfView<Lattice> &pdfs, int parity,
-                             const domain::FlagField *flags,
+                             const domain::LinkTable &links,
                              const representation::pdf::PdfStreamPartition *partition,
                              PdfStreamPhase phase, BackendKind backend)
     {
         representation::pdf::stream_pdf_in_place<Lattice>(
-            pdfs, parity, flags, partition, phase,
+            pdfs, parity, links, partition, phase,
             [backend](core::Index begin, core::Index end, auto &&body)
             { run_range(backend, begin, end, body); });
     }

@@ -2,6 +2,7 @@
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
@@ -30,6 +31,25 @@ namespace opencal
         constexpr int kQ = Lattice::Q;
         constexpr int kD = Lattice::D;
         using Force = core::Vector<core::real_t, kD>;
+
+        template <typename L>
+        domain::LinkTable make_test_links(core::Index nx, core::Index ny, bool periodic)
+        {
+            const domain::BlockDomain block(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, periodic, periodic,
+                                            false);
+            domain::FlagField flags(block.total_nodes());
+            opencal::GridSpec spec;
+            spec.Nx = nx;
+            spec.Ny = ny;
+            spec.Nz = 1;
+            spec.per_x = periodic;
+            spec.per_y = periodic;
+            spec.per_z = false;
+            auto result = domain::GridClassifier::classify_points(block, flags, spec);
+            domain::GridClassifier::build_inner_outer<L>(result, nx, ny, 1);
+            domain::GridClassifier::build_links<L>(result, block, spec);
+            return std::move(result.link_table);
+        }
 
         /// A small D2Q9 grid whose parity-0 buffer is seeded with a deterministic
         /// equilibrium plus a per-direction perturbation.  The seed depends only on
@@ -124,8 +144,9 @@ namespace opencal
             Grid reference(nx, ny, periodic);
             const RelaxOp op(core::real_t(1.7));
 
-            opencal::representation::pdf::stream_pdf_in_place<Lattice>(wrapped.pdfs, 0, nullptr);
-            opencal::representation::pdf::stream_pdf_in_place<Lattice>(reference.pdfs, 0, nullptr);
+            const domain::LinkTable links = make_test_links<Lattice>(nx, ny, periodic);
+            opencal::representation::pdf::stream_pdf_in_place<Lattice>(wrapped.pdfs, 0, links);
+            opencal::representation::pdf::stream_pdf_in_place<Lattice>(reference.pdfs, 0, links);
 
             std::uint64_t wrapped_mask = 0;
             std::uint64_t reference_mask = 0;
@@ -148,8 +169,9 @@ namespace opencal
             const RelaxOp op(core::real_t(1.7));
             const auto offsets = domain::NeighborOffsets<Lattice>::compute(nx, ny, 1);
 
-            opencal::representation::pdf::stream_pdf_in_place<Lattice>(safe.pdfs, 0, nullptr);
-            opencal::representation::pdf::stream_pdf_in_place<Lattice>(fast.pdfs, 0, nullptr);
+            const domain::LinkTable links = make_test_links<Lattice>(nx, ny, periodic);
+            opencal::representation::pdf::stream_pdf_in_place<Lattice>(safe.pdfs, 0, links);
+            opencal::representation::pdf::stream_pdf_in_place<Lattice>(fast.pdfs, 0, links);
 
             std::uint64_t safe_mask = 0;
             std::uint64_t fast_mask = 0;

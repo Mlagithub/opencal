@@ -178,9 +178,11 @@ namespace opencal::io
                 throw std::runtime_error("MomentStateCodec: layout mismatch");
             if (current != 0 && current != 1)
                 throw std::runtime_error("MomentStateCodec: invalid layer index");
-            if (current != file.parity)
+            const int expected_parity =
+                container_ == StateContainer::Assembly ? parity_ : file.parity;
+            if (current != expected_parity)
                 throw std::runtime_error(
-                    "MomentStateCodec: moment state layer disagrees with snapshot parity");
+                    "MomentStateCodec: moment state layer disagrees with the snapshot parity");
 
             auto &layer0 = storage_->state(0);
             auto &layer1 = storage_->state(1);

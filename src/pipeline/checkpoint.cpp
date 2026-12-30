@@ -484,9 +484,13 @@ namespace opencal::pipeline
             auto &mpi = communication::MpiGuard::instance();
             header.rank = static_cast<std::uint32_t>(mpi.rank());
             header.rank_count = static_cast<std::uint32_t>(mpi.size());
-            header.blocks.reserve(sim.blocks.size());
+            header.blocks.reserve(sim.blocks.size() +
+                                  (sim.fine_level ? sim.fine_level->blocks.size() : 0u));
             for (const auto &blk : sim.blocks)
                 header.blocks.push_back(make_block_layout(blk));
+            if (sim.fine_level)
+                for (const auto &blk : sim.fine_level->blocks)
+                    header.blocks.push_back(make_block_layout(blk));
             if (sim.driver && sim.driver->has_level_hierarchy())
                 header.level_clocks = sim.driver->level_clocks();
             return header;
@@ -514,10 +518,13 @@ namespace opencal::pipeline
                     "checkpoint: global geometry mismatch (extent, periodicity or "
                     "domain spacing differs from the compiled case)");
 
-            if (file.blocks.size() != sim.blocks.size())
+            const std::size_t expected_block_count =
+                sim.blocks.size() +
+                (sim.fine_level ? sim.fine_level->blocks.size() : std::size_t{0});
+            if (file.blocks.size() != expected_block_count)
                 throw std::runtime_error(
                     "checkpoint: block count mismatch (file=" + std::to_string(file.blocks.size()) +
-                    ", case=" + std::to_string(sim.blocks.size()) + ")");
+                    ", case=" + std::to_string(expected_block_count) + ")");
 
             std::unordered_map<core::Index, const io::StateBlockLayout *> file_by_id;
             for (const auto &block : file.blocks)
@@ -527,28 +534,35 @@ namespace opencal::pipeline
                                              std::to_string(block.block_id));
             }
             std::unordered_map<core::Index, const io::StateBlockLayout *> expected_by_id;
-            for (const auto &blk : sim.blocks)
+            auto validate_block_set = [&](const SimulationAssembly &part)
             {
-                const io::StateBlockLayout layout = make_block_layout(blk);
-                expected_by_id.emplace(layout.block_id, nullptr);
-                auto it = file_by_id.find(layout.block_id);
-                if (it == file_by_id.end())
-                    throw std::runtime_error("checkpoint: block " +
-                                             std::to_string(layout.block_id) +
-                                             " is missing from the file");
-                const io::StateBlockLayout &found = *it->second;
-                if (found.offset_x != layout.offset_x || found.offset_y != layout.offset_y ||
-                    found.offset_z != layout.offset_z || found.halo_x != layout.halo_x ||
-                    found.halo_y != layout.halo_y || found.halo_z != layout.halo_z ||
-                    found.level != layout.level || found.periodic_x != layout.periodic_x ||
-                    found.periodic_y != layout.periodic_y || found.periodic_z != layout.periodic_z)
-                    throw std::runtime_error("checkpoint: block geometry mismatch for block " +
-                                             std::to_string(layout.block_id) +
-                                             " (offset, halo, level or periodicity differs)");
-                if (found.nx != layout.nx || found.ny != layout.ny || found.nz != layout.nz)
-                    throw std::runtime_error("checkpoint: grid extent mismatch for block " +
-                                             std::to_string(layout.block_id));
-            }
+                for (const auto &blk : part.blocks)
+                {
+                    const io::StateBlockLayout layout = make_block_layout(blk);
+                    expected_by_id.emplace(layout.block_id, nullptr);
+                    auto it = file_by_id.find(layout.block_id);
+                    if (it == file_by_id.end())
+                        throw std::runtime_error("checkpoint: block " +
+                                                 std::to_string(layout.block_id) +
+                                                 " is missing from the file");
+                    const io::StateBlockLayout &found = *it->second;
+                    if (found.offset_x != layout.offset_x || found.offset_y != layout.offset_y ||
+                        found.offset_z != layout.offset_z || found.halo_x != layout.halo_x ||
+                        found.halo_y != layout.halo_y || found.halo_z != layout.halo_z ||
+                        found.level != layout.level || found.periodic_x != layout.periodic_x ||
+                        found.periodic_y != layout.periodic_y ||
+                        found.periodic_z != layout.periodic_z)
+                        throw std::runtime_error("checkpoint: block geometry mismatch for block " +
+                                                 std::to_string(layout.block_id) +
+                                                 " (offset, halo, level or periodicity differs)");
+                    if (found.nx != layout.nx || found.ny != layout.ny || found.nz != layout.nz)
+                        throw std::runtime_error("checkpoint: grid extent mismatch for block " +
+                                                 std::to_string(layout.block_id));
+                }
+            };
+            validate_block_set(sim);
+            if (sim.fine_level)
+                validate_block_set(*sim.fine_level);
             for (const auto &entry : file_by_id)
                 if (expected_by_id.find(entry.first) == expected_by_id.end())
                     throw std::runtime_error("checkpoint: block " + std::to_string(entry.first) +
@@ -589,13 +603,26 @@ namespace opencal::pipeline
             for (auto &blk : sim.blocks)
                 if (blk.block_id() == block_id)
                     return &blk;
+            if (sim.fine_level)
+                for (auto &blk : sim.fine_level->blocks)
+                    if (blk.block_id() == block_id)
+                        return &blk;
             return nullptr;
+        }
+
+        int block_parity(const io::StateHeader &file, const io::StateBlockLayout &block)
+        {
+            for (const core::LevelClock &clock : file.level_clocks)
+                if (clock.level == static_cast<int>(block.level))
+                    return clock.parity;
+            return file.parity;
         }
 
         std::unique_ptr<io::IStateCodec> make_distribution_codec(
             SimulationAssembly::Distribution &d, const io::StateHeader &file,
             const io::StateBlockLayout &block)
         {
+            const int parity = block_parity(file, block);
             if (d.representation == RepresentationKind::Pdf)
             {
                 std::unique_ptr<io::IStateCodec> codec;
@@ -609,7 +636,7 @@ namespace opencal::pipeline
                                                           ? &*d.force_view
                                                           : nullptr;
                                         codec = std::make_unique<io::PdfStateCodec<lattice_type>>(
-                                            pdfs, macro, nullptr, file.step, file.parity, file.grid,
+                                            pdfs, macro, nullptr, file.step, parity, file.grid,
                                             block, nullptr, force, &d.scalar_views);
                                     });
                 if (!codec)
@@ -632,8 +659,8 @@ namespace opencal::pipeline
                         using raw_storage_t = typename storage_t::storage_t;
                         constexpr int dimension = raw_storage_t::layout::dim;
                         codec = std::make_unique<io::MomentStateCodec<dimension>>(
-                            storage.storage(), file.step, file.parity, file.grid, block,
-                            core::real_t(0), io::StateContainer::Assembly);
+                            storage.storage(), file.step, parity, file.grid, block, core::real_t(0),
+                            io::StateContainer::Assembly);
                     }
                 },
                 d.moment_storage);
@@ -852,7 +879,10 @@ namespace opencal::pipeline
                 file.version = version;
                 // The limit follows the compiled assembly so a legitimate case
                 // with more than the generic cap still reads its own snapshot.
-                io::read_state_header_fields(reader, file, sim.blocks.size());
+                const std::size_t max_blocks =
+                    sim.blocks.size() +
+                    (sim.fine_level ? sim.fine_level->blocks.size() : std::size_t{0});
+                io::read_state_header_fields(reader, file, max_blocks);
                 validate_assembly_header(sim, file);
                 CheckpointSummary summary;
                 summary.step = file.step;
@@ -1042,14 +1072,6 @@ namespace opencal::pipeline
     {
         if (!sim.driver)
             return false;
-        // The snapshot encoder only walks the coarse assembly; accepting a
-        // refined simulation here would silently persist a coarse-only state.
-        if (sim.fine_level)
-        {
-            OPENCAL_ERROR("Checkpoint: static two-level refinement has no checkpoint "
-                          "encoding; refusing to save a coarse-only snapshot");
-            return false;
-        }
         io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         AssemblyCheckpointCodec codec(sim, step, parity);
         return manager.save(step, codec);
@@ -1066,15 +1088,6 @@ namespace opencal::pipeline
     bool restore_checkpoint(SimulationAssembly &sim, const CheckpointSpec &spec,
                             const std::string &output_dir, CheckpointSummary &summary)
     {
-        // The decoder only covers the coarse assembly; restoring a refined run
-        // would leave the fine level at its initial state while reporting a
-        // successful restart.
-        if (sim.fine_level)
-        {
-            OPENCAL_ERROR("Checkpoint: static two-level refinement has no checkpoint "
-                          "encoding; refusing to restore a coarse-only snapshot");
-            return false;
-        }
         io::CheckpointManager manager(checkpoint_directory(spec, output_dir), spec.keep);
         const auto steps = manager.list();
         const bool local_had_files = !steps.empty();
@@ -1199,6 +1212,8 @@ namespace opencal::pipeline
         // 没变，必须在发布时钟前撤销观测服务的同步标记与宏观快照。
         if (sim.observation_services)
             sim.observation_services->state_restored();
+        if (sim.fine_level && sim.fine_level->observation_services)
+            sim.fine_level->observation_services->state_restored();
 
 #ifdef OPENCAL_ENABLE_CUDA
         if (sim.device_assemblies.empty())

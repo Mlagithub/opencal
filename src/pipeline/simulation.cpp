@@ -392,13 +392,6 @@ namespace opencal
             return false;
         }
         auto &sim = *assembly_;
-        if (sim.fine_level)
-        {
-            OPENCAL_ERROR("Simulation '", config_.name,
-                          "': static two-level refinement has no checkpoint encoding; "
-                          "refusing to save a snapshot that would hold only the coarse level");
-            return false;
-        }
         // A pending cross-rank stability failure must be reduced before the
         // snapshot is taken: a manual save on a step without a scheduled
         // observer would otherwise persist a state the run itself rejects.
@@ -426,13 +419,6 @@ namespace opencal
         if (!assembly_)
         {
             status_ = RunStatus::InvalidInput;
-            return false;
-        }
-        if (assembly_->fine_level)
-        {
-            OPENCAL_ERROR("Simulation '", config_.name,
-                          "': static two-level refinement has no checkpoint encoding; "
-                          "refusing to restore a snapshot that would cover only the coarse level");
             return false;
         }
         pipeline::CheckpointSummary summary;

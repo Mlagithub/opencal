@@ -90,8 +90,8 @@ option(OPENCAL_ENABLE_PERFORMANCE "Enable sweep-level performance monitoring" ON
 option(OPENCAL_ENABLE_CUDA "Enable CUDA GPU backend" OFF)
 # MPI support (CPU domain decomposition + optional GPU-aware compi)
 option(OPENCAL_ENABLE_MPI  "Enable MPI support (CPU domain decomposition)" OFF)
-# Hot-path safety guards (stability masks + debug diagnostics)
-option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability guards with debug logging" OFF)
+# Hot-path stability diagnostic logging (the stability mask itself is always enabled)
+option(OPENCAL_ENABLE_HOT_SAFETY_GUARDS "Enable hot-path stability diagnostic logging" OFF)
 # Compute precision: OFF → core::real_t = double, ON → float
 option(OPENCAL_COMPUTE_FLOAT "Use float as core::real_t (compute precision)" OFF)
 # CPU sanitizer build (MSVC: AddressSanitizer; GCC/Clang: ASan + UBSan)
@@ -154,6 +154,7 @@ add_library(OpenCAL++ STATIC
     src/pipeline/moment/moment_builder.cpp
     src/pipeline/moment/moment_dispatch.cpp
     src/pipeline/pdf/pdf_builder.cpp
+    src/pipeline/pdf/pdf_level_transfer.cpp
     src/pipeline/pdf/pdf_boundaries.cpp
     src/pipeline/pdf/pdf_classification.cpp
     src/pipeline/pdf/pdf_collision_sweeps.cpp
@@ -253,10 +254,12 @@ if(OPENCAL_ENABLE_PERFORMANCE)
     message(STATUS "Performance monitoring: ENABLED")
 endif()
 
-# Hot-path safety guards (stability masks + debug diagnostics)
+# Hot-path stability diagnostic logging (the stability mask itself is always enabled)
 if(OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
     target_compile_definitions(OpenCAL++ PUBLIC OPENCAL_ENABLE_HOT_SAFETY_GUARDS)
-    message(STATUS "Hot-path safety guards: ENABLED")
+    message(STATUS "Hot-path stability diagnostic logging: ENABLED")
+else()
+    message(STATUS "Hot-path stability diagnostic logging: DISABLED (stability mask still active)")
 endif()
 
 # Compute precision (core::real_t)

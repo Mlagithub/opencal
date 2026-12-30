@@ -8,6 +8,8 @@
 
 #include <paramweave/parameter.h>
 
+#include <utility>
+
 #include "pdf_builder_internal.hpp"
 
 namespace opencal
@@ -60,11 +62,6 @@ namespace opencal
                                     });
             }
 
-            // ── Transfer results to the block ──
-            blk.flag_field =
-                std::make_shared<domain::FlagField>(std::move(classify_result.flag_field));
-            blk.index_lists =
-                std::make_shared<domain::IndexLists>(std::move(classify_result.index_lists));
             if (!blk.distributions.empty())
             {
                 dispatch_by_lattice(
@@ -75,9 +72,40 @@ namespace opencal
                         ctx.pdf_stream_partitions[block_ordinal] =
                             std::make_shared<opencal::representation::pdf::PdfStreamPartition>(
                                 opencal::representation::pdf::make_stream_partition<L>(
-                                    *blk.index_lists, blk.nx, blk.ny, blk.nz));
+                                    classify_result.index_lists, blk.nx, blk.ny, blk.nz));
                     });
+
+                // 每个分布按自己的格子方向建链接表；同格子的分布共享同一份。
+                std::vector<std::pair<LatticeTag, std::shared_ptr<domain::LinkTable>>> tables;
+                for (auto &d : blk.distributions)
+                {
+                    std::shared_ptr<domain::LinkTable> table;
+                    for (const auto &existing : tables)
+                        if (existing.first == d.lattice_tag)
+                            table = existing.second;
+                    if (!table)
+                    {
+                        dispatch_by_lattice(d.lattice_tag,
+                                            [&](auto lat)
+                                            {
+                                                using L = typename decltype(lat)::type;
+                                                domain::GridClassifier::build_links<L>(
+                                                    classify_result, classify_block,
+                                                    ctx.global_domain);
+                                            });
+                        table = std::make_shared<domain::LinkTable>(
+                            std::move(classify_result.link_table));
+                        tables.emplace_back(d.lattice_tag, table);
+                    }
+                    d.link_table = table;
+                }
             }
+
+            // ── Transfer results to the block ──
+            blk.flag_field =
+                std::make_shared<domain::FlagField>(std::move(classify_result.flag_field));
+            blk.index_lists =
+                std::make_shared<domain::IndexLists>(std::move(classify_result.index_lists));
         }
         ctx.select_block(0);
 

@@ -173,6 +173,12 @@ namespace opencal::dynamics
             return {};
         }
 
+        void set_body_force(const core::Vector<core::real_t, 3> &force) override
+        {
+            if constexpr (requires { collision_.set_body_force(force); })
+                collision_.set_body_force(force);
+        }
+
         void set_advection_macro_handle(int handle) override
         {
             if constexpr (requires { collision_.collision().set_advection_macro_handle(handle); })

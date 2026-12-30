@@ -8,13 +8,23 @@
 //  collapsing it into a bool or an unconditional success.
 
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/lattice/D2Q9.hpp>
+#include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/run_status.hpp>
+#include <OpenCAL/core/stability_mask.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 
 #include <paramweave/parameter.h>
 
 #include <gtest/gtest.h>
+
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_collision.cuh>
+#include <OpenCAL/backend/gpu_dynamics.hpp>
+
+#include <cuda_runtime.h>
+#endif
 #include <yaml-cpp/yaml.h>
 
 #include <chrono>
@@ -22,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -291,6 +302,130 @@ Zones:
             std::error_code error;
             fs::remove_all(output_dir, error);
         }
+
+        TEST(RunStatusProtocol, NonPositiveInitialDensityDivergesUnderDefaultPreset)
+        {
+            // A non-positive initial density must trip the always-on stability
+            // mask in the default build (no diagnostic option required) and
+            // stop the run as Diverged with a non-zero exit code.
+            const std::string yaml = R"YAML(
+Domain:
+  Resolution: 8
+  Size: [1.0, 1.0, 0.0]
+
+Physics:
+  Model: "IsothermalFlow"
+  Re: 100.0
+  L0: 1.0
+  LatticeVelocity: 0.05
+
+InitialCondition:
+  type: "Rest"
+  rho: -1.0
+
+Execution:
+  MaxSteps: 5
+  Backend: "CpuSerial"
+  Convergence:
+    Enabled: false
+)YAML";
+            const ParsedYaml parsed(yaml);
+            const fs::path output_dir = temp_output_dir("negative_rho");
+            auto sim = Simulation::init(parsed.view(), "status_negative_rho", output_dir.string());
+            EXPECT_EQ(sim.run(), RunStatus::Diverged);
+            EXPECT_EQ(sim.status(), RunStatus::Diverged);
+            EXPECT_NE(exit_code(sim.status()), 0);
+            EXPECT_LT(sim.assembly().driver->current_step(), 5u);
+
+            std::error_code error;
+            fs::remove_all(output_dir, error);
+        }
+
+#ifdef OPENCAL_ENABLE_CUDA
+        TEST(RunStatusProtocol, GpuCollisionMaskMatchesCpuStabilityMask)
+        {
+            int device_count = 0;
+            if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0)
+                GTEST_SKIP() << "no CUDA device is available";
+
+            using Lattice = core::lattice::D2Q9;
+            constexpr int Q = Lattice::Q;
+            constexpr int N = 3;
+            const auto slot_of = [](int q) { return core::pdf_slot<Lattice>(q, 1); };
+            std::vector<core::real_t> host_pdfs(static_cast<std::size_t>(Q) * N, core::real_t(0));
+            for (int q = 0; q < Q; ++q)
+            {
+                // Node 0: density = -1.
+                host_pdfs[static_cast<std::size_t>(slot_of(q)) * N + 0] =
+                    -Lattice::w[static_cast<std::size_t>(q)];
+                // Node 1: NaN density.
+                host_pdfs[static_cast<std::size_t>(slot_of(q)) * N + 1] =
+                    q == 0 ? std::numeric_limits<core::real_t>::quiet_NaN() : core::real_t(0);
+                // Node 2: density = 1, velocity = (1, 0).
+                host_pdfs[static_cast<std::size_t>(slot_of(q)) * N + 2] =
+                    Lattice::w[static_cast<std::size_t>(q)] *
+                    (core::real_t(1) + core::real_t(3) * core::real_t(Lattice::c_at(q, 0)));
+            }
+
+            std::uint64_t expected_bits = 0;
+            for (int node = 0; node < N; ++node)
+            {
+                core::real_t rho = 0;
+                core::real_t velocity_x = 0;
+                core::real_t velocity_y = 0;
+                for (int q = 0; q < Q; ++q)
+                {
+                    const core::real_t f =
+                        host_pdfs[static_cast<std::size_t>(slot_of(q)) * N + node];
+                    rho += f;
+                    velocity_x += f * static_cast<core::real_t>(Lattice::c_at(q, 0));
+                    velocity_y += f * static_cast<core::real_t>(Lattice::c_at(q, 1));
+                }
+                velocity_x /= rho;
+                velocity_y /= rho;
+                expected_bits |= core::stability_mask(
+                    rho, velocity_x * velocity_x + velocity_y * velocity_y, Lattice::cs_sq);
+            }
+            EXPECT_EQ(expected_bits, core::kStabilityBitNegativeDensity |
+                                         core::kStabilityBitNotANumber |
+                                         core::kStabilityBitMachExceeded);
+
+            core::real_t *d_pdfs = nullptr;
+            core::real_t *d_macro = nullptr;
+            core::Index *d_indices = nullptr;
+            std::uint64_t *d_error = nullptr;
+            backend::DeviceBgkParams *d_params = nullptr;
+            ASSERT_EQ(cudaMalloc(&d_pdfs, host_pdfs.size() * sizeof(core::real_t)), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_macro, static_cast<std::size_t>(N) * 4 * sizeof(core::real_t)),
+                      cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_indices, N * sizeof(core::Index)), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_error, sizeof(std::uint64_t)), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&d_params, sizeof(backend::DeviceBgkParams)), cudaSuccess);
+            const core::Index host_indices[N] = {0, 1, 2};
+            backend::DeviceBgkParams host_params{};
+            host_params.omega = core::real_t(1);
+            host_params.tau = core::real_t(1);
+            cudaMemcpy(d_pdfs, host_pdfs.data(), host_pdfs.size() * sizeof(core::real_t),
+                       cudaMemcpyHostToDevice);
+            cudaMemcpy(d_indices, host_indices, sizeof(host_indices), cudaMemcpyHostToDevice);
+            cudaMemcpy(d_params, &host_params, sizeof(host_params), cudaMemcpyHostToDevice);
+            cudaMemset(d_error, 0, sizeof(std::uint64_t));
+
+            backend::launch_gpu_collision(LatticeTag::D2Q9, "BGK", d_pdfs, d_macro, nullptr,
+                                          d_params, d_error, d_indices, N, N, 0, nullptr);
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            std::uint64_t host_error = 0;
+            ASSERT_EQ(cudaMemcpy(&host_error, d_error, sizeof(host_error), cudaMemcpyDeviceToHost),
+                      cudaSuccess);
+            EXPECT_EQ(host_error, expected_bits);
+
+            cudaFree(d_pdfs);
+            cudaFree(d_macro);
+            cudaFree(d_indices);
+            cudaFree(d_error);
+            cudaFree(d_params);
+        }
+#endif
 
         TEST(RunStatusProtocol, CancelledRunStopsAtTheNextStepBoundary)
         {

@@ -2,6 +2,7 @@
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/domain/field_storage.hpp>
+#include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
@@ -101,7 +102,8 @@ namespace opencal
             EXPECT_EQ(dynamics::relaxation::ERR_NAN_DENSITY, 2ULL);
             EXPECT_EQ(dynamics::relaxation::ERR_MACH_EXCEEDED, 4ULL);
 
-#ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
+            // The stability mask is always active, independent of the
+            // diagnostic logging option.
             EXPECT_EQ(guard(core::real_t(0.5), core::real_t(0), 0), 0ULL);
             // A negative temperature is physical and must not raise the density bit.
             EXPECT_EQ(guard(core::real_t(-3.0), core::real_t(0), 0), 0ULL);
@@ -111,12 +113,6 @@ namespace opencal
             EXPECT_EQ(guard(nan, core::real_t(0.4), 0),
                       dynamics::relaxation::ERR_NAN_DENSITY |
                           dynamics::relaxation::ERR_MACH_EXCEEDED);
-#else
-            // Guards are compiled out in this configuration; the policy must then
-            // report no error rather than silently inventing one.
-            EXPECT_EQ(guard(nan, core::real_t(0), 0), 0ULL);
-            EXPECT_EQ(guard(core::real_t(0.5), core::real_t(0.4), 0), 0ULL);
-#endif
         }
 
         /// Drives the thermal strategies through the shared kernel: a uniform
@@ -146,7 +142,16 @@ namespace opencal
                     g.write(idx, i, 0) = geq;
                 }
             }
-            opencal::representation::pdf::stream_pdf_in_place<TL>(g, 0, nullptr);
+            const domain::BlockDomain block(0, nx, ny, 1, 0, 0, 0, 0, 0, 0, 0, false, false, false);
+            domain::FlagField flags(block.total_nodes());
+            opencal::GridSpec spec;
+            spec.Nx = nx;
+            spec.Ny = ny;
+            spec.Nz = 1;
+            auto classified = domain::GridClassifier::classify_points(block, flags, spec);
+            domain::GridClassifier::build_inner_outer<TL>(classified, nx, ny, 1);
+            domain::GridClassifier::build_links<TL>(classified, block, spec);
+            opencal::representation::pdf::stream_pdf_in_place<TL>(g, 0, classified.link_table);
 
             const dynamics::thermal::ThermalMacroWriter<TL> writer{temperature, fluid_macro};
             const dynamics::thermal::ThermalGuardPolicy<TL> guard{};

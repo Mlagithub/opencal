@@ -184,6 +184,50 @@ namespace opencal::domain
     }
 
     // ============================================================================
+    //  Stage 3 — build_links<Lattice>
+    // ============================================================================
+
+    template <typename Lattice>
+    void GridClassifier::build_links(Result &result, const BlockDomain &block,
+                                     const GridSpec &global_grid)
+    {
+        constexpr int Q = Lattice::Q;
+        const core::Index node_count = block.total_nodes();
+        const domain::GridGeometry global_geometry(global_grid);
+        const domain::BlockGeometry block_geometry(block, global_geometry);
+        const BlockTransform transform = block_geometry.transform();
+        result.link_table = LinkTable::create<Q>(node_count);
+
+        std::vector<std::uint8_t> inner_mask(static_cast<std::size_t>(node_count), 0);
+        for (const core::Index node : result.index_lists.inner_nodes())
+            inner_mask[static_cast<std::size_t>(node)] = 1;
+
+        const std::uint8_t *flags = result.flag_field.data();
+        const std::uint8_t *inner = inner_mask.data();
+        const domain::GridGeometry memory_grid(block.nx(), block.ny(), block.nz());
+
+        for (core::Index node = 0; node < node_count; ++node)
+        {
+            LinkTableEntry<Q> &entry = result.link_table.entry<Q>(node);
+            const core::LatticeIndex cell = memory_grid.coords(node);
+            for (int q = 1; q < Q; ++q)
+            {
+                const core::LatticeIndex step{Lattice::c_at(q, 0), Lattice::c_at(q, 1),
+                                              Lattice::D >= 3 ? Lattice::c_at(q, 2) : 0};
+                const LinkResolution resolved = resolve_link(transform, cell, step, flags, inner);
+                entry.neighbor[q] = resolved.neighbor;
+                entry.closure[q] = static_cast<std::uint8_t>(resolved.closure);
+                if (resolved.closure == LinkClosure::InnerSwap ||
+                    resolved.closure == LinkClosure::OuterSwap)
+                    entry.open_mask |= 1u << q;
+            }
+            for (int q = 0; q < Q; ++q)
+                if (entry.closure[q] == static_cast<std::uint8_t>(LinkClosure::Closed))
+                    entry.neighbor[q] = -1;
+        }
+    }
+
+    // ============================================================================
     //  Explicit template instantiations
     // ============================================================================
 
@@ -202,5 +246,16 @@ namespace opencal::domain
     template void GridClassifier::build_inner_outer<core::lattice::D3Q27>(Result &, core::Index,
                                                                           core::Index, core::Index,
                                                                           NodeTraversalOrder);
+
+    template void GridClassifier::build_links<core::lattice::D2Q5>(Result &, const BlockDomain &,
+                                                                   const GridSpec &);
+    template void GridClassifier::build_links<core::lattice::D2Q9>(Result &, const BlockDomain &,
+                                                                   const GridSpec &);
+    template void GridClassifier::build_links<core::lattice::D3Q7>(Result &, const BlockDomain &,
+                                                                   const GridSpec &);
+    template void GridClassifier::build_links<core::lattice::D3Q19>(Result &, const BlockDomain &,
+                                                                    const GridSpec &);
+    template void GridClassifier::build_links<core::lattice::D3Q27>(Result &, const BlockDomain &,
+                                                                    const GridSpec &);
 
 } // namespace opencal::domain

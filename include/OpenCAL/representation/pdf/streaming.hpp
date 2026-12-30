@@ -1,11 +1,10 @@
 #pragma once
 
 #include <OpenCAL/core/enums.hpp>
-#include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/index_lists.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <algorithm>
@@ -93,21 +92,6 @@ namespace opencal::representation::pdf
         return partition;
     }
 
-    /// Flat-array offset of the neighbour reached by stepping along
-    /// `direction`, for a grid whose rows are `nx` nodes wide and whose planes
-    /// hold `nx * ny` nodes.  Only meaningful when the neighbour stays inside
-    /// the array, which an inner node's neighbours always do.
-    template <typename Lattice>
-    constexpr core::Index direction_offset(int direction, core::Index nx, core::Index ny)
-    {
-        core::Index offset = static_cast<core::Index>(Lattice::c_at(direction, 0));
-        if constexpr (Lattice::D >= 2)
-            offset += static_cast<core::Index>(Lattice::c_at(direction, 1)) * nx;
-        if constexpr (Lattice::D >= 3)
-            offset += static_cast<core::Index>(Lattice::c_at(direction, 2)) * nx * ny;
-        return offset;
-    }
-
     /**
      * @brief In-place pull streaming for the single-buffer layout.
      *
@@ -119,24 +103,23 @@ namespace opencal::representation::pdf
      * edge, so the pass has no read/write race across nodes and its tasks can
      * run in any order.
      *
-     * A neighbor that is out of range or flagged as a physical envelope is
-     * skipped; its slot then keeps the opposite-direction value, which is exactly
-     * the half-way bounce-back closure the pull gather would use. Non-fluid
-     * nodes are only read, never overwritten, so boundary-written states and
-     * post-collision solid updates still see their pre-step values.
+     * The link table is the single source of the closure rule: a closed link
+     * keeps the opposite-direction value (the half-way bounce-back closure),
+     * an inner swap edge is owned by the inner phase when a partition is in
+     * use, and one-sided links copy only into the fluid endpoint while leaving
+     * boundary-written states and post-collision solid updates intact.
      *
-     * With a partition, `InnerEdges` only exchanges edges whose two endpoints are
-     * inner nodes, and `RemainingEdges` exchanges every other edge. Without a
+     * With a partition, `InnerEdges` only processes links whose both endpoints
+     * are inner, and `RemainingEdges` processes every other link. Without a
      * partition the remaining phase performs the full streaming pass.
      *
      * `run_range(begin, end, body)` is the execution policy over the task space.
      * Inner edges are split into fixed-size chunks of the inner list; remaining
-     * edges are split into rows, so the neighbour of a node is a per-row base
-     * offset plus one integer add, and only the two x boundary columns need the
-     * wrap or out-of-range decision.
+     * edges are split into rows so the per-node link lookup stays sequential by
+     * row.
      */
     template <typename Lattice, typename RunRange>
-    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::FlagField *flags,
+    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::LinkTable &links,
                              const PdfStreamPartition *partition, PdfStreamPhase phase,
                              RunRange &&run_range)
     {
@@ -145,7 +128,7 @@ namespace opencal::representation::pdf
         const core::Index ny = pdfs.ny();
         const core::Index nz = pdfs.nz();
         const bool inner_phase = phase == PdfStreamPhase::InnerEdges;
-        const bool has_flags = flags != nullptr;
+        const bool split_phases = partition != nullptr;
 
         if (inner_phase && partition == nullptr)
             return;
@@ -166,18 +149,15 @@ namespace opencal::representation::pdf
             ++pair_count;
         }
 
-        auto is_envelope = [&](core::Index node)
-        { return has_flags && flags->get_flag(node) == NodeFlag::PHYSICAL_ENVELOPE; };
-        auto is_fluid = [&](core::Index node)
-        { return !has_flags || flags->get_flag(node) == NodeFlag::FLUID; };
+        const domain::LinkTableEntry<Q> *entries = nullptr;
+        if (links.q() == Q && links.node_count() > 0)
+            entries = &links.entry<Q>(0);
 
         if (inner_phase)
         {
             const core::Index inner_count = static_cast<core::Index>(partition->inner_nodes.size());
             if (inner_count == 0)
                 return;
-            // Every neighbour of an inner node is inside the array, so the
-            // neighbour needs no coordinate conversion.
             constexpr core::Index kChunk = 256;
             const core::Index chunks = (inner_count + kChunk - 1) / kChunk;
             const core::Index *inner = partition->inner_nodes.data();
@@ -191,13 +171,14 @@ namespace opencal::representation::pdf
                           const int r = pair_second[pair];
                           core::real_t *slot_q = pdfs.slot_data(q, parity);
                           core::real_t *slot_r = pdfs.slot_data(r, parity);
-                          const core::Index offset = direction_offset<Lattice>(q, nx, ny);
                           for (core::Index i = chunk_begin; i < chunk_end; ++i)
                           {
                               const core::Index y = inner[i];
-                              const core::Index x = y + offset;
-                              if (!partition->is_inner_node(x))
+                              const auto &entry = entries[y];
+                              if (entry.closure[q] !=
+                                  static_cast<std::uint8_t>(domain::LinkClosure::InnerSwap))
                                   continue;
+                              const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
                               const core::real_t from_y = slot_q[y];
                               slot_q[y] = slot_r[x];
                               slot_r[x] = from_y;
@@ -207,71 +188,34 @@ namespace opencal::representation::pdf
         }
 
         const core::Index rows = ny * nz;
-        const bool per_x = pdfs.per_x();
-        const bool per_y = pdfs.per_y();
-        const bool per_z = pdfs.per_z();
         run_range(0, static_cast<core::Index>(pair_count) * rows,
                   [&](core::Index task)
                   {
                       const int pair = static_cast<int>(task / rows);
                       const core::Index row = task % rows;
-                      const core::Index y_row = row % ny;
-                      const core::Index z_row = row / ny;
+                      const core::Index row_base = row * nx;
                       const int q = pair_first[pair];
                       const int r = pair_second[pair];
-
-                      const int step_x = Lattice::c_at(q, 0);
-                      const int step_y = Lattice::D >= 2 ? Lattice::c_at(q, 1) : 0;
-                      const int step_z = Lattice::D >= 3 ? Lattice::c_at(q, 2) : 0;
-
-                      // The row's y and z neighbour is resolved once.  A step
-                      // that leaves the grid either wraps to the opposite side
-                      // or invalidates the whole row.
-                      int neighbor_y = static_cast<int>(y_row) + step_y;
-                      if (neighbor_y < 0 || neighbor_y >= static_cast<int>(ny))
-                      {
-                          if (!per_y)
-                              return;
-                          neighbor_y = step_y > 0 ? 0 : static_cast<int>(ny) - 1;
-                      }
-                      int neighbor_z = static_cast<int>(z_row) + step_z;
-                      if (neighbor_z < 0 || neighbor_z >= static_cast<int>(nz))
-                      {
-                          if (!per_z)
-                              return;
-                          neighbor_z = step_z > 0 ? 0 : static_cast<int>(nz) - 1;
-                      }
-
-                      const core::Index row_base = (z_row * ny + y_row) * nx;
-                      const core::Index neighbor_row_base =
-                          (static_cast<core::Index>(neighbor_z) * ny +
-                           static_cast<core::Index>(neighbor_y)) *
-                          nx;
-                      const core::Index row_delta = neighbor_row_base - row_base;
-
                       core::real_t *slot_q = pdfs.slot_data(q, parity);
                       core::real_t *slot_r = pdfs.slot_data(r, parity);
-
-                      auto exchange = [&](core::Index y, core::Index x)
+                      for (core::Index ix = 0; ix < nx; ++ix)
                       {
-                          const bool both_inner = partition != nullptr &&
-                                                  partition->is_inner_node(y) &&
-                                                  partition->is_inner_node(x);
-                          if (both_inner)
-                              return;
-                          if (is_envelope(y) || is_envelope(x))
-                              return;
-                          const bool fluid_y = is_fluid(y);
-                          const bool fluid_x = is_fluid(x);
-                          if (!fluid_y && !fluid_x)
-                              return;
-                          if (fluid_y && fluid_x)
+                          const core::Index y = row_base + ix;
+                          const auto &entry = entries[y];
+                          const auto closure = static_cast<domain::LinkClosure>(entry.closure[q]);
+                          if (closure == domain::LinkClosure::Closed)
+                              continue;
+                          if (closure == domain::LinkClosure::InnerSwap && split_phases)
+                              continue;
+                          const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
+                          if (closure == domain::LinkClosure::InnerSwap ||
+                              closure == domain::LinkClosure::OuterSwap)
                           {
                               const core::real_t from_y = slot_q[y];
                               slot_q[y] = slot_r[x];
                               slot_r[x] = from_y;
                           }
-                          else if (fluid_x)
+                          else if (closure == domain::LinkClosure::WriteNeighbor)
                           {
                               slot_r[x] = slot_q[y];
                           }
@@ -279,45 +223,16 @@ namespace opencal::representation::pdf
                           {
                               slot_q[y] = slot_r[x];
                           }
-                      };
-
-                      if (step_x == 0)
-                      {
-                          for (core::Index ix = 0; ix < nx; ++ix)
-                          {
-                              const core::Index y = row_base + ix;
-                              exchange(y, y + row_delta);
-                          }
-                          return;
-                      }
-
-                      // Columns whose x neighbour stays in the row share one
-                      // constant offset; the boundary column wraps or is
-                      // skipped.  With nx == 1 the interior range is empty and
-                      // the single column is the boundary column.
-                      const core::Index interior_begin = step_x > 0 ? 0 : 1;
-                      const core::Index interior_end = step_x > 0 ? nx - 1 : nx;
-                      const core::Index step_delta = row_delta + step_x;
-                      for (core::Index ix = interior_begin; ix < interior_end; ++ix)
-                      {
-                          const core::Index y = row_base + ix;
-                          exchange(y, y + step_delta);
-                      }
-                      const core::Index boundary_column = step_x > 0 ? nx - 1 : 0;
-                      if (per_x)
-                      {
-                          const core::Index wrapped_column = step_x > 0 ? 0 : nx - 1;
-                          exchange(row_base + boundary_column, neighbor_row_base + wrapped_column);
                       }
                   });
     }
 
     /// Serial execution of one streaming phase.
     template <typename Lattice>
-    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::FlagField *flags,
+    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::LinkTable &links,
                              const PdfStreamPartition *partition, PdfStreamPhase phase)
     {
-        stream_pdf_in_place<Lattice>(pdfs, parity, flags, partition, phase,
+        stream_pdf_in_place<Lattice>(pdfs, parity, links, partition, phase,
                                      [](core::Index begin, core::Index end, auto &&body)
                                      {
                                          for (core::Index task = begin; task < end; ++task)
@@ -327,9 +242,9 @@ namespace opencal::representation::pdf
 
     /// Full streaming pass without a phase partition.
     template <typename Lattice>
-    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::FlagField *flags)
+    void stream_pdf_in_place(PdfView<Lattice> &pdfs, int parity, const domain::LinkTable &links)
     {
-        stream_pdf_in_place<Lattice>(pdfs, parity, flags, nullptr, PdfStreamPhase::RemainingEdges);
+        stream_pdf_in_place<Lattice>(pdfs, parity, links, nullptr, PdfStreamPhase::RemainingEdges);
     }
 
 } // namespace opencal::representation::pdf

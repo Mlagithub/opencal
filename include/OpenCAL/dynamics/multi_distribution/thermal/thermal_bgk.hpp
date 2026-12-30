@@ -65,24 +65,21 @@ namespace opencal::dynamics::thermal
     {
         inline std::uint64_t operator()(core::real_t T, core::real_t u_sq, core::Index idx) const
         {
+            const std::uint64_t mask = core::scalar_stability_mask(T, u_sq, ThermalLattice::cs_sq);
 #ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
-            const std::uint64_t mask =
-                static_cast<std::uint64_t>(std::isnan(T)) * relaxation::ERR_NAN_DENSITY |
-                static_cast<std::uint64_t>(u_sq >= ThermalLattice::cs_sq) *
-                    relaxation::ERR_MACH_EXCEEDED;
-
-            if (std::isnan(T))
-                OPENCAL_DEBUG("STABILITY: T=NaN at idx=", (idx));
-            if (u_sq >= ThermalLattice::cs_sq)
-                OPENCAL_DEBUG("STABILITY: |u|^2=", (u_sq), " >= cs_T^2=", (ThermalLattice::cs_sq),
-                              " at idx=", (idx));
-            return mask;
+            if (mask != 0)
+            {
+                if (std::isnan(T))
+                    core::log_hot_stability("STABILITY: T=NaN at idx=", (idx));
+                if (u_sq >= ThermalLattice::cs_sq)
+                    core::log_hot_stability("STABILITY: |u|^2=", (u_sq),
+                                            " >= cs_T^2=", (ThermalLattice::cs_sq),
+                                            " at idx=", (idx));
+            }
 #else
-            (void)T;
-            (void)u_sq;
             (void)idx;
-            return 0;
 #endif
+            return mask;
         }
     };
 

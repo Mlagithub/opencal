@@ -29,9 +29,9 @@ namespace opencal::dynamics::relaxation
     // negative; a non-finite scalar sets ERR_NAN_DENSITY; the Mach limit sets
     // ERR_MACH_EXCEEDED.
     // ============================================================================
-    inline constexpr uint64_t ERR_NEGATIVE_DENSITY = 1ULL << 0;
-    inline constexpr uint64_t ERR_NAN_DENSITY = 1ULL << 1;
-    inline constexpr uint64_t ERR_MACH_EXCEEDED = 1ULL << 2;
+    inline constexpr uint64_t ERR_NEGATIVE_DENSITY = core::kStabilityBitNegativeDensity;
+    inline constexpr uint64_t ERR_NAN_DENSITY = core::kStabilityBitNotANumber;
+    inline constexpr uint64_t ERR_MACH_EXCEEDED = core::kStabilityBitMachExceeded;
 
     /**
      * @brief Macro state produced after gathering one node's populations.
@@ -78,15 +78,24 @@ namespace opencal::dynamics::relaxation
     {
         inline std::uint64_t operator()(core::real_t rho, core::real_t u_sq, core::Index idx) const
         {
-            const std::uint64_t mask = ASSERT_LBM_STABLE_MASK(rho, u_sq, Lattice::cs_sq);
-            if constexpr (RelaxOp::force_variant == ForceVariant::ChemicalPotential)
+            const std::uint64_t mask = RelaxOp::force_variant == ForceVariant::ChemicalPotential
+                                           ? core::scalar_stability_mask(rho, u_sq, Lattice::cs_sq)
+                                           : core::stability_mask(rho, u_sq, Lattice::cs_sq);
+#ifdef OPENCAL_ENABLE_HOT_SAFETY_GUARDS
+            if (mask != 0)
             {
-                OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, Lattice::cs_sq, idx);
+                if constexpr (RelaxOp::force_variant == ForceVariant::ChemicalPotential)
+                {
+                    OPENCAL_HOT_STABILITY_CHECK_MACH(rho, u_sq, Lattice::cs_sq, idx);
+                }
+                else
+                {
+                    OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, Lattice::cs_sq, idx);
+                }
             }
-            else
-            {
-                OPENCAL_HOT_STABILITY_CHECK(rho, u_sq, Lattice::cs_sq, idx);
-            }
+#else
+            (void)idx;
+#endif
             return mask;
         }
     };

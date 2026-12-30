@@ -31,6 +31,12 @@ namespace opencal::dynamics
             return {};
         }
 
+        /// Replace the lattice-unit body force (used by refined levels whose
+        /// step and spacing are both scaled).
+        virtual void set_body_force(const core::Vector<core::real_t, 3> & /*force*/)
+        {
+        }
+
         /// Handle of the macroscopic view the scalar collision advects with.
         virtual void set_advection_macro_handle(int /*handle*/)
         {

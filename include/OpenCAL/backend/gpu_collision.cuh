@@ -15,19 +15,13 @@
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice_slot.hpp>
+#include <OpenCAL/core/stability_mask.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_transform.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 
 namespace opencal::backend
 {
-
-    // ============================================================================
-    //  Stability guard bit definitions
-    // ============================================================================
-
-    static constexpr uint64_t GPU_ERR_NEGATIVE_DENSITY = 1ULL << 0;
-    static constexpr uint64_t GPU_ERR_NAN_DENSITY = 1ULL << 1;
-    static constexpr uint64_t GPU_ERR_MACH_EXCEEDED = 1ULL << 2;
 
     // ============================================================================
     //  Composed collision kernel (unified 6-param combinator path)
@@ -55,14 +49,13 @@ namespace opencal::backend
                                              core::Index N_stride, int parity);
 
     // ============================================================================
-    //  GpuStreamConfig — geometry needed by the in-place streaming pass
+    //  GpuStreamConfig — per-block link table for the in-place streaming pass
     // ============================================================================
 
     struct GpuStreamConfig
     {
-        domain::BlockTransform transform{};
-        const uint8_t *flags = nullptr;
-        const uint8_t *inner_mask = nullptr;
+        const void *link_table = nullptr;
+        bool split_phases = false;
     };
 
     // ============================================================================

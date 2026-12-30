@@ -21,6 +21,7 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/force_field.hpp>
+#include <OpenCAL/domain/link_table.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
 #include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/pdf_collision_operator.hpp>
@@ -71,6 +72,12 @@ namespace opencal::scheme
             return {};
         }
 
+        /// Replace the lattice-unit body force (refined levels scale it with
+        /// their spacing and time step).
+        virtual void set_body_force(const core::Vector<core::real_t, 3> & /*force*/)
+        {
+        }
+
         /// Force field written by multiphase/thermal sources and read per node.
         virtual void set_force_field(const domain::ForceView * /*field*/)
         {
@@ -105,6 +112,11 @@ namespace opencal::scheme
         /// 两阶段流式所需的节点划分；必须在执行第一步前绑定。
         virtual void set_stream_partition(
             std::shared_ptr<const opencal::representation::pdf::PdfStreamPartition> /*partition*/)
+        {
+        }
+
+        /// 每块链接闭合表：流式阶段唯一的闭合语义来源，必须在执行第一步前绑定。
+        virtual void set_link_table(const domain::LinkTable * /*links*/)
         {
         }
 
@@ -328,7 +340,9 @@ namespace opencal::scheme
         /// consumes its streamed slots.
         void stream(int current_parity, PdfStreamPhase phase) override
         {
-            backend::stream_pdf_in_place<Lattice>(pdfs_, current_parity, flag_field_,
+            if (link_table_ == nullptr)
+                throw std::logic_error("PullEngine: link table is not bound");
+            backend::stream_pdf_in_place<Lattice>(pdfs_, current_parity, *link_table_,
                                                   stream_partition_.get(), phase, backend_);
         }
 
@@ -391,6 +405,12 @@ namespace opencal::scheme
             return {};
         }
 
+        void set_body_force(const core::Vector<core::real_t, 3> &force) override
+        {
+            if (auto *config = dynamic_cast<dynamics::IPdfCollisionConfig *>(collision_op_.get()))
+                config->set_body_force(force);
+        }
+
         void set_advection_macro_handle(int handle) override
         {
             if (auto *config = dynamic_cast<dynamics::IPdfCollisionConfig *>(collision_op_.get()))
@@ -400,6 +420,11 @@ namespace opencal::scheme
         void set_flag_field(const domain::FlagField *flags) override
         {
             flag_field_ = flags;
+        }
+
+        void set_link_table(const domain::LinkTable *links) override
+        {
+            link_table_ = links;
         }
 
         void set_source_mobility(core::real_t mobility) override
@@ -485,6 +510,7 @@ namespace opencal::scheme
         const domain::NeighborOffsets<Lattice> *offsets_ = nullptr;
         const dynamics::ChannelStorage *channels_ = nullptr;
         const domain::FlagField *flag_field_ = nullptr;
+        const domain::LinkTable *link_table_ = nullptr;
         const dynamics::MaterialPropertyTable *material_properties_ = nullptr;
         const std::int16_t *material_ids_ = nullptr;
         std::shared_ptr<const opencal::representation::pdf::PdfStreamPartition> stream_partition_;

@@ -22,6 +22,7 @@
 #include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/core/run_status.hpp>
+#include <OpenCAL/core/stability_mask.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
 #include <OpenCAL/dynamics/combinator/add_sgs.hpp>
@@ -102,10 +103,7 @@ namespace opencal::backend
             u[d] /= rho;
 
         // ── Stability guard ──
-        uint64_t err = 0;
-        err |= (rho <= 0) ? GPU_ERR_NEGATIVE_DENSITY : 0;
-        err |= isnan(rho) ? GPU_ERR_NAN_DENSITY : 0;
-        err |= (u.norm_sq() >= Lattice::cs_sq) ? GPU_ERR_MACH_EXCEEDED : 0;
+        const uint64_t err = core::stability_mask(rho, u.norm_sq(), Lattice::cs_sq);
 
         uint32_t err_lo = static_cast<uint32_t>(err & 0xFFFFFFFFULL);
         uint32_t err_hi = static_cast<uint32_t>(err >> 32);
@@ -185,30 +183,9 @@ namespace opencal::backend
             return;
 
         constexpr int Q = Lattice::Q;
-        const domain::BlockTransform &transform = config.transform;
-        const int nx = transform.nx;
-        const int ny = transform.ny;
-        const int nz = transform.nz;
-        const core::LatticeIndex cell = core::lattice_coords_from_flat(y, nx, ny);
-        const int next_parity = 1 - parity;
-        const bool has_flags = config.flags != nullptr;
+        const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
+        const domain::LinkTableEntry<Q> &entry = links[y];
         const bool inner_phase = stream_phase == 0;
-
-        auto is_inner = [&](core::Index node)
-        { return config.inner_mask != nullptr && config.inner_mask[node] != 0; };
-        auto is_envelope = [&](core::Index node)
-        {
-            return has_flags && static_cast<int>(config.flags[node]) ==
-                                    static_cast<int>(NodeFlag::PHYSICAL_ENVELOPE);
-        };
-        auto is_fluid = [&](core::Index node)
-        {
-            return !has_flags ||
-                   static_cast<int>(config.flags[node]) == static_cast<int>(NodeFlag::FLUID);
-        };
-
-        if (inner_phase && !is_inner(y))
-            return;
 
 #pragma unroll
         for (int q = 1; q < Q; ++q)
@@ -216,57 +193,42 @@ namespace opencal::backend
             const int r = Lattice::opp_at(q);
             if (q >= r)
                 continue;
-
-            const core::LatticeIndex step{Lattice::c_at(q, 0), Lattice::c_at(q, 1),
-                                          Lattice::D == 3 ? Lattice::c_at(q, 2) : 0};
-            core::Index x = 0;
-            if (!core::lattice_neighbor_index(
-                    cell, step, nx, ny, nz, transform.wraps_within_block(0),
-                    transform.wraps_within_block(1),
-                    Lattice::D == 3 && transform.wraps_within_block(2), x))
+            const auto closure = static_cast<domain::LinkClosure>(entry.closure[q]);
+            if (closure == domain::LinkClosure::Closed)
                 continue;
-            if (x >= N_total)
-                continue;
-
-            const bool both_inner = is_inner(y) && is_inner(x);
             if (inner_phase)
             {
-                if (!both_inner)
+                if (closure != domain::LinkClosure::InnerSwap)
                     continue;
             }
-            else if (both_inner)
+            else if (closure == domain::LinkClosure::InnerSwap && config.split_phases)
             {
                 continue;
             }
 
-            if (is_envelope(y) || is_envelope(x))
-                continue;
+            const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
+            const int slot_q = core::pdf_slot<Lattice>(q, parity);
+            const int slot_r = core::pdf_slot<Lattice>(r, parity);
+            const std::size_t offset_y =
+                static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+            const std::size_t offset_x =
+                static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
 
-            const bool fluid_y = is_fluid(y);
-            const bool fluid_x = is_fluid(x);
-            if (!fluid_y && !fluid_x)
-                continue;
-
-            const int slot_y = core::pdf_slot<Lattice>(q, parity);
-            const int slot_x = core::pdf_slot<Lattice>(r, parity);
-            const int target_y = core::pdf_slot<Lattice>(r, next_parity);
-            const int target_x = core::pdf_slot<Lattice>(q, next_parity);
-
-            const core::real_t from_y = d_pdfs[static_cast<std::size_t>(slot_y) * N_total + y];
-            const core::real_t from_x = d_pdfs[static_cast<std::size_t>(slot_x) * N_total + x];
-
-            if (fluid_y && fluid_x)
+            if (closure == domain::LinkClosure::InnerSwap ||
+                closure == domain::LinkClosure::OuterSwap)
             {
-                d_pdfs[static_cast<std::size_t>(target_x) * N_total + x] = from_y;
-                d_pdfs[static_cast<std::size_t>(target_y) * N_total + y] = from_x;
+                const core::real_t from_y = d_pdfs[offset_y];
+                const core::real_t from_x = d_pdfs[offset_x];
+                d_pdfs[offset_y] = from_x;
+                d_pdfs[offset_x] = from_y;
             }
-            else if (fluid_x)
+            else if (closure == domain::LinkClosure::WriteNeighbor)
             {
-                d_pdfs[static_cast<std::size_t>(target_x) * N_total + x] = from_y;
+                d_pdfs[offset_x] = d_pdfs[offset_y];
             }
             else
             {
-                d_pdfs[static_cast<std::size_t>(target_y) * N_total + y] = from_x;
+                d_pdfs[offset_y] = d_pdfs[offset_x];
             }
         }
     }
