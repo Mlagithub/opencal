@@ -5,7 +5,9 @@
 #include <OpenCAL/pipeline/pdf/pdf_level_transfer.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/level_meta_codec.hpp>
+#include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -91,6 +93,12 @@ namespace opencal::pipeline
         fine_dims_[0] = static_cast<int>(fine_grid.Nx);
         fine_dims_[1] = static_cast<int>(fine_grid.Ny);
         fine_dims_[2] = static_cast<int>(fine_grid.Nz);
+        if (const auto *dist = fluid_distribution(coarse, 0))
+            q_ = dist->q();
+        else if (const auto *fdist = fluid_distribution(fine, 0))
+            q_ = fdist->q();
+        tau_coarse_ = tau_of(coarse);
+        tau_fine_ = tau_of(fine);
         build_layout();
     }
 
@@ -537,34 +545,160 @@ namespace opencal::pipeline
             coarse_blended_.assign(source_values, core::real_t(0));
             restrict_values_.assign(
                 restrict_targets_.size() * static_cast<std::size_t>(components()), core::real_t(0));
+            build_p2p_plans();
         }
         (void)rank;
     }
 
-    void PdfLevelSynchronizer::read_macro(const SimulationAssembly &assembly, const CellRef &ref,
-                                          core::real_t *out) const
+    core::real_t PdfLevelSynchronizer::tau_of(const SimulationAssembly &assembly) const
     {
-        const auto *dist = fluid_distribution(assembly, ref.local_index);
-        if (dist == nullptr || !dist->macro_view)
-        {
-            for (int c = 0; c < components(); ++c)
-                out[c] = core::real_t(0);
-            return;
-        }
-        const auto &macro = *dist->macro_view;
-        const core::real_t rho = macro.rho(ref.node);
-        out[0] = rho;
-        out[1] = rho * macro.ux(ref.node);
-        if (dim_ >= 2)
-            out[2] = rho * macro.uy(ref.node);
-        if (dim_ >= 3)
-            out[3] = rho * macro.uz(ref.node);
+        if (const auto *dist = fluid_distribution(assembly, 0))
+            return dist->tau;
+        return core::real_t(1);
     }
 
-    void PdfLevelSynchronizer::write_macro_and_equilibrium(SimulationAssembly &assembly,
-                                                           const CellRef &ref,
-                                                           const core::real_t *values,
-                                                           int parity) const
+    void PdfLevelSynchronizer::build_p2p_plans()
+    {
+        const int rank = current_rank();
+        const int comps = components();
+        restrict_sends_.clear();
+        restrict_recvs_.clear();
+        prolong_sends_.clear();
+        prolong_recvs_.clear();
+
+        // Restrict: fine child owner -> coarse target owner.
+        std::map<int, RestrictSendMsg> rsend_map;
+        std::map<int, RestrictRecvMsg> rrecv_map;
+        for (std::size_t target_index = 0; target_index < restrict_targets_.size(); ++target_index)
+        {
+            const RestrictTarget &target = restrict_targets_[target_index];
+            for (const CellRef &child : target.children)
+            {
+                if (child.owner_rank == target.coarse_ref.owner_rank)
+                    continue;
+                if (child.owner_rank == rank)
+                    rsend_map[target.coarse_ref.owner_rank].items.push_back(
+                        RestrictSendItem{target_index, child});
+                else if (target.coarse_ref.owner_rank == rank)
+                    rrecv_map[child.owner_rank].target_indices.push_back(target_index);
+            }
+        }
+        int next_tag = 41000;
+        for (auto &[dest, msg] : rsend_map)
+        {
+            msg.dest_rank = dest;
+            msg.tag = next_tag;
+            msg.buffer.assign(msg.items.size() * static_cast<std::size_t>(comps), core::real_t(0));
+            restrict_sends_.push_back(std::move(msg));
+        }
+        for (auto &[src, msg] : rrecv_map)
+        {
+            msg.src_rank = src;
+            msg.tag = next_tag;
+            msg.buffer.assign(msg.target_indices.size() * static_cast<std::size_t>(comps),
+                              core::real_t(0));
+            restrict_recvs_.push_back(std::move(msg));
+        }
+
+        // Prolong: coarse source owner -> fine target owner (deduplicated per
+        // (source_index, target_rank)).
+        std::map<int, std::vector<std::size_t>> psend_indices;
+        std::map<int, std::vector<std::size_t>> precv_indices;
+        std::map<std::pair<int, int>, std::unordered_map<std::size_t, bool>> seen;
+        for (const ProlongTarget &target : prolong_targets_)
+        {
+            const int dst = target.fine_ref.owner_rank;
+            for (const ProlongTerm &term : target.terms)
+            {
+                const int src = coarse_sources_[term.source_index].owner_rank;
+                if (src == dst)
+                    continue;
+                if (src == rank && seen[{src, dst}].emplace(term.source_index, true).second)
+                    psend_indices[dst].push_back(term.source_index);
+                else if (dst == rank && seen[{src, dst}].emplace(term.source_index, true).second)
+                    precv_indices[src].push_back(term.source_index);
+            }
+        }
+        const int prolong_tag = 42000;
+        for (auto &[dest, idxs] : psend_indices)
+        {
+            std::sort(idxs.begin(), idxs.end());
+            ProlongSendMsg msg;
+            msg.dest_rank = dest;
+            msg.tag = prolong_tag;
+            msg.buffer.assign(idxs.size() * static_cast<std::size_t>(comps), core::real_t(0));
+            msg.source_indices = std::move(idxs);
+            prolong_sends_.push_back(std::move(msg));
+        }
+        for (auto &[src, idxs] : precv_indices)
+        {
+            std::sort(idxs.begin(), idxs.end());
+            ProlongRecvMsg msg;
+            msg.src_rank = src;
+            msg.tag = prolong_tag;
+            msg.buffer.assign(idxs.size() * static_cast<std::size_t>(comps), core::real_t(0));
+            msg.source_indices = std::move(idxs);
+            prolong_recvs_.push_back(std::move(msg));
+        }
+
+        if (!restrict_sends_.empty() || !restrict_recvs_.empty() || !prolong_sends_.empty() ||
+            !prolong_recvs_.empty())
+        {
+            std::vector<communication::MpiBlockInfo> infos;
+            transport_ = communication::create_transport(infos);
+        }
+    }
+
+    void PdfLevelSynchronizer::read_state(const SimulationAssembly &assembly, const CellRef &ref,
+                                          int parity, core::real_t *out) const
+    {
+        const int comps = components();
+        for (int c = 0; c < comps; ++c)
+            out[c] = core::real_t(0);
+
+        const auto *dist = fluid_distribution(assembly, ref.local_index);
+        if (dist == nullptr || !dist->macro_view)
+            return;
+
+        const auto &macro = *dist->macro_view;
+        const core::real_t rho = macro.rho(ref.node);
+        const core::real_t ux = macro.ux(ref.node);
+        const core::real_t uy = dim_ >= 2 ? macro.uy(ref.node) : core::real_t(0);
+        const core::real_t uz = dim_ >= 3 ? macro.uz(ref.node) : core::real_t(0);
+
+        out[0] = rho;
+        out[1] = rho * ux;
+        if (dim_ >= 2)
+            out[2] = rho * uy;
+        if (dim_ >= 3)
+            out[3] = rho * uz;
+
+        const int neq_offset = 1 + dim_;
+        dispatch_by_lattice(dist->lattice_tag,
+                            [&](auto lat)
+                            {
+                                using Lattice = typename decltype(lat)::type;
+                                const auto &pdfs =
+                                    const_cast<SimulationAssembly::Distribution *>(dist)
+                                        ->pdf_view<Lattice>();
+                                core::Vector<core::real_t, Lattice::D> velocity{};
+                                velocity[0] = ux;
+                                if constexpr (Lattice::D >= 2)
+                                    velocity[1] = uy;
+                                if constexpr (Lattice::D >= 3)
+                                    velocity[2] = uz;
+                                for (int q = 0; q < Lattice::Q && q < q_; ++q)
+                                {
+                                    const core::real_t feq =
+                                        dynamics::compute_feq<Lattice>(q, rho, velocity);
+                                    out[neq_offset + q] = pdfs.read(ref.node, q, parity) - feq;
+                                }
+                            });
+    }
+
+    void PdfLevelSynchronizer::write_state(SimulationAssembly &assembly, const CellRef &ref,
+                                           const core::real_t *values, core::real_t neq_scale,
+                                           int parity) const
     {
         auto *dist = fluid_distribution(assembly, ref.local_index);
         if (dist == nullptr || !dist->macro_view)
@@ -582,6 +716,7 @@ namespace opencal::pipeline
         macro.ux(ref.node) = u[0];
         macro.uy(ref.node) = u[1];
         macro.uz(ref.node) = u[2];
+        const int neq_offset = 1 + dim_;
         dispatch_by_lattice(dist->lattice_tag,
                             [&](auto lat)
                             {
@@ -594,24 +729,59 @@ namespace opencal::pipeline
                                 if constexpr (Lattice::D >= 3)
                                     velocity[2] = u[2];
                                 for (int q = 0; q < Lattice::Q; ++q)
+                                {
+                                    const core::real_t f_neq =
+                                        (q < q_) ? values[neq_offset + q] * neq_scale
+                                                 : core::real_t(0);
                                     pdfs.write(ref.node, q, parity) =
-                                        dynamics::compute_feq<Lattice>(q, rho, velocity);
+                                        dynamics::compute_feq<Lattice>(q, rho, velocity) + f_neq;
+                                }
                             });
     }
 
-    void PdfLevelSynchronizer::gather_coarse_sources(std::vector<core::real_t> &values) const
+    void PdfLevelSynchronizer::gather_coarse_sources(std::vector<core::real_t> &values)
     {
         const int rank = current_rank();
         const int comps = components();
+        const int parity = coarse_->scheme ? coarse_->scheme->current_parity() : 0;
         values.assign(coarse_sources_.size() * static_cast<std::size_t>(comps), core::real_t(0));
         for (std::size_t index = 0; index < coarse_sources_.size(); ++index)
         {
             if (coarse_sources_[index].owner_rank != rank)
                 continue;
-            read_macro(*coarse_, coarse_sources_[index],
+            read_state(*coarse_, coarse_sources_[index], parity,
                        values.data() + index * static_cast<std::size_t>(comps));
         }
-        communication::global_sum_array(core::span<core::real_t>(values.data(), values.size()));
+
+        if (!transport_ || (prolong_sends_.empty() && prolong_recvs_.empty()))
+            return;
+
+        for (auto &msg : prolong_recvs_)
+            transport_->irecv(msg.src_rank, msg.buffer.data(),
+                              msg.buffer.size() * sizeof(core::real_t), msg.tag);
+        for (auto &msg : prolong_sends_)
+        {
+            for (std::size_t k = 0; k < msg.source_indices.size(); ++k)
+            {
+                const std::size_t src = msg.source_indices[k];
+                std::memcpy(msg.buffer.data() + k * static_cast<std::size_t>(comps),
+                            values.data() + src * static_cast<std::size_t>(comps),
+                            static_cast<std::size_t>(comps) * sizeof(core::real_t));
+            }
+            transport_->isend(msg.dest_rank, msg.buffer.data(),
+                              msg.buffer.size() * sizeof(core::real_t), msg.tag);
+        }
+        transport_->wait_all();
+        for (const auto &msg : prolong_recvs_)
+        {
+            for (std::size_t k = 0; k < msg.source_indices.size(); ++k)
+            {
+                const std::size_t src = msg.source_indices[k];
+                std::memcpy(values.data() + src * static_cast<std::size_t>(comps),
+                            msg.buffer.data() + k * static_cast<std::size_t>(comps),
+                            static_cast<std::size_t>(comps) * sizeof(core::real_t));
+            }
+        }
     }
 
     void PdfLevelSynchronizer::restore_coarse_interface(const std::vector<core::real_t> &restricted)
@@ -619,6 +789,11 @@ namespace opencal::pipeline
         const int rank = current_rank();
         const int comps = components();
         const int parity = coarse_->scheme ? coarse_->scheme->current_parity() : 0;
+        const core::real_t neq_scale =
+            (tau_fine_ > core::real_t(0) && tau_coarse_ > core::real_t(0))
+                ? (tau_coarse_ / tau_fine_)
+                : core::real_t(1);
+        std::vector<core::real_t> values(static_cast<std::size_t>(comps), core::real_t(0));
         for (std::size_t index = 0; index < restrict_targets_.size(); ++index)
         {
             const RestrictTarget &target = restrict_targets_[index];
@@ -626,12 +801,11 @@ namespace opencal::pipeline
                 continue;
             const core::real_t inv =
                 core::real_t(1) / static_cast<core::real_t>(target.children.size());
-            core::real_t values[4] = {0, 0, 0, 0};
             const core::real_t *source =
                 restricted.data() + index * static_cast<std::size_t>(comps);
             for (int c = 0; c < comps; ++c)
-                values[c] = source[c] * inv;
-            write_macro_and_equilibrium(*coarse_, target.coarse_ref, values, parity);
+                values[static_cast<std::size_t>(c)] = source[c] * inv;
+            write_state(*coarse_, target.coarse_ref, values.data(), neq_scale, parity);
         }
     }
 
@@ -640,19 +814,24 @@ namespace opencal::pipeline
         const int rank = current_rank();
         const int comps = components();
         const int parity = fine_->scheme ? fine_->scheme->current_parity() : 0;
+        const core::real_t neq_scale =
+            (tau_fine_ > core::real_t(0) && tau_coarse_ > core::real_t(0))
+                ? (tau_fine_ / tau_coarse_)
+                : core::real_t(1);
+        std::vector<core::real_t> values(static_cast<std::size_t>(comps), core::real_t(0));
         for (const ProlongTarget &target : prolong_targets_)
         {
             if (target.fine_ref.owner_rank != rank)
                 continue;
-            core::real_t values[4] = {0, 0, 0, 0};
+            std::fill(values.begin(), values.end(), core::real_t(0));
             for (const ProlongTerm &term : target.terms)
             {
                 const core::real_t *source =
                     coarse_values.data() + term.source_index * static_cast<std::size_t>(comps);
                 for (int c = 0; c < comps; ++c)
-                    values[c] += term.weight * source[c];
+                    values[static_cast<std::size_t>(c)] += term.weight * source[c];
             }
-            write_macro_and_equilibrium(*fine_, target.fine_ref, values, parity);
+            write_state(*fine_, target.fine_ref, values.data(), neq_scale, parity);
         }
     }
 
@@ -662,25 +841,61 @@ namespace opencal::pipeline
             return;
         const int rank = current_rank();
         const int comps = components();
+        const int fine_parity = fine_->scheme ? fine_->scheme->current_parity() : 0;
         restrict_values_.assign(restrict_targets_.size() * static_cast<std::size_t>(comps),
                                 core::real_t(0));
+        std::vector<core::real_t> scratch(static_cast<std::size_t>(comps), core::real_t(0));
+
+        // Local fine-to-coarse restriction (zero MPI).
         for (std::size_t index = 0; index < restrict_targets_.size(); ++index)
         {
             const RestrictTarget &target = restrict_targets_[index];
+            if (target.coarse_ref.owner_rank != rank)
+                continue;
             core::real_t *destination =
                 restrict_values_.data() + index * static_cast<std::size_t>(comps);
             for (const CellRef &child : target.children)
             {
                 if (child.owner_rank != rank)
                     continue;
-                core::real_t values[4] = {0, 0, 0, 0};
-                read_macro(*fine_, child, values);
+                read_state(*fine_, child, fine_parity, scratch.data());
                 for (int c = 0; c < comps; ++c)
-                    destination[c] += values[c];
+                    destination[c] += scratch[static_cast<std::size_t>(c)];
             }
         }
-        communication::global_sum_array(
-            core::span<core::real_t>(restrict_values_.data(), restrict_values_.size()));
+
+        // Local P2P fine-to-coarse transfer (replaces global MPI_Allreduce).
+        if (transport_ && (!restrict_sends_.empty() || !restrict_recvs_.empty()))
+        {
+            for (auto &msg : restrict_recvs_)
+                transport_->irecv(msg.src_rank, msg.buffer.data(),
+                                  msg.buffer.size() * sizeof(core::real_t), msg.tag);
+            for (auto &msg : restrict_sends_)
+            {
+                for (std::size_t k = 0; k < msg.items.size(); ++k)
+                {
+                    read_state(*fine_, msg.items[k].child, fine_parity,
+                               msg.buffer.data() + k * static_cast<std::size_t>(comps));
+                }
+                transport_->isend(msg.dest_rank, msg.buffer.data(),
+                                  msg.buffer.size() * sizeof(core::real_t), msg.tag);
+            }
+            transport_->wait_all();
+            for (const auto &msg : restrict_recvs_)
+            {
+                for (std::size_t k = 0; k < msg.target_indices.size(); ++k)
+                {
+                    core::real_t *destination =
+                        restrict_values_.data() +
+                        msg.target_indices[k] * static_cast<std::size_t>(comps);
+                    const core::real_t *incoming =
+                        msg.buffer.data() + k * static_cast<std::size_t>(comps);
+                    for (int c = 0; c < comps; ++c)
+                        destination[c] += incoming[c];
+                }
+            }
+        }
+
         restore_coarse_interface(restrict_values_);
         gather_coarse_sources(coarse_current_);
         prolongate_fine(coarse_current_);

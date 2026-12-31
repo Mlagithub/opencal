@@ -1454,8 +1454,13 @@ TEST(MomentMpiHalo, DeviceTransferMatchesHostStagingBitwise)
     EXPECT_TRUE(device_exchange.uses_device_transfer());
     device_exchange.end(device_blocks, &device_halo);
     EXPECT_GT(device_exchange.message_count(), 1u);
-    // 一次 begin 打包同步 + 一次 end 头部批量同步，不随消息数增长。
+    // One sync in begin() before MPI_Isend; debug builds add one sync in end()
+    // for wire-header verification while release builds skip that round-trip.
+#ifdef NDEBUG
+    EXPECT_EQ(device_halo.sync_calls, 1);
+#else
     EXPECT_EQ(device_halo.sync_calls, 2);
+#endif
 
     std::vector<Block<Lattice> *> fallback_ptrs{fallback_blocks[0].get()};
     HostBackedDeviceHalo fallback_device(fallback_ptrs);
@@ -1903,7 +1908,11 @@ TEST(MpiHaloExchange, DevicePathBatchesSynchronizationPerPhase)
     exchange.begin(0);
     EXPECT_EQ(sync_calls, 1);
     exchange.end();
+#ifdef NDEBUG
+    EXPECT_EQ(sync_calls, 1);
+#else
     EXPECT_EQ(sync_calls, 2);
+#endif
 }
 
 TEST(MpiHaloExchange, InitRejectsNonPowerOfTwoAmrResolutionRatio)

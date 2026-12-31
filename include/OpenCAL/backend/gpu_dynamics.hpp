@@ -65,6 +65,7 @@ namespace opencal::backend
     {
         core::real_t omega_plus;
         core::real_t omega_minus;
+        core::Vector<core::real_t, 3> body_force;
     };
 
     /// MRT device parameters.
@@ -73,6 +74,7 @@ namespace opencal::backend
     struct DeviceMrtParams
     {
         core::real_t s[27]; // max Q=27; only first Lattice::Q elements are used
+        core::Vector<core::real_t, 3> body_force;
     };
 
     /// Cumulant device parameters.
@@ -84,6 +86,7 @@ namespace opencal::backend
         core::real_t omega_bulk; // bulk viscosity rate (default 1.19)
         core::real_t omega_3;    // 3rd-order cumulant rate (default 1.0)
         core::real_t omega_4;    // 4th-order cumulant rate (default 1.0)
+        core::Vector<core::real_t, 3> body_force;
     };
 
     /// Regularized device parameters.

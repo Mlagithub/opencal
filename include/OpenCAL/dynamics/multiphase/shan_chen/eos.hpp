@@ -5,11 +5,7 @@
 
 #include <cmath>
 
-#ifndef __CUDA_ARCH__
-#define OPENCAL_EOS_HD
-#else
 #define OPENCAL_EOS_HD OPENCAL_HOST_DEVICE
-#endif
 #include <algorithm>
 
 namespace opencal::dynamics::multiphase

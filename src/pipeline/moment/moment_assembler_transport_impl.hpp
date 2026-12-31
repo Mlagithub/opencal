@@ -7,6 +7,7 @@
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/scheme/pdf_scheme_factory.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>

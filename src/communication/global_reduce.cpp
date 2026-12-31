@@ -51,16 +51,15 @@ namespace opencal::communication
         /// 帧头必须由解帧器消费；按 payload 长度做整除去推算偏移会把帧头当成
         /// 浮点数折进去，结果静默变成垃圾。解帧与按 rank 升序拼接由
         /// allgather_packed_range 负责。
-        template <class Fold>
-        void allreduce_packed(core::real_t *data, std::size_t count, Fold fold)
+        template <class T, class Fold>
+        void allreduce_packed(T *data, std::size_t count, Fold fold)
         {
             if (count == 0)
                 return;
 
-            const std::vector<core::real_t> local(data, data + count);
+            const std::vector<T> local(data, data + count);
             const std::size_t ranks = static_cast<std::size_t>(mpi_ctx().size());
-            const auto all =
-                compi::collectives::allgather_packed_range<core::real_t>(mpi_ctx(), local);
+            const auto all = compi::collectives::allgather_packed_range<T>(mpi_ctx(), local);
             if (all.size() != count * ranks)
                 throw std::runtime_error("global_reduce: gathered " + std::to_string(all.size()) +
                                          " values from " + std::to_string(ranks) +
@@ -71,7 +70,7 @@ namespace opencal::communication
             {
                 if (r == self)
                     continue;
-                const core::real_t *remote = all.data() + r * count;
+                const T *remote = all.data() + r * count;
                 for (std::size_t i = 0; i < count; ++i)
                     data[i] = fold(data[i], remote[i]);
             }
@@ -127,6 +126,34 @@ namespace opencal::communication
             OPENCAL_TRACE("global_reduce: MAX packed count=", values.size());
             allreduce_packed(values.data(), values.size(),
                              [](core::real_t a, core::real_t b) { return a > b ? a : b; });
+        }
+#endif
+        (void)values;
+    }
+
+    void global_max_array_u64(core::span<std::uint64_t> values)
+    {
+#ifdef OPENCAL_ENABLE_MPI
+        auto &guard = MpiGuard::instance();
+        if (guard.enabled() && guard.size() > 1 && !values.empty())
+        {
+            OPENCAL_TRACE("global_reduce: MAX u64 packed count=", values.size());
+            allreduce_packed(values.data(), values.size(),
+                             [](std::uint64_t a, std::uint64_t b) { return a > b ? a : b; });
+        }
+#endif
+        (void)values;
+    }
+
+    void global_max_array_i64(core::span<std::int64_t> values)
+    {
+#ifdef OPENCAL_ENABLE_MPI
+        auto &guard = MpiGuard::instance();
+        if (guard.enabled() && guard.size() > 1 && !values.empty())
+        {
+            OPENCAL_TRACE("global_reduce: MAX i64 packed count=", values.size());
+            allreduce_packed(values.data(), values.size(),
+                             [](std::int64_t a, std::int64_t b) { return a > b ? a : b; });
         }
 #endif
         (void)values;

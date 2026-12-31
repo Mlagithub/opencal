@@ -55,6 +55,10 @@ namespace opencal::backend
     struct GpuStreamConfig
     {
         const void *link_table = nullptr;
+        const std::uint8_t *inner_fast_mask = nullptr;
+        const core::Index *outer_edge_indices = nullptr;
+        core::Index outer_edge_count = 0;
+        domain::BlockTransform transform{};
         bool split_phases = false;
     };
 

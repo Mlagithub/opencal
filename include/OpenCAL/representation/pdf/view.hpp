@@ -380,11 +380,9 @@ namespace opencal::representation::pdf
      * buffer carries the whole distribution while each slot still has a single
      * owner during a step.
      */
-    template <typename Lattice, size_t BlockSize = 0> class PdfView
+    template <typename Lattice> class PdfView
     {
       public:
-        static constexpr size_t block_size = BlockSize;
-
         explicit PdfView(domain::FieldStorage &storage, core::Index nx = 0, core::Index ny = 0,
                          core::Index nz = 1, bool per_x = false, bool per_y = false,
                          bool per_z = false)

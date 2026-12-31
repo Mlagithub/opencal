@@ -47,6 +47,8 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <type_traits>
 #include <vector>
 
@@ -392,7 +394,8 @@ namespace opencal::backend
             const real_t *__restrict__ macro_in, const real_t *__restrict__ pi_post,
             const real_t *__restrict__ t3_in, const std::uint8_t *__restrict__ solid,
             const std::uint8_t *__restrict__ owned, const domain::BlockTransform transform,
-            Index stride, real_t force_x, real_t force_y, real_t force_z, int *__restrict__ diverge)
+            Index stride, real_t force_x, real_t force_y, real_t force_z, int *__restrict__ diverge,
+            int tile_phase)
         {
             constexpr int D = Lattice::D;
             constexpr int Q = Lattice::Q;
@@ -408,11 +411,32 @@ namespace opencal::backend
             const bool per_y = transform.wraps_within_block(1);
             const bool per_z = transform.wraps_within_block(2);
 
-            extern __shared__ real_t sm[];
-
             const int tx = static_cast<int>(blockIdx.x) * tile::TX;
             const int ty = static_cast<int>(blockIdx.y) * tile::TY;
             const int tz = static_cast<int>(blockIdx.z) * tile::TZ;
+
+            // Uniform block-level early exit splits tiles strictly into interior
+            // (safe during in-flight MPI halo) and boundary (runs after EndHalo)
+            // without extra template instantiations.
+            if (tile_phase != 0)
+            {
+                const int halo_x = transform.halo(0);
+                const int halo_y = D >= 2 ? transform.halo(1) : 0;
+                const int halo_z = D >= 3 ? transform.halo(2) : 0;
+                bool is_interior = true;
+                if (!per_x && (tx - 1 < halo_x || tx + tile::TX + 1 > nx - halo_x))
+                    is_interior = false;
+                if (D >= 2 && !per_y && (ty - 1 < halo_y || ty + tile::TY + 1 > ny - halo_y))
+                    is_interior = false;
+                if (D >= 3 && !per_z && (tz - 1 < halo_z || tz + tile::TZ + 1 > nz - halo_z))
+                    is_interior = false;
+                if (tile_phase == 1 && !is_interior)
+                    return;
+                if (tile_phase == 2 && is_interior)
+                    return;
+            }
+
+            extern __shared__ real_t sm[];
 
             // ---- 1) halo 填充：把 tile 外一圈的 (rho, u, Pi_post) 搬进 shared ----
             for (int i = threadIdx.x; i < SH; i += blockDim.x)
@@ -1248,6 +1272,14 @@ namespace opencal::backend
                 cuda_ok(cudaMalloc(reinterpret_cast<void **>(&diverge_), sizeof(int)),
                         "diverge flag");
                 cuda_ok(cudaMemsetAsync(diverge_, 0, sizeof(int), stream_), "diverge flag reset");
+                cuda_ok(cudaHostAlloc(reinterpret_cast<void **>(&diverge_host_), sizeof(int),
+                                      cudaHostAllocDefault),
+                        "diverge host pinned flag");
+                *diverge_host_ = 0;
+                cuda_ok(cudaEventCreateWithFlags(&diverge_event_, cudaEventDisableTiming),
+                        "diverge event");
+                stability_interval_ =
+                    cfg_.stability_check_interval > 1 ? cfg_.stability_check_interval : 1;
 
                 // 局部回绕掩码与宿主 BlockTransform 契约一致：只有无 halo 且局部尺寸
                 // 等于全局尺寸的周期轴才在块内按局部尺寸回绕，含 halo 的分解轴由
@@ -1305,6 +1337,16 @@ namespace opencal::backend
             ~MomentGpuEngineImpl() override
             {
                 halo_.release();
+                for (auto &entry : halo_nodes_cache_)
+                {
+                    if (entry.second)
+                        cudaFree(entry.second);
+                }
+                halo_nodes_cache_.clear();
+                if (diverge_event_)
+                    cudaEventDestroy(diverge_event_);
+                if (diverge_host_)
+                    cudaFreeHost(diverge_host_);
                 if (stream_)
                     cudaStreamDestroy(stream_);
                 if (diverge_)
@@ -1331,7 +1373,24 @@ namespace opencal::backend
 
             void gather() override
             {
-                cuda_ok(cudaMemsetAsync(diverge_, 0, sizeof(int), stream_), "diverge flag reset");
+                run_gather_phase(/*tile_phase=*/0, /*run_post=*/true);
+            }
+
+            void gather_interior() override
+            {
+                run_gather_phase(/*tile_phase=*/1, /*run_post=*/false);
+            }
+
+            void gather_boundary() override
+            {
+                run_gather_phase(/*tile_phase=*/2, /*run_post=*/true);
+            }
+
+            void run_gather_phase(int tile_phase, bool run_post)
+            {
+                if (tile_phase != 2 && steps_in_stability_window_ == 0)
+                    cuda_ok(cudaMemsetAsync(diverge_, 0, sizeof(int), stream_),
+                            "diverge flag reset");
                 // 块的划分必须和 TileShape 一致：3D 是 8×8×4，2D 是 32×8×1。
                 const int tx = cfg_.dimension == 3 ? 8 : 32;
                 const int ty = 8;
@@ -1343,7 +1402,10 @@ namespace opencal::backend
                 const std::size_t global_z =
                     (static_cast<std::size_t>(cfg_.transform.nz) + tz - 1) / tz;
                 dispatch_gather(static_cast<unsigned>(global_x), static_cast<unsigned>(global_y),
-                                static_cast<unsigned>(global_z));
+                                static_cast<unsigned>(global_z), tile_phase);
+
+                if (!run_post)
+                    return;
 
                 // 壁面纠正必须排在 gather 之后：它读的是 gather 刚写完的下一层。同一
                 // 条流上的顺序就是执行顺序。
@@ -1360,15 +1422,31 @@ namespace opencal::backend
 
             void download_next() override
             {
-                cuda_ok(cudaStreamSynchronize(stream_), "gather sync");
-                int flag = 0;
-                cuda_ok(cudaMemcpy(&flag, diverge_, sizeof(int), cudaMemcpyDeviceToHost),
-                        "diverge flag read");
-                diverged_ = flag;
+                ++steps_in_stability_window_;
+                const bool check_stability = steps_in_stability_window_ >= stability_interval_;
+                const bool need_wall_force =
+                    num_wall_links_ > 0 && cfg_.wall_force != nullptr && wall_totals_.bytes() > 0;
 
-                // 壁面力：归约结果在设备上，逐步取回（量级只有 (1+zones) 条记录）。
-                if (num_wall_links_ > 0 && cfg_.wall_force != nullptr && wall_totals_.bytes() > 0)
+                if (!check_stability && !need_wall_force)
+                    return;
+
+                if (need_wall_force)
+                {
+                    cuda_ok(cudaStreamSynchronize(stream_), "gather sync");
                     wall_totals_.download(cfg_.wall_force);
+                }
+
+                if (!check_stability)
+                    return;
+
+                steps_in_stability_window_ = 0;
+                cuda_ok(cudaMemcpyAsync(diverge_host_, diverge_, sizeof(int),
+                                        cudaMemcpyDeviceToHost, stream_),
+                        "diverge flag read");
+                cuda_ok(cudaEventRecord(diverge_event_, stream_), "diverge event record");
+                cuda_ok(cudaEventSynchronize(diverge_event_), "diverge event sync");
+                const int flag = *diverge_host_;
+                diverged_ = flag;
 
                 if (flag != 0)
                 {
@@ -1467,14 +1545,11 @@ namespace opencal::backend
             {
                 if (count <= 0)
                     return;
-                ensure_halo_scratch(count);
+                ensure_halo_values(count);
                 halo_.record_compute_done(stream_);
                 halo_.halo_wait_compute();
-                cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
-                                        static_cast<std::size_t>(count) * sizeof(Index),
-                                        cudaMemcpyHostToDevice, halo_.stream()),
-                        "halo nodes upload");
-                dispatch_halo_pack(count, static_cast<real_t *>(halo_values_.data()),
+                const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
+                dispatch_halo_pack(d_nodes, count, static_cast<real_t *>(halo_values_.data()),
                                    halo_.stream());
                 cuda_ok(cudaMemcpyAsync(buffer, halo_values_.data(),
                                         static_cast<std::size_t>(count) *
@@ -1491,22 +1566,20 @@ namespace opencal::backend
             {
                 if (count <= 0)
                     return;
-                ensure_halo_scratch(count);
+                ensure_halo_values(count);
                 // 目标块的碰撞可能仍在计算流上运行并写 ghost 的松弛量；解包前必须
                 // 等待它完成，否则解包结果会被随后结束的碰撞覆盖。
                 halo_.record_compute_done(stream_);
                 halo_.halo_wait_compute();
-                cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
-                                        static_cast<std::size_t>(count) * sizeof(Index),
-                                        cudaMemcpyHostToDevice, halo_.stream()),
-                        "halo nodes upload");
+                const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
                 cuda_ok(cudaMemcpyAsync(halo_values_.data(), buffer,
                                         static_cast<std::size_t>(count) *
                                             static_cast<std::size_t>(cfg_.halo_payload) *
                                             sizeof(real_t),
                                         cudaMemcpyHostToDevice, halo_.stream()),
                         "halo payload upload");
-                dispatch_halo_unpack(count, static_cast<const real_t *>(halo_values_.data()),
+                dispatch_halo_unpack(d_nodes, count,
+                                     static_cast<const real_t *>(halo_values_.data()),
                                      halo_.stream());
                 halo_.record_halo_done();
                 halo_.compute_wait_halo(stream_);
@@ -1562,14 +1635,11 @@ namespace opencal::backend
             {
                 if (count <= 0)
                     return;
-                ensure_halo_nodes(count);
                 halo_.record_compute_done(stream_);
                 halo_.halo_wait_compute();
-                cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
-                                        static_cast<std::size_t>(count) * sizeof(Index),
-                                        cudaMemcpyHostToDevice, halo_.stream()),
-                        "halo nodes upload");
-                dispatch_halo_pack(count, static_cast<real_t *>(device_buffer), halo_.stream());
+                const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
+                dispatch_halo_pack(d_nodes, count, static_cast<real_t *>(device_buffer),
+                                   halo_.stream());
             }
 
             void unpack_block_halo_device(const Index *nodes, Index count,
@@ -1577,14 +1647,10 @@ namespace opencal::backend
             {
                 if (count <= 0)
                     return;
-                ensure_halo_nodes(count);
                 halo_.record_compute_done(stream_);
                 halo_.halo_wait_compute();
-                cuda_ok(cudaMemcpyAsync(halo_nodes_.data(), nodes,
-                                        static_cast<std::size_t>(count) * sizeof(Index),
-                                        cudaMemcpyHostToDevice, halo_.stream()),
-                        "halo nodes upload");
-                dispatch_halo_unpack(count, static_cast<const real_t *>(device_buffer),
+                const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
+                dispatch_halo_unpack(d_nodes, count, static_cast<const real_t *>(device_buffer),
                                      halo_.stream());
                 halo_.record_halo_done();
                 halo_.compute_wait_halo(stream_);
@@ -1601,28 +1667,32 @@ namespace opencal::backend
             }
 
           private:
-            void ensure_halo_nodes(Index count)
+            const Index *cached_halo_nodes(const Index *nodes, Index count, cudaStream_t stream)
             {
+                const HaloNodesKey key{nodes, static_cast<std::size_t>(count)};
+                auto it = halo_nodes_cache_.find(key);
+                if (it != halo_nodes_cache_.end())
+                    return it->second;
+
+                Index *d_ptr = nullptr;
                 const std::size_t node_bytes = static_cast<std::size_t>(count) * sizeof(Index);
-                if (halo_nodes_.bytes() < node_bytes)
-                    halo_nodes_.reset(node_bytes);
+                cuda_ok(cudaMalloc(reinterpret_cast<void **>(&d_ptr), node_bytes),
+                        "halo nodes cache alloc");
+                cuda_ok(cudaMemcpyAsync(d_ptr, nodes, node_bytes, cudaMemcpyHostToDevice, stream),
+                        "halo nodes cache upload");
+                halo_nodes_cache_.emplace(key, d_ptr);
+                return d_ptr;
             }
 
             void ensure_halo_values(Index count)
             {
+                if (cfg_.halo_payload <= 0)
+                    throw std::logic_error("moment gpu: halo payload layout is missing");
                 const std::size_t value_bytes = static_cast<std::size_t>(count) *
                                                 static_cast<std::size_t>(cfg_.halo_payload) *
                                                 sizeof(real_t);
                 if (halo_values_.bytes() < value_bytes)
                     halo_values_.reset(value_bytes);
-            }
-
-            void ensure_halo_scratch(Index count)
-            {
-                if (cfg_.halo_payload <= 0)
-                    throw std::logic_error("moment gpu: halo payload layout is missing");
-                ensure_halo_nodes(count);
-                ensure_halo_values(count);
             }
 
             void copy_h2d(const real_t *src, DeviceBuffer &dst, int comps)
@@ -1710,7 +1780,8 @@ namespace opencal::backend
             }
 
             template <class Lattice, bool ORDER3, bool MASKED>
-            void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
+            void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z,
+                               int tile_phase)
             {
                 using tile = TileShape<Lattice::D>;
                 constexpr int threads = tile::THREADS;
@@ -1726,35 +1797,46 @@ namespace opencal::backend
                         owned_.bytes() > 0 ? static_cast<const std::uint8_t *>(owned_.data())
                                            : nullptr,
                         cfg_.transform, cfg_.stride, cfg_.body_force[0], cfg_.body_force[1],
-                        cfg_.body_force[2], diverge_);
+                        cfg_.body_force[2], diverge_, tile_phase);
                 cuda_ok(cudaGetLastError(), "gather launch");
             }
 
+            template <class Lattice, bool ORDER3>
+            void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z,
+                               int tile_phase)
+            {
+                if (masked_)
+                    launch_gather<Lattice, ORDER3, true>(global_x, global_y, global_z, tile_phase);
+                else
+                    launch_gather<Lattice, ORDER3, false>(global_x, global_y, global_z, tile_phase);
+            }
+
             template <class Lattice>
-            void launch_halo_pack(Index count, real_t *out, cudaStream_t stream)
+            void launch_halo_pack(const Index *d_nodes, Index count, real_t *out,
+                                  cudaStream_t stream)
             {
                 const unsigned blocks = static_cast<unsigned>(
                     (static_cast<std::size_t>(count) + kThreads - 1) / kThreads);
                 moment_halo_pack_kernel<Lattice><<<blocks, kThreads, 0, stream>>>(
                     macro_[parity_].data(), pi_post_.data(), omega_.data(),
-                    static_cast<const std::uint8_t *>(solid_.data()),
-                    static_cast<const Index *>(halo_nodes_.data()), count, cfg_.stride,
+                    static_cast<const std::uint8_t *>(solid_.data()), d_nodes, count, cfg_.stride,
                     cfg_.halo_payload, cfg_.omega, out);
                 cuda_ok(cudaGetLastError(), "halo pack launch");
             }
 
-            void dispatch_halo_pack(Index count, real_t *out, cudaStream_t stream)
+            void dispatch_halo_pack(const Index *d_nodes, Index count, real_t *out,
+                                    cudaStream_t stream)
             {
                 switch (cfg_.q)
                 {
                 case 9:
-                    launch_halo_pack<core::lattice::D2Q9>(count, out, stream);
+                    launch_halo_pack<core::lattice::D2Q9>(d_nodes, count, out, stream);
                     return;
                 case 19:
-                    launch_halo_pack<core::lattice::D3Q19>(count, out, stream);
+                    launch_halo_pack<core::lattice::D3Q19>(d_nodes, count, out, stream);
                     return;
                 case 27:
-                    launch_halo_pack<core::lattice::D3Q27>(count, out, stream);
+                    launch_halo_pack<core::lattice::D3Q27>(d_nodes, count, out, stream);
                     return;
                 default:
                     throw std::invalid_argument("moment gpu: unsupported lattice");
@@ -1762,52 +1844,47 @@ namespace opencal::backend
             }
 
             template <class Lattice, bool ORDER3>
-            void launch_halo_unpack(Index count, const real_t *in, cudaStream_t stream)
+            void launch_halo_unpack(const Index *d_nodes, Index count, const real_t *in,
+                                    cudaStream_t stream)
             {
                 const unsigned blocks = static_cast<unsigned>(
                     (static_cast<std::size_t>(count) + kThreads - 1) / kThreads);
                 moment_halo_unpack_kernel<Lattice, ORDER3><<<blocks, kThreads, 0, stream>>>(
-                    in, static_cast<const Index *>(halo_nodes_.data()), count, cfg_.stride,
-                    cfg_.halo_payload, macro_[parity_].data(), pi_post_.data(), omega_.data(),
-                    t3_.data(), cfg_.body_force[0], cfg_.body_force[1], cfg_.body_force[2]);
+                    in, d_nodes, count, cfg_.stride, cfg_.halo_payload, macro_[parity_].data(),
+                    pi_post_.data(), omega_.data(), t3_.data(), cfg_.body_force[0],
+                    cfg_.body_force[1], cfg_.body_force[2]);
                 cuda_ok(cudaGetLastError(), "halo unpack launch");
             }
 
             template <class Lattice>
-            void launch_halo_unpack(Index count, const real_t *in, cudaStream_t stream)
+            void launch_halo_unpack(const Index *d_nodes, Index count, const real_t *in,
+                                    cudaStream_t stream)
             {
                 if (cfg_.reconstruction_order >= 3)
-                    launch_halo_unpack<Lattice, true>(count, in, stream);
+                    launch_halo_unpack<Lattice, true>(d_nodes, count, in, stream);
                 else
-                    launch_halo_unpack<Lattice, false>(count, in, stream);
+                    launch_halo_unpack<Lattice, false>(d_nodes, count, in, stream);
             }
 
-            void dispatch_halo_unpack(Index count, const real_t *in, cudaStream_t stream)
+            void dispatch_halo_unpack(const Index *d_nodes, Index count, const real_t *in,
+                                      cudaStream_t stream)
             {
                 switch (cfg_.q)
                 {
                 case 9:
-                    launch_halo_unpack<core::lattice::D2Q9>(count, in, stream);
+                    launch_halo_unpack<core::lattice::D2Q9>(d_nodes, count, in, stream);
                     return;
                 case 19:
-                    launch_halo_unpack<core::lattice::D3Q19>(count, in, stream);
+                    launch_halo_unpack<core::lattice::D3Q19>(d_nodes, count, in, stream);
                     return;
                 case 27:
-                    launch_halo_unpack<core::lattice::D3Q27>(count, in, stream);
+                    launch_halo_unpack<core::lattice::D3Q27>(d_nodes, count, in, stream);
                     return;
                 default:
                     throw std::invalid_argument("moment gpu: unsupported lattice");
                 }
             }
 
-            template <class Lattice, bool ORDER3>
-            void launch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
-            {
-                if (masked_)
-                    launch_gather<Lattice, ORDER3, true>(global_x, global_y, global_z);
-                else
-                    launch_gather<Lattice, ORDER3, false>(global_x, global_y, global_z);
-            }
 
             /// 壁面力一条记录的分量数，必须与 WallForceSink::record_size() 一致。
             std::size_t record_size() const
@@ -1857,28 +1934,35 @@ namespace opencal::backend
                 }
             }
 
-            void dispatch_gather(unsigned global_x, unsigned global_y, unsigned global_z)
+            void dispatch_gather(unsigned global_x, unsigned global_y, unsigned global_z,
+                                 int tile_phase)
             {
                 const bool order3 = cfg_.reconstruction_order >= 3;
                 switch (cfg_.q)
                 {
                 case 9:
                     if (order3)
-                        launch_gather<core::lattice::D2Q9, true>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D2Q9, true>(global_x, global_y, global_z,
+                                                                 tile_phase);
                     else
-                        launch_gather<core::lattice::D2Q9, false>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D2Q9, false>(global_x, global_y, global_z,
+                                                                  tile_phase);
                     return;
                 case 19:
                     if (order3)
-                        launch_gather<core::lattice::D3Q19, true>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D3Q19, true>(global_x, global_y, global_z,
+                                                                  tile_phase);
                     else
-                        launch_gather<core::lattice::D3Q19, false>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D3Q19, false>(global_x, global_y, global_z,
+                                                                   tile_phase);
                     return;
                 case 27:
                     if (order3)
-                        launch_gather<core::lattice::D3Q27, true>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D3Q27, true>(global_x, global_y, global_z,
+                                                                  tile_phase);
                     else
-                        launch_gather<core::lattice::D3Q27, false>(global_x, global_y, global_z);
+                        launch_gather<core::lattice::D3Q27, false>(global_x, global_y, global_z,
+                                                                   tile_phase);
                     return;
                 default:
                     throw std::invalid_argument("moment gpu: unsupported lattice");
@@ -2076,7 +2160,29 @@ namespace opencal::backend
             DeviceBuffer t3_;
             DeviceRaw solid_;
             DeviceRaw owned_;
-            DeviceRaw halo_nodes_;
+            struct HaloNodesKey
+            {
+                const Index *data = nullptr;
+                std::size_t size = 0;
+
+                bool operator==(const HaloNodesKey &other) const noexcept
+                {
+                    return data == other.data && size == other.size;
+                }
+            };
+
+            struct HaloNodesKeyHash
+            {
+                std::size_t operator()(const HaloNodesKey &key) const noexcept
+                {
+                    std::size_t h = std::hash<const void *>{}(key.data);
+                    h ^= std::hash<std::size_t>{}(key.size) + 0x9e3779b97f4a7c15ULL + (h << 6) +
+                         (h >> 2);
+                    return h;
+                }
+            };
+
+            std::unordered_map<HaloNodesKey, Index *, HaloNodesKeyHash> halo_nodes_cache_;
             DeviceRaw halo_values_;
             DeviceRaw wall_links_;
             DeviceRaw wall_nodes_data_;
@@ -2101,6 +2207,10 @@ namespace opencal::backend
             /// 吞吐不受带壁支持影响。
             bool has_solid_ = false;
             int *diverge_ = nullptr;
+            int *diverge_host_ = nullptr;
+            cudaEvent_t diverge_event_ = nullptr;
+            core::Index stability_interval_ = 1;
+            core::Index steps_in_stability_window_ = 0;
             cudaStream_t stream_ = nullptr;
             communication::GpuHaloStream halo_;
             int parity_ = 0;

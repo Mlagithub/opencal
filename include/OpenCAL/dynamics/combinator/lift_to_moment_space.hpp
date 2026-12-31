@@ -110,9 +110,33 @@ namespace opencal::dynamics
         {
             return core::real_t(1) / get_tau(d_params);
         }
-        OPENCAL_HOST_DEV static core::Vector<core::real_t, Lattice::D> get_body_force(const void *)
+        template <typename T, typename = void> struct has_body_force_member : std::false_type
         {
-            return {};
+        };
+        template <typename T>
+        struct has_body_force_member<T, std::void_t<decltype(std::declval<const T &>().body_force)>>
+            : std::true_type
+        {
+        };
+
+        OPENCAL_HOST_DEV static core::Vector<core::real_t, Lattice::D> get_body_force(
+            const void *d_params)
+        {
+            if constexpr (has_body_force_member<param_type>::value)
+            {
+                if (!d_params)
+                    return {};
+                const auto &bf = static_cast<const param_type *>(d_params)->body_force;
+                core::Vector<core::real_t, Lattice::D> out{};
+                for (int d = 0; d < Lattice::D; ++d)
+                    out[d] = bf[d];
+                return out;
+            }
+            else
+            {
+                (void)d_params;
+                return {};
+            }
         }
 
         OPENCAL_HOST_DEV static core::real_t get_shear_tau(const void *d_params)

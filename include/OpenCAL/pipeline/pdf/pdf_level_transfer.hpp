@@ -1,24 +1,22 @@
 #pragma once
 // ============================================================================
-//  pdf_level_transfer.hpp — static two-level macro interface synchronizer for
-//  the PDF representation
+//  pdf_level_transfer.hpp — two-level conservative PDF interface synchronizer
 // ============================================================================
 //
-//  The coarse and fine PDF schemes advance independently between coarse sync
-//  points.  This synchronizer exchanges only the coarse/fine interface:
-//  restriction averages the fine children of interface coarse cells into the
-//  coarse cell, and prolongation reconstructs fine interface cells (including
-//  the fine ghost layer next to a coarse-only cell) from the coarse stencil.
-//  Interface nodes get fresh equilibrium populations from their transferred
-//  macroscopic state, keeping the single-buffer layout consistent at the sync
-//  point.
+//  Exchanges coarse/fine interface states using local point-to-point (P2P)
+//  asynchronous MPI via IHaloTransport (no global MPI_Allreduce).  Both
+//  macroscopic moments (rho, rho*u) and non-equilibrium populations f_q^{neq}
+//  are transferred and rescaled by tau_c/tau_f (restriction) or tau_f/tau_c
+//  (prolongation) to preserve viscous stress continuity across the interface.
 
+#include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace opencal::pipeline
@@ -108,26 +106,69 @@ namespace opencal::pipeline
             std::vector<ProlongTerm> terms;
         };
 
+        struct RestrictSendItem
+        {
+            std::size_t target_index = 0;
+            CellRef child{};
+        };
+
+        struct RestrictSendMsg
+        {
+            int dest_rank = 0;
+            int tag = 0;
+            std::vector<RestrictSendItem> items;
+            std::vector<core::real_t> buffer;
+        };
+
+        struct RestrictRecvMsg
+        {
+            int src_rank = 0;
+            int tag = 0;
+            std::vector<std::size_t> target_indices;
+            std::vector<core::real_t> buffer;
+        };
+
+        struct ProlongSendMsg
+        {
+            int dest_rank = 0;
+            int tag = 0;
+            std::vector<std::size_t> source_indices;
+            std::vector<core::real_t> buffer;
+        };
+
+        struct ProlongRecvMsg
+        {
+            int src_rank = 0;
+            int tag = 0;
+            std::vector<std::size_t> source_indices;
+            std::vector<core::real_t> buffer;
+        };
+
         void build_layout();
+        void build_p2p_plans();
         std::vector<char> serialize_local_meta() const;
         std::vector<GlobalBlock> parse_frames(const std::vector<char> &gathered) const;
 
         int current_rank() const;
         int components() const
         {
-            return 1 + dim_;
+            return 1 + dim_ + q_;
         }
-        void gather_coarse_sources(std::vector<core::real_t> &values) const;
+        core::real_t tau_of(const SimulationAssembly &assembly) const;
+        void gather_coarse_sources(std::vector<core::real_t> &values);
         void restore_coarse_interface(const std::vector<core::real_t> &restricted);
         void prolongate_fine(const std::vector<core::real_t> &coarse_values);
-        void write_macro_and_equilibrium(SimulationAssembly &assembly, const CellRef &ref,
-                                         const core::real_t *values, int parity) const;
-        void read_macro(const SimulationAssembly &assembly, const CellRef &ref,
+        void write_state(SimulationAssembly &assembly, const CellRef &ref,
+                         const core::real_t *values, core::real_t neq_scale, int parity) const;
+        void read_state(const SimulationAssembly &assembly, const CellRef &ref, int parity,
                         core::real_t *out) const;
 
         SimulationAssembly *coarse_;
         SimulationAssembly *fine_;
         int dim_ = 2;
+        int q_ = 0;
+        core::real_t tau_coarse_ = core::real_t(1);
+        core::real_t tau_fine_ = core::real_t(1);
         bool periodic_[3] = {false, false, false};
         int coarse_dims_[3] = {0, 0, 0};
         int fine_dims_[3] = {0, 0, 0};
@@ -136,6 +177,11 @@ namespace opencal::pipeline
         std::vector<RestrictTarget> restrict_targets_;
         std::vector<CellRef> coarse_sources_;
         std::vector<ProlongTarget> prolong_targets_;
+        std::vector<RestrictSendMsg> restrict_sends_;
+        std::vector<RestrictRecvMsg> restrict_recvs_;
+        std::vector<ProlongSendMsg> prolong_sends_;
+        std::vector<ProlongRecvMsg> prolong_recvs_;
+        std::unique_ptr<communication::IHaloTransport> transport_;
         std::vector<core::real_t> coarse_snapshot_;
         std::vector<core::real_t> coarse_current_;
         std::vector<core::real_t> coarse_blended_;

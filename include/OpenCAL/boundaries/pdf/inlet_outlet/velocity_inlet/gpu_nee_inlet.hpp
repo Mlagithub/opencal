@@ -35,10 +35,13 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
 
-        // Find adjacent interior fluid node via pre-computed offset
-        core::Index adj = idx + p->interior_offset;
-        if (adj >= N_total)
+        // Signed offset check avoids relying on unsigned wrap-around for
+        // negative interior offsets.
+        const std::ptrdiff_t adj_signed = static_cast<std::ptrdiff_t>(idx) +
+                                          static_cast<std::ptrdiff_t>(p->interior_offset);
+        if (adj_signed < 0 || adj_signed >= static_cast<std::ptrdiff_t>(N_total))
             return;
+        const core::Index adj = static_cast<core::Index>(adj_signed);
         if (d_flags[adj] != static_cast<uint8_t>(NodeFlag::FLUID))
             return;
 

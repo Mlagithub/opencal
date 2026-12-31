@@ -184,9 +184,43 @@ namespace opencal::backend
             return;
 
         constexpr int Q = Lattice::Q;
+        constexpr int D = Lattice::D;
+        const bool inner_phase = stream_phase == 0;
+
+        // Implicit-offset fast path: interior fluid nodes whose active links are
+        // all in-bounds InnerSwap avoid the 100-140 B/cell AoS LinkTable read
+        // entirely, reading only a 1-byte mask (L1/L2 cached).
+        if (inner_phase && config.inner_fast_mask != nullptr && config.inner_fast_mask[y] != 0)
+        {
+            const std::ptrdiff_t nx = static_cast<std::ptrdiff_t>(config.transform.nx);
+            const std::ptrdiff_t ny = static_cast<std::ptrdiff_t>(config.transform.ny);
+#pragma unroll
+            for (int q = 1; q < Q; ++q)
+            {
+                const int r = Lattice::opp_at(q);
+                if (q >= r)
+                    continue;
+                const std::ptrdiff_t linear =
+                    static_cast<std::ptrdiff_t>(Lattice::c_at(q, 0)) +
+                    nx * (static_cast<std::ptrdiff_t>(Lattice::c_at(q, 1)) +
+                          ny * (D >= 3 ? static_cast<std::ptrdiff_t>(Lattice::c_at(q, 2)) : 0));
+                const core::Index x = static_cast<core::Index>(static_cast<std::ptrdiff_t>(y) + linear);
+                const int slot_q = core::pdf_slot<Lattice>(q, parity);
+                const int slot_r = core::pdf_slot<Lattice>(r, parity);
+                const std::size_t offset_y =
+                    static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+                const std::size_t offset_x =
+                    static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
+                const core::real_t from_y = d_pdfs[offset_y];
+                const core::real_t from_x = d_pdfs[offset_x];
+                d_pdfs[offset_y] = from_x;
+                d_pdfs[offset_x] = from_y;
+            }
+            return;
+        }
+
         const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
         const domain::LinkTableEntry<Q> &entry = links[y];
-        const bool inner_phase = stream_phase == 0;
 
 #pragma unroll
         for (int q = 1; q < Q; ++q)
@@ -217,6 +251,58 @@ namespace opencal::backend
 
             if (closure == domain::LinkClosure::InnerSwap ||
                 closure == domain::LinkClosure::OuterSwap)
+            {
+                const core::real_t from_y = d_pdfs[offset_y];
+                const core::real_t from_x = d_pdfs[offset_x];
+                d_pdfs[offset_y] = from_x;
+                d_pdfs[offset_x] = from_y;
+            }
+            else if (closure == domain::LinkClosure::WriteNeighbor)
+            {
+                d_pdfs[offset_x] = d_pdfs[offset_y];
+            }
+            else
+            {
+                d_pdfs[offset_y] = d_pdfs[offset_x];
+            }
+        }
+    }
+
+    // Sparse phase-1 streaming: launches only over nodes that have at least one
+    // non-InnerSwap active edge, eliminating the full-grid LinkTable re-scan.
+    template <typename Lattice>
+    __global__ void launch_pdf_stream_sparse_kernel(core::real_t *d_pdfs, core::Index N_total,
+                                                    GpuStreamConfig config, int parity)
+    {
+        const core::Index tid = static_cast<core::Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+        if (tid >= config.outer_edge_count)
+            return;
+        const core::Index y = config.outer_edge_indices[tid];
+
+        constexpr int Q = Lattice::Q;
+        const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
+        const domain::LinkTableEntry<Q> &entry = links[y];
+
+#pragma unroll
+        for (int q = 1; q < Q; ++q)
+        {
+            const int r = Lattice::opp_at(q);
+            if (q >= r)
+                continue;
+            const auto closure = static_cast<domain::LinkClosure>(entry.closure[q]);
+            if (closure == domain::LinkClosure::Closed ||
+                closure == domain::LinkClosure::InnerSwap)
+                continue;
+
+            const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
+            const int slot_q = core::pdf_slot<Lattice>(q, parity);
+            const int slot_r = core::pdf_slot<Lattice>(r, parity);
+            const std::size_t offset_y =
+                static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+            const std::size_t offset_x =
+                static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
+
+            if (closure == domain::LinkClosure::OuterSwap)
             {
                 const core::real_t from_y = d_pdfs[offset_y];
                 const core::real_t from_x = d_pdfs[offset_x];
@@ -275,6 +361,47 @@ namespace opencal::backend
                            cudaStream_t stream)
     {
         const int threads = 256;
+        if (stream_phase == 1 && config.split_phases && config.outer_edge_indices != nullptr)
+        {
+            if (config.outer_edge_count == 0)
+                return;
+            const int blocks =
+                static_cast<int>((config.outer_edge_count + threads - 1) / threads);
+            switch (lattice_tag)
+            {
+            case LatticeTag::D2Q5:
+                launch_pdf_stream_sparse_kernel<core::lattice::D2Q5>
+                    <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q7:
+                launch_pdf_stream_sparse_kernel<core::lattice::D3Q7>
+                    <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D2Q9:
+                launch_pdf_stream_sparse_kernel<core::lattice::D2Q9>
+                    <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q19:
+                launch_pdf_stream_sparse_kernel<core::lattice::D3Q19>
+                    <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q27:
+                launch_pdf_stream_sparse_kernel<core::lattice::D3Q27>
+                    <<<blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            default:
+                throw std::invalid_argument("launch_gpu_stream: unsupported lattice");
+            }
+            cudaError_t launch_err = cudaGetLastError();
+            if (launch_err != cudaSuccess)
+            {
+                throw DeviceError(std::string("sparse stream kernel launch failed: ") +
+                                  cudaGetErrorName(launch_err) + " — " +
+                                  cudaGetErrorString(launch_err));
+            }
+            return;
+        }
+
         const int blocks = static_cast<int>((N_total + threads - 1) / threads);
         switch (lattice_tag)
         {

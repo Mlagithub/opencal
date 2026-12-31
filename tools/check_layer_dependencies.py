@@ -33,7 +33,7 @@ LAYER_ALLOWED = {
     },
     "dynamics": {
         "core", "domain", "dynamics", "representation", "interfaces", "io",
-        "backend", "boundaries", "scheme",
+        "backend", "boundaries",
     },
     "scheme": {
         "core", "domain", "scheme", "representation", "dynamics", "boundaries",

@@ -151,7 +151,9 @@ add_library(OpenCAL++ STATIC
     src/pipeline/driver.cpp
     src/pipeline/simulation.cpp
     src/pipeline/moment/moment_block_projector.cpp
-    src/pipeline/moment/moment_builder.cpp
+    src/pipeline/moment/moment_builder_d2q9.cpp
+    src/pipeline/moment/moment_builder_d3q19.cpp
+    src/pipeline/moment/moment_builder_d3q27.cpp
     src/pipeline/moment/moment_dispatch.cpp
     src/pipeline/pdf/pdf_builder.cpp
     src/pipeline/pdf/pdf_level_transfer.cpp
@@ -195,18 +197,15 @@ add_library(OpenCAL++ STATIC
     src/domain/domain_decomposer.cpp
     src/domain/grid_classifier.cpp
     src/domain/block_forest.cpp
+    src/domain/octree_forest.cpp
     src/decomposition/greedy_balancer.cpp
     src/decomposition/morton_balancer.cpp
     src/decomposition/metis_balancer.cpp
     src/decomposition/register_balancers.cpp
 )
 
-# The moment assembler instantiates the full scheme template family and its
-# object file exceeds the default MSVC section count; /bigobj is needed.
-if(MSVC)
-    set_source_files_properties(src/pipeline/moment/moment_builder.cpp
-        PROPERTIES COMPILE_OPTIONS "/bigobj")
-endif()
+# MomentAssembler explicit instantiations are split per lattice so each TU
+# compiles in parallel and stays within the default MSVC section limit.
 
 # MPI sources — always compiled (stub implementations when MPI=OFF).
 target_sources(OpenCAL++ PRIVATE
@@ -377,7 +376,12 @@ if(OPENCAL_ENABLE_CUDA)
 
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-    set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING "CUDA architectures")
+    option(OPENCAL_CUDA_ARCH_NATIVE "Compile CUDA kernels only for the local GPU architecture" OFF)
+    if(OPENCAL_CUDA_ARCH_NATIVE)
+        set(CMAKE_CUDA_ARCHITECTURES "native" CACHE STRING "CUDA architectures" FORCE)
+    else()
+        set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING "CUDA architectures")
+    endif()
     # Allow constexpr functions to be called from __device__/__global__ code
     string(APPEND CMAKE_CUDA_FLAGS " --expt-relaxed-constexpr")
     enable_language(CUDA)

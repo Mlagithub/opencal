@@ -252,7 +252,13 @@ namespace opencal::scheme
         void gather_interior_pass()
         {
             if (uses_gpu())
+            {
+                host_sync_valid_ = false;
+                for (std::size_t local_block_index = 0; local_block_index < gpu_blocks_.size();
+                     ++local_block_index)
+                    gpu_blocks_[local_block_index]->engine->gather_interior();
                 return;
+            }
             for (auto &block : blocks_)
             {
                 auto cur = block->current_view();
@@ -312,13 +318,38 @@ namespace opencal::scheme
 
         /// Outer gather stage: runs after EndHalo and only visits nodes that
         /// read ghost values.  The interior subset already ran in
-        /// gather_interior_pass.  The device gather is monolithic, so it runs
-        /// here in full.
+        /// gather_interior_pass on both CPU and GPU.
         void gather_pass()
         {
             if (uses_gpu())
             {
-                gather_full_pass();
+                host_sync_valid_ = false;
+                for (std::size_t local_block_index = 0; local_block_index < gpu_blocks_.size();
+                     ++local_block_index)
+                {
+                    auto &gb = *gpu_blocks_[local_block_index];
+                    const auto &block = *blocks_[local_block_index];
+                    gpu_zone_velocity_.assign(block.zone_wall_velocity.size(),
+                                              std::array<core::real_t, 3>{core::real_t(0),
+                                                                          core::real_t(0),
+                                                                          core::real_t(0)});
+                    for (std::size_t z = 0; z < gpu_zone_velocity_.size(); ++z)
+                    {
+                        for (int d = 0; d < dim; ++d)
+                            gpu_zone_velocity_[z][static_cast<std::size_t>(d)] =
+                                block.zone_wall_velocity[z][static_cast<std::size_t>(d)];
+                    }
+                    gb.engine->set_zone_wall_velocity(gpu_zone_velocity_);
+
+                    if (gpu_patches_dirty_[local_block_index])
+                    {
+                        gb.engine->set_patches(gpu_patches_[local_block_index]);
+                        gpu_patches_dirty_[local_block_index] = false;
+                    }
+
+                    gb.engine->gather_boundary();
+                    gb.engine->download_next();
+                }
                 return;
             }
             for (auto &block : blocks_)
@@ -1318,6 +1349,9 @@ namespace opencal::scheme
 
         std::uint64_t last_error_mask() const override
         {
+            if (engine_->uses_gpu())
+                return engine_->gpu_diverged() ? dynamics::relaxation::ERR_NAN_DENSITY : 0;
+
             const std::size_t block_count = engine_->num_local_blocks();
             for (std::size_t local_block_index = 0; local_block_index < block_count;
                  ++local_block_index)

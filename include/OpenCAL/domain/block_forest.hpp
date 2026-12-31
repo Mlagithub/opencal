@@ -44,11 +44,37 @@ namespace opencal
                            int halo_radius = 1)
             {
                 auto b = std::make_shared<BlockDomain>(id, nx, ny, nz, halo_radius);
+                id_to_index_[id] = blocks_.size();
                 blocks_.push_back(std::move(b));
             }
             void add_block(std::shared_ptr<BlockDomain> block)
             {
+                if (!block)
+                    return;
+                id_to_index_[block->block_id()] = blocks_.size();
                 blocks_.push_back(std::move(block));
+            }
+
+            bool remove_block(core::Index id)
+            {
+                auto it = id_to_index_.find(id);
+                if (it == id_to_index_.end())
+                    return false;
+                const std::size_t idx = it->second;
+                const std::size_t last = blocks_.size() - 1;
+                if (idx != last)
+                {
+                    blocks_[idx] = std::move(blocks_[last]);
+                    id_to_index_[blocks_[idx]->block_id()] = idx;
+                }
+                blocks_.pop_back();
+                id_to_index_.erase(it);
+                adjacency_.clear();
+                global_offsets_.erase(id);
+                block_to_rank_.erase(id);
+                parent_.erase(id);
+                children_.erase(id);
+                return true;
             }
 
             const std::vector<std::shared_ptr<BlockDomain>> &blocks() const
@@ -62,17 +88,13 @@ namespace opencal
 
             BlockDomain *get_block(core::Index id)
             {
-                for (auto &b : blocks_)
-                    if (b->block_id() == id)
-                        return b.get();
-                return nullptr;
+                auto it = id_to_index_.find(id);
+                return (it != id_to_index_.end()) ? blocks_[it->second].get() : nullptr;
             }
             const BlockDomain *get_block(core::Index id) const
             {
-                for (auto &b : blocks_)
-                    if (b->block_id() == id)
-                        return b.get();
-                return nullptr;
+                auto it = id_to_index_.find(id);
+                return (it != id_to_index_.end()) ? blocks_[it->second].get() : nullptr;
             }
 
             // =========================================================================
@@ -201,6 +223,7 @@ namespace opencal
 
           private:
             std::vector<std::shared_ptr<BlockDomain>> blocks_;
+            std::unordered_map<core::Index, std::size_t> id_to_index_;
 
             /// Global physical domain description (PIMPL — avoids pulling grid_spec.hpp
             /// into every consumer, which would conflict with gtest internals on MSVC).

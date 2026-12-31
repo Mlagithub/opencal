@@ -342,6 +342,10 @@ namespace opencal::communication
         transport_->wait_all();
 
         const std::size_t header_words = HaloTagCodec::wire_header_words();
+#ifndef NDEBUG
+        // Debug builds download and re-validate the wire header on every GPU
+        // exchange; release builds rely on MPI tag matching to avoid a
+        // blocking D2H round-trip between wait_all() and unpack_device().
         if (device_transfer_active_)
         {
             IHaloCodec *sync_codec = nullptr;
@@ -359,6 +363,7 @@ namespace opencal::communication
             if (sync_codec != nullptr)
                 sync_codec->synchronize_device();
         }
+#endif
 
         for (Message &message : messages_)
         {
@@ -367,6 +372,18 @@ namespace opencal::communication
                 continue;
 
             const std::size_t payload_words = message.recv_buf.size() - header_words;
+#if defined(NDEBUG)
+            if (!device_transfer_active_)
+            {
+                const HaloMessageHeader expected = HaloTagCodec::make_header(
+                    message.tag_key, message.neighbor_block,
+                    plan_.local_block_ids()[message.local_block], payload_words);
+                const HaloMessageHeader received = HaloTagCodec::read_wire_header(
+                    message.recv_buf.data(), message.recv_buf.size(), context_.c_str());
+                HaloTagCodec::validate_wire_payload(expected, received, message.recv_buf.size(),
+                                                    context_.c_str());
+            }
+#else
             const HaloMessageHeader expected = HaloTagCodec::make_header(
                 message.tag_key, message.neighbor_block,
                 plan_.local_block_ids()[message.local_block], payload_words);
@@ -374,6 +391,7 @@ namespace opencal::communication
                 message.recv_buf.data(), message.recv_buf.size(), context_.c_str());
             HaloTagCodec::validate_wire_payload(expected, received, message.recv_buf.size(),
                                                 context_.c_str());
+#endif
 
             if (device_transfer_active_)
             {
@@ -437,13 +455,15 @@ namespace opencal::communication
                 const std::size_t chunk = patch.source_nodes.size() * payload_nodes;
                 ASSERT_ENSURE(chunk <= buffer.size(), Overflow,
                               "local copy buffer is smaller than the requested chunk");
-                source_codec.pack(core::span<const core::Index>(patch.source_nodes.data(),
-                                                                patch.source_nodes.size()),
-                                  buffer.data(), current_parity_);
-                destination_codec.unpack(
-                    core::span<const core::Index>(patch.destination_nodes.data(),
-                                                  patch.destination_nodes.size()),
-                    buffer.data(), current_parity_);
+                const core::span<const core::Index> src_span(patch.source_nodes.data(),
+                                                             patch.source_nodes.size());
+                const core::span<const core::Index> dst_span(patch.destination_nodes.data(),
+                                                             patch.destination_nodes.size());
+                if (source_codec.copy_to_peer_device(src_span, dst_span, destination_codec,
+                                                     current_parity_))
+                    continue;
+                source_codec.pack(src_span, buffer.data(), current_parity_);
+                destination_codec.unpack(dst_span, buffer.data(), current_parity_);
             }
         }
 

@@ -35,6 +35,13 @@ namespace opencal::communication
     /// 就地取全局最大值：每个元素独立取全局最大，一次集合通信。
     void global_max_array(core::span<core::real_t> values);
 
+    /// Exact 64-bit unsigned array max reduction (safe for step/parity metadata
+    /// regardless of core::real_t precision).
+    void global_max_array_u64(core::span<std::uint64_t> values);
+
+    /// Exact 64-bit signed array max reduction.
+    void global_max_array_i64(core::span<std::int64_t> values);
+
     /// 把各 rank 的字节载荷汇总到 rank 0；非 0 rank 返回空。每个 rank 的
     /// 载荷可以不等长，接收端按各段前缀长度顺序解析。
     std::vector<char> global_gather_bytes_to_root(std::vector<char> local);

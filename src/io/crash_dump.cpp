@@ -1,5 +1,6 @@
 #include <OpenCAL/io/crash_dump.hpp>
 
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
@@ -31,6 +32,8 @@ namespace opencal::io
                 << tm_buf.tm_mday << "_" << std::setw(2) << tm_buf.tm_hour << std::setw(2)
                 << tm_buf.tm_min << std::setw(2) << tm_buf.tm_sec << "_step" << std::setw(8)
                 << std::setfill('0') << step;
+        const int rank = communication::MpiGuard::instance().rank();
+        dirname << "/rank_" << rank;
 
         std::string dir = dirname.str();
         try
@@ -72,37 +75,27 @@ namespace opencal::io
             }
         }
 
-        // 2. PDFs raw binary (for potential restart from debugger)
+        // 2. PDFs raw binary (buffered one contiguous chunk per direction)
+        auto write_pdf_parity = [&](const std::string &filename, int target_parity)
         {
-            std::ofstream out(dir + "/pdfs_parity0.bin", std::ios::binary);
+            std::ofstream out(dir + "/" + filename, std::ios::binary);
             if (!out.is_open())
             {
-                OPENCAL_WARN("CrashDump: cannot write pdfs_parity0.bin in '", dir, "'");
+                OPENCAL_WARN("CrashDump: cannot write ", filename, " in '", dir, "'");
+                return;
             }
-            else
+            std::vector<core::real_t> buffer(static_cast<std::size_t>(N));
+            for (int q = 0; q < Q; ++q)
             {
-                for (int q = 0; q < Q; ++q)
-                    for (core::Index i = 0; i < N; ++i)
-                        out.write(reinterpret_cast<const char *>(&pdfs.f(i, q, 0)),
-                                  sizeof(core::real_t));
-                OPENCAL_DEBUG("CrashDump: pdfs_parity0.bin written (", Q * N, " values)");
+                for (core::Index i = 0; i < N; ++i)
+                    buffer[static_cast<std::size_t>(i)] = pdfs.f(i, q, target_parity);
+                out.write(reinterpret_cast<const char *>(buffer.data()),
+                          static_cast<std::streamsize>(buffer.size() * sizeof(core::real_t)));
             }
-        }
-        {
-            std::ofstream out(dir + "/pdfs_parity1.bin", std::ios::binary);
-            if (!out.is_open())
-            {
-                OPENCAL_WARN("CrashDump: cannot write pdfs_parity1.bin in '", dir, "'");
-            }
-            else
-            {
-                for (int q = 0; q < Q; ++q)
-                    for (core::Index i = 0; i < N; ++i)
-                        out.write(reinterpret_cast<const char *>(&pdfs.f(i, q, 1)),
-                                  sizeof(core::real_t));
-                OPENCAL_DEBUG("CrashDump: pdfs_parity1.bin written");
-            }
-        }
+            OPENCAL_DEBUG("CrashDump: ", filename, " written (", Q * N, " values)");
+        };
+        write_pdf_parity("pdfs_parity0.bin", 0);
+        write_pdf_parity("pdfs_parity1.bin", 1);
 
         // 3. Macro VTK for ParaView visualization
         {

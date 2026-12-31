@@ -89,6 +89,15 @@ namespace opencal::communication
         {
             throw std::logic_error("IHaloCodec: device buffers are not supported");
         }
+
+        /// Copy a same-rank neighbour patch directly on device without staging
+        /// through host memory. Returns true when handled on device.
+        virtual bool copy_to_peer_device(core::span<const core::Index> /*source_nodes*/,
+                                         core::span<const core::Index> /*destination_nodes*/,
+                                         IHaloCodec & /*destination_codec*/, int /*parity*/) const
+        {
+            return false;
+        }
     };
 
 } // namespace opencal::communication

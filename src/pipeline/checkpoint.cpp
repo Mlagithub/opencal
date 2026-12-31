@@ -916,6 +916,8 @@ namespace opencal::pipeline
         {
             if (sim.scheme)
                 sim.scheme->sync_host_state();
+            if (sim.auxiliary_scheme)
+                sim.auxiliary_scheme->sync_host_state();
         }
 
         io::ChecksumAlgorithm checksum_algorithm_of(const std::vector<char> &body)
@@ -1140,17 +1142,15 @@ namespace opencal::pipeline
             throw std::runtime_error("checkpoint restore failed: " + detail);
         }
 
-        // 各 rank 选中的文件可能不同（例如某个 rank 缺较大步号的文件）：
-        // 步号或层号不一致同样拒绝，避免不同 rank 从不同时刻继续推进。
-        std::array<core::real_t, 4> extremes{static_cast<core::real_t>(local_summary.step),
-                                             -static_cast<core::real_t>(local_summary.step),
-                                             static_cast<core::real_t>(local_summary.parity),
-                                             -static_cast<core::real_t>(local_summary.parity)};
-        communication::global_max_array(core::span<core::real_t>(extremes.data(), extremes.size()));
-        const bool same_step = extremes[0] == static_cast<core::real_t>(local_summary.step) &&
-                               extremes[0] == -extremes[1];
-        const bool same_parity = extremes[2] == static_cast<core::real_t>(local_summary.parity) &&
-                                 extremes[2] == -extremes[3];
+        // Exact uint64_t comparison avoids FP32 truncation for step counts > 2^24.
+        const std::uint64_t local_step = static_cast<std::uint64_t>(local_summary.step);
+        const std::uint64_t local_parity =
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(local_summary.parity));
+        std::array<std::uint64_t, 4> extremes{local_step, ~local_step, local_parity, ~local_parity};
+        communication::global_max_array_u64(
+            core::span<std::uint64_t>(extremes.data(), extremes.size()));
+        const bool same_step = extremes[0] == local_step && extremes[1] == ~local_step;
+        const bool same_parity = extremes[2] == local_parity && extremes[3] == ~local_parity;
         if (!same_step || !same_parity)
         {
             throw std::runtime_error(
@@ -1223,41 +1223,48 @@ namespace opencal::pipeline
         // 顺序对齐，不能只看第一块。没有引擎或非 PDF 的分布不会在设备上
         // 建立镜像，跳过它们时不能推进设备下标，否则后续分布会整体错位。
         std::size_t dev_index = 0;
-        for (auto &host_block : sim.blocks)
+        auto upload_blocks = [&](auto &blocks)
         {
-            for (auto &host : host_block.distributions)
+            for (auto &host_block : blocks)
             {
-                if (!host.engine)
-                    continue;
-                if (host.representation != RepresentationKind::Pdf || !host.state)
-                    continue;
-                // 只为设备编译时实际建立镜像的碰撞类型推进下标，与镜像创建
-                // 共用同一判据，其余分布跳过而不是整体错位。
-                if (!backend::collision_has_device_mirror(host.collision_type))
-                    continue;
-                if (dev_index >= device.distributions.size())
+                for (auto &host : host_block.distributions)
                 {
-                    OPENCAL_ERROR("publish_restored_state: device has no mirror "
-                                  "for host distribution '",
-                                  host.name, "'");
-                    return;
-                }
-                auto &dev = device.distributions[dev_index++];
-                dev.pdf_storage.copy_from_host(*host.pdf_storage());
-                if (host.macro_storage)
-                    dev.macro_storage.copy_from_host(*host.macro_storage);
-                if (host.force_storage && dev.force_storage)
-                    dev.force_storage->copy_from_host(*host.force_storage);
-                for (const auto &entry : host.scalar_views)
-                {
-                    auto it = dev.scalar_storages.find(entry.first);
-                    if (it == dev.scalar_storages.end())
+                    if (!host.engine)
                         continue;
-                    it->second.copy_from_host(entry.second.data(),
-                                              static_cast<core::Index>(entry.second.num_nodes()));
+                    if (host.representation != RepresentationKind::Pdf || !host.state)
+                        continue;
+                    if (!backend::collision_has_device_mirror(host.collision_type))
+                        continue;
+                    if (dev_index >= device.distributions.size())
+                    {
+                        OPENCAL_ERROR("publish_restored_state: device has no mirror "
+                                      "for host distribution '",
+                                      host.name, "'");
+                        return false;
+                    }
+                    auto &dev = device.distributions[dev_index++];
+                    dev.pdf_storage.copy_from_host(*host.pdf_storage());
+                    if (host.macro_storage)
+                        dev.macro_storage.copy_from_host(*host.macro_storage);
+                    if (host.force_storage && dev.force_storage)
+                        dev.force_storage->copy_from_host(*host.force_storage);
+                    for (const auto &entry : host.scalar_views)
+                    {
+                        auto it = dev.scalar_storages.find(entry.first);
+                        if (it == dev.scalar_storages.end())
+                            continue;
+                        it->second.copy_from_host(
+                            entry.second.data(),
+                            static_cast<core::Index>(entry.second.num_nodes()));
+                    }
                 }
             }
-        }
+            return true;
+        };
+        if (!upload_blocks(sim.blocks))
+            return;
+        if (sim.fine_level && !upload_blocks(sim.fine_level->blocks))
+            return;
         if (dev_index != device.distributions.size())
             OPENCAL_WARN("publish_restored_state: device holds ", device.distributions.size(),
                          " distributions but only ", dev_index, " match host distributions");

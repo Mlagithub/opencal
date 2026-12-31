@@ -41,6 +41,8 @@ add_executable(opencal_tests
     test_moment_pressure_outlet.cpp
     test_moment_block_assembly.cpp
     test_domain_geometry.cpp
+    test_ibm_fsi.cpp
+    test_octree_forest.cpp
     test_preprocessing_blocks.cpp
     test_mpi_failure_propagation.cpp
     test_cut_link_plan.cpp
@@ -114,6 +116,8 @@ target_precompile_headers(opencal_tests PRIVATE
 # 头文件守卫变成空操作，断言宏会丢失，因此这些源文件跳过预编译头。
 set_source_files_properties(
     test_domain_geometry.cpp
+    test_ibm_fsi.cpp
+    test_octree_forest.cpp
     test_preprocessing_blocks.cpp
     test_cut_link_plan.cpp
     test_domain_scalability.cpp

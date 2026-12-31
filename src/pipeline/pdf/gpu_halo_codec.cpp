@@ -2,15 +2,11 @@
 //  gpu_halo_codec.cpp — halo codec bound to a distribution's device state
 // ============================================================================
 //
-//  交换的每一跳都是：设备打包 → 传输 → 设备解包。宿主缓冲只是传输载体，不是
-//  状态来源：GPU 后端里分布函数每步都在设备上推进，宿主副本要等观测才更新。
-//  设备指针直传可用时，打包与解包都直接落在通信缓冲的设备内存里，跳过宿主
-//  中转；否则把同一份载荷在宿主与设备之间搬运，布局与校验完全不变。
-//
-//  打包/解包内核跑在独立 halo 流上，通过事件与计算流建立两条依赖边：打包前
-//  等待计算流写完当前层，解包后让计算流等待 ghost 写入完成。
-//
-//  内核启动在 gpu_halo.cu，这里只做缓冲管理与搬运顺序。
+//  Every exchange hop runs device pack -> transport -> device unpack.  Host
+//  buffers are only transport staging when GPU-aware MPI is disabled.  Face
+//  node index lists are uploaded once and cached on device because halo
+//  topology stays fixed between regrids.  Same-rank neighbour patches copy
+//  directly through a device scratch buffer without touching host memory.
 
 #ifdef OPENCAL_ENABLE_CUDA
 
@@ -24,6 +20,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace opencal::pipeline::pdf
@@ -39,8 +36,31 @@ namespace opencal::pipeline::pdf
                                   cudaGetErrorString(status));
         }
 
-        /// 打包/解包一次的面节点数决定了临时缓冲大小；缓冲随最大的面增长后复用，
-        /// 避免每步每个方向都重新 cudaMalloc。
+        struct NodeListKey
+        {
+            const core::Index *data = nullptr;
+            std::size_t size = 0;
+
+            bool operator==(const NodeListKey &other) const noexcept
+            {
+                return data == other.data && size == other.size;
+            }
+        };
+
+        struct NodeListKeyHash
+        {
+            std::size_t operator()(const NodeListKey &key) const noexcept
+            {
+                std::size_t h = std::hash<const void *>{}(key.data);
+                h ^= std::hash<std::size_t>{}(key.size) + 0x9e3779b97f4a7c15ULL + (h << 6) +
+                     (h >> 2);
+                return h;
+            }
+        };
+
+        /// Device halo codec with cached face index lists and reusable scratch
+        /// buffers so steady-state steps avoid repeated allocations and static
+        /// index H2D uploads.
         class GpuHaloCodec final : public communication::IHaloCodec
         {
           public:
@@ -53,8 +73,12 @@ namespace opencal::pipeline::pdf
                 if (!owns_buffers_)
                     return;
                 cudaSetDevice(b_.device_id);
-                if (d_nodes_)
-                    cudaFree(d_nodes_);
+                for (auto &entry : node_cache_)
+                {
+                    if (entry.second)
+                        cudaFree(entry.second);
+                }
+                node_cache_.clear();
                 if (d_send_)
                     cudaFree(d_send_);
                 if (d_recv_)
@@ -74,17 +98,14 @@ namespace opencal::pipeline::pdf
                     return;
                 const std::size_t elems =
                     static_cast<std::size_t>(n) * static_cast<std::size_t>(b_.q);
-                reserve(n, elems);
+                reserve_values(elems);
 
                 cudaSetDevice(b_.device_id);
                 cudaStream_t stream = halo_stream();
+                const core::Index *d_nodes = cached_device_nodes(nodes, stream);
                 wait_compute_before_pack();
-                cudaMemcpyAsync(d_nodes_, nodes.data(),
-                                static_cast<std::size_t>(n) * sizeof(core::Index),
-                                cudaMemcpyHostToDevice, stream);
-                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.current_pdf(),
+                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes, n, b_.current_pdf(),
                                                 d_send_, b_.num_nodes, b_.q, parity, stream);
-                // 打包结果就是 MPI 的发送缓冲，传输之前必须落到宿主内存。
                 cudaMemcpyAsync(out, d_send_, elems * sizeof(core::real_t), cudaMemcpyDeviceToHost,
                                 stream);
                 synchronize_halo();
@@ -98,28 +119,20 @@ namespace opencal::pipeline::pdf
                     return;
                 const std::size_t elems =
                     static_cast<std::size_t>(n) * static_cast<std::size_t>(b_.q);
-                reserve(n, elems);
+                reserve_values(elems);
 
                 cudaSetDevice(b_.device_id);
                 cudaStream_t stream = halo_stream();
-                cudaMemcpyAsync(d_nodes_, nodes.data(),
-                                static_cast<std::size_t>(n) * sizeof(core::Index),
-                                cudaMemcpyHostToDevice, stream);
+                const core::Index *d_nodes = cached_device_nodes(nodes, stream);
                 cudaMemcpyAsync(d_recv_, in, elems * sizeof(core::real_t), cudaMemcpyHostToDevice,
                                 stream);
-                communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes_, n, d_recv_,
+                communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes, n, d_recv_,
                                                   b_.current_pdf(), b_.d_macro, b_.num_nodes, b_.q,
                                                   parity, stream);
-                // 下一个阶段的碰撞要读这些 ghost 节点；没有独立流时保持同步等待，
-                // 有独立流时只让计算流等待事件，宿主可以继续排队后续阶段。
                 if (has_dedicated_stream())
-                {
                     finish_halo_before_compute();
-                }
                 else
-                {
                     cudaStreamSynchronize(stream);
-                }
             }
 
             bool supports_device_buffers() const override
@@ -182,16 +195,12 @@ namespace opencal::pipeline::pdf
                 const core::Index n = static_cast<core::Index>(nodes.size());
                 if (n == 0)
                     return;
-                reserve_nodes(n);
 
                 check_cuda(cudaSetDevice(b_.device_id), "cudaSetDevice");
                 cudaStream_t stream = halo_stream();
+                const core::Index *d_nodes = cached_device_nodes(nodes, stream);
                 wait_compute_before_pack();
-                check_cuda(cudaMemcpyAsync(d_nodes_, nodes.data(),
-                                           static_cast<std::size_t>(n) * sizeof(core::Index),
-                                           cudaMemcpyHostToDevice, stream),
-                           "upload halo node list");
-                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes_, n, b_.current_pdf(),
+                communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes, n, b_.current_pdf(),
                                                 device_out, b_.num_nodes, b_.q, parity, stream);
             }
 
@@ -201,25 +210,36 @@ namespace opencal::pipeline::pdf
                 const core::Index n = static_cast<core::Index>(nodes.size());
                 if (n == 0)
                     return;
-                reserve_nodes(n);
 
                 check_cuda(cudaSetDevice(b_.device_id), "cudaSetDevice");
                 cudaStream_t stream = halo_stream();
-                check_cuda(cudaMemcpyAsync(d_nodes_, nodes.data(),
-                                           static_cast<std::size_t>(n) * sizeof(core::Index),
-                                           cudaMemcpyHostToDevice, stream),
-                           "upload halo node list");
-                communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes_, n, device_in,
+                const core::Index *d_nodes = cached_device_nodes(nodes, stream);
+                communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes, n, device_in,
                                                   b_.current_pdf(), b_.d_macro, b_.num_nodes, b_.q,
                                                   parity, stream);
                 if (has_dedicated_stream())
-                {
                     finish_halo_before_compute();
-                }
                 else
-                {
                     cudaStreamSynchronize(stream);
-                }
+            }
+
+            bool copy_to_peer_device(core::span<const core::Index> source_nodes,
+                                     core::span<const core::Index> destination_nodes,
+                                     communication::IHaloCodec &destination_codec,
+                                     int parity) const override
+            {
+                auto *peer = dynamic_cast<GpuHaloCodec *>(&destination_codec);
+                if (peer == nullptr || peer->b_.device_id != b_.device_id)
+                    return false;
+                const core::Index n = static_cast<core::Index>(source_nodes.size());
+                if (n == 0)
+                    return true;
+                const std::size_t elems =
+                    static_cast<std::size_t>(n) * static_cast<std::size_t>(b_.q);
+                reserve_values(elems);
+                pack_device(source_nodes, d_send_, parity);
+                peer->unpack_device(destination_nodes, d_send_, parity);
+                return true;
             }
 
           private:
@@ -233,7 +253,6 @@ namespace opencal::pipeline::pdf
                 return has_dedicated_stream() ? b_.halo->stream() : b_.stream;
             }
 
-            /// 打包读取的是计算流产出的状态，先记录计算流当前位置再让 halo 流等待。
             void wait_compute_before_pack() const
             {
                 if (!has_dedicated_stream())
@@ -242,7 +261,6 @@ namespace opencal::pipeline::pdf
                 b_.halo->halo_wait_compute();
             }
 
-            /// 解包写完了 ghost，计算流后续的边界与外侧碰撞必须等它。
             void finish_halo_before_compute() const
             {
                 b_.halo->record_halo_done();
@@ -257,29 +275,38 @@ namespace opencal::pipeline::pdf
                     cudaStreamSynchronize(b_.stream);
             }
 
-            void reserve_nodes(core::Index n) const
+            // Face index vectors owned by BlockHaloEngine keep stable addresses
+            // and sizes between regrids, so caching avoids per-step pageable H2D.
+            const core::Index *cached_device_nodes(core::span<const core::Index> nodes,
+                                                   cudaStream_t stream) const
+            {
+                const NodeListKey key{nodes.data(), nodes.size()};
+                auto it = node_cache_.find(key);
+                if (it != node_cache_.end())
+                    return it->second;
+
+                owns_buffers_ = true;
+                core::Index *d_ptr = nullptr;
+                const std::size_t bytes = nodes.size() * sizeof(core::Index);
+                check_cuda(cudaMalloc(&d_ptr, bytes), "allocate cached halo node list");
+                check_cuda(cudaMemcpyAsync(d_ptr, nodes.data(), bytes, cudaMemcpyHostToDevice,
+                                           stream),
+                           "upload cached halo node list");
+                node_cache_.emplace(key, d_ptr);
+                return d_ptr;
+            }
+
+            void reserve_values(std::size_t elems) const
             {
                 owns_buffers_ = true;
                 cudaSetDevice(b_.device_id);
-                if (n > nodes_cap_)
-                {
-                    if (d_nodes_)
-                        cudaFree(d_nodes_);
-                    d_nodes_ = nullptr;
-                    cudaMalloc(&d_nodes_, static_cast<std::size_t>(n) * sizeof(core::Index));
-                    nodes_cap_ = n;
-                }
-            }
-
-            void reserve(core::Index n, std::size_t elems) const
-            {
-                reserve_nodes(n);
                 if (elems > send_cap_)
                 {
                     if (d_send_)
                         cudaFree(d_send_);
                     d_send_ = nullptr;
-                    cudaMalloc(&d_send_, elems * sizeof(core::real_t));
+                    check_cuda(cudaMalloc(&d_send_, elems * sizeof(core::real_t)),
+                               "allocate halo send buffer");
                     send_cap_ = elems;
                 }
                 if (elems > recv_cap_)
@@ -287,16 +314,16 @@ namespace opencal::pipeline::pdf
                     if (d_recv_)
                         cudaFree(d_recv_);
                     d_recv_ = nullptr;
-                    cudaMalloc(&d_recv_, elems * sizeof(core::real_t));
+                    check_cuda(cudaMalloc(&d_recv_, elems * sizeof(core::real_t)),
+                               "allocate halo recv buffer");
                     recv_cap_ = elems;
                 }
             }
 
             GpuHaloBinding b_;
-            mutable core::Index *d_nodes_ = nullptr;
+            mutable std::unordered_map<NodeListKey, core::Index *, NodeListKeyHash> node_cache_;
             mutable core::real_t *d_send_ = nullptr;
             mutable core::real_t *d_recv_ = nullptr;
-            mutable core::Index nodes_cap_ = 0;
             mutable std::size_t send_cap_ = 0;
             mutable std::size_t recv_cap_ = 0;
             mutable bool owns_buffers_ = false;
@@ -320,8 +347,6 @@ namespace opencal::pipeline::pdf
         {
             if (b.dist != &dist)
                 continue;
-            // 没有设备副本的分布仍由宿主推进，宿主就是它的权威状态，用宿主 codec
-            // 交换才与它的推进位置一致。
             if (b.d_pdf == nullptr)
                 break;
             if (!communication::has_halo_kernel(dist.lattice_tag))

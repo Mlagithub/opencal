@@ -1,20 +1,8 @@
-// ============================================================================
-//  moment_builder.cpp — orchestration of the moment representation factories
-// ============================================================================
-//
-//  The shared compile phases run in compile_case.  This file owns only the
-//  per-assembly orchestration and explicit instantiations; the geometry, block,
-//  transport, boundary and observer factories live in their own implementation
-//  units under this directory.
+#pragma once
 
 #include <OpenCAL/core/config.hpp>
-#include <OpenCAL/core/lattice/D2Q9.hpp>
-#include <OpenCAL/core/lattice/D3Q19.hpp>
-#include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/physics_config.hpp>
-#include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
-#include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/observation.hpp>
@@ -69,15 +57,5 @@ namespace opencal::pipeline
         setup_observers(state);
         return state.moment_scheme;
     }
-
-    template class MomentAssembler<core::lattice::D2Q9, dynamics::relaxation::NoSgs>;
-    template class MomentAssembler<core::lattice::D2Q9, dynamics::SmagorinskySgs>;
-    template class MomentAssembler<core::lattice::D2Q9, dynamics::WaleSgs>;
-    template class MomentAssembler<core::lattice::D3Q19, dynamics::relaxation::NoSgs>;
-    template class MomentAssembler<core::lattice::D3Q19, dynamics::SmagorinskySgs>;
-    template class MomentAssembler<core::lattice::D3Q19, dynamics::WaleSgs>;
-    template class MomentAssembler<core::lattice::D3Q27, dynamics::relaxation::NoSgs>;
-    template class MomentAssembler<core::lattice::D3Q27, dynamics::SmagorinskySgs>;
-    template class MomentAssembler<core::lattice::D3Q27, dynamics::WaleSgs>;
 
 } // namespace opencal::pipeline

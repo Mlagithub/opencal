@@ -110,6 +110,10 @@ namespace opencal::backend
         /// zone z。缓冲由调用方持有，生命周期覆盖引擎。
         core::real_t *wall_force = nullptr;
         int force_zones = 0;
+
+        /// Interval (in steps) between device divergence flag readbacks.
+        /// Values <= 1 check on every step.
+        core::Index stability_check_interval = 1;
     };
 
     /// 设备引擎镜像的宿主两层。指针由 MomentStorage 持有，生命周期覆盖引擎，
@@ -197,6 +201,19 @@ namespace opencal::backend
 
         /// 第二段：设备当前层 + pi_post -> 设备下一层。
         virtual void gather() = 0;
+
+        /// Interior-only gather pass (tiles whose +1 stencil avoids ghost/halo
+        /// borders). May execute concurrently with in-flight MPI halo transfers.
+        virtual void gather_interior()
+        {
+        }
+
+        /// Boundary-only gather pass (tiles touching halo/open borders) plus
+        /// cut-link wall, wall-force reduction, and face patches.
+        virtual void gather_boundary()
+        {
+            gather();
+        }
 
         /// 等待设备完成，并把“本步发散”标志取回宿主；发散时把下一层整体回写，
         /// 好让 MomentScheme 的有限性检查看到 NaN 并拒绝提交这一步。有 cut link
