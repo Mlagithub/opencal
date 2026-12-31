@@ -69,6 +69,32 @@ namespace opencal
             if (!distribution.has_macro_fields)
                 return;
 
+            if (backend == BackendKind::Cuda)
+            {
+                if (!distribution.engine)
+                    return;
+                if (!distribution.force_view)
+                {
+                    OPENCAL_ERROR("Coupling: Pseudopotential target has no force field");
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
+                                  "Pseudopotential target has no force field");
+                    return;
+                }
+                auto *pdf_scheme =
+                    dynamic_cast<opencal::scheme::IPdfScheme *>(distribution.engine.get());
+                if (!pdf_scheme)
+                {
+                    OPENCAL_ERROR("Coupling: Pseudopotential target is not a PDF scheme");
+                    ASSERT_ENSURE(false, ConfigValidationFailed, "Physics.Coupling",
+                                  "Pseudopotential target is not a PDF scheme");
+                    return;
+                }
+                // Bind ForceView so compile_pdf_gpu_setup mirrors d_force and
+                // registers the two-pass GPU Shan-Chen PreCollision sweep.
+                pdf_scheme->set_force_field(&distribution.force_view.value());
+                return;
+            }
+
             dispatch_by_lattice(
                 distribution.lattice_tag,
                 [&](auto lattice)

@@ -18,6 +18,7 @@
 #include <OpenCAL/io/logger.hpp>
 
 #include <cstddef>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -83,6 +84,10 @@ namespace opencal::pipeline::pdf
                     cudaFree(d_send_);
                 if (d_recv_)
                     cudaFree(d_recv_);
+                if (h_send_pinned_)
+                    cudaFreeHost(h_send_pinned_);
+                if (h_recv_pinned_)
+                    cudaFreeHost(h_recv_pinned_);
             }
 
             core::Index payload_size() const override
@@ -106,9 +111,13 @@ namespace opencal::pipeline::pdf
                 wait_compute_before_pack();
                 communication::launch_halo_pack(b_.dist->lattice_tag, d_nodes, n, b_.current_pdf(),
                                                 d_send_, b_.num_nodes, b_.q, parity, stream);
-                cudaMemcpyAsync(out, d_send_, elems * sizeof(core::real_t), cudaMemcpyDeviceToHost,
-                                stream);
+                // Stage D2H through pinned host memory to avoid implicit driver
+                // pageable-buffer staging syncs; synchronize_halo() completes
+                // before copying into the caller's MPI buffer.
+                const std::size_t bytes = elems * sizeof(core::real_t);
+                cudaMemcpyAsync(h_send_pinned_, d_send_, bytes, cudaMemcpyDeviceToHost, stream);
                 synchronize_halo();
+                std::memcpy(out, h_send_pinned_, bytes);
             }
 
             void unpack(core::span<const core::Index> nodes, const core::real_t *in,
@@ -124,8 +133,15 @@ namespace opencal::pipeline::pdf
                 cudaSetDevice(b_.device_id);
                 cudaStream_t stream = halo_stream();
                 const core::Index *d_nodes = cached_device_nodes(nodes, stream);
-                cudaMemcpyAsync(d_recv_, in, elems * sizeof(core::real_t), cudaMemcpyHostToDevice,
-                                stream);
+                // Stage H2D through pinned host memory to avoid implicit driver
+                // pageable-buffer staging syncs.  Sync only if a prior unpack
+                // DMA is still reading h_recv_pinned_.
+                const std::size_t bytes = elems * sizeof(core::real_t);
+                if (recv_pinned_busy_)
+                    synchronize_halo();
+                std::memcpy(h_recv_pinned_, in, bytes);
+                cudaMemcpyAsync(d_recv_, h_recv_pinned_, bytes, cudaMemcpyHostToDevice, stream);
+                recv_pinned_busy_ = true;
                 communication::launch_halo_unpack(b_.dist->lattice_tag, d_nodes, n, d_recv_,
                                                   b_.current_pdf(), b_.d_macro, b_.num_nodes, b_.q,
                                                   parity, stream);
@@ -273,6 +289,7 @@ namespace opencal::pipeline::pdf
                     b_.halo->synchronize();
                 else
                     cudaStreamSynchronize(b_.stream);
+                recv_pinned_busy_ = false;
             }
 
             // Face index vectors owned by BlockHaloEngine keep stable addresses
@@ -318,14 +335,36 @@ namespace opencal::pipeline::pdf
                                "allocate halo recv buffer");
                     recv_cap_ = elems;
                 }
+                if (elems > pinned_cap_)
+                {
+                    if (recv_pinned_busy_)
+                        synchronize_halo();
+                    if (h_send_pinned_)
+                        cudaFreeHost(h_send_pinned_);
+                    if (h_recv_pinned_)
+                        cudaFreeHost(h_recv_pinned_);
+                    h_send_pinned_ = nullptr;
+                    h_recv_pinned_ = nullptr;
+                    check_cuda(cudaHostAlloc(reinterpret_cast<void **>(&h_send_pinned_),
+                                             elems * sizeof(core::real_t), cudaHostAllocDefault),
+                               "allocate pinned halo send staging buffer");
+                    check_cuda(cudaHostAlloc(reinterpret_cast<void **>(&h_recv_pinned_),
+                                             elems * sizeof(core::real_t), cudaHostAllocDefault),
+                               "allocate pinned halo recv staging buffer");
+                    pinned_cap_ = elems;
+                }
             }
 
             GpuHaloBinding b_;
             mutable std::unordered_map<NodeListKey, core::Index *, NodeListKeyHash> node_cache_;
             mutable core::real_t *d_send_ = nullptr;
             mutable core::real_t *d_recv_ = nullptr;
+            mutable core::real_t *h_send_pinned_ = nullptr;
+            mutable core::real_t *h_recv_pinned_ = nullptr;
             mutable std::size_t send_cap_ = 0;
             mutable std::size_t recv_cap_ = 0;
+            mutable std::size_t pinned_cap_ = 0;
+            mutable bool recv_pinned_busy_ = false;
             mutable bool owns_buffers_ = false;
         };
 

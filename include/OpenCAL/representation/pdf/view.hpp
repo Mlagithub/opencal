@@ -386,21 +386,27 @@ namespace opencal::representation::pdf
         explicit PdfView(domain::FieldStorage &storage, core::Index nx = 0, core::Index ny = 0,
                          core::Index nz = 1, bool per_x = false, bool per_y = false,
                          bool per_z = false)
-            : data_(storage.data()), num_nodes_(storage.num_nodes()), nx_(nx), ny_(ny), nz_(nz),
-              per_x_(per_x), per_y_(per_y), per_z_(per_z)
+            : data_(storage.data()), num_nodes_(storage.num_nodes()),
+              stride_(storage.padded_nodes()), nx_(nx), ny_(ny), nz_(nz), per_x_(per_x),
+              per_y_(per_y), per_z_(per_z)
         {
         }
 
         PdfView(core::real_t *data, core::Index num_nodes, core::Index nx = 0, core::Index ny = 0,
-                core::Index nz = 1, bool per_x = false, bool per_y = false, bool per_z = false)
-            : data_(data), num_nodes_(num_nodes), nx_(nx), ny_(ny), nz_(nz), per_x_(per_x),
-              per_y_(per_y), per_z_(per_z)
+                core::Index nz = 1, bool per_x = false, bool per_y = false, bool per_z = false,
+                core::Index stride = 0)
+            : data_(data), num_nodes_(num_nodes), stride_(stride > 0 ? stride : num_nodes),
+              nx_(nx), ny_(ny), nz_(nz), per_x_(per_x), per_y_(per_y), per_z_(per_z)
         {
         }
 
         core::Index num_nodes() const
         {
             return num_nodes_;
+        }
+        core::Index stride() const
+        {
+            return stride_;
         }
 
         // ---- Topology queries ----
@@ -447,7 +453,7 @@ namespace opencal::representation::pdf
             LBM_HOT_ASSERT(parity == 0 || parity == 1);
             LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
             LBM_HOT_ASSERT(idx < num_nodes_);
-            return data_[slot_for(q, parity) * num_nodes_ + idx];
+            return data_[static_cast<std::size_t>(slot_for(q, parity)) * stride_ + idx];
         }
 
         inline core::real_t &write(core::Index idx, int q, int parity)
@@ -455,7 +461,7 @@ namespace opencal::representation::pdf
             LBM_HOT_ASSERT(parity == 0 || parity == 1);
             LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
             LBM_HOT_ASSERT(idx < num_nodes_);
-            return data_[slot_for(q, parity) * num_nodes_ + idx];
+            return data_[static_cast<std::size_t>(slot_for(q, parity)) * stride_ + idx];
         }
 
         /// Contiguous array of one physical slot.  The streaming pass swaps whole
@@ -465,14 +471,14 @@ namespace opencal::representation::pdf
         {
             LBM_HOT_ASSERT(parity == 0 || parity == 1);
             LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
-            return data_ + static_cast<core::Index>(slot_for(q, parity)) * num_nodes_;
+            return data_ + static_cast<std::size_t>(slot_for(q, parity)) * stride_;
         }
 
         inline const core::real_t *slot_data(int q, int parity) const
         {
             LBM_HOT_ASSERT(parity == 0 || parity == 1);
             LBM_HOT_ASSERT(q >= 0 && q < Lattice::Q);
-            return data_ + static_cast<core::Index>(slot_for(q, parity)) * num_nodes_;
+            return data_ + static_cast<std::size_t>(slot_for(q, parity)) * stride_;
         }
 
         inline core::real_t &f(core::Index idx, int q, int parity)
@@ -503,7 +509,7 @@ namespace opencal::representation::pdf
 
         const core::real_t *component_data(int c) const
         {
-            return data_ + static_cast<core::Index>(c) * num_nodes_;
+            return data_ + static_cast<std::size_t>(c) * stride_;
         }
 
         static const char *component_name(int c)
@@ -525,6 +531,7 @@ namespace opencal::representation::pdf
       private:
         core::real_t *data_;
         core::Index num_nodes_;
+        core::Index stride_;
         core::Index nx_, ny_, nz_;
         bool per_x_, per_y_, per_z_;
     };

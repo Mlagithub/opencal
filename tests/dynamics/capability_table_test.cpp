@@ -89,15 +89,15 @@ namespace opencal
                             BackendKind::CpuSerial, "Physics.Dynamics");
             EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D2Q9, "Cumulant", "Wale",
                             BackendKind::CpuSerial, "Physics.Lattice");
-            // CUDA Moment 的 BGK / CentralMoment 有设备内核，Cumulant 仍只在 CPU。
+            // CUDA Moment supports BGK, CentralMoment, and Cumulant.
             EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK",
                                              "None", BackendKind::Cuda));
             EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment, LatticeTag::D3Q19,
                                              "CentralMoment", "None", BackendKind::Cuda));
-            EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant", "None",
-                            BackendKind::Cuda, "Physics.Dynamics");
-            EXPECT_REJECTED(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
-                            "Smagorinsky", BackendKind::Cuda, "Physics.Dynamics");
+            EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment, LatticeTag::D3Q19,
+                                             "Cumulant", "None", BackendKind::Cuda));
+            EXPECT_NO_THROW(validate_physics(RepresentationKind::Moment, LatticeTag::D3Q19,
+                                             "Cumulant", "Smagorinsky", BackendKind::Cuda));
             EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D2Q9, "MRT", "Wale",
                             BackendKind::Cuda, "Execution.Backend");
             EXPECT_REJECTED(RepresentationKind::Pdf, LatticeTag::D3Q27, "BGK", "Smagorinsky",

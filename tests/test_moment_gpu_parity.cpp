@@ -1457,29 +1457,36 @@ namespace opencal
                         fb.moment()[static_cast<std::size_t>(k)]);
     }
 
-    TEST(MomentGpuParity, RejectsCumulantCollision)
+    TEST(MomentGpuParity, CumulantMatchesCpu)
     {
         using Lattice = core::lattice::D3Q19;
         using Sgs = opencal::dynamics::relaxation::NoSgs;
 
-        typename Engine<Lattice>::grid_t grid;
-        grid.nx = 8;
-        grid.ny = 8;
-        grid.nz = 8;
-        grid.periodic = {true, true, true};
-        std::vector<std::uint8_t> solid(8 * 8 * 8, 0);
-        std::vector<core::SurfaceData> links;
+        auto cpu = make_cpu_reference<Lattice>(16, 3);
+        auto gpu = make_tgv<Lattice>(16, 3, /*use_simd=*/true);
 
-        Engine<Lattice> sim(grid, solid, links, kOmega);
-        auto collision =
+        std::vector<std::uint8_t> solid(16 * 16 * 16, 0);
+        cpu->kernel().set_collision(
             dynamics::make_moment_collision<Lattice, core::real_t, core::real_t, Sgs, false>(
                 "Cumulant", kOmega, Sgs{},
-                core::span<const std::uint8_t>(solid.data(), solid.size()));
-        sim.kernel().set_collision(std::move(collision), "Cumulant");
+                core::span<const std::uint8_t>(solid.data(), solid.size())),
+            "Cumulant");
+        gpu->kernel().set_collision(
+            dynamics::make_moment_collision<Lattice, core::real_t, core::real_t, Sgs, false>(
+                "Cumulant", kOmega, Sgs{},
+                core::span<const std::uint8_t>(solid.data(), solid.size())),
+            "Cumulant");
 
         std::string error;
-        EXPECT_FALSE(sim.enable_gpu(error));
-        EXPECT_NE(error.find("Cumulant"), std::string::npos) << error;
+        if (!gpu->enable_gpu(error))
+            GTEST_SKIP() << error;
+
+        run(*cpu, 10);
+        run(*gpu, 10);
+
+        const Diff diff = compare_states(*cpu, *gpu);
+        std::printf("[parity] Cumulant/order3 10 步：max|Δ| = %.3e\n", diff.max_abs);
+        EXPECT_LT(diff.max_abs, 1e-12) << "Cumulant 最大绝对误差 " << diff.max_abs;
     }
 
     // ============================================================================

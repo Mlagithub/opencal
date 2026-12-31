@@ -186,6 +186,7 @@ namespace opencal::backend
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
         const bool inner_phase = stream_phase == 0;
+        const core::Index stride = config.pdf_stride > 0 ? config.pdf_stride : N_total;
 
         // Implicit-offset fast path: interior fluid nodes whose active links are
         // all in-bounds InnerSwap avoid the 100-140 B/cell AoS LinkTable read
@@ -208,9 +209,9 @@ namespace opencal::backend
                 const int slot_q = core::pdf_slot<Lattice>(q, parity);
                 const int slot_r = core::pdf_slot<Lattice>(r, parity);
                 const std::size_t offset_y =
-                    static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+                    static_cast<std::size_t>(slot_q) * stride + static_cast<std::size_t>(y);
                 const std::size_t offset_x =
-                    static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
+                    static_cast<std::size_t>(slot_r) * stride + static_cast<std::size_t>(x);
                 const core::real_t from_y = d_pdfs[offset_y];
                 const core::real_t from_x = d_pdfs[offset_x];
                 d_pdfs[offset_y] = from_x;
@@ -218,6 +219,9 @@ namespace opencal::backend
             }
             return;
         }
+
+        if (inner_phase && config.compact_links)
+            return;
 
         const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
         const domain::LinkTableEntry<Q> &entry = links[y];
@@ -245,9 +249,9 @@ namespace opencal::backend
             const int slot_q = core::pdf_slot<Lattice>(q, parity);
             const int slot_r = core::pdf_slot<Lattice>(r, parity);
             const std::size_t offset_y =
-                static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+                static_cast<std::size_t>(slot_q) * stride + static_cast<std::size_t>(y);
             const std::size_t offset_x =
-                static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
+                static_cast<std::size_t>(slot_r) * stride + static_cast<std::size_t>(x);
 
             if (closure == domain::LinkClosure::InnerSwap ||
                 closure == domain::LinkClosure::OuterSwap)
@@ -280,8 +284,11 @@ namespace opencal::backend
         const core::Index y = config.outer_edge_indices[tid];
 
         constexpr int Q = Lattice::Q;
+        const core::Index stride = config.pdf_stride > 0 ? config.pdf_stride : N_total;
         const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
-        const domain::LinkTableEntry<Q> &entry = links[y];
+        const domain::LinkTableEntry<Q> &entry =
+            config.compact_links ? links[static_cast<std::size_t>(config.inner_slow_count) + tid]
+                                 : links[y];
 
 #pragma unroll
         for (int q = 1; q < Q; ++q)
@@ -298,9 +305,9 @@ namespace opencal::backend
             const int slot_q = core::pdf_slot<Lattice>(q, parity);
             const int slot_r = core::pdf_slot<Lattice>(r, parity);
             const std::size_t offset_y =
-                static_cast<std::size_t>(slot_q) * N_total + static_cast<std::size_t>(y);
+                static_cast<std::size_t>(slot_q) * stride + static_cast<std::size_t>(y);
             const std::size_t offset_x =
-                static_cast<std::size_t>(slot_r) * N_total + static_cast<std::size_t>(x);
+                static_cast<std::size_t>(slot_r) * stride + static_cast<std::size_t>(x);
 
             if (closure == domain::LinkClosure::OuterSwap)
             {
@@ -317,6 +324,47 @@ namespace opencal::backend
             {
                 d_pdfs[offset_y] = d_pdfs[offset_x];
             }
+        }
+    }
+
+    // Compact phase-0 streaming for the small subset of nodes whose InnerSwap
+    // edges do not match the implicit linear stride (e.g. periodic wrap or
+    // boundary-adjacent cells).  Reads compact `links[tid]`.
+    template <typename Lattice>
+    __global__ void launch_pdf_stream_inner_slow_kernel(core::real_t *d_pdfs, core::Index N_total,
+                                                        GpuStreamConfig config, int parity)
+    {
+        const core::Index tid = static_cast<core::Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+        if (tid >= config.inner_slow_count)
+            return;
+        const core::Index y = config.inner_slow_indices[tid];
+
+        constexpr int Q = Lattice::Q;
+        const core::Index stride = config.pdf_stride > 0 ? config.pdf_stride : N_total;
+        const auto *links = static_cast<const domain::LinkTableEntry<Q> *>(config.link_table);
+        const domain::LinkTableEntry<Q> &entry = links[tid];
+
+#pragma unroll
+        for (int q = 1; q < Q; ++q)
+        {
+            const int r = Lattice::opp_at(q);
+            if (q >= r)
+                continue;
+            const auto closure = static_cast<domain::LinkClosure>(entry.closure[q]);
+            if (closure != domain::LinkClosure::InnerSwap)
+                continue;
+
+            const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
+            const int slot_q = core::pdf_slot<Lattice>(q, parity);
+            const int slot_r = core::pdf_slot<Lattice>(r, parity);
+            const std::size_t offset_y =
+                static_cast<std::size_t>(slot_q) * stride + static_cast<std::size_t>(y);
+            const std::size_t offset_x =
+                static_cast<std::size_t>(slot_r) * stride + static_cast<std::size_t>(x);
+            const core::real_t from_y = d_pdfs[offset_y];
+            const core::real_t from_x = d_pdfs[offset_x];
+            d_pdfs[offset_y] = from_x;
+            d_pdfs[offset_x] = from_y;
         }
     }
 
@@ -432,6 +480,262 @@ namespace opencal::backend
         if (launch_err != cudaSuccess)
         {
             throw DeviceError(std::string("stream kernel launch failed: ") +
+                              cudaGetErrorName(launch_err) + " — " +
+                              cudaGetErrorString(launch_err));
+        }
+
+        if (stream_phase == 0 && config.compact_links && config.inner_slow_indices != nullptr &&
+            config.inner_slow_count > 0)
+        {
+            const int slow_blocks =
+                static_cast<int>((config.inner_slow_count + threads - 1) / threads);
+            switch (lattice_tag)
+            {
+            case LatticeTag::D2Q5:
+                launch_pdf_stream_inner_slow_kernel<core::lattice::D2Q5>
+                    <<<slow_blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q7:
+                launch_pdf_stream_inner_slow_kernel<core::lattice::D3Q7>
+                    <<<slow_blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D2Q9:
+                launch_pdf_stream_inner_slow_kernel<core::lattice::D2Q9>
+                    <<<slow_blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q19:
+                launch_pdf_stream_inner_slow_kernel<core::lattice::D3Q19>
+                    <<<slow_blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            case LatticeTag::D3Q27:
+                launch_pdf_stream_inner_slow_kernel<core::lattice::D3Q27>
+                    <<<slow_blocks, threads, 0, stream>>>(d_pdfs, N_total, config, parity);
+                break;
+            default:
+                throw std::invalid_argument("launch_gpu_stream: unsupported lattice");
+            }
+            cudaError_t slow_err = cudaGetLastError();
+            if (slow_err != cudaSuccess)
+            {
+                throw DeviceError(std::string("inner slow stream kernel launch failed: ") +
+                                  cudaGetErrorName(slow_err) + " — " +
+                                  cudaGetErrorString(slow_err));
+            }
+        }
+    }
+
+    // ============================================================================
+    //  launch_fused_aa_kernel — true 1-Pass Bailey Even/Odd AA-pattern kernel
+    // ============================================================================
+    //
+    //  Zero LinkTable reads: neighbor indices derive from BlockTransform and a
+    //  1-byte NodeFlag bitmap.  Even steps are strictly local; odd steps read
+    //  slot(opp(q),0) at y-c_q and write slot(q,0) at y+c_q (disjoint for q!=0),
+    //  so every pair of steps is race-free in a single Q*N buffer.
+
+    template <typename Lattice, typename ComposedCollision>
+    __global__ void
+#ifdef __CUDACC__
+        __launch_bounds__(256, 2)
+#endif
+            launch_fused_aa_kernel(core::real_t *d_pdfs, core::real_t *d_macro,
+                                   const std::uint8_t *d_flags, const core::real_t *d_force,
+                                   const void *d_params, uint64_t *d_global_err_mask,
+                                   const domain::BlockTransform transform, core::Index N_stride,
+                                   int parity)
+    {
+        const core::Index node =
+            static_cast<core::Index>(blockIdx.x) * static_cast<core::Index>(blockDim.x) +
+            static_cast<core::Index>(threadIdx.x);
+        const core::Index n_total = static_cast<core::Index>(transform.nx) *
+                                    static_cast<core::Index>(transform.ny) *
+                                    static_cast<core::Index>(transform.nz);
+        if (node >= n_total)
+            return;
+        if (d_flags != nullptr && d_flags[node] != static_cast<std::uint8_t>(NodeFlag::FLUID))
+            return;
+
+        constexpr int Q = Lattice::Q;
+        constexpr int D = Lattice::D;
+        const bool is_even = (parity & 1) == 0;
+        const core::LatticeIndex cell =
+            core::lattice_coords_from_flat(node, static_cast<core::Index>(transform.nx),
+                                           static_cast<core::Index>(transform.ny));
+        const bool wrap_x = transform.wraps_within_block(0);
+        const bool wrap_y = transform.wraps_within_block(1);
+        const bool wrap_z = transform.wraps_within_block(2);
+
+        core::real_t f_in[Q];
+        if (is_even)
+        {
+#pragma unroll
+            for (int q = 0; q < Q; ++q)
+                f_in[q] = d_pdfs[static_cast<std::size_t>(q) * N_stride + node];
+        }
+        else
+        {
+            f_in[0] = d_pdfs[node];
+#pragma unroll
+            for (int q = 1; q < Q; ++q)
+            {
+                const int opp = Lattice::opp_at(q);
+                const core::LatticeIndex pull_step{-Lattice::c_at(q, 0),
+                                                   D >= 2 ? -Lattice::c_at(q, 1) : 0,
+                                                   D >= 3 ? -Lattice::c_at(q, 2) : 0};
+                core::Index src = 0;
+                const bool ok = core::lattice_neighbor_index(
+                    cell, pull_step, static_cast<core::Index>(transform.nx),
+                    static_cast<core::Index>(transform.ny), static_cast<core::Index>(transform.nz),
+                    wrap_x, wrap_y, wrap_z, src);
+                if (ok &&
+                    (d_flags == nullptr || d_flags[src] == static_cast<std::uint8_t>(NodeFlag::FLUID)))
+                    f_in[q] = d_pdfs[static_cast<std::size_t>(opp) * N_stride + src];
+                else
+                    f_in[q] = d_pdfs[static_cast<std::size_t>(q) * N_stride + node];
+            }
+        }
+
+        core::real_t rho = 0;
+        core::Vector<core::real_t, D> u{};
+#pragma unroll
+        for (int q = 0; q < Q; ++q)
+        {
+            const core::real_t fq = f_in[q];
+            rho += fq;
+#pragma unroll
+            for (int d = 0; d < D; ++d)
+                u[d] += fq * static_cast<core::real_t>(Lattice::c_at(q, d));
+        }
+#pragma unroll
+        for (int d = 0; d < D; ++d)
+            u[d] /= rho;
+
+        const uint64_t err = core::stability_mask(rho, u.norm_sq(), Lattice::cs_sq);
+        uint32_t err_lo = static_cast<uint32_t>(err & 0xFFFFFFFFULL);
+        uint32_t err_hi = static_cast<uint32_t>(err >> 32);
+        unsigned active_mask = __activemask();
+#pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+        {
+            err_lo |= __shfl_down_sync(active_mask, err_lo, offset);
+            err_hi |= __shfl_down_sync(active_mask, err_hi, offset);
+        }
+        if ((threadIdx.x & 31) == 0 && d_global_err_mask != nullptr)
+        {
+            const uint64_t warp_err = (static_cast<uint64_t>(err_hi) << 32) | err_lo;
+            atomicOr(d_global_err_mask, warp_err);
+        }
+
+        core::real_t force[D] = {0};
+        if constexpr (ComposedCollision::has_force)
+        {
+            if (d_force != nullptr)
+            {
+#pragma unroll
+                for (int d = 0; d < D; ++d)
+                    force[d] = d_force[d * N_stride + node];
+            }
+            else
+            {
+                auto bf = ComposedCollision::get_body_force(d_params);
+#pragma unroll
+                for (int d = 0; d < D; ++d)
+                    force[d] = bf[d];
+            }
+        }
+
+        ComposedCollision collision{};
+        core::real_t u_collide[D];
+#pragma unroll
+        for (int d = 0; d < D; ++d)
+            u_collide[d] = u[d];
+        core::real_t f_out[Q];
+        collision(f_in, rho, u_collide, force, d_params, f_out);
+
+        if (d_macro != nullptr)
+        {
+            d_macro[0 * N_stride + node] = rho;
+#pragma unroll
+            for (int d = 0; d < D; ++d)
+                d_macro[(1 + d) * N_stride + node] = u[d] + force[d] / (2.0 * rho);
+        }
+
+        if (is_even)
+        {
+#pragma unroll
+            for (int q = 0; q < Q; ++q)
+                d_pdfs[static_cast<std::size_t>(Lattice::opp_at(q)) * N_stride + node] = f_out[q];
+        }
+        else
+        {
+            d_pdfs[node] = f_out[0];
+#pragma unroll
+            for (int q = 1; q < Q; ++q)
+            {
+                const int opp = Lattice::opp_at(q);
+                const core::LatticeIndex push_step{Lattice::c_at(q, 0),
+                                                   D >= 2 ? Lattice::c_at(q, 1) : 0,
+                                                   D >= 3 ? Lattice::c_at(q, 2) : 0};
+                core::Index dst = 0;
+                const bool ok = core::lattice_neighbor_index(
+                    cell, push_step, static_cast<core::Index>(transform.nx),
+                    static_cast<core::Index>(transform.ny), static_cast<core::Index>(transform.nz),
+                    wrap_x, wrap_y, wrap_z, dst);
+                if (ok &&
+                    (d_flags == nullptr || d_flags[dst] == static_cast<std::uint8_t>(NodeFlag::FLUID)))
+                    d_pdfs[static_cast<std::size_t>(q) * N_stride + dst] = f_out[q];
+                else
+                    d_pdfs[static_cast<std::size_t>(opp) * N_stride + node] = f_out[q];
+            }
+        }
+    }
+
+    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs, core::real_t *d_macro,
+                                 const std::uint8_t *d_flags, const core::real_t *d_force,
+                                 const void *d_params, uint64_t *d_err_mask,
+                                 const domain::BlockTransform &transform, core::Index N_stride,
+                                 int parity, cudaStream_t stream)
+    {
+        const core::Index n_total = static_cast<core::Index>(transform.nx) *
+                                    static_cast<core::Index>(transform.ny) *
+                                    static_cast<core::Index>(transform.nz);
+        if (n_total == 0)
+            return;
+        constexpr int threads = 256;
+        const int blocks = static_cast<int>((n_total + threads - 1) / threads);
+        switch (lattice_tag)
+        {
+        case LatticeTag::D2Q9:
+            launch_fused_aa_kernel<
+                core::lattice::D2Q9,
+                AddSource<BgkCollision<core::lattice::D2Q9>, GuoForce<core::lattice::D2Q9>,
+                          core::lattice::D2Q9>><<<blocks, threads, 0, stream>>>(
+                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
+                parity);
+            break;
+        case LatticeTag::D3Q19:
+            launch_fused_aa_kernel<
+                core::lattice::D3Q19,
+                AddSource<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>,
+                          core::lattice::D3Q19>><<<blocks, threads, 0, stream>>>(
+                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
+                parity);
+            break;
+        case LatticeTag::D3Q27:
+            launch_fused_aa_kernel<
+                core::lattice::D3Q27,
+                AddSource<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>,
+                          core::lattice::D3Q27>><<<blocks, threads, 0, stream>>>(
+                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
+                parity);
+            break;
+        default:
+            throw std::invalid_argument("launch_gpu_fused_aa_bgk: unsupported lattice");
+        }
+        cudaError_t launch_err = cudaGetLastError();
+        if (launch_err != cudaSuccess)
+        {
+            throw DeviceError(std::string("fused AA kernel launch failed: ") +
                               cudaGetErrorName(launch_err) + " — " +
                               cudaGetErrorString(launch_err));
         }

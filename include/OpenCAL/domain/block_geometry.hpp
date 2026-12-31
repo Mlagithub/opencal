@@ -199,17 +199,27 @@ namespace opencal::domain
         /// AMR 预留：把块全局坐标换算到父层坐标，接口与 GridGeometry 保持一致。
         core::LatticeIndex parent_cell(
             const core::LatticeIndex &global_cell,
-            int refinement_ratio = GridGeometry::refinement_ratio()) const
+            int refinement_ratio) const
         {
             return grid_->parent_cell(global_cell, refinement_ratio);
+        }
+
+        core::LatticeIndex parent_cell(const core::LatticeIndex &global_cell) const
+        {
+            return grid_->parent_cell(global_cell, grid_->refinement_ratio());
         }
 
         /// AMR 预留：父层全局单元对应的子层半开盒。
         core::LatticeBox child_cell_box(
             const core::LatticeIndex &parent_global_cell,
-            int refinement_ratio = GridGeometry::refinement_ratio()) const
+            int refinement_ratio) const
         {
             return grid_->child_cell_box(parent_global_cell, refinement_ratio);
+        }
+
+        core::LatticeBox child_cell_box(const core::LatticeIndex &parent_global_cell) const
+        {
+            return grid_->child_cell_box(parent_global_cell, grid_->refinement_ratio());
         }
 
         bool contains_inner_memory(const core::LatticeIndex &memory_cell) const noexcept

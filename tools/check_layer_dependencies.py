@@ -26,14 +26,14 @@ LAYER_ALLOWED = {
         "physics", "scheme",
     },
     "decomposition": {"core", "domain", "decomposition", "io"},
-    "io": {"core", "domain", "io", "communication", "representation", "pipeline"},
+    "io": {"core", "domain", "io", "communication", "representation"},
     "boundaries": {
         "core", "domain", "boundaries", "preprocessing", "representation",
-        "dynamics", "interfaces", "io", "backend",
+        "dynamics", "interfaces", "io",
     },
     "dynamics": {
         "core", "domain", "dynamics", "representation", "interfaces", "io",
-        "backend", "boundaries",
+        "backend",
     },
     "scheme": {
         "core", "domain", "scheme", "representation", "dynamics", "boundaries",

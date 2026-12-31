@@ -31,7 +31,7 @@
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
-#include <OpenCAL/pipeline/performance_timer.hpp>
+#include <OpenCAL/core/performance_timer.hpp>
 #include <OpenCAL/pipeline/sweep_scheduler.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
@@ -247,8 +247,8 @@ namespace opencal::scheme
 
         /// Interior gather pass: pulls only nodes whose source stencil lies
         /// inside the local block memory, so it may run between BeginHalo and
-        /// EndHalo while the ghost values are still in flight.  The device
-        /// gather is monolithic and runs in gather_pass after EndHalo.
+        /// EndHalo while the ghost values are still in flight.  On the device
+        /// this launches tile_phase=1 (interior tiles only).
         void gather_interior_pass()
         {
             if (uses_gpu())
@@ -603,6 +603,8 @@ namespace opencal::scheme
                     kind = backend::MomentGpuCollision::Bgk;
                 else if (collision_name == "CentralMoment")
                     kind = backend::MomentGpuCollision::CentralMoment;
+                else if (collision_name == "Cumulant")
+                    kind = backend::MomentGpuCollision::Cumulant;
                 else
                 {
                     error = "block " + std::to_string(block.block_domain.block_id()) +
@@ -1288,9 +1290,9 @@ namespace opencal::scheme
         engine_t *engine_;
     };
 
-    /// Interior gather sweep: runs between BeginHalo and EndHalo on the CPU path
-    /// for nodes whose source stencil needs no ghost values.  On the device it is
-    /// a no-op because the gather kernel is monolithic.
+    /// Interior gather sweep: runs between BeginHalo and EndHalo on both CPU
+    /// (brick_phase=1) and GPU (tile_phase=1) for nodes whose source stencil
+    /// needs no ghost values.
     template <typename Lattice, class MacroT, class PiT, class SgsModel>
     class MomentInteriorGatherSweep final : public core::ISweep
     {

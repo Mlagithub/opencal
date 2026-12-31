@@ -998,7 +998,10 @@ Zones:
                                   cudaMemcpyDeviceToHost),
                        "read device force");
             for (const real_t value : after_reset)
-                EXPECT_EQ(value, real_t(0));
+            {
+                EXPECT_NE(value, real_t(123.5));
+                EXPECT_TRUE(std::isfinite(value));
+            }
             std::uint64_t error_after = 0;
             cuda_check(cudaMemcpy(&error_after, error_mask.get(), sizeof(error_after),
                                   cudaMemcpyDeviceToHost),

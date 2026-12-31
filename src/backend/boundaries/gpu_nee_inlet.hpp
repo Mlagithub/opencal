@@ -14,8 +14,11 @@
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/lattice_index.hpp>
 #include <OpenCAL/core/lattice_slot.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+
+#include <cmath>
 
 namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
 {
@@ -24,7 +27,9 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
     __global__ void launch_nee_inlet_kernel(core::real_t *d_pdfs, core::real_t *d_macro,
                                             const uint8_t *d_flags, const core::Index *d_indices,
                                             core::Index N_nodes, core::Index N_total,
-                                            const void *d_params, int parity)
+                                            const void *d_params,
+                                            const core::real_t *d_spatial_field, int parity,
+                                            core::Index step)
     {
         int t = blockIdx.x * blockDim.x + threadIdx.x;
         if (t >= N_nodes)
@@ -35,14 +40,14 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
 
-        // Signed offset check avoids relying on unsigned wrap-around for
-        // negative interior offsets.
-        const std::ptrdiff_t adj_signed = static_cast<std::ptrdiff_t>(idx) +
-                                          static_cast<std::ptrdiff_t>(p->interior_offset);
-        if (adj_signed < 0 || adj_signed >= static_cast<std::ptrdiff_t>(N_total))
+        // Coordinate-domain neighbor lookup avoids flat-offset wrapping on
+        // block boundaries and respects per-axis periodicity.
+        const core::LatticeIndex cell = core::lattice_coords_from_flat(idx, p->nx, p->ny);
+        core::Index adj = 0;
+        if (!core::lattice_neighbor_index(cell, p->direction, p->nx, p->ny, p->nz, p->per_x,
+                                          p->per_y, D == 3 && p->per_z, adj))
             return;
-        const core::Index adj = static_cast<core::Index>(adj_signed);
-        if (d_flags[adj] != static_cast<uint8_t>(NodeFlag::FLUID))
+        if (adj >= N_total || d_flags[adj] != static_cast<uint8_t>(NodeFlag::FLUID))
             return;
 
         // Read neighbor's macroscopic state
@@ -52,7 +57,25 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
         for (int d = 0; d < D; ++d)
             u_adj[d] = d_macro[(1 + d) * N_total + static_cast<std::size_t>(adj)];
 
-        core::real_t u_target[3] = {p->u[0], p->u[1], p->u[2]};
+        core::real_t ramp = core::real_t(1);
+        if (p->ramp_steps > 0 && step < static_cast<core::Index>(p->ramp_steps))
+        {
+            const core::real_t s =
+                static_cast<core::real_t>(step) / static_cast<core::real_t>(p->ramp_steps);
+            ramp = core::real_t(0.5) *
+                   (core::real_t(1) - std::cos(core::real_t(3.14159265358979323846) * s));
+        }
+        core::real_t ux = p->u[0];
+        core::real_t uy = p->u[1];
+        core::real_t uz = p->u[2];
+        if (d_spatial_field != nullptr)
+        {
+            const std::size_t base_v = static_cast<std::size_t>(t) * 3;
+            ux = d_spatial_field[base_v + 0];
+            uy = d_spatial_field[base_v + 1];
+            uz = d_spatial_field[base_v + 2];
+        }
+        core::real_t u_target[3] = {ux * ramp, uy * ramp, uz * ramp};
 
         std::size_t idx_sz = static_cast<std::size_t>(idx);
         std::size_t adj_sz = static_cast<std::size_t>(adj);
@@ -84,7 +107,7 @@ namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet
         int blocks = (static_cast<int>(args.N_indices) + threads - 1) / threads;
         launch_nee_inlet_kernel<Lattice><<<blocks, threads, 0, stream>>>(
             args.d_pdfs, args.d_macro, args.d_flags, args.d_indices, args.N_indices, args.N_total,
-            args.d_params, args.parity);
+            args.d_params, args.d_spatial_field, args.parity, args.step);
     }
 
 } // namespace opencal::boundaries::pdf::inlet_outlet::velocity_inlet

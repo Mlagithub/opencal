@@ -7,7 +7,7 @@
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/state_codec.hpp>
-#include <OpenCAL/pipeline/time_step_manager.hpp>
+#include <OpenCAL/core/time_step_manager.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <algorithm>

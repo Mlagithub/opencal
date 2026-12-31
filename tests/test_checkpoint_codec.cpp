@@ -1616,12 +1616,12 @@ namespace opencal
             const auto &source_pdfs = *source_dist.pdf_storage();
             const auto &target_pdfs = *target_dist.pdf_storage();
             for (Index c = 0; c < source_pdfs.num_components(); ++c)
-                for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+                for (Index i = 0; i < source_pdfs.num_nodes(); ++i)
                     EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
             const auto &source_macro = *source_dist.macro_storage;
             const auto &target_macro = *target_dist.macro_storage;
             for (Index c = 0; c < source_macro.num_components(); ++c)
-                for (Index i = 0; i < source_macro.padded_nodes(); ++i)
+                for (Index i = 0; i < source_macro.num_nodes(); ++i)
                     EXPECT_EQ(target_macro.component(c)[i], source_macro.component(c)[i]);
             for (Index i = 0; i < source.blocks.front().flag_field->num_nodes(); ++i)
                 EXPECT_EQ(target.blocks.front().flag_field->get_flag(i),
@@ -1647,7 +1647,7 @@ namespace opencal
             const auto &source_pdfs = *source.blocks.front().distributions.front().pdf_storage();
             const auto &target_pdfs = *target.blocks.front().distributions.front().pdf_storage();
             for (Index c = 0; c < source_pdfs.num_components(); ++c)
-                for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+                for (Index i = 0; i < source_pdfs.num_nodes(); ++i)
                     EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
             const auto &source_macro = *source.blocks.front().distributions.front().macro_storage;
             const auto &target_macro = *target.blocks.front().distributions.front().macro_storage;
@@ -1683,7 +1683,7 @@ namespace opencal
             const auto &source_pdfs = *source.blocks.front().distributions.front().pdf_storage();
             const auto &target_pdfs = *target.blocks.front().distributions.front().pdf_storage();
             for (Index c = 0; c < source_pdfs.num_components(); ++c)
-                for (Index i = 0; i < source_pdfs.padded_nodes(); ++i)
+                for (Index i = 0; i < source_pdfs.num_nodes(); ++i)
                     EXPECT_EQ(target_pdfs.component(c)[i], source_pdfs.component(c)[i]);
             std::filesystem::remove_all(dir);
         }

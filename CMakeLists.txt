@@ -396,6 +396,7 @@ if(OPENCAL_ENABLE_CUDA)
         src/backend/gpu_boundary.cu
         src/backend/gpu_boundary_register.cu
         src/backend/gpu_halo.cu
+        src/backend/gpu_ibm.cu
         src/backend/gpu_shan_chen.cu
         src/backend/moment_kernels.cu
     )

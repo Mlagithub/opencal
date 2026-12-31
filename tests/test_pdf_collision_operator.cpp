@@ -282,7 +282,9 @@ namespace opencal
                 auto &storage = *dist.pdf_storage();
                 EXPECT_EQ(storage.num_nodes(), n);
                 EXPECT_EQ(storage.num_components(), q);
-                EXPECT_EQ(storage.padded_nodes() * storage.num_components(), n * q);
+                EXPECT_EQ(storage.padded_nodes(), ((n + 31u) / 32u) * 32u);
+                EXPECT_EQ(storage.padded_nodes() * storage.num_components(),
+                          (((n + 31u) / 32u) * 32u) * q);
                 EXPECT_EQ(dist.state->num_components(), q);
                 EXPECT_EQ(dist.pdf_storage()->num_components(), q);
             };

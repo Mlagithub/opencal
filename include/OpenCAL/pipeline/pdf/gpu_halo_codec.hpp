@@ -41,6 +41,10 @@ namespace opencal::pipeline::pdf
         core::real_t *d_macro = nullptr;
         core::Index num_nodes = 0;
         int q = 0;
+        /// True when the bound distribution runs the 1-pass Bailey Even/Odd
+        /// AA-pattern kernel: parity=0 maps to slot(q,0), parity=1 maps to
+        /// slot(opp(q),0) == pdf_slot(q,1).
+        bool fused_aa = false;
 
         core::real_t *current_pdf() const noexcept
         {

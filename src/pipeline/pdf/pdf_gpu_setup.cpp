@@ -6,6 +6,7 @@
 #include <OpenCAL/backend/gpu_collision.cuh>
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/backend/gpu_memory.hpp>
+#include <OpenCAL/backend/gpu_shan_chen.cuh>
 #include <OpenCAL/backend/gpu_sweep.hpp>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
@@ -20,9 +21,14 @@
 #include <OpenCAL/domain/link_table.hpp>
 #include <OpenCAL/dynamics/rules/cumulant_rule.hpp>
 #include <OpenCAL/io/logger.hpp>
+#include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/distribution_spec.hpp>
 #include <OpenCAL/pipeline/pdf/gpu_halo_codec.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+
+#include <cstdlib>
+#include <cstring>
 
 #include "pdf_builder_internal.hpp"
 
@@ -237,6 +243,26 @@ namespace opencal
                 asm_.halo_stream->create(gpu_id);
             }
             DeviceAssembly &dev = sim.device_assemblies.front();
+            // Deferred Shan-Chen entries so multi-block runs execute Pass 1 for
+            // all blocks, exchange scalar d_psi halos on-device, and then run
+            // Pass 2 without cross-block races.
+            struct PendingScBlock
+            {
+                std::size_t block_ordinal = 0;
+                std::size_t dist_index = 0;
+                std::string dist_name;
+                core::real_t *d_macro = nullptr;
+                const std::uint8_t *d_flags = nullptr;
+                core::real_t *d_force = nullptr;
+                std::shared_ptr<core::real_t> d_psi;
+                std::size_t force_bytes = 0;
+                LatticeTag lattice_tag = LatticeTag::D2Q9;
+                core::Index N_total = 0;
+                backend::DevicePseudopotentialParams params{};
+                domain::BlockTransform transform{};
+                domain::BlockDomain domain{};
+            };
+            std::vector<PendingScBlock> pending_sc_blocks;
             // 每块各自上传标志场、建立自己的设备分布副本与扫部；设备组装只有
             // 一个，分布按块顺序追加，索引与布局都由各块自己的尺寸决定。
             for (std::size_t block_ordinal = 0; block_ordinal < sim.blocks.size(); ++block_ordinal)
@@ -274,7 +300,11 @@ namespace opencal
                     std::shared_ptr<void> d_links;
                     std::shared_ptr<std::uint8_t> d_inner_fast_mask;
                     std::shared_ptr<core::Index> d_outer_edge_idx;
+                    std::shared_ptr<core::Index> d_inner_slow_idx;
                     core::Index outer_edge_count = 0;
+                    core::Index inner_slow_count = 0;
+                    bool compact_links = false;
+                    bool fused_aa = false;
                     domain::BlockTransform stream_transform{};
                 };
 
@@ -296,11 +326,13 @@ namespace opencal
                         continue;
                     }
 
-                    auto nbytes_pdf = static_cast<std::size_t>(blk.num_nodes()) *
+                    const core::Index N_stride = d.pdf_storage()->padded_nodes();
+                    auto nbytes_pdf = static_cast<std::size_t>(N_stride) *
                                       static_cast<std::size_t>(d.pdf_storage()->num_components()) *
                                       sizeof(core::real_t);
-                    auto nbytes_macro =
-                        static_cast<std::size_t>(blk.num_nodes()) * 4 * sizeof(core::real_t);
+                    auto nbytes_macro = static_cast<std::size_t>(d.macro_storage->padded_nodes()) *
+                                        static_cast<std::size_t>(d.macro_storage->num_components()) *
+                                        sizeof(core::real_t);
 
                     // ── Create the DeviceDistribution ──
                     cudaSetDevice(dev.gpu_id);
@@ -330,32 +362,73 @@ namespace opencal
                         st.d_force = dd.force_storage ? dd.force_storage->data() : nullptr;
                         st.d_flags = d_flags;
 
-                        // Per-distribution link table: one device array shared by
-                        // both streaming phases and identical to the host table.
-                        ASSERT_ENSURE(
-                            d.link_table != nullptr, ConfigValidationFailed, "Execution.Backend",
-                            "distribution '" + d.name + "' has no link table for GPU streaming");
-                        const std::size_t link_bytes =
-                            static_cast<std::size_t>(d.link_table->node_count()) *
-                            d.link_table->entry_size();
-                        backend::CudaDeviceBuffer link_buf(d.link_table->data(), link_bytes);
-                        st.d_links =
-                            std::shared_ptr<void>(link_buf.release(), [](void *p) { cudaFree(p); });
+                        const domain::BlockDomain stream_block = blk.domain();
+                        const domain::GridGeometry global_geom(ctx.global_domain);
+                        const domain::BlockGeometry blk_geom(stream_block, global_geom);
+                        st.stream_transform = blk_geom.transform();
 
-                        // Precompute 1-byte interior fast mask (implicit structured
-                        // offsets, zero LinkTable reads in phase 0) and compact
-                        // sparse edge list (eliminates full-grid LinkTable scan in
-                        // phase 1).
+                        // Decide whether this distribution qualifies for the true
+                        // 1-Pass Bailey Even/Odd AA-pattern kernel (zero LinkTable,
+                        // zero separate stream kernels).  Opt-in via
+                        // OPENCAL_GPU_FUSED_AA=1 so single-block and multi-block
+                        // runs never silently mix step-0 streaming conventions.
+                        const char *fused_env = std::getenv("OPENCAL_GPU_FUSED_AA");
+                        const bool fused_enabled =
+                            (fused_env != nullptr && std::strcmp(fused_env, "1") == 0);
+                        const bool fused_lattice = (d.lattice_tag == LatticeTag::D2Q9 ||
+                                                    d.lattice_tag == LatticeTag::D3Q19 ||
+                                                    d.lattice_tag == LatticeTag::D3Q27);
+                        const int active_dims = (d.lattice_tag == LatticeTag::D2Q9) ? 2 : 3;
+                        bool all_axes_wrap = true;
+                        for (int dim = 0; dim < active_dims; ++dim)
                         {
-                            const domain::BlockDomain stream_block = blk.domain();
-                            const domain::GridGeometry global_geom(ctx.global_domain);
-                            const domain::BlockGeometry blk_geom(stream_block, global_geom);
-                            st.stream_transform = blk_geom.transform();
+                            if (!st.stream_transform.wraps_within_block(dim))
+                                all_axes_wrap = false;
+                        }
+                        bool flags_compatible = (blk.flag_field != nullptr);
+                        if (flags_compatible)
+                        {
+                            const std::uint8_t *flag_data = blk.flag_field->data();
+                            const core::Index n_flags = blk.num_nodes();
+                            for (core::Index idx = 0; idx < n_flags; ++idx)
+                            {
+                                const auto fl = static_cast<NodeFlag>(flag_data[idx]);
+                                if (fl != NodeFlag::FLUID && fl != NodeFlag::SOLID_BOUNCE_BACK &&
+                                    fl != NodeFlag::PERIODIC)
+                                {
+                                    flags_compatible = false;
+                                    break;
+                                }
+                            }
+                        }
+                        st.fused_aa = fused_enabled && collision_type == "BGK" &&
+                                      fused_lattice && sim.blocks.size() == 1 && all_axes_wrap &&
+                                      flags_compatible && st.d_flags != nullptr;
+
+                        if (st.fused_aa)
+                        {
+                            OPENCAL_INFO("GPU backend: '", d.name,
+                                         "' uses 1-Pass Even/Odd fused AA-pattern (0 B/cell "
+                                         "LinkTable)");
+                        }
+                        else
+                        {
+                            // Precompute 1-byte interior fast mask (implicit structured
+                            // offsets, zero LinkTable reads in phase 0) and compact
+                            // sparse edge lists (eliminates full-grid LinkTable VRAM on
+                            // split-phase GPU streaming).
+                            ASSERT_ENSURE(
+                                d.link_table != nullptr, ConfigValidationFailed,
+                                "Execution.Backend",
+                                "distribution '" + d.name +
+                                    "' has no link table for GPU streaming");
                             const core::Index node_count = d.link_table->node_count();
                             const std::ptrdiff_t nx_s =
                                 static_cast<std::ptrdiff_t>(st.stream_transform.nx);
                             const std::ptrdiff_t ny_s =
                                 static_cast<std::ptrdiff_t>(st.stream_transform.ny);
+                            const bool use_compact = (partition != nullptr);
+                            st.compact_links = use_compact;
 
                             auto classify_stream = [&](auto lattice_tag_type)
                             {
@@ -364,11 +437,13 @@ namespace opencal
                                 constexpr int D = L::D;
                                 std::vector<std::uint8_t> fast_mask(
                                     static_cast<std::size_t>(node_count), 0);
+                                std::vector<core::Index> inner_slow;
                                 std::vector<core::Index> outer_edges;
                                 for (core::Index node = 0; node < node_count; ++node)
                                 {
                                     const auto &entry = d.link_table->entry<Q>(node);
                                     bool all_fast_inner = true;
+                                    bool has_inner_swap = false;
                                     bool has_outer_edge = false;
                                     for (int q = 1; q < Q; ++q)
                                     {
@@ -384,6 +459,7 @@ namespace opencal
                                         }
                                         if (cl == domain::LinkClosure::InnerSwap)
                                         {
+                                            has_inner_swap = true;
                                             const std::ptrdiff_t linear =
                                                 static_cast<std::ptrdiff_t>(L::c_at(q, 0)) +
                                                 nx_s * (static_cast<std::ptrdiff_t>(L::c_at(q, 1)) +
@@ -404,6 +480,8 @@ namespace opencal
                                     }
                                     if (all_fast_inner)
                                         fast_mask[static_cast<std::size_t>(node)] = 1;
+                                    else if (has_inner_swap)
+                                        inner_slow.push_back(node);
                                     if (has_outer_edge)
                                         outer_edges.push_back(node);
                                 }
@@ -416,6 +494,16 @@ namespace opencal
                                         static_cast<std::uint8_t *>(mask_buf.release()),
                                         [](std::uint8_t *p) { cudaFree(p); });
                                 }
+                                st.inner_slow_count = static_cast<core::Index>(inner_slow.size());
+                                if (!inner_slow.empty() && use_compact)
+                                {
+                                    backend::CudaDeviceBuffer slow_buf(
+                                        inner_slow.data(),
+                                        inner_slow.size() * sizeof(core::Index));
+                                    st.d_inner_slow_idx = std::shared_ptr<core::Index>(
+                                        static_cast<core::Index *>(slow_buf.release()),
+                                        [](core::Index *p) { cudaFree(p); });
+                                }
                                 st.outer_edge_count = static_cast<core::Index>(outer_edges.size());
                                 if (!outer_edges.empty())
                                 {
@@ -425,6 +513,46 @@ namespace opencal
                                     st.d_outer_edge_idx = std::shared_ptr<core::Index>(
                                         static_cast<core::Index *>(edge_buf.release()),
                                         [](core::Index *p) { cudaFree(p); });
+                                }
+
+                                if (use_compact)
+                                {
+                                    const std::size_t compact_count =
+                                        inner_slow.size() + outer_edges.size();
+                                    if (compact_count > 0)
+                                    {
+                                        std::vector<domain::LinkTableEntry<Q>> compact_links;
+                                        compact_links.reserve(compact_count);
+                                        for (core::Index node : inner_slow)
+                                            compact_links.push_back(d.link_table->entry<Q>(node));
+                                        for (core::Index node : outer_edges)
+                                            compact_links.push_back(d.link_table->entry<Q>(node));
+                                        const std::size_t compact_bytes =
+                                            compact_links.size() *
+                                            sizeof(domain::LinkTableEntry<Q>);
+                                        backend::CudaDeviceBuffer link_buf(compact_links.data(),
+                                                                           compact_bytes);
+                                        st.d_links = std::shared_ptr<void>(
+                                            link_buf.release(), [](void *p) { cudaFree(p); });
+                                    }
+                                    OPENCAL_INFO("GPU backend: '", d.name,
+                                                 "' compact LinkTable entries=", compact_count,
+                                                 "/", node_count, " (saved ",
+                                                 node_count > 0
+                                                     ? (100.0 * (1.0 - double(compact_count) /
+                                                                           double(node_count)))
+                                                     : 0.0,
+                                                 "%)");
+                                }
+                                else
+                                {
+                                    const std::size_t link_bytes =
+                                        static_cast<std::size_t>(node_count) *
+                                        d.link_table->entry_size();
+                                    backend::CudaDeviceBuffer link_buf(d.link_table->data(),
+                                                                       link_bytes);
+                                    st.d_links = std::shared_ptr<void>(
+                                        link_buf.release(), [](void *p) { cudaFree(p); });
                                 }
                             };
 
@@ -539,6 +667,7 @@ namespace opencal
 
                     // ── Create per-distribution GpuBoundarySweep ──
                     auto gpu_boundary_sweep = std::make_shared<backend::GpuBoundarySweep>();
+                    gpu_boundary_sweep->set_fused_aa(st.fused_aa);
                     ctx.gpu_boundary_sweeps.push_back(gpu_boundary_sweep);
 
                     {
@@ -547,63 +676,134 @@ namespace opencal
                         boundary_dispatch.d_pdf = st.d_pdf;
                         boundary_dispatch.d_macro = st.d_macro;
                         boundary_dispatch.d_flags_ptr = st.d_flags;
-                        boundary_dispatch.N_total = N_total;
+                        boundary_dispatch.N_total = N_stride;
                         boundary_dispatch.block = block_ordinal;
                         ctx.gpu_boundary_dispatches.push_back(boundary_dispatch);
                     }
 
                     // ── Register GPU launchers ──
                     std::size_t force_bytes_gpu = 0;
-                    if (st.d_force)
+                    if (st.d_force && h_force)
                         force_bytes_gpu =
-                            static_cast<std::size_t>(blk.num_nodes()) * 3 * sizeof(core::real_t);
+                            static_cast<std::size_t>(h_force->padded_nodes()) *
+                            static_cast<std::size_t>(h_force->num_components()) *
+                            sizeof(core::real_t);
+
+                    // Wire GPU Shan-Chen two-pass PreCollision sweep when the
+                    // model declares a PseudopotentialCoupling for this dist.
+                    bool has_gpu_pre_collision_force = false;
+                    for (const auto &cspec : ctx.model.coupling_specs())
+                    {
+                        const auto *sc = std::get_if<PseudopotentialCoupling>(&cspec);
+                        if (!sc || sc->target != i)
+                            continue;
+                        ASSERT_ENSURE(
+                            communication::MpiGuard::instance().size() <= 1,
+                            ConfigValidationFailed, "Physics.Coupling",
+                            "GPU Pseudopotential multi-rank MPI psi halo exchange is not yet wired; "
+                            "use single-rank GPU (single- or multi-block) or CpuSerial/CpuOmp");
+                        ASSERT_ENSURE(
+                            st.d_force != nullptr, ConfigValidationFailed, "Physics.Coupling",
+                            "GPU Pseudopotential target '" + d.name + "' has no device force field");
+                        ASSERT_ENSURE(
+                            lattice_tag == LatticeTag::D2Q9 || lattice_tag == LatticeTag::D3Q19 ||
+                                lattice_tag == LatticeTag::D3Q27,
+                            ConfigValidationFailed, "Physics.Coupling",
+                            "GPU Pseudopotential supports D2Q9, D3Q19, and D3Q27");
+
+                        core::real_t *d_psi_raw = nullptr;
+                        const std::size_t psi_bytes =
+                            static_cast<std::size_t>(N_total) * sizeof(core::real_t);
+                        OPENCAL_CUDA_CHECK(cudaMalloc(&d_psi_raw, psi_bytes),
+                                           "shan_chen/cudaMalloc d_psi");
+                        OPENCAL_CUDA_CHECK(cudaMemset(d_psi_raw, 0, psi_bytes),
+                                           "shan_chen/cudaMemset d_psi");
+                        auto d_psi =
+                            std::shared_ptr<core::real_t>(d_psi_raw, [](core::real_t *p)
+                                                          { cudaFree(p); });
+
+                        backend::DevicePseudopotentialParams sc_params{};
+                        sc_params.G = static_cast<core::real_t>(sc->G);
+                        sc_params.wall_psi = static_cast<core::real_t>(sc->wall_psi);
+                        sc_params.gravity = static_cast<core::real_t>(sc->gravity);
+                        sc_params.gravity_dir = 1; // matches CPU apply_pseudopotential
+                        sc_params.force_stride = h_force ? h_force->padded_nodes() : N_stride;
+
+                        PendingScBlock entry;
+                        entry.block_ordinal = block_ordinal;
+                        entry.dist_index = i;
+                        entry.dist_name = d.name;
+                        entry.d_macro = st.d_macro;
+                        entry.d_flags = st.d_flags;
+                        entry.d_force = st.d_force;
+                        entry.d_psi = std::move(d_psi);
+                        entry.force_bytes = force_bytes_gpu;
+                        entry.lattice_tag = lattice_tag;
+                        entry.N_total = N_total;
+                        entry.params = sc_params;
+                        entry.transform = st.stream_transform;
+                        entry.domain = blk.domain();
+                        pending_sc_blocks.push_back(std::move(entry));
+                        has_gpu_pre_collision_force = true;
+                    }
 
                     core::Index N_outer = static_cast<core::Index>(
                         partition ? partition->late_nodes.size() : idx_lists.outer_nodes().size());
 
-                    // 单缓冲 AA：流式与碰撞分阶段，与宿主同序。流式扫部必须
-                    // 注册在同阶段的碰撞扫部之前。
-                    backend::GpuStreamConfig stream_cfg;
-                    stream_cfg.link_table = st.d_links.get();
-                    stream_cfg.inner_fast_mask = st.d_inner_fast_mask.get();
-                    stream_cfg.outer_edge_indices = st.d_outer_edge_idx.get();
-                    stream_cfg.outer_edge_count = st.outer_edge_count;
-                    stream_cfg.transform = st.stream_transform;
-                    stream_cfg.split_phases = partition != nullptr;
+                    // 单缓冲 AA：流式与碰撞分阶段，与宿主同序。Fused AA 模式
+                    // 直接跳过两个 stream 扫部，单趟完成 Even/Odd 流式+碰撞。
+                    if (!st.fused_aa)
+                    {
+                        backend::GpuStreamConfig stream_cfg;
+                        stream_cfg.link_table = st.d_links.get();
+                        stream_cfg.inner_fast_mask = st.d_inner_fast_mask.get();
+                        stream_cfg.outer_edge_indices = st.d_outer_edge_idx.get();
+                        stream_cfg.outer_edge_count = st.outer_edge_count;
+                        stream_cfg.inner_slow_indices = st.d_inner_slow_idx.get();
+                        stream_cfg.inner_slow_count = st.inner_slow_count;
+                        stream_cfg.transform = st.stream_transform;
+                        stream_cfg.split_phases = partition != nullptr;
+                        stream_cfg.compact_links = st.compact_links;
+                        stream_cfg.pdf_stride = N_stride;
 
-                    auto gpu_stream_inner = std::make_shared<backend::GpuStreamingSweep>();
-                    gpu_stream_inner->set_launcher(
-                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
-                         keep_links = st.d_links, keep_mask = st.d_inner_fast_mask,
-                         keep_edges = st.d_outer_edge_idx](int parity, void *st_void)
-                        {
-                            (void)keep_links;
-                            (void)keep_mask;
-                            (void)keep_edges;
-                            backend::launch_gpu_stream(
-                                lattice_tag, d_pdf, N_total, stream_cfg, parity,
-                                /*stream_phase=*/0, static_cast<cudaStream_t>(st_void));
-                        },
-                        static_cast<void *>(dev.compute_stream));
-                    register_pdf_sweep(ctx, SweepPhase::InnerCollision, gpu_stream_inner,
-                                       "gpu_stream_inner");
+                        auto gpu_stream_inner = std::make_shared<backend::GpuStreamingSweep>();
+                        gpu_stream_inner->set_launcher(
+                            [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
+                             keep_links = st.d_links, keep_mask = st.d_inner_fast_mask,
+                             keep_slow = st.d_inner_slow_idx,
+                             keep_edges = st.d_outer_edge_idx](int parity, void *st_void)
+                            {
+                                (void)keep_links;
+                                (void)keep_mask;
+                                (void)keep_slow;
+                                (void)keep_edges;
+                                backend::launch_gpu_stream(
+                                    lattice_tag, d_pdf, N_total, stream_cfg, parity,
+                                    /*stream_phase=*/0, static_cast<cudaStream_t>(st_void));
+                            },
+                            static_cast<void *>(dev.compute_stream));
+                        register_pdf_sweep(ctx, SweepPhase::InnerCollision, gpu_stream_inner,
+                                           "gpu_stream_inner");
 
-                    auto gpu_stream_outer = std::make_shared<backend::GpuStreamingSweep>();
-                    gpu_stream_outer->set_launcher(
-                        [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
-                         keep_links = st.d_links, keep_mask = st.d_inner_fast_mask,
-                         keep_edges = st.d_outer_edge_idx](int parity, void *st_void)
-                        {
-                            (void)keep_links;
-                            (void)keep_mask;
-                            (void)keep_edges;
-                            backend::launch_gpu_stream(
-                                lattice_tag, d_pdf, N_total, stream_cfg, parity,
-                                /*stream_phase=*/1, static_cast<cudaStream_t>(st_void));
-                        },
-                        static_cast<void *>(dev.compute_stream));
-                    register_pdf_sweep(ctx, SweepPhase::OuterCollision, gpu_stream_outer,
-                                       "gpu_stream_outer");
+                        auto gpu_stream_outer = std::make_shared<backend::GpuStreamingSweep>();
+                        gpu_stream_outer->set_launcher(
+                            [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
+                             keep_links = st.d_links, keep_mask = st.d_inner_fast_mask,
+                             keep_slow = st.d_inner_slow_idx,
+                             keep_edges = st.d_outer_edge_idx](int parity, void *st_void)
+                            {
+                                (void)keep_links;
+                                (void)keep_mask;
+                                (void)keep_slow;
+                                (void)keep_edges;
+                                backend::launch_gpu_stream(
+                                    lattice_tag, d_pdf, N_total, stream_cfg, parity,
+                                    /*stream_phase=*/1, static_cast<cudaStream_t>(st_void));
+                            },
+                            static_cast<void *>(dev.compute_stream));
+                        register_pdf_sweep(ctx, SweepPhase::OuterCollision, gpu_stream_outer,
+                                           "gpu_stream_outer");
+                    }
 
                     // Pinned host mirror + event so stability readbacks avoid full
                     // stream syncs and are completely skipped between check intervals.
@@ -613,6 +813,7 @@ namespace opencal
                         cudaEvent_t event = nullptr;
                         core::Index interval = 1;
                         core::Index steps_in_window = 0;
+                        bool in_flight = false;
 
                         StabilityReadbackState(core::Index check_interval)
                             : interval(check_interval > 1 ? check_interval : 1)
@@ -650,26 +851,56 @@ namespace opencal
 
                         auto launcher = [d_pdf = st.d_pdf, d_macro = st.d_macro,
                                          d_force = st.d_force, d_params = st.d_params,
-                                         d_err_mask = st.d_err_mask, idx_list, count, lattice_tag,
-                                         collision, N_total, force_bytes_gpu, reset_buffers, report,
-                                         err_slot, stability_state](int parity, void *st_void)
+                                         d_err_mask = st.d_err_mask, d_flags = st.d_flags,
+                                         idx_list, count, lattice_tag, collision, N_stride,
+                                         force_bytes_gpu, reset_buffers, report, err_slot,
+                                         stability_state, fused_aa = st.fused_aa,
+                                         has_gpu_pre_collision_force,
+                                         stream_transform = st.stream_transform](int parity,
+                                                                                 void *st_void)
                         {
                             cudaStream_t stream = static_cast<cudaStream_t>(st_void);
 
                             if (reset_buffers)
                             {
-                                if (d_force && force_bytes_gpu > 0)
+                                // Do not wipe d_force when a GPU PreCollision
+                                // sweep (e.g. Shan-Chen) already populated it.
+                                if (!has_gpu_pre_collision_force && d_force && force_bytes_gpu > 0)
                                     cudaMemsetAsync(d_force, 0, force_bytes_gpu, stream);
                                 if (stability_state->steps_in_window == 0)
                                     cudaMemsetAsync(d_err_mask.get(), 0, sizeof(uint64_t), stream);
                                 *err_slot = 0;
                             }
 
-                            backend::launch_gpu_collision(
-                                lattice_tag, collision, d_pdf, d_macro, d_force, d_params.get(),
-                                d_err_mask.get(), idx_list.get(), count, N_total, parity, stream);
+                            if (fused_aa)
+                            {
+                                backend::launch_gpu_fused_aa_bgk(
+                                    lattice_tag, d_pdf, d_macro, d_flags, d_force, d_params.get(),
+                                    d_err_mask.get(), stream_transform, N_stride, parity, stream);
+                            }
+                            else
+                            {
+                                backend::launch_gpu_collision(
+                                    lattice_tag, collision, d_pdf, d_macro, d_force, d_params.get(),
+                                    d_err_mask.get(), idx_list.get(), count, N_stride, parity,
+                                    stream);
+                            }
                             if (!report)
                                 return;
+
+                            // Non-blocking poll for any completed prior async readback.
+                            if (stability_state->in_flight && stability_state->event &&
+                                cudaEventQuery(stability_state->event) == cudaSuccess)
+                            {
+                                stability_state->in_flight = false;
+                                const uint64_t host_err = *stability_state->host_mask;
+                                if (host_err)
+                                {
+                                    *err_slot = host_err;
+                                    OPENCAL_ERROR("GPU stability violation at parity ", parity,
+                                                  ": mask=", host_err);
+                                }
+                            }
 
                             ++stability_state->steps_in_window;
                             if (stability_state->steps_in_window < stability_state->interval)
@@ -678,6 +909,29 @@ namespace opencal
                             stability_state->steps_in_window = 0;
                             if (!stability_state->host_mask || !stability_state->event)
                                 return;
+
+                            // Wait before overwriting host_mask if a previous readback
+                            // is still pending.
+                            if (stability_state->in_flight)
+                            {
+                                cudaError_t prev_sync =
+                                    cudaEventSynchronize(stability_state->event);
+                                stability_state->in_flight = false;
+                                if (prev_sync != cudaSuccess)
+                                {
+                                    OPENCAL_ERROR("GPU stability event sync failed: ",
+                                                  cudaGetErrorString(prev_sync));
+                                    return;
+                                }
+                                const uint64_t prev_err = *stability_state->host_mask;
+                                if (prev_err)
+                                {
+                                    *err_slot = prev_err;
+                                    OPENCAL_ERROR("GPU stability violation at parity ", parity,
+                                                  ": mask=", prev_err);
+                                    return;
+                                }
+                            }
 
                             cudaError_t copy_err = cudaMemcpyAsync(
                                 stability_state->host_mask, d_err_mask.get(), sizeof(uint64_t),
@@ -689,6 +943,16 @@ namespace opencal
                                 return;
                             }
                             cudaEventRecord(stability_state->event, stream);
+
+                            // Defer consumption by one window when interval > 1 so the
+                            // check step does not stall the host; interval == 1 stays
+                            // synchronous for immediate abort semantics.
+                            if (stability_state->interval > 1)
+                            {
+                                stability_state->in_flight = true;
+                                return;
+                            }
+
                             cudaError_t sync_err = cudaEventSynchronize(stability_state->event);
                             if (sync_err != cudaSuccess)
                             {
@@ -710,7 +974,17 @@ namespace opencal
                                            static_cast<void *>(dev.compute_stream));
                     };
 
-                    if (N_inner > 0)
+                    if (st.fused_aa)
+                    {
+                        attach_launchers(*gpu_sweep, /*use_inner_list=*/false,
+                                         /*reset_buffers=*/true, /*report=*/true);
+                        register_pdf_sweep(ctx, SweepPhase::OuterCollision, gpu_sweep,
+                                           "gpu_fused_aa");
+                        OPENCAL_INFO("GPU fused AA sweep '", d.name,
+                                     "': lattice=", lattice_name(lattice_tag),
+                                     " N_total=", static_cast<long long>(N_total));
+                    }
+                    else if (N_inner > 0)
                     {
                         attach_launchers(*gpu_sweep, true,
                                          /*reset_buffers=*/true, /*report=*/N_outer == 0);
@@ -719,7 +993,7 @@ namespace opencal
                     }
 
                     // ── 外侧节点：独立的扫部，在边界之后运行 ──
-                    if (N_outer > 0)
+                    if (!st.fused_aa && N_outer > 0)
                     {
                         if (N_inner == 0)
                         {
@@ -838,10 +1112,172 @@ namespace opencal
                     binding.halo = dev.halo_stream;
                     binding.d_pdf = st.d_pdf;
                     binding.d_macro = st.d_macro;
-                    binding.num_nodes = blk.num_nodes();
+                    binding.num_nodes = N_stride;
                     binding.q = d.q();
+                    binding.fused_aa = st.fused_aa;
                     ctx.gpu_halo_bindings.push_back(binding);
                 }
+            }
+
+            // Finalize GPU Shan-Chen two-pass sweeps with on-device D2D psi halo
+            // exchange between blocks on this rank.
+            if (!pending_sc_blocks.empty())
+            {
+                struct ScPsiLink
+                {
+                    std::shared_ptr<core::real_t> dst_psi;
+                    std::shared_ptr<core::real_t> src_psi;
+                    std::shared_ptr<core::Index> d_dst_idx;
+                    std::shared_ptr<core::Index> d_src_idx;
+                    core::Index count = 0;
+                };
+                std::vector<ScPsiLink> psi_links;
+
+                if (pending_sc_blocks.size() > 1)
+                {
+                    const domain::GridGeometry global_geom(ctx.global_domain);
+                    const int gx_ext = static_cast<int>(ctx.global_domain.Nx);
+                    const int gy_ext = static_cast<int>(ctx.global_domain.Ny);
+                    const int gz_ext = static_cast<int>(ctx.global_domain.Nz);
+                    const bool per_x = ctx.global_domain.per_x;
+                    const bool per_y = ctx.global_domain.per_y;
+                    const bool per_z = ctx.global_domain.per_z;
+
+                    for (std::size_t di = 0; di < pending_sc_blocks.size(); ++di)
+                    {
+                        const auto &dst = pending_sc_blocks[di];
+                        const domain::BlockGeometry dst_geom(dst.domain, global_geom);
+                        for (std::size_t si = 0; si < pending_sc_blocks.size(); ++si)
+                        {
+                            if (si == di)
+                                continue;
+                            const auto &src = pending_sc_blocks[si];
+                            if (src.dist_index != dst.dist_index)
+                                continue;
+                            const domain::BlockGeometry src_geom(src.domain, global_geom);
+
+                            std::vector<core::Index> h_dst;
+                            std::vector<core::Index> h_src;
+                            const int dnx = static_cast<int>(dst.domain.nx());
+                            const int dny = static_cast<int>(dst.domain.ny());
+                            const int dnz = static_cast<int>(dst.domain.nz());
+                            const core::Index snx = src.domain.nx();
+                            const core::Index sny = src.domain.ny();
+                            for (int z = 0; z < dnz; ++z)
+                            {
+                                for (int y = 0; y < dny; ++y)
+                                {
+                                    for (int x = 0; x < dnx; ++x)
+                                    {
+                                        const core::LatticeIndex mem{x, y, z};
+                                        if (dst_geom.contains_inner_memory(mem))
+                                            continue;
+                                        const core::LatticeIndex g = dst_geom.to_global(mem);
+                                        core::LatticeIndex gw = g;
+                                        if (per_x)
+                                            gw.x = (gw.x % gx_ext + gx_ext) % gx_ext;
+                                        else if (gw.x < 0 || gw.x >= gx_ext)
+                                            continue;
+                                        if (per_y)
+                                            gw.y = (gw.y % gy_ext + gy_ext) % gy_ext;
+                                        else if (gw.y < 0 || gw.y >= gy_ext)
+                                            continue;
+                                        if (per_z)
+                                            gw.z = (gw.z % gz_ext + gz_ext) % gz_ext;
+                                        else if (gw.z < 0 || gw.z >= gz_ext)
+                                            continue;
+
+                                        const auto src_lookup = src_geom.to_memory_unwrapped(gw);
+                                        if (src_lookup.status == domain::MemoryLookupStatus::Found)
+                                        {
+                                            const core::LatticeIndex src_mem =
+                                                core::lattice_coords_from_flat(src_lookup.index,
+                                                                               snx, sny);
+                                            if (src_geom.contains_inner_memory(src_mem))
+                                            {
+                                                const core::Index dst_flat =
+                                                    static_cast<core::Index>(
+                                                        x + dnx * (y + dny * z));
+                                                h_dst.push_back(dst_flat);
+                                                h_src.push_back(src_lookup.index);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (!h_dst.empty())
+                            {
+                                core::Index *d_dst_raw = nullptr;
+                                core::Index *d_src_raw = nullptr;
+                                const std::size_t idx_bytes = h_dst.size() * sizeof(core::Index);
+                                OPENCAL_CUDA_CHECK(cudaMalloc(&d_dst_raw, idx_bytes),
+                                                   "shan_chen/cudaMalloc psi dst_idx");
+                                OPENCAL_CUDA_CHECK(cudaMalloc(&d_src_raw, idx_bytes),
+                                                   "shan_chen/cudaMalloc psi src_idx");
+                                OPENCAL_CUDA_CHECK(cudaMemcpy(d_dst_raw, h_dst.data(), idx_bytes,
+                                                              cudaMemcpyHostToDevice),
+                                                   "shan_chen/cudaMemcpy psi dst_idx");
+                                OPENCAL_CUDA_CHECK(cudaMemcpy(d_src_raw, h_src.data(), idx_bytes,
+                                                              cudaMemcpyHostToDevice),
+                                                   "shan_chen/cudaMemcpy psi src_idx");
+                                ScPsiLink link;
+                                link.dst_psi = dst.d_psi;
+                                link.src_psi = src.d_psi;
+                                link.d_dst_idx = std::shared_ptr<core::Index>(
+                                    d_dst_raw, [](core::Index *p) { cudaFree(p); });
+                                link.d_src_idx = std::shared_ptr<core::Index>(
+                                    d_src_raw, [](core::Index *p) { cudaFree(p); });
+                                link.count = static_cast<core::Index>(h_dst.size());
+                                psi_links.push_back(std::move(link));
+                            }
+                        }
+                    }
+                }
+
+                // Register Pass 1 + D2D psi halo sync + Pass 2 in block order
+                // per block's sweep scheduler.
+                for (std::size_t k = 0; k < pending_sc_blocks.size(); ++k)
+                {
+                    const auto &entry = pending_sc_blocks[k];
+                    ctx.select_block(entry.block_ordinal);
+                    auto pass1_sweep = std::make_shared<backend::GpuStreamingSweep>();
+                    pass1_sweep->set_launcher(
+                        [blocks = pending_sc_blocks, psi_links, k](int /*parity*/, void *st_void)
+                        {
+                            cudaStream_t stream = static_cast<cudaStream_t>(st_void);
+                            if (k == 0)
+                            {
+                                // Launch Pass 1 for all blocks before halo sync.
+                                for (const auto &b : blocks)
+                                {
+                                    backend::launch_sc_compute_psi_by_eos(
+                                        backend::ScEosKind::ShanChen, b.d_macro, b.d_flags,
+                                        b.d_psi.get(), b.N_total, b.params.G, b.params.wall_psi,
+                                        stream);
+                                }
+                                // Exchange scalar d_psi halos on-device (D2D).
+                                for (const auto &link : psi_links)
+                                {
+                                    backend::launch_sc_copy_psi_pairs(
+                                        link.dst_psi.get(), link.src_psi.get(),
+                                        link.d_dst_idx.get(), link.d_src_idx.get(), link.count,
+                                        stream);
+                                }
+                            }
+                            const auto &b = blocks[k];
+                            if (b.force_bytes > 0)
+                                cudaMemsetAsync(b.d_force, 0, b.force_bytes, stream);
+                            backend::launch_sc_force_by_tag(
+                                b.lattice_tag, b.d_macro, b.d_flags, b.d_psi.get(), b.d_force,
+                                b.N_total, b.params, b.transform, stream);
+                        },
+                        static_cast<void *>(dev.compute_stream));
+                    register_pdf_sweep(ctx, SweepPhase::PreCollision, pass1_sweep,
+                                       "gpu_shan_chen_force");
+                }
+                OPENCAL_INFO("GPU Shan-Chen two-pass PreCollision wired for ",
+                             pending_sc_blocks.size(), " block(s) with ", psi_links.size(),
+                             " D2D psi halo link(s)");
             }
             ctx.select_block(0);
 

@@ -31,9 +31,9 @@
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
-#include <OpenCAL/pipeline/performance_timer.hpp>
+#include <OpenCAL/core/performance_timer.hpp>
+#include <OpenCAL/core/time_step_manager.hpp>
 #include <OpenCAL/pipeline/sweep_scheduler.hpp>
-#include <OpenCAL/pipeline/time_step_manager.hpp>
 #include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 

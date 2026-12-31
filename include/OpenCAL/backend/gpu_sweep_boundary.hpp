@@ -39,7 +39,7 @@ namespace opencal::backend
         /// The launcher captures all per-distribution device pointers and calls
         /// the registered GPU boundary kernel directly — matching the
         /// GpuCollisionSweep pattern.
-        using BoundaryLauncher = std::function<void(int parity, void *stream)>;
+        using BoundaryLauncher = std::function<void(int parity, core::Index step, void *stream)>;
 
         GpuBoundarySweep() = default;
 
@@ -62,6 +62,19 @@ namespace opencal::backend
             return launchers_.size();
         }
 
+        /// Marks that the bound distribution uses the 1-pass Bailey Even/Odd
+        /// AA-pattern layout (static bounce-back is handled inside the fused
+        /// kernel; dynamic boundary launchers continue to index pdf_slot(q, parity)).
+        void set_fused_aa(bool enabled) noexcept
+        {
+            fused_aa_ = enabled;
+        }
+
+        bool is_fused_aa() const noexcept
+        {
+            return fused_aa_;
+        }
+
         // ── ISweep ──────────────────────────────────────────────────────────
 
         void execute(const core::StepContext &context) override
@@ -70,7 +83,7 @@ namespace opencal::backend
             cudaGetLastError();
             for (std::size_t i = 0; i < launchers_.size(); ++i)
             {
-                launchers_[i](context.parity, stream_);
+                launchers_[i](context.parity, context.step, stream_);
                 // Check launch error immediately so we know which op failed.
                 cudaError_t launch_err = cudaGetLastError();
                 if (launch_err != cudaSuccess)
@@ -87,6 +100,7 @@ namespace opencal::backend
       private:
         std::vector<BoundaryLauncher> launchers_;
         void *stream_ = nullptr;
+        bool fused_aa_ = false;
     };
 
 } // namespace opencal::backend

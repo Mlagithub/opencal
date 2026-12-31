@@ -58,8 +58,15 @@ namespace opencal::backend
         const std::uint8_t *inner_fast_mask = nullptr;
         const core::Index *outer_edge_indices = nullptr;
         core::Index outer_edge_count = 0;
+        const core::Index *inner_slow_indices = nullptr;
+        core::Index inner_slow_count = 0;
         domain::BlockTransform transform{};
         bool split_phases = false;
+        /// When true, `link_table` stores compact entries indexed by thread id
+        /// (`links[tid]`) for sparse kernels instead of a full `N_total` array.
+        bool compact_links = false;
+        /// Padded per-component stride for `d_pdfs` (0 defaults to `N_total`).
+        core::Index pdf_stride = 0;
     };
 
     // ============================================================================
@@ -79,6 +86,17 @@ namespace opencal::backend
     void launch_gpu_stream(LatticeTag lattice_tag, core::real_t *d_pdfs, core::Index N_total,
                            const GpuStreamConfig &config, int parity, int stream_phase,
                            cudaStream_t stream);
+
+    /// True 1-Pass Bailey Even/Odd AA-pattern fused stream+collision step using
+    /// only a 1-byte NodeFlag bitmap and BlockTransform (zero LinkTable reads):
+    ///   - Even (parity & 1 == 0): purely local read slot(q,0) -> collide -> write slot(opp(q),0).
+    ///   - Odd  (parity & 1 == 1): pull slot(opp(q),0) from y-c_q -> collide -> push slot(q,0) to
+    ///     y+c_q (reflecting locally on solid neighbors).
+    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs, core::real_t *d_macro,
+                                 const std::uint8_t *d_flags, const core::real_t *d_force,
+                                 const void *d_params, uint64_t *d_err_mask,
+                                 const domain::BlockTransform &transform, core::Index N_stride,
+                                 int parity, cudaStream_t stream);
 
 } // namespace opencal::backend
 

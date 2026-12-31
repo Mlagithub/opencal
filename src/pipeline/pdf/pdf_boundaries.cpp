@@ -134,6 +134,7 @@ namespace opencal
                             "boundary/cudaMemcpy d_indices");
 
                         void *d_boundary_params = nullptr;
+                        core::real_t *d_spatial_field_raw = nullptr;
                         bool boundary_params_on_host = false; // true → use delete; false → cudaFree
                         if (kind == BoundaryKind::MovingWall)
                         {
@@ -200,23 +201,44 @@ namespace opencal
                         }
                         else if (kind == BoundaryKind::NeeVelocityInlet)
                         {
-                            backend::DeviceNeeInletParams hp;
+                            backend::DeviceNeeInletParams hp{};
                             hp.u[0] = spec.velocity[0];
                             hp.u[1] = spec.velocity[1];
                             hp.u[2] = spec.velocity[2];
-                            core::Index stride = 1;
-                            if (spec.axis == 0)
-                                stride = 1;
-                            else if (spec.axis == 1)
-                                stride = blk.nx;
-                            else
-                                stride = blk.nx * blk.ny;
-                            hp.interior_offset = static_cast<core::Index>(spec.wall_dir) * stride;
+                            hp.nx = blk.nx;
+                            hp.ny = blk.ny;
+                            hp.nz = blk.nz;
+                            hp.direction = core::offset(spec.direction());
+                            hp.per_x = blk.per_x;
+                            hp.per_y = blk.per_y;
+                            hp.per_z = blk.per_z;
+                            hp.ramp_steps = spec.ramp_steps;
                             OPENCAL_CUDA_CHECK(cudaMalloc(&d_boundary_params, sizeof(hp)),
                                                "boundary/cudaMalloc VelocityInlet_NEE params");
                             OPENCAL_CUDA_CHECK(cudaMemcpy(d_boundary_params, &hp, sizeof(hp),
                                                           cudaMemcpyHostToDevice),
                                                "boundary/cudaMemcpy VelocityInlet_NEE params");
+                            if (!spec.node_velocity.empty() &&
+                                spec.node_velocity.size() == static_cast<std::size_t>(N_indices))
+                            {
+                                std::vector<core::real_t> flat_vel(
+                                    static_cast<std::size_t>(N_indices) * 3, core::real_t(0));
+                                for (core::Index k = 0; k < N_indices; ++k)
+                                {
+                                    const auto &v = spec.node_velocity[static_cast<std::size_t>(k)];
+                                    flat_vel[static_cast<std::size_t>(k) * 3 + 0] = v[0];
+                                    flat_vel[static_cast<std::size_t>(k) * 3 + 1] = v[1];
+                                    flat_vel[static_cast<std::size_t>(k) * 3 + 2] = v[2];
+                                }
+                                const std::size_t vel_bytes =
+                                    flat_vel.size() * sizeof(core::real_t);
+                                OPENCAL_CUDA_CHECK(cudaMalloc(&d_spatial_field_raw, vel_bytes),
+                                                   "boundary/cudaMalloc VelocityInlet_NEE profile");
+                                OPENCAL_CUDA_CHECK(
+                                    cudaMemcpy(d_spatial_field_raw, flat_vel.data(), vel_bytes,
+                                               cudaMemcpyHostToDevice),
+                                    "boundary/cudaMemcpy VelocityInlet_NEE profile");
+                            }
                         }
 
                         for (std::size_t di = 0; di < ctx.gpu_boundary_sweeps.size(); ++di)
@@ -225,6 +247,12 @@ namespace opencal
                             auto &dispatch = ctx.gpu_boundary_dispatches[di];
                             // 索引是块的本地索引，只能挂到本块自己的设备数组上。
                             if (dispatch.block != ctx.block_index)
+                                continue;
+                            // 1-pass Even/Odd fused AA already handles periodic wrap and
+                            // static solid half-way bounce-back inside the fused kernel.
+                            if (bs->is_fused_aa() &&
+                                (zd.boundary_kind == "BounceBack" ||
+                                 zd.boundary_kind == "Periodic"))
                                 continue;
 
                             auto d_idx_ptr = std::shared_ptr<core::Index>(
@@ -244,14 +272,21 @@ namespace opencal
                                                                 if (p)
                                                                     cudaFree(p);
                                                             });
+                            auto d_spatial_ptr = std::shared_ptr<core::real_t>(
+                                d_spatial_field_raw,
+                                [](core::real_t *p)
+                                {
+                                    if (p)
+                                        cudaFree(p);
+                                });
 
                             bs->add_boundary(
                                 [launcher = entry->launcher, d_pdf = dispatch.d_pdf,
                                  d_macro = dispatch.d_macro, d_flags_ptr = dispatch.d_flags_ptr,
                                  N_total = dispatch.N_total, N_idx = N_indices, d_idx = d_idx_ptr,
-                                 d_par = d_param_ptr, Nx = blk.nx, Ny = blk.ny, Nz = blk.nz,
-                                 PerX = blk.per_x, PerY = blk.per_y,
-                                 PerZ = blk.per_z](int parity, void *st_void)
+                                 d_par = d_param_ptr, d_spatial = d_spatial_ptr, Nx = blk.nx,
+                                 Ny = blk.ny, Nz = blk.nz, PerX = blk.per_x, PerY = blk.per_y,
+                                 PerZ = blk.per_z](int parity, core::Index step, void *st_void)
                                 {
                                     backend::GpuBoundaryLaunchArgs args{};
                                     args.d_pdfs = d_pdf;
@@ -261,8 +296,9 @@ namespace opencal
                                     args.N_indices = N_idx;
                                     args.N_total = N_total;
                                     args.d_params = d_par.get();
-                                    args.d_spatial_field = nullptr;
+                                    args.d_spatial_field = d_spatial.get();
                                     args.parity = parity;
+                                    args.step = step;
                                     args.nx = Nx;
                                     args.ny = Ny;
                                     args.nz = Nz;

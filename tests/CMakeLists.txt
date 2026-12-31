@@ -19,6 +19,8 @@ add_executable(opencal_tests
     test_moment_boundary_groups.cpp
     test_halo_codec.cpp
     test_gpu_halo_exchange.cpp
+    test_gpu_fused_aa.cpp
+    test_gpu_shan_chen.cpp
     test_checkpoint_codec.cpp
     test_export_sink.cpp
     test_async_export.cpp

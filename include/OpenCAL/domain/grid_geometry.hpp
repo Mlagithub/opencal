@@ -152,59 +152,69 @@ namespace opencal::domain
             return flat_index(core::LatticeIndex{clamped[0], clamped[1], clamped[2]});
         }
 
-        // ---- 自适应细化（AMR）预留接口 ----
-        // 当前网格只有单一分辨率，层级比例固定为 1；下游需要父子坐标查询时
-        // 统一走这些接口，不另行定义 Parent/Child 坐标类型。任何非 1:1 的
-        // 比例都显式拒绝，避免与运行态等尺度语义静默不一致。
+        // ---- 自适应细化（AMR）接口 ----
+        // 支持动态多层级加密比例（默认 1，可经 set_refinement_ratio 配置为 2^k）。
 
-        static constexpr int refinement_ratio() noexcept
+        int refinement_ratio() const noexcept
         {
-            return 1;
+            return refinement_ratio_;
         }
 
-        static void require_supported_ratio(int ratio)
+        void set_refinement_ratio(int ratio)
         {
-            ASSERT_ENSURE(ratio == refinement_ratio(), ConfigValidationFailed, "GridGeometry",
-                          "only uniform refinement ratio 1:1 is supported, got " +
-                              std::to_string(ratio));
+            ASSERT_ENSURE(ratio >= 1, ConfigValidationFailed, "GridGeometry",
+                          "refinement ratio must be >= 1, got " + std::to_string(ratio));
+            refinement_ratio_ = ratio;
         }
 
-        int parent_coordinate(int child_coordinate, int ratio = refinement_ratio()) const
+        void require_supported_ratio(int ratio) const
         {
-            require_supported_ratio(ratio);
-            return child_coordinate / ratio;
+            ASSERT_ENSURE(ratio >= 1 && ratio <= refinement_ratio_, ConfigValidationFailed,
+                          "GridGeometry",
+                          "refinement ratio " + std::to_string(ratio) +
+                              " exceeds configured ratio " + std::to_string(refinement_ratio_));
+        }
+
+        int parent_coordinate(int child_coordinate, int ratio = 0) const
+        {
+            const int r = ratio > 0 ? ratio : refinement_ratio_;
+            require_supported_ratio(r);
+            return child_coordinate / r;
         }
 
         std::pair<int, int> child_coordinate_range(int parent_coordinate_value,
-                                                   int ratio = refinement_ratio()) const
+                                                   int ratio = 0) const
         {
-            require_supported_ratio(ratio);
-            const int begin = parent_coordinate_value * ratio;
-            return {begin, begin + ratio};
+            const int r = ratio > 0 ? ratio : refinement_ratio_;
+            require_supported_ratio(r);
+            const int begin = parent_coordinate_value * r;
+            return {begin, begin + r};
         }
 
-        core::LatticeIndex parent_cell(const core::LatticeIndex &child_cell,
-                                       int ratio = refinement_ratio()) const
+        core::LatticeIndex parent_cell(const core::LatticeIndex &child_cell, int ratio = 0) const
         {
-            require_supported_ratio(ratio);
-            return core::LatticeIndex{child_cell.x / ratio, child_cell.y / ratio,
-                                      child_cell.z / ratio};
+            const int r = ratio > 0 ? ratio : refinement_ratio_;
+            require_supported_ratio(r);
+            return core::LatticeIndex{child_cell.x / r, child_cell.y / r,
+                                      child_cell.z / r};
         }
 
         core::LatticeBox child_cell_box(const core::LatticeIndex &parent_cell_value,
-                                        int ratio = refinement_ratio()) const
+                                        int ratio = 0) const
         {
-            require_supported_ratio(ratio);
-            return core::LatticeBox{core::LatticeIndex{parent_cell_value.x * ratio,
-                                                       parent_cell_value.y * ratio,
-                                                       parent_cell_value.z * ratio},
-                                    core::LatticeIndex{parent_cell_value.x * ratio + ratio,
-                                                       parent_cell_value.y * ratio + ratio,
-                                                       parent_cell_value.z * ratio + ratio}};
+            const int r = ratio > 0 ? ratio : refinement_ratio_;
+            require_supported_ratio(r);
+            return core::LatticeBox{core::LatticeIndex{parent_cell_value.x * r,
+                                                       parent_cell_value.y * r,
+                                                       parent_cell_value.z * r},
+                                    core::LatticeIndex{parent_cell_value.x * r + r,
+                                                       parent_cell_value.y * r + r,
+                                                       parent_cell_value.z * r + r}};
         }
 
       private:
         core::LatticeBox box_{};
         std::uint8_t periodic_mask_ = 0;
+        int refinement_ratio_ = 1;
     };
 } // namespace opencal::domain

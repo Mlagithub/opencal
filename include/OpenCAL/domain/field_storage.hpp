@@ -115,7 +115,7 @@ namespace opencal::domain
         using storage_t = StorageT;
 
         BasicFieldStorage(core::Index num_nodes, core::Index num_components,
-                          StorageT init = StorageT{}, core::Index align = 1)
+                          StorageT init = StorageT{}, core::Index align = 32)
             : num_nodes_(num_nodes), padded_nodes_(round_up(num_nodes, align)),
               num_components_(num_components), data_(padded_nodes_ * num_components, init)
         {
@@ -184,7 +184,7 @@ namespace opencal::domain
     template <class StorageT>
     std::shared_ptr<BasicFieldStorage<StorageT>> make_field_storage(core::Index num_nodes,
                                                                     core::Index num_components,
-                                                                    core::Index align = 1)
+                                                                    core::Index align = 32)
     {
         return std::make_shared<BasicFieldStorage<StorageT>>(num_nodes, num_components, StorageT{},
                                                              align);

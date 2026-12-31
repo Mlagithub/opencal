@@ -214,16 +214,7 @@ namespace opencal::dynamics
 
         if (representation == RepresentationKind::Moment && backend == BackendKind::Cuda)
         {
-            // Cumulant needs the full cumulant transform chain, which has no GPU
-            // kernel yet; SGS does not change that because the base rule still
-            // has to relax on the device.
-            if (rule_name == "Cumulant")
-            {
-                throw std::invalid_argument(
-                    "Physics.Dynamics: 'Cumulant' has no GPU kernel yet (with or "
-                    "without Physics.Sgs); use BGK or CentralMoment with "
-                    "Execution.Backend=Cuda, or choose CpuSerial/CpuOmp");
-            }
+            // BGK, CentralMoment, and Cumulant are all supported on GPU.
         }
     }
 

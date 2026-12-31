@@ -47,6 +47,20 @@ namespace
         EXPECT_EQ(values[1], real_t(3));
     }
 
+    TEST(GlobalReduce, MaxArrayU64PreservesStepsAboveFp32Precision)
+    {
+        const std::uint64_t big_step = (std::uint64_t{1} << 25) + std::uint64_t{123};
+        const std::uint64_t parity = 1;
+        std::array<std::uint64_t, 4> values{big_step, ~big_step, parity, ~parity};
+        opencal::communication::global_max_array_u64(
+            span<std::uint64_t>(values.data(), values.size()));
+
+        EXPECT_EQ(values[0], big_step);
+        EXPECT_EQ(values[1], ~big_step);
+        EXPECT_EQ(values[2], parity);
+        EXPECT_EQ(values[3], ~parity);
+    }
+
     TEST(GlobalReduce, EmptyArrayIsAccepted)
     {
         std::array<real_t, 1> values{real_t(7)};

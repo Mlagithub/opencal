@@ -63,7 +63,7 @@
 
 // Dynamics — thermal ADE-LBM
 #include "dynamics/multi_distribution/thermal/thermal_bgk.hpp"
-#include "dynamics/multi_distribution/thermal/thermal_boundary.hpp"
+#include "boundaries/pdf/thermal/thermal_boundary.hpp"
 #include "dynamics/multi_distribution/thermal/thermal_equilibrium.hpp"
 #include "dynamics/multi_distribution/thermal/thermal_macroscopic.hpp"
 

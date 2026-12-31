@@ -112,13 +112,23 @@ namespace opencal::pipeline
     {
         const int rank = current_rank();
         std::vector<communication::LevelBlockMeta> local;
-        auto collect = [&](const SimulationAssembly &assembly, int level)
+        auto all_level_zero = [](const SimulationAssembly &assembly)
+        {
+            for (const auto &blk : assembly.blocks)
+            {
+                if (blk.domain().level() != 0)
+                    return false;
+            }
+            return true;
+        };
+        const bool infer_two_levels = all_level_zero(*coarse_) && all_level_zero(*fine_);
+        auto collect = [&](const SimulationAssembly &assembly, int fallback_level)
         {
             for (std::size_t index = 0; index < assembly.blocks.size(); ++index)
             {
                 const auto &blk = assembly.blocks[index];
                 communication::LevelBlockMeta block;
-                block.level = level;
+                block.level = infer_two_levels ? fallback_level : blk.domain().level();
                 block.owner_rank = rank;
                 block.local_index = index;
                 block.domain = blk.domain();

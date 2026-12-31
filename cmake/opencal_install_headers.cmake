@@ -1,5 +1,6 @@
-﻿# Explicit public header installation list. Add new public headers here deliberately.
+# Explicit public header installation list. Add new public headers here deliberately.
 set(OPENCAL_INSTALL_HEADERS
+    include/OpenCAL/OpenCAL.hpp
     include/OpenCAL/backend/cpu_omp.hpp
     include/OpenCAL/backend/cpu_serial.hpp
     include/OpenCAL/backend/cuda_device_buffer.hpp
@@ -13,7 +14,9 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/backend/gpu_cuda.hpp
     include/OpenCAL/backend/gpu_dynamics.hpp
     include/OpenCAL/backend/gpu_hip.hpp
+    include/OpenCAL/backend/gpu_ibm.cuh
     include/OpenCAL/backend/gpu_memory.hpp
+    include/OpenCAL/backend/gpu_shan_chen.cuh
     include/OpenCAL/backend/gpu_sweep.hpp
     include/OpenCAL/backend/gpu_sweep_boundary.hpp
     include/OpenCAL/backend/moment_gpu.hpp
@@ -32,21 +35,15 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/boundaries/moment/moment_boundary_condition.hpp
     include/OpenCAL/boundaries/moment/moment_boundary_projection.hpp
     include/OpenCAL/boundaries/pdf/inlet_outlet/outflow/convective_outflow.hpp
-    include/OpenCAL/boundaries/pdf/inlet_outlet/outflow/gpu_convective_outflow.hpp
-    include/OpenCAL/boundaries/pdf/inlet_outlet/outflow/gpu_zero_gradient.hpp
     include/OpenCAL/boundaries/pdf/inlet_outlet/outflow/zero_gradient.hpp
-    include/OpenCAL/boundaries/pdf/inlet_outlet/pressure_bc/gpu_anti_bounce_back.hpp
     include/OpenCAL/boundaries/pdf/inlet_outlet/pressure_bc/pressure_outlet.hpp
-    include/OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/gpu_equilibrium_inlet.hpp
-    include/OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/gpu_nee_inlet.hpp
     include/OpenCAL/boundaries/pdf/inlet_outlet/velocity_inlet/nee.hpp
     include/OpenCAL/boundaries/pdf/pdf_boundary_context.hpp
     include/OpenCAL/boundaries/pdf/pdf_boundary_projector.hpp
+    include/OpenCAL/boundaries/pdf/thermal/thermal_boundary.hpp
     include/OpenCAL/boundaries/pdf/wall/bounce_back.hpp
     include/OpenCAL/boundaries/pdf/wall/bounce_back_op.hpp
     include/OpenCAL/boundaries/pdf/wall/curved_wall.hpp
-    include/OpenCAL/boundaries/pdf/wall/gpu_bounce_back.hpp
-    include/OpenCAL/boundaries/pdf/wall/gpu_moving_wall.hpp
     include/OpenCAL/boundaries/pdf/wall/interpolated_bb.hpp
     include/OpenCAL/boundaries/pdf/wall/moving_wall.hpp
     include/OpenCAL/boundaries/pdf/wall/moving_wall_op.hpp
@@ -88,6 +85,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/lattice_slot.hpp
     include/OpenCAL/core/math/tensor.hpp
     include/OpenCAL/core/math/vector.hpp
+    include/OpenCAL/core/performance_timer.hpp
     include/OpenCAL/core/registry.hpp
     include/OpenCAL/core/run_status.hpp
     include/OpenCAL/core/safety_guards.hpp
@@ -96,6 +94,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/stability_mask.hpp
     include/OpenCAL/core/static_for.hpp
     include/OpenCAL/core/step_context.hpp
+    include/OpenCAL/core/time_step_manager.hpp
     include/OpenCAL/core/timer.hpp
     include/OpenCAL/core/types.hpp
     include/OpenCAL/core/unit_conversion.hpp
@@ -113,6 +112,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/domain/cache_blocking.hpp
     include/OpenCAL/domain/decomposition_topology.hpp
     include/OpenCAL/domain/domain_decomposer.hpp
+    include/OpenCAL/domain/dynamic_cell_mask.hpp
     include/OpenCAL/domain/field_storage.hpp
     include/OpenCAL/domain/flag_field.hpp
     include/OpenCAL/domain/force_accumulator.hpp
@@ -123,6 +123,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/domain/link_table.hpp
     include/OpenCAL/domain/macro_field_view.hpp
     include/OpenCAL/domain/neighbor_offsets.hpp
+    include/OpenCAL/domain/octree_forest.hpp
     include/OpenCAL/domain/storage_codec.hpp
     include/OpenCAL/dynamics/bgk_param_interface.hpp
     include/OpenCAL/dynamics/capability_table.hpp
@@ -142,14 +143,14 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/dynamics/equilibrium.hpp
     include/OpenCAL/dynamics/force/guo_force.hpp
     include/OpenCAL/dynamics/force/velocity_shift.hpp
+    include/OpenCAL/dynamics/ibm/ibm_sweep.hpp
+    include/OpenCAL/dynamics/ibm/multi_direct_forcing.hpp
     include/OpenCAL/dynamics/macroscopic.hpp
     include/OpenCAL/dynamics/material_property.hpp
     include/OpenCAL/dynamics/moment_collision_operator.hpp
     include/OpenCAL/dynamics/moment_math.hpp
-    include/OpenCAL/dynamics/noneq_stress.hpp
     include/OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp
     include/OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp
-    include/OpenCAL/dynamics/multi_distribution/thermal/thermal_boundary.hpp
     include/OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp
     include/OpenCAL/dynamics/multi_distribution/thermal/thermal_macroscopic.hpp
     include/OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp
@@ -161,6 +162,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp
     include/OpenCAL/dynamics/multiphase/shan_chen/eos.hpp
     include/OpenCAL/dynamics/multiphase/shan_chen/shan_chen_force_sweep.hpp
+    include/OpenCAL/dynamics/noneq_stress.hpp
     include/OpenCAL/dynamics/pdf_collision_config.hpp
     include/OpenCAL/dynamics/pdf_collision_operator.hpp
     include/OpenCAL/dynamics/physics_config.hpp
@@ -198,6 +200,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/interfaces/IStepScheme.hpp
     include/OpenCAL/interfaces/ISweep.hpp
     include/OpenCAL/interfaces/ISweepHost.hpp
+    include/OpenCAL/io/ICheckpointCodec.hpp
     include/OpenCAL/io/artifact.hpp
     include/OpenCAL/io/async_export.hpp
     include/OpenCAL/io/atomic_file.hpp
@@ -209,7 +212,6 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/io/crash_dump.hpp
     include/OpenCAL/io/export_sink.hpp
     include/OpenCAL/io/exporter.hpp
-    include/OpenCAL/io/ICheckpointCodec.hpp
     include/OpenCAL/io/logger.hpp
     include/OpenCAL/io/moment/checkpoint.hpp
     include/OpenCAL/io/moment/field_names.hpp
@@ -251,7 +253,6 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/observers/step_tagged_snapshot.hpp
     include/OpenCAL/observers/strouhal_number.hpp
     include/OpenCAL/observers/time_averaged_field.hpp
-    include/OpenCAL/OpenCAL.hpp
     include/OpenCAL/physics/IPhysicsModel.hpp
     include/OpenCAL/physics/isothermal_flow.hpp
     include/OpenCAL/physics/model_definition.hpp
@@ -270,14 +271,14 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/pipeline/moment/halo_pack_moment.hpp
     include/OpenCAL/pipeline/moment/moment_block_projector.hpp
     include/OpenCAL/pipeline/moment/moment_halo_exchange.hpp
-    include/OpenCAL/pipeline/pdf/gpu_halo_codec.hpp
-    include/OpenCAL/pipeline/pdf/halo_pack_cpu.hpp
-    include/OpenCAL/pipeline/pdf/halo_pack_pdf.hpp
-    include/OpenCAL/pipeline/pdf/pdf_level_transfer.hpp
-    include/OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp
     include/OpenCAL/pipeline/moment/moment_observation_services.hpp
     include/OpenCAL/pipeline/moment_block.hpp
     include/OpenCAL/pipeline/observation.hpp
+    include/OpenCAL/pipeline/pdf/gpu_halo_codec.hpp
+    include/OpenCAL/pipeline/pdf/halo_pack_cpu.hpp
+    include/OpenCAL/pipeline/pdf/halo_pack_pdf.hpp
+    include/OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp
+    include/OpenCAL/pipeline/pdf/pdf_level_transfer.hpp
     include/OpenCAL/pipeline/performance_timer.hpp
     include/OpenCAL/pipeline/representation_capabilities.hpp
     include/OpenCAL/pipeline/scheme_registry.hpp
@@ -309,4 +310,5 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/representation/state_layer.hpp
     include/OpenCAL/scheme/moment_scheme.hpp
     include/OpenCAL/scheme/pdf_scheme.hpp
+    include/OpenCAL/scheme/pdf_scheme_factory.hpp
 )

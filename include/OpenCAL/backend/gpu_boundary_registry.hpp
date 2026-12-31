@@ -44,6 +44,7 @@ namespace opencal::backend
         const core::real_t
             *d_spatial_field; // ★ reserved: per-node spatially-varying field (nullptr for now)
         int parity;
+        core::Index step = 0;
         // 本块拓扑：壁面扫部查邻居要按周期轴回绕，与宿主的 BlockDomain 同义。
         core::Index nx = 1;
         core::Index ny = 1;

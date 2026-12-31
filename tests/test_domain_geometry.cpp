@@ -356,7 +356,7 @@ namespace
     TEST(GridGeometry, AmrReservedParentChildQueries)
     {
         const domain::GridGeometry grid(8, 8, 8);
-        EXPECT_EQ(domain::GridGeometry::refinement_ratio(), 1);
+        EXPECT_EQ(grid.refinement_ratio(), 1);
         EXPECT_EQ(grid.parent_coordinate(5), 5);
         const auto range = grid.child_coordinate_range(5);
         EXPECT_EQ(range.first, 5);

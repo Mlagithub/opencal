@@ -104,6 +104,7 @@ namespace opencal::backend
         core::real_t wall_psi;
         core::real_t gravity;
         int gravity_dir;
+        core::Index force_stride = 0; // padded stride for d_force (0 defaults to node_count)
     };
 
     /// SGS Smagorinsky device parameters.
@@ -148,8 +149,15 @@ namespace opencal::backend
     /// VelocityInlet (NEE) device parameters.
     struct DeviceNeeInletParams
     {
-        core::real_t u[3];           // target velocity
-        core::Index interior_offset; // signed offset from inlet to interior fluid cell
+        core::real_t u[3];            // target velocity
+        core::Index nx;               // block extent X
+        core::Index ny;               // block extent Y
+        core::Index nz;               // block extent Z
+        core::LatticeIndex direction; // unit step from inlet to interior fluid cell
+        bool per_x;
+        bool per_y;
+        bool per_z;
+        int ramp_steps = 0; // cosine ramp steps matching CPU nee.hpp
     };
 
     /// ZeroGradientOutlet device parameters.  The donor cell sits one node inside

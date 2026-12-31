@@ -60,6 +60,7 @@ namespace opencal::backend
     {
         Bgk,
         CentralMoment,
+        Cumulant,
     };
 
     /// 设备侧亚格子模型。与碰撞规则正交，由内核模板选择具体分支，None 时

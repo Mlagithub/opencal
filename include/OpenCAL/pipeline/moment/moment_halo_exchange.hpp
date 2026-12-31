@@ -219,6 +219,16 @@ namespace opencal::pipeline::moment
             {
             }
 
+            ~MomentHaloCodec() override
+            {
+                if (peer_scratch_ != nullptr)
+                {
+                    free_device_buffer(peer_scratch_);
+                    peer_scratch_ = nullptr;
+                    peer_scratch_bytes_ = 0;
+                }
+            }
+
             void set_device(scheme::IMomentDeviceHalo *device) const
             {
                 device_ = device;
@@ -323,11 +333,48 @@ namespace opencal::pipeline::moment
                                                   static_cast<index_t>(nodes.size()), device_in);
             }
 
+            bool copy_to_peer_device(core::span<const core::Index> source_nodes,
+                                     core::span<const core::Index> destination_nodes,
+                                     communication::IHaloCodec &destination_codec,
+                                     int parity) const override
+            {
+                auto *peer = dynamic_cast<MomentHaloCodec *>(&destination_codec);
+                if (peer == nullptr || device_ == nullptr || peer->device_ != device_ ||
+                    !device_->supports_device_buffers())
+                    return false;
+                if (source_nodes.empty())
+                    return true;
+                const std::size_t bytes =
+                    source_nodes.size() * pack_t::payload_size * sizeof(core::real_t);
+                if (bytes > peer_scratch_bytes_)
+                {
+                    if (peer_scratch_ != nullptr)
+                        free_device_buffer(peer_scratch_);
+                    peer_scratch_ = allocate_device_buffer(bytes);
+                    if (peer_scratch_ == nullptr)
+                    {
+                        peer_scratch_bytes_ = 0;
+                        return false;
+                    }
+                    peer_scratch_bytes_ = bytes;
+                }
+                pack_device(source_nodes, static_cast<core::real_t *>(peer_scratch_), parity);
+                // Each Moment block uses its own halo stream; sync so destination
+                // reads completed pack data and peer_scratch_ is safe to reuse.
+                device_->synchronize_halo_streams();
+                peer->unpack_device(destination_nodes,
+                                    static_cast<const core::real_t *>(peer_scratch_), parity);
+                device_->synchronize_halo_streams();
+                return true;
+            }
+
           private:
             std::size_t block_index_ = 0;
             block_t *block_ = nullptr;
             mutable scheme::IMomentDeviceHalo *device_ = nullptr;
             mutable scheme::IMomentDeviceHalo *allocation_device_ = nullptr;
+            mutable void *peer_scratch_ = nullptr;
+            mutable std::size_t peer_scratch_bytes_ = 0;
         };
 
         void validate_exchange_blocks(const std::vector<std::unique_ptr<block_t>> &blocks) const

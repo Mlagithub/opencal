@@ -205,4 +205,67 @@ namespace opencal::domain
         std::unordered_map<BlockId, OctreeNodeKey, BlockIdHash> id_to_key_;
     };
 
+    /// Transport-agnostic block payload migration helper executing a
+    /// `MigrationPlan` produced by `OctreeForest::rebalance_sfc`.
+    /// Same-rank moves are skipped (data stays in place); cross-rank moves
+    /// invoke the supplied P2P send/recv callbacks.
+    template <typename PayloadT>
+    inline std::size_t migrate_block_payloads(
+        const MigrationPlan &plan, int my_rank,
+        std::unordered_map<BlockId, PayloadT, BlockIdHash> &local_payloads,
+        const std::function<void(int dst_rank, BlockId id, const PayloadT &payload)> &send_fn,
+        const std::function<PayloadT(int src_rank, BlockId id)> &recv_fn)
+    {
+        std::size_t transferred = 0;
+        for (const auto &move : plan.moves)
+        {
+            if (move.source_rank == move.destination_rank)
+                continue;
+            if (move.source_rank == my_rank)
+            {
+                auto it = local_payloads.find(move.block_id);
+                if (it != local_payloads.end())
+                {
+                    send_fn(move.destination_rank, move.block_id, it->second);
+                    local_payloads.erase(it);
+                    ++transferred;
+                }
+            }
+            else if (move.destination_rank == my_rank)
+            {
+                local_payloads.emplace(move.block_id, recv_fn(move.source_rank, move.block_id));
+                ++transferred;
+            }
+        }
+        return transferred;
+    }
+
+    /// Materialize the SFC-ordered leaves of an `OctreeForest` into a
+    /// `BlockForest`-like container with per-block AMR level metadata.
+    /// `add_block_fn(BlockId id, int level, int ox, int oy, int oz, int nx, int ny, int nz)`
+    /// receives each leaf's logical extents scaled to the leaf's level (ratio 2).
+    template <typename AddBlockFn>
+    inline std::size_t materialize_octree_leaves(const OctreeForest &forest, int root_block_nx,
+                                                 int root_block_ny, int root_block_nz,
+                                                 AddBlockFn &&add_block_fn, int owner_rank = -1)
+    {
+        std::size_t added = 0;
+        for (const auto &key : forest.sfc_ordered_leaves())
+        {
+            const auto *leaf = forest.find(key);
+            if (!leaf)
+                continue;
+            if (owner_rank >= 0 && leaf->rank != owner_rank)
+                continue;
+            const int lvl = static_cast<int>(key.level);
+            const int ox = static_cast<int>(key.x) * root_block_nx;
+            const int oy = static_cast<int>(key.y) * root_block_ny;
+            const int oz = forest.dimension() >= 3 ? static_cast<int>(key.z) * root_block_nz : 0;
+            add_block_fn(leaf->block_id, lvl, ox, oy, oz, root_block_nx, root_block_ny,
+                         forest.dimension() >= 3 ? root_block_nz : 1);
+            ++added;
+        }
+        return added;
+    }
+
 } // namespace opencal::domain

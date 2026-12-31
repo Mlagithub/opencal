@@ -164,7 +164,7 @@ namespace opencal::backend
         {
             PinnedMemoryGuard g;
             g.ptr = static_cast<void *>(fs.data());
-            g.bytes = static_cast<std::size_t>(fs.num_nodes()) *
+            g.bytes = static_cast<std::size_t>(fs.padded_nodes()) *
                       static_cast<std::size_t>(fs.num_components()) * sizeof(core::real_t);
             if (g.ptr && g.bytes > 0)
             {
@@ -175,6 +175,7 @@ namespace opencal::backend
                 }
                 else if (err == cudaErrorInvalidValue)
                 {
+                    cudaGetLastError();
                     // WSL2 / Windows: memory type not pinnable → fall back silently
                     OPENCAL_DEBUG("cudaHostRegister: memory type not pinnable "
                                   "(bytes=",

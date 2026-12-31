@@ -104,14 +104,15 @@ namespace opencal::domain
                 EXPECT_LE(ordered[i - 1].morton_code(), ordered[i].morton_code());
 
             // Non-uniform weights across 4 ranks: expect imbalance < 10%.
-            const auto plan = forest.rebalance_sfc(4, [](const OctreeNodeKey &k)
-                                                   { return k.level == 0 ? 1.0 : 1.0; });
+            auto non_uniform_weight = [](const OctreeNodeKey &k)
+            { return k.level == 0 ? 1.0 : 2.0; };
+            const auto plan = forest.rebalance_sfc(4, non_uniform_weight);
             EXPECT_EQ(plan.rank_loads.size(), 4u);
             EXPECT_LT(plan.imbalance_ratio, 0.10);
             EXPECT_FALSE(plan.moves.empty());
 
             // Second rebalance with identical weights yields zero migrations.
-            const auto stable = forest.rebalance_sfc(4, [](const OctreeNodeKey &) { return 1.0; });
+            const auto stable = forest.rebalance_sfc(4, non_uniform_weight);
             EXPECT_TRUE(stable.moves.empty());
         }
 
@@ -133,6 +134,67 @@ namespace opencal::domain
             ASSERT_NE(forest.get_block(10), nullptr);
             ASSERT_NE(forest.get_block(30), nullptr);
             EXPECT_FALSE(forest.remove_block(20));
+        }
+
+        TEST(OctreeForest, MigratesBlockPayloadsAccordingToSfcPlan)
+        {
+            OctreeForest forest(/*dimension=*/2, /*root_nx=*/4, /*root_ny=*/4);
+            const auto plan = forest.rebalance_sfc(2, [](const OctreeNodeKey &) { return 1.0; });
+            ASSERT_FALSE(plan.moves.empty());
+
+            // Simulate two ranks using in-memory P2P queues.
+            std::unordered_map<BlockId, std::vector<double>, BlockIdHash> rank0;
+            std::unordered_map<BlockId, std::vector<double>, BlockIdHash> rank1;
+            std::unordered_map<std::uint64_t, std::vector<double>> wire;
+
+            for (const auto &key : forest.sfc_ordered_leaves())
+            {
+                const auto *leaf = forest.find(key);
+                ASSERT_NE(leaf, nullptr);
+                // All leaves initially lived on rank 0 before rebalance.
+                rank0.emplace(leaf->block_id,
+                              std::vector<double>{static_cast<double>(leaf->block_id.value()), 42.0});
+            }
+
+            auto send_fn = [&](int /*dst*/, BlockId id, const std::vector<double> &payload)
+            { wire[id.value()] = payload; };
+            auto recv_fn = [&](int /*src*/, BlockId id) -> std::vector<double>
+            { return wire.at(id.value()); };
+
+            const std::size_t sent =
+                migrate_block_payloads<std::vector<double>>(plan, 0, rank0, send_fn, recv_fn);
+            const std::size_t recvd =
+                migrate_block_payloads<std::vector<double>>(plan, 1, rank1, send_fn, recv_fn);
+            EXPECT_EQ(sent, recvd);
+            EXPECT_EQ(rank0.size() + rank1.size(), forest.num_leaves());
+            for (const auto &[id, payload] : rank1)
+            {
+                EXPECT_DOUBLE_EQ(payload[0], static_cast<double>(id.value()));
+                EXPECT_DOUBLE_EQ(payload[1], 42.0);
+            }
+        }
+
+        TEST(OctreeForest, MaterializesLeavesWithLevelMetadata)
+        {
+            OctreeForest forest(3, 1, 1, 1);
+            const OctreeNodeKey root{0, 0, 0, 0, 0};
+            forest.refine_leaf(root);
+            const auto c0 = root.child(0, 3);
+            ASSERT_TRUE(forest.refine_leaf(c0));
+
+            int max_level = 0;
+            std::size_t count = materialize_octree_leaves(
+                forest, 16, 16, 16,
+                [&](BlockId /*id*/, int level, int /*ox*/, int /*oy*/, int /*oz*/, int nx, int ny,
+                    int nz)
+                {
+                    max_level = std::max(max_level, level);
+                    EXPECT_EQ(nx, 16);
+                    EXPECT_EQ(ny, 16);
+                    EXPECT_EQ(nz, 16);
+                });
+            EXPECT_EQ(count, forest.num_leaves());
+            EXPECT_EQ(max_level, 2);
         }
     } // namespace
 } // namespace opencal::domain

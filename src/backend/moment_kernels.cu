@@ -32,6 +32,7 @@
 #include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/dynamics/moment_math.hpp>
 #include <OpenCAL/dynamics/rules/central_moment_rule.hpp>
+#include <OpenCAL/dynamics/rules/cumulant_rule.hpp>
 #include <OpenCAL/dynamics/rules/force_rule.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
@@ -298,15 +299,19 @@ namespace opencal::backend
                 }
             }
 
-            // 松弛：BGK 与 CentralMoment 都走宿主同一份规则函数。
+            // 松弛：BGK、CentralMoment 与 Cumulant 都走宿主同一份规则函数。
             real_t relaxed[NPI];
             if constexpr (KIND == MomentGpuCollision::Bgk)
             {
                 dynamics::rules::relax_pi<Lattice>(pi, omega_node, relaxed);
             }
-            else
+            else if constexpr (KIND == MomentGpuCollision::CentralMoment)
             {
                 dynamics::rules::central_moment::relax_pi<Lattice>(pi, omega_node, relaxed);
+            }
+            else
+            {
+                dynamics::rules::cumulant::relax_pi<Lattice>(pi, omega_node, relaxed);
             }
 
             omega_eff[n] = omega_node;
@@ -1326,11 +1331,14 @@ namespace opencal::backend
                     sgs_name = "Smagorinsky";
                 else if (cfg_.sgs == MomentGpuSgs::Wale)
                     sgs_name = "Wale";
-                std::string label =
-                    "GPU moment q=" + std::to_string(cfg_.q) +
-                    " order=" + std::to_string(cfg_.reconstruction_order) + " collision=" +
-                    (cfg_.collision == MomentGpuCollision::Bgk ? "BGK" : "CentralMoment") +
-                    " sgs=" + sgs_name;
+                const char *coll_name = "BGK";
+                if (cfg_.collision == MomentGpuCollision::CentralMoment)
+                    coll_name = "CentralMoment";
+                else if (cfg_.collision == MomentGpuCollision::Cumulant)
+                    coll_name = "Cumulant";
+                std::string label = "GPU moment q=" + std::to_string(cfg_.q) +
+                                    " order=" + std::to_string(cfg_.reconstruction_order) +
+                                    " collision=" + coll_name + " sgs=" + sgs_name;
                 label_ = std::move(label);
             }
 
@@ -1343,6 +1351,10 @@ namespace opencal::backend
                         cudaFree(entry.second);
                 }
                 halo_nodes_cache_.clear();
+                if (h_halo_send_pinned_)
+                    cudaFreeHost(h_halo_send_pinned_);
+                if (h_halo_recv_pinned_)
+                    cudaFreeHost(h_halo_recv_pinned_);
                 if (diverge_event_)
                     cudaEventDestroy(diverge_event_);
                 if (diverge_host_)
@@ -1422,6 +1434,20 @@ namespace opencal::backend
 
             void download_next() override
             {
+                // Poll any completed prior async divergence readback without blocking.
+                if (diverge_in_flight_ && diverge_event_ &&
+                    cudaEventQuery(diverge_event_) == cudaSuccess)
+                {
+                    diverge_in_flight_ = false;
+                    diverged_ = *diverge_host_;
+                    if (diverged_ != 0)
+                    {
+                        copy_d2h(macro_[parity_ ^ 1], host_.macro[parity_ ^ 1], cfg_.n_macro);
+                        copy_d2h(pi_[parity_ ^ 1], host_.pi[parity_ ^ 1], cfg_.n_pi);
+                        return;
+                    }
+                }
+
                 ++steps_in_stability_window_;
                 const bool check_stability = steps_in_stability_window_ >= stability_interval_;
                 const bool need_wall_force =
@@ -1440,10 +1466,29 @@ namespace opencal::backend
                     return;
 
                 steps_in_stability_window_ = 0;
+                if (diverge_in_flight_)
+                {
+                    cuda_ok(cudaEventSynchronize(diverge_event_), "diverge event sync");
+                    diverge_in_flight_ = false;
+                    diverged_ = *diverge_host_;
+                    if (diverged_ != 0)
+                    {
+                        copy_d2h(macro_[parity_ ^ 1], host_.macro[parity_ ^ 1], cfg_.n_macro);
+                        copy_d2h(pi_[parity_ ^ 1], host_.pi[parity_ ^ 1], cfg_.n_pi);
+                        return;
+                    }
+                }
+
                 cuda_ok(cudaMemcpyAsync(diverge_host_, diverge_, sizeof(int),
                                         cudaMemcpyDeviceToHost, stream_),
                         "diverge flag read");
                 cuda_ok(cudaEventRecord(diverge_event_, stream_), "diverge event record");
+                if (stability_interval_ > 1)
+                {
+                    diverge_in_flight_ = true;
+                    return;
+                }
+
                 cuda_ok(cudaEventSynchronize(diverge_event_), "diverge event sync");
                 const int flag = *diverge_host_;
                 diverged_ = flag;
@@ -1551,13 +1596,14 @@ namespace opencal::backend
                 const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
                 dispatch_halo_pack(d_nodes, count, static_cast<real_t *>(halo_values_.data()),
                                    halo_.stream());
-                cuda_ok(cudaMemcpyAsync(buffer, halo_values_.data(),
-                                        static_cast<std::size_t>(count) *
-                                            static_cast<std::size_t>(cfg_.halo_payload) *
-                                            sizeof(real_t),
+                const std::size_t bytes = static_cast<std::size_t>(count) *
+                                          static_cast<std::size_t>(cfg_.halo_payload) *
+                                          sizeof(real_t);
+                cuda_ok(cudaMemcpyAsync(h_halo_send_pinned_, halo_values_.data(), bytes,
                                         cudaMemcpyDeviceToHost, halo_.stream()),
                         "halo pack download");
                 cuda_ok(cudaStreamSynchronize(halo_.stream()), "halo pack sync");
+                std::memcpy(buffer, h_halo_send_pinned_, bytes);
             }
 
             /// 把收到的 halo 载荷写进 ghost 节点的当前层与内核缓存，并刷新三阶缓存。
@@ -1572,15 +1618,17 @@ namespace opencal::backend
                 halo_.record_compute_done(stream_);
                 halo_.halo_wait_compute();
                 const Index *d_nodes = cached_halo_nodes(nodes, count, halo_.stream());
-                cuda_ok(cudaMemcpyAsync(halo_values_.data(), buffer,
-                                        static_cast<std::size_t>(count) *
-                                            static_cast<std::size_t>(cfg_.halo_payload) *
-                                            sizeof(real_t),
+                const std::size_t bytes = static_cast<std::size_t>(count) *
+                                          static_cast<std::size_t>(cfg_.halo_payload) *
+                                          sizeof(real_t);
+                std::memcpy(h_halo_recv_pinned_, buffer, bytes);
+                cuda_ok(cudaMemcpyAsync(halo_values_.data(), h_halo_recv_pinned_, bytes,
                                         cudaMemcpyHostToDevice, halo_.stream()),
                         "halo payload upload");
                 dispatch_halo_unpack(d_nodes, count,
                                      static_cast<const real_t *>(halo_values_.data()),
                                      halo_.stream());
+                cuda_ok(cudaStreamSynchronize(halo_.stream()), "halo unpack pinned sync");
                 halo_.record_halo_done();
                 halo_.compute_wait_halo(stream_);
             }
@@ -1693,6 +1741,22 @@ namespace opencal::backend
                                                 sizeof(real_t);
                 if (halo_values_.bytes() < value_bytes)
                     halo_values_.reset(value_bytes);
+                if (halo_pinned_bytes_ < value_bytes)
+                {
+                    if (h_halo_send_pinned_)
+                        cudaFreeHost(h_halo_send_pinned_);
+                    if (h_halo_recv_pinned_)
+                        cudaFreeHost(h_halo_recv_pinned_);
+                    h_halo_send_pinned_ = nullptr;
+                    h_halo_recv_pinned_ = nullptr;
+                    cuda_ok(cudaHostAlloc(reinterpret_cast<void **>(&h_halo_send_pinned_),
+                                          value_bytes, cudaHostAllocDefault),
+                            "allocate moment pinned halo send buffer");
+                    cuda_ok(cudaHostAlloc(reinterpret_cast<void **>(&h_halo_recv_pinned_),
+                                          value_bytes, cudaHostAllocDefault),
+                            "allocate moment pinned halo recv buffer");
+                    halo_pinned_bytes_ = value_bytes;
+                }
             }
 
             void copy_h2d(const real_t *src, DeviceBuffer &dst, int comps)
@@ -1739,8 +1803,11 @@ namespace opencal::backend
                     if (cfg_.collision == MomentGpuCollision::Bgk)
                         launch_collide_one<Lattice, MomentGpuCollision::Bgk, SGS, ORDER3,
                                            HAS_SOLID>(blocks);
-                    else
+                    else if (cfg_.collision == MomentGpuCollision::CentralMoment)
                         launch_collide_one<Lattice, MomentGpuCollision::CentralMoment, SGS, ORDER3,
+                                           HAS_SOLID>(blocks);
+                    else
+                        launch_collide_one<Lattice, MomentGpuCollision::Cumulant, SGS, ORDER3,
                                            HAS_SOLID>(blocks);
                 };
                 switch (cfg_.sgs)
@@ -2184,6 +2251,9 @@ namespace opencal::backend
 
             std::unordered_map<HaloNodesKey, Index *, HaloNodesKeyHash> halo_nodes_cache_;
             DeviceRaw halo_values_;
+            real_t *h_halo_send_pinned_ = nullptr;
+            real_t *h_halo_recv_pinned_ = nullptr;
+            std::size_t halo_pinned_bytes_ = 0;
             DeviceRaw wall_links_;
             DeviceRaw wall_nodes_data_;
             DeviceRaw wall_offsets_;
@@ -2211,6 +2281,7 @@ namespace opencal::backend
             cudaEvent_t diverge_event_ = nullptr;
             core::Index stability_interval_ = 1;
             core::Index steps_in_stability_window_ = 0;
+            bool diverge_in_flight_ = false;
             cudaStream_t stream_ = nullptr;
             communication::GpuHaloStream halo_;
             int parity_ = 0;

@@ -36,10 +36,13 @@ TEST(StoragePrecision, DefaultLayoutStride)
 {
     domain::FieldStorage s(10, 3, 1.5);
     EXPECT_EQ(s.num_nodes(), 10u);
-    EXPECT_EQ(s.padded_nodes(), 10u); // align == 1 keeps stride == num_nodes
+    EXPECT_EQ(s.padded_nodes(), 32u); // default align == 32 for SIMD/Warp alignment
     EXPECT_EQ(s.num_components(), 3u);
-    EXPECT_EQ(static_cast<core::Index>(s.component(1) - s.data()), 10u);
+    EXPECT_EQ(static_cast<core::Index>(s.component(1) - s.data()), 32u);
     EXPECT_DOUBLE_EQ(s.component(1)[0], 1.5);
+
+    domain::FieldStorage unpadded(10, 3, 1.5, /*align=*/1);
+    EXPECT_EQ(unpadded.padded_nodes(), 10u);
 }
 
 TEST(StoragePrecision, AlignedPadding)

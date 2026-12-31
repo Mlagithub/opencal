@@ -175,14 +175,11 @@ Execution:
         EXPECT_TRUE(outcome.ok) << outcome.error;
     }
 
-    TEST(MomentSgsAssembly, RejectsCumulantWithCudaBackendAndSgs)
+    TEST(MomentSgsAssembly, AcceptsCumulantWithCudaBackendAndSgs)
     {
         const InitOutcome outcome =
             try_init(moment_config("Smagorinsky", "Cumulant", "Cuda"), "cumulant_cuda");
-        EXPECT_FALSE(outcome.ok);
-        EXPECT_NE(outcome.error.find("Cumulant"), std::string::npos) << outcome.error;
-        EXPECT_NE(outcome.error.find("Physics.Sgs"), std::string::npos) << outcome.error;
-        EXPECT_NE(outcome.error.find("Cuda"), std::string::npos) << outcome.error;
+        EXPECT_TRUE(outcome.ok) << outcome.error;
     }
 
     TEST(MomentSgsAssembly, RejectsConflictingAliasAndExplicitSgs)

@@ -215,11 +215,10 @@ namespace opencal
                                              BackendKind::Cuda))
                             << "Cuda " << std::string(lattice_name(lattice)) << " / " << base
                             << " + " << wrapper;
-                        // The Moment GPU path accepts BGK/CentralMoment with a wrapper;
-                        // Cumulant stays CPU-only because it has no GPU kernel.
+                        // The Moment GPU path accepts BGK/CentralMoment/Cumulant with a wrapper.
                         EXPECT_EQ(accepts(RepresentationKind::Moment, lattice, base, wrapper,
                                           BackendKind::Cuda),
-                                  moment_sgs_layered_on(base, lattice) && base != "Cumulant")
+                                  moment_sgs_layered_on(base, lattice))
                             << "Cuda " << std::string(lattice_name(lattice)) << " / " << base
                             << " + " << wrapper;
                     }
@@ -258,19 +257,19 @@ namespace opencal
             }
             EXPECT_TRUE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK", "None",
                                 BackendKind::Cuda));
-            // Moment 的 BGK / CentralMoment 走设备内核，Cumulant 仍被拒绝。
+            // Moment 的 BGK / CentralMoment / Cumulant 均走设备内核。
             EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D2Q9, "BGK", "None",
                                 BackendKind::Cuda));
             EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "CentralMoment",
                                 "None", BackendKind::Cuda));
-            EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant", "None",
-                                 BackendKind::Cuda));
+            EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant", "None",
+                                BackendKind::Cuda));
             EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "BGK", "Smagorinsky",
                                 BackendKind::Cuda));
             EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "CentralMoment",
                                 "Wale", BackendKind::Cuda));
-            EXPECT_FALSE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
-                                 "Smagorinsky", BackendKind::Cuda));
+            EXPECT_TRUE(accepts(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
+                                "Smagorinsky", BackendKind::Cuda));
             EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK", "Smagorinsky",
                                  BackendKind::Cuda));
             EXPECT_FALSE(accepts(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK", "None",
@@ -299,9 +298,9 @@ namespace opencal
                                 static_cast<BackendKind>(99))
                           .find("Execution.Backend"),
                       std::string::npos);
-            EXPECT_NE(rejection(RepresentationKind::Moment, LatticeTag::D3Q19, "Cumulant",
-                                "Smagorinsky", BackendKind::Cuda)
-                          .find("Physics.Dynamics"),
+            EXPECT_NE(rejection(RepresentationKind::Pdf, LatticeTag::D2Q9, "BGK", "Smagorinsky",
+                                BackendKind::Cuda)
+                          .find("Physics.Sgs"),
                       std::string::npos);
             EXPECT_NE(rejection(RepresentationKind::Moment, LatticeTag::D2Q9, "Cumulant", "Wale",
                                 BackendKind::CpuSerial)
