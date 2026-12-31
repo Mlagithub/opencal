@@ -37,6 +37,8 @@ namespace opencal::observers
             return probe_idx_;
         }
 
+        core::SamplingRequest sampling_request() const override;
+
       protected:
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 

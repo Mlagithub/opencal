@@ -1,6 +1,7 @@
 #pragma once
 
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/step_context.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <cstddef>
@@ -72,8 +73,8 @@ namespace opencal::core
 
         virtual const StepSchedule &schedule() const = 0;
 
-        /// Executes one logical stage. Stages without a node range receive an empty span.
-        virtual void execute(StepStage stage, core::span<const core::Index> nodes, int parity) = 0;
+        /// Executes one logical stage with the step clock, level and optional tile range.
+        virtual void execute(StepStage stage, const StepContext &context) = 0;
 
         /// Whether the most recently executed schedule committed a step.
         ///

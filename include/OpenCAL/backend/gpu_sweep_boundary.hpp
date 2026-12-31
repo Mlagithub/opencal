@@ -43,13 +43,17 @@ namespace opencal::backend
 
         GpuBoundarySweep() = default;
 
-        /// Register a boundary operation.
-        /// @param launcher  Callback that launches one GPU boundary kernel.
-        /// @param stream    CUDA stream to launch on (owned by DeviceAssembly).
+        /// Bind the compute stream shared by all boundary kernels on this rank's device.
+        void set_stream(void *stream)
+        {
+            stream_ = stream;
+        }
+
+        /// Register a boundary operation on the rank's compute stream.
         void add_boundary(BoundaryLauncher launcher, void *stream)
         {
+            stream_ = stream;
             launchers_.push_back(std::move(launcher));
-            streams_.push_back(stream);
         }
 
         /// Number of registered boundary operations.
@@ -60,13 +64,13 @@ namespace opencal::backend
 
         // ── ISweep ──────────────────────────────────────────────────────────
 
-        void execute(int parity, core::Index /*step*/) override
+        void execute(const core::StepContext &context) override
         {
             // Clear any stale error from previous launches before dispatching.
             cudaGetLastError();
             for (std::size_t i = 0; i < launchers_.size(); ++i)
             {
-                launchers_[i](parity, streams_[i]);
+                launchers_[i](context.parity, stream_);
                 // Check launch error immediately so we know which op failed.
                 cudaError_t launch_err = cudaGetLastError();
                 if (launch_err != cudaSuccess)
@@ -82,7 +86,7 @@ namespace opencal::backend
 
       private:
         std::vector<BoundaryLauncher> launchers_;
-        std::vector<void *> streams_;
+        void *stream_ = nullptr;
     };
 
 } // namespace opencal::backend

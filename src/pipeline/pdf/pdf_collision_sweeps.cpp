@@ -142,43 +142,69 @@ namespace opencal
 
                     if (partition && !fluid_all.empty())
                     {
+                        auto kind = BackendKind::CpuSerial;
+                        if (s.backend == BackendKind::CpuOmp)
+                            kind = BackendKind::CpuOmp;
                         if (auto *pdf = dynamic_cast<scheme::IPdfScheme *>(d.engine.get()))
+                        {
+                            pdf->set_backend(kind);
                             pdf->set_stream_partition(partition);
+                        }
 
-                        // 内点相关的边先流式，随后在 EndHalo 前执行内点碰撞，恢复与
-                        // Halo 传输的重叠；边界读取步前外点状态的约束使与边界相邻的
-                        // 内点及外点留到边界之后的第二段。
-                        register_pdf_sweep(ctx, SweepPhase::InnerCollision,
-                                           std::make_shared<pipeline::PdfStreamingSweep>(
-                                               *d.engine, PdfStreamPhase::InnerEdges),
-                                           d.name + ":stream_inner");
-                        auto deep_inner = core::span<const core::Index>(
-                            partition->deep_inner_nodes.data(), partition->deep_inner_nodes.size());
-                        if (!deep_inner.empty())
-                            dispatch_by_lattice(d.lattice_tag,
-                                                [&](auto lat)
-                                                {
-                                                    register_pdf_sweep(
-                                                        ctx, SweepPhase::InnerCollision,
-                                                        make_sweep(*d.engine, deep_inner),
-                                                        d.name + ":inner");
-                                                });
+                        if (d.engine->supports_fused_inner_brick())
+                        {
+                            register_pdf_sweep(
+                                ctx, SweepPhase::InnerCollision,
+                                std::make_shared<pipeline::PdfFusedInnerSweep>(*d.engine),
+                                d.name + ":fused_inner");
+                            register_pdf_sweep(ctx, SweepPhase::OuterCollision,
+                                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                                   *d.engine, PdfStreamPhase::RemainingEdges),
+                                               d.name + ":stream_outer");
+                            if (!partition->late_runs.empty())
+                                register_pdf_sweep(
+                                    ctx, SweepPhase::OuterCollision,
+                                    std::make_shared<pipeline::PdfLateRunsSweep>(*d.engine),
+                                    d.name + ":outer_runs");
+                        }
+                        else
+                        {
+                            // 内点相关的边先流式，随后在 EndHalo 前执行内点碰撞，恢复与
+                            // Halo 传输的重叠；边界读取步前外点状态的约束使与边界相邻的
+                            // 内点及外点留到边界之后的第二段。
+                            register_pdf_sweep(ctx, SweepPhase::InnerCollision,
+                                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                                   *d.engine, PdfStreamPhase::InnerEdges),
+                                               d.name + ":stream_inner");
+                            auto deep_inner =
+                                core::span<const core::Index>(partition->deep_inner_nodes.data(),
+                                                              partition->deep_inner_nodes.size());
+                            if (!deep_inner.empty())
+                                dispatch_by_lattice(d.lattice_tag,
+                                                    [&](auto lat)
+                                                    {
+                                                        register_pdf_sweep(
+                                                            ctx, SweepPhase::InnerCollision,
+                                                            make_sweep(*d.engine, deep_inner),
+                                                            d.name + ":inner");
+                                                    });
 
-                        register_pdf_sweep(ctx, SweepPhase::OuterCollision,
-                                           std::make_shared<pipeline::PdfStreamingSweep>(
-                                               *d.engine, PdfStreamPhase::RemainingEdges),
-                                           d.name + ":stream_outer");
-                        auto late_nodes = core::span<const core::Index>(
-                            partition->late_nodes.data(), partition->late_nodes.size());
-                        if (!late_nodes.empty())
-                            dispatch_by_lattice(d.lattice_tag,
-                                                [&](auto lat)
-                                                {
-                                                    register_pdf_sweep(
-                                                        ctx, SweepPhase::OuterCollision,
-                                                        make_sweep(*d.engine, late_nodes),
-                                                        d.name + ":outer");
-                                                });
+                            register_pdf_sweep(ctx, SweepPhase::OuterCollision,
+                                               std::make_shared<pipeline::PdfStreamingSweep>(
+                                                   *d.engine, PdfStreamPhase::RemainingEdges),
+                                               d.name + ":stream_outer");
+                            auto late_nodes = core::span<const core::Index>(
+                                partition->late_nodes.data(), partition->late_nodes.size());
+                            if (!late_nodes.empty())
+                                dispatch_by_lattice(d.lattice_tag,
+                                                    [&](auto lat)
+                                                    {
+                                                        register_pdf_sweep(
+                                                            ctx, SweepPhase::OuterCollision,
+                                                            make_sweep(*d.engine, late_nodes),
+                                                            d.name + ":outer");
+                                                    });
+                        }
                     }
                     else if (!fluid_all.empty())
                     {

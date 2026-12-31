@@ -24,36 +24,36 @@ namespace opencal::pipeline
     {
       public:
         /// Span constructor (inner/outer split sweeps).
-        DynamicsSweep(core::IPdfEngine &scheme, core::span<const core::Index> indices)
-            : scheme_(scheme), indices_(indices)
+        DynamicsSweep(core::IPdfEngine &engine, core::span<const core::Index> indices)
+            : engine_(engine), indices_(indices)
         {
         }
 
         /// Safe ownership constructor — IndexLists + NodeFlag.
-        DynamicsSweep(core::IPdfEngine &scheme,
+        DynamicsSweep(core::IPdfEngine &engine,
                       std::shared_ptr<const domain::IndexLists> index_lists, NodeFlag flag)
-            : scheme_(scheme), index_lists_(std::move(index_lists)), flag_(flag)
+            : engine_(engine), index_lists_(std::move(index_lists)), flag_(flag)
         {
         }
 
-        void execute(int current_parity, core::Index /*step*/) override
+        void execute(const core::StepContext &context) override
         {
-            auto idxs = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
-            scheme_.execute(StepStage::Update, idxs, current_parity);
+            auto indices = index_lists_ ? index_lists_->get_nodes(flag_) : indices_;
+            engine_.execute_nodes(indices, context);
         }
 
         std::uint64_t last_error_mask() const override
         {
-            return scheme_.last_error_mask();
+            return engine_.last_error_mask();
         }
 
         void reset_error_mask() override
         {
-            scheme_.reset_error_mask();
+            engine_.reset_error_mask();
         }
 
       protected:
-        core::IStepScheme &scheme_;
+        core::IPdfEngine &engine_;
         core::span<const core::Index> indices_{};
         std::shared_ptr<const domain::IndexLists> index_lists_;
         NodeFlag flag_{};
@@ -75,14 +75,68 @@ namespace opencal::pipeline
         {
         }
 
-        void execute(int current_parity, core::Index /*step*/) override
+        void execute(const core::StepContext &context) override
         {
-            engine_.stream(current_parity, phase_);
+            engine_.stream(context.parity, phase_);
         }
 
       private:
         core::IPdfEngine &engine_;
         PdfStreamPhase phase_;
+    };
+
+    /// Fused inner-brick streaming and collision sweep for single-buffer CPU BGK.
+    class PdfFusedInnerSweep final : public core::IStabilitySweep
+    {
+      public:
+        explicit PdfFusedInnerSweep(core::IPdfEngine &engine) : engine_(engine)
+        {
+        }
+
+        void execute(const core::StepContext &context) override
+        {
+            engine_.execute_fused_inner(context);
+        }
+
+        std::uint64_t last_error_mask() const override
+        {
+            return engine_.last_error_mask();
+        }
+
+        void reset_error_mask() override
+        {
+            engine_.reset_error_mask();
+        }
+
+      private:
+        core::IPdfEngine &engine_;
+    };
+
+    /// Late-node collision sweep backed by row-aligned contiguous x-runs.
+    class PdfLateRunsSweep final : public core::IStabilitySweep
+    {
+      public:
+        explicit PdfLateRunsSweep(core::IPdfEngine &engine) : engine_(engine)
+        {
+        }
+
+        void execute(const core::StepContext &context) override
+        {
+            engine_.execute_late_runs(context);
+        }
+
+        std::uint64_t last_error_mask() const override
+        {
+            return engine_.last_error_mask();
+        }
+
+        void reset_error_mask() override
+        {
+            engine_.reset_error_mask();
+        }
+
+      private:
+        core::IPdfEngine &engine_;
     };
 
     /**
@@ -101,13 +155,13 @@ namespace opencal::pipeline
         {
         }
 
-        void execute(int current_parity, core::Index step) override
+        void execute(const core::StepContext &context) override
         {
             if (!condition_)
                 return;
             condition_->apply(
                 StepStage::ApplyBoundary,
-                core::BoundaryContext{current_parity, static_cast<std::uint64_t>(step)});
+                core::BoundaryContext{context.parity, static_cast<std::uint64_t>(context.step)});
         }
 
       private:

@@ -70,8 +70,7 @@ namespace opencal
             {
                 return schedule_;
             }
-            void execute(StepStage stage, core::span<const core::Index> /*nodes*/,
-                         int /*parity_value*/) override
+            void execute(StepStage stage, const core::StepContext & /*context*/) override
             {
                 if (stage == StepStage::Update && events != nullptr)
                     events->push_back(name);

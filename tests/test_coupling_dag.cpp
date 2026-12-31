@@ -42,7 +42,7 @@ namespace opencal
             {
             }
 
-            void execute(int /*current_parity*/, core::Index /*step*/) override
+            void execute(const core::StepContext & /*context*/) override
             {
                 action_();
             }
@@ -300,7 +300,7 @@ namespace opencal
                 executed_orders.push_back(std::move(order));
 
                 for (const auto &sweep : host.sweeps)
-                    sweep->execute(0, 0);
+                    sweep->execute(core::StepContext{0, 0});
                 results.push_back(std::move(velocity));
             }
 
@@ -381,7 +381,7 @@ namespace opencal
                 EXPECT_EQ(host.labels, expected_labels);
 
                 for (const auto &sweep : host.sweeps)
-                    sweep->execute(0, 0);
+                    sweep->execute(core::StepContext{0, 0});
 
                 std::vector<core::real_t> force_values;
                 std::vector<core::real_t> density_values;

@@ -17,11 +17,97 @@
 #include <OpenCAL/core/types.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <limits>
 #include <memory>
+#include <new>
 #include <vector>
+
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 
 namespace opencal::domain
 {
+
+    /// Cache-line aligned allocator for SoA field storage buffers.
+    template <class T, std::size_t Alignment = 64> class AlignedAllocator
+    {
+      public:
+        using value_type = T;
+
+        static_assert((Alignment & (Alignment - 1)) == 0, "Alignment must be a power of two");
+        static_assert(Alignment >= alignof(T), "Alignment must satisfy alignof(T)");
+
+        AlignedAllocator() noexcept = default;
+
+        template <class U>
+        constexpr AlignedAllocator(const AlignedAllocator<U, Alignment> &) noexcept
+        {
+        }
+
+        template <class U> struct rebind
+        {
+            using other = AlignedAllocator<U, Alignment>;
+        };
+
+        [[nodiscard]] T *allocate(std::size_t count)
+        {
+            if (count == 0)
+            {
+                return nullptr;
+            }
+            if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            {
+                throw std::bad_alloc();
+            }
+            const std::size_t bytes = count * sizeof(T);
+            void *pointer = nullptr;
+#if defined(_WIN32)
+            pointer = _aligned_malloc(bytes, Alignment);
+            if (pointer == nullptr)
+            {
+                throw std::bad_alloc();
+            }
+#else
+            const std::size_t effective_align =
+                Alignment < alignof(void *) ? alignof(void *) : Alignment;
+            if (posix_memalign(&pointer, effective_align, bytes) != 0 || pointer == nullptr)
+            {
+                throw std::bad_alloc();
+            }
+#endif
+            return static_cast<T *>(pointer);
+        }
+
+        void deallocate(T *pointer, std::size_t) noexcept
+        {
+            if (pointer == nullptr)
+            {
+                return;
+            }
+#if defined(_WIN32)
+            _aligned_free(pointer);
+#else
+            std::free(pointer);
+#endif
+        }
+    };
+
+    template <class T, class U, std::size_t Alignment>
+    constexpr bool operator==(const AlignedAllocator<T, Alignment> &,
+                              const AlignedAllocator<U, Alignment> &) noexcept
+    {
+        return true;
+    }
+
+    template <class T, class U, std::size_t Alignment>
+    constexpr bool operator!=(const AlignedAllocator<T, Alignment> &,
+                              const AlignedAllocator<U, Alignment> &) noexcept
+    {
+        return false;
+    }
 
     template <class StorageT = core::real_t> class BasicFieldStorage
     {
@@ -87,7 +173,7 @@ namespace opencal::domain
         core::Index num_nodes_;
         core::Index padded_nodes_;
         core::Index num_components_;
-        std::vector<StorageT> data_;
+        std::vector<StorageT, AlignedAllocator<StorageT, 64>> data_;
     };
 
     /// Default instantiation: compute precision, unpacked.

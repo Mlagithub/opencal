@@ -59,7 +59,7 @@ namespace opencal::dynamics::phase_field
 
     // NOLINTBEGIN(readability-function-size)
     template <typename Lattice>
-    void PhaseFieldCoupling<Lattice>::execute(int /*current_parity*/, core::Index /*step*/)
+    void PhaseFieldCoupling<Lattice>::execute(const core::StepContext & /*context*/)
     {
         constexpr int D = Lattice::D; // NOLINT(readability-identifier-length)
         core::real_t inv_range = core::real_t(1) / (phi_B_ - phi_A_);

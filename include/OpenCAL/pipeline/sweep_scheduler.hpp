@@ -9,10 +9,12 @@
 //  representations from drifting apart on scheduling semantics.
 
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/step_context.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/interfaces/IStabilitySweep.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/pipeline/performance_timer.hpp>
+#include <OpenCAL/pipeline/tile_scheduler.hpp>
 
 #include <array>
 #include <cstddef>
@@ -37,6 +39,10 @@ namespace opencal::pipeline
             std::string label;
             std::size_t perf_id = PerformanceRegistry::kNoSweep;
             core::IStabilitySweep *stability = nullptr;
+            /// Consecutive entries sharing a non-zero group id have no ordering
+            /// dependency on each other and execute inside one OpenMP parallel
+            /// region; group 0 enforces strict registration order.
+            std::uint32_t dependency_group = 0;
         };
 
         explicit SweepScheduler(PerformanceRegistry &perf_registry);
@@ -44,7 +50,7 @@ namespace opencal::pipeline
         /// Register a sweep into a phase bucket.  Returns false for a null sweep
         /// or a phase value outside the supported set.
         bool add_sweep(SweepPhase phase, std::shared_ptr<core::ISweep> sweep,
-                       std::string label = {});
+                       std::string label = {}, std::uint32_t dependency_group = 0);
 
         /// Read-only view of the sweeps registered in one phase bucket.
         const std::vector<LabeledSweep> &sweeps_for(SweepPhase phase) const;
@@ -66,14 +72,14 @@ namespace opencal::pipeline
         void set_swap_hook(std::function<void()> hook);
         /// A scheme whose Update stage means "run the whole schedule" installs
         /// this hook; without one Update runs the two collision buckets.
-        void set_update_hook(std::function<void(int, core::Index)> hook);
+        void set_update_hook(std::function<void(const core::StepContext &)> hook);
 
         /// Execute one logical stage.  The stage vocabulary maps representation
         /// phases onto buckets: Reconstruct runs PreCollision, InnerCollision and
         /// Collide both run InnerCollision, OuterCollision and Stream both run
         /// OuterCollision, ApplyBoundary runs Boundary, and EvaluateMoments runs
         /// PostCollision.
-        void execute(StepStage stage, int parity, core::Index step);
+        void execute(StepStage stage, const core::StepContext &context);
 
         bool step_completed() const
         {
@@ -118,8 +124,8 @@ namespace opencal::pipeline
         }
 
       private:
-        void run_sweeps(const std::vector<LabeledSweep> &sweeps, SweepPhase phase, int parity,
-                        core::Index step);
+        void run_sweeps(const std::vector<LabeledSweep> &sweeps, SweepPhase phase,
+                        const core::StepContext &context);
 
         /// Aggregates the per-sweep error masks and resolves the commit decision.
         /// With MPI enabled the reduction runs only on scheduled check steps so
@@ -137,7 +143,7 @@ namespace opencal::pipeline
         std::function<void()> reconstruct_hook_;
         std::function<void()> boundary_done_hook_;
         std::function<void()> swap_hook_;
-        std::function<void(int, core::Index)> update_hook_;
+        std::function<void(const core::StepContext &)> update_hook_;
 
         core::Index stability_check_interval_ = 1;
         core::Index steps_since_stability_check_ = 0;

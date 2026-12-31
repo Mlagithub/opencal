@@ -25,9 +25,9 @@ namespace opencal::scheme
         class ScriptedStabilitySweep final : public core::IStabilitySweep
         {
           public:
-            void execute(int /*current_parity*/, core::Index step) override
+            void execute(const core::StepContext &context) override
             {
-                mask_ = inject_ && step == inject_step_ ? kInjectedMask : 0;
+                mask_ = inject_ && context.step == inject_step_ ? kInjectedMask : 0;
             }
 
             std::uint64_t last_error_mask() const override
@@ -86,7 +86,8 @@ namespace opencal::scheme
                 outcome.attempts = attempt + 1;
                 for (StepStage stage : scheme.schedule().stages())
                 {
-                    scheme.execute(stage, core::span<const core::Index>{}, scheme.current_parity());
+                    scheme.execute(stage,
+                                   core::StepContext{scheme.current_parity(), scheme.step_index()});
                 }
                 if (!scheme.step_completed())
                 {
@@ -179,7 +180,8 @@ namespace opencal::scheme
             {
                 for (StepStage stage : scheme.schedule().stages())
                 {
-                    scheme.execute(stage, core::span<const core::Index>{}, scheme.current_parity());
+                    scheme.execute(stage,
+                                   core::StepContext{scheme.current_parity(), scheme.step_index()});
                 }
                 return scheme.step_completed();
             }

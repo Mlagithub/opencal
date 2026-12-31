@@ -37,6 +37,8 @@ namespace opencal::observers
             return samples_.size();
         }
 
+        core::SamplingRequest sampling_request() const override;
+
       protected:
         /// Flat (rho, ux, uy) triples in line order.
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;

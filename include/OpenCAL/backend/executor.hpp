@@ -99,4 +99,39 @@ namespace opencal::backend
         throw std::invalid_argument("backend: unknown BackendKind");
     }
 
+    /// Run a range body that returns a stability mask, OR-ing the masks across
+    /// iterations without atomic contention.
+    template <class Callable>
+    inline std::uint64_t run_range_mask(BackendKind kind, core::Index begin, core::Index end,
+                                        Callable &&body)
+    {
+        std::uint64_t mask = 0;
+        switch (kind)
+        {
+        case BackendKind::CpuSerial:
+            for (core::Index index = begin; index < end; ++index)
+                mask |= body(index);
+            return mask;
+        case BackendKind::CpuOmp:
+        {
+#ifdef _OPENMP
+            const long long start = static_cast<long long>(begin);
+            const long long finish = static_cast<long long>(end);
+#pragma omp parallel for reduction(| : mask)
+            for (long long index = start; index < finish; ++index)
+                mask |= body(static_cast<core::Index>(index));
+#else
+            for (core::Index index = begin; index < end; ++index)
+                mask |= body(index);
+#endif
+            return mask;
+        }
+        case BackendKind::Cuda:
+            throw std::invalid_argument(
+                "backend: the Cuda kernel is not implemented for this stage; "
+                "choose CpuSerial or CpuOmp");
+        }
+        throw std::invalid_argument("backend: unknown BackendKind");
+    }
+
 } // namespace opencal::backend

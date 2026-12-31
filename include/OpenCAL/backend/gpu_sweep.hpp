@@ -27,52 +27,98 @@ namespace opencal::backend
 {
 
     // ============================================================================
-    //  GpuDataFetchPolicy — unified on-demand D2H management (P1+P2+P7)
+    //  GpuDataFetchPolicy — scoped per-(block, distribution, field) D2H control
     // ============================================================================
     //
-    //  Manages dirty/clean state for device-side macro and PDF data.  The sweep
-    //  marks data as dirty after kernel execution; observers (or checkpoint) trigger
-    //  a fetch before reading host-side fields.
-    //
-    //  Fetch callbacks are set once during compile() and capture the necessary
-    //  device pointers, host pointers, stream handles, and byte sizes.
+    //  Tracks dirty state per `(block_ordinal, distribution)` and field bitmask
+    //  so sparse probes can fetch only requested nodes or ranges without
+    //  downloading the entire block or falsely clearing full-field dirty bits.
+
+    inline constexpr std::uint32_t kGpuFieldMacro = 1u << 0;
+    inline constexpr std::uint32_t kGpuFieldPdf = 1u << 1;
 
     struct GpuDataFetchPolicy
     {
-        bool macros_dirty = false;
-        bool pdfs_dirty = false;
+        std::size_t block_ordinal = 0;
+        std::size_t distribution = 0;
+        std::uint32_t dirty_fields = 0;
 
-        /// Callbacks that perform the actual D2H transfer.
+        /// Callbacks that perform full-field or partial D2H transfers.
         /// Set during compile(); empty by default (no-op fetch).
         std::function<void()> fetch_macro;
+        std::function<void(core::span<const core::Index>)> fetch_macro_nodes;
+        std::function<void(core::Index, core::Index)> fetch_macro_range;
         std::function<void()> fetch_pdf;
 
-        /// Mark all device-side data as dirty (called after kernel execution).
-        void mark_all_dirty()
+        bool is_field_dirty(std::uint32_t field_bit) const noexcept
         {
-            macros_dirty = true;
-            pdfs_dirty = true;
+            return (dirty_fields & field_bit) != 0;
         }
 
-        /// Download macro from device if dirty.  Returns true if a transfer occurred.
+        void mark_field_dirty(std::uint32_t field_bit) noexcept
+        {
+            dirty_fields |= field_bit;
+        }
+
+        void clear_field_dirty(std::uint32_t field_bit) noexcept
+        {
+            dirty_fields &= ~field_bit;
+        }
+
+        /// Mark all device-side fields for this block/distribution as dirty.
+        void mark_all_dirty() noexcept
+        {
+            dirty_fields |= kGpuFieldMacro | kGpuFieldPdf;
+        }
+
+        /// Download the requested sparse macro nodes without clearing the
+        /// full-field dirty bit (a later snapshot on the same step still syncs
+        /// the entire block).
+        bool fetch_macro_nodes_if_needed(core::span<const core::Index> nodes)
+        {
+            if (nodes.empty() || !is_field_dirty(kGpuFieldMacro))
+                return false;
+            if (fetch_macro_nodes)
+            {
+                fetch_macro_nodes(nodes);
+                return true;
+            }
+            return fetch_macro_if_needed();
+        }
+
+        /// Download the contiguous macro range `[begin, end)` without clearing
+        /// the full-field dirty bit.
+        bool fetch_macro_range_if_needed(core::Index begin, core::Index end)
+        {
+            if (begin >= end || !is_field_dirty(kGpuFieldMacro))
+                return false;
+            if (fetch_macro_range)
+            {
+                fetch_macro_range(begin, end);
+                return true;
+            }
+            return fetch_macro_if_needed();
+        }
+
+        /// Download full macro field from device if dirty.
         bool fetch_macro_if_needed()
         {
-            if (macros_dirty && fetch_macro)
+            if (is_field_dirty(kGpuFieldMacro) && fetch_macro)
             {
                 fetch_macro();
-                macros_dirty = false;
+                clear_field_dirty(kGpuFieldMacro);
                 return true;
             }
             return false;
         }
 
-        /// Download PDF from device if dirty.  Returns true if a transfer occurred.
+        /// Download full PDF field from device if dirty.
         bool fetch_pdf_if_needed()
         {
-            if (pdfs_dirty && fetch_pdf)
+            if (is_field_dirty(kGpuFieldPdf) && fetch_pdf)
             {
                 fetch_pdf();
-                pdfs_dirty = false;
+                clear_field_dirty(kGpuFieldPdf);
                 return true;
             }
             return false;
@@ -88,21 +134,21 @@ namespace opencal::backend
       public:
         using Launcher = std::function<void(int parity, void *stream)>;
 
-        void add_gpu(Launcher launcher, void *stream)
+        void set_launcher(Launcher launcher, void *stream)
         {
-            launchers_.push_back(std::move(launcher));
-            streams_.push_back(stream);
+            launcher_ = std::move(launcher);
+            stream_ = stream;
         }
 
-        void execute(int parity, core::Index /*step*/) override
+        void execute(const core::StepContext &context) override
         {
-            for (std::size_t g = 0; g < launchers_.size(); ++g)
-                launchers_[g](parity, streams_[g]);
+            if (launcher_)
+                launcher_(context.parity, stream_);
         }
 
       private:
-        std::vector<Launcher> launchers_;
-        std::vector<void *> streams_;
+        Launcher launcher_;
+        void *stream_ = nullptr;
     };
 
     // ============================================================================
@@ -126,34 +172,37 @@ namespace opencal::backend
         GpuCollisionSweep(const GpuCollisionSweep &) = delete;
         GpuCollisionSweep &operator=(const GpuCollisionSweep &) = delete;
         GpuCollisionSweep(GpuCollisionSweep &&other) noexcept
-            : launchers_(std::move(other.launchers_)), streams_(std::move(other.streams_)),
+            : launcher_(std::move(other.launcher_)), stream_(other.stream_),
               scheme_(std::move(other.scheme_)), syncable_(other.syncable_),
+              param_uploader_(std::move(other.param_uploader_)),
+              fetch_policy_(std::move(other.fetch_policy_)),
               last_error_(std::move(other.last_error_))
         {
-            other.streams_.clear(); // prevent double-free in moved-from destructor
+            other.stream_ = nullptr;
             other.syncable_ = nullptr;
         }
         GpuCollisionSweep &operator=(GpuCollisionSweep &&other) noexcept
         {
             if (this != &other)
             {
-                launchers_ = std::move(other.launchers_);
-                streams_ = std::move(other.streams_);
+                launcher_ = std::move(other.launcher_);
+                stream_ = other.stream_;
                 scheme_ = std::move(other.scheme_);
                 syncable_ = other.syncable_;
+                param_uploader_ = std::move(other.param_uploader_);
+                fetch_policy_ = std::move(other.fetch_policy_);
                 last_error_ = std::move(other.last_error_);
-                other.streams_.clear();
+                other.stream_ = nullptr;
                 other.syncable_ = nullptr;
             }
             return *this;
         }
 
-        /// Register a GPU's launcher + stream.  The stream is owned by the device
-        /// assembly that created it; several sweeps share the same compute stream.
-        void add_gpu(KernelLauncher launcher, void *stream)
+        /// Bind the rank's single device launcher and compute stream.
+        void set_launcher(KernelLauncher launcher, void *stream)
         {
-            launchers_.push_back(std::move(launcher));
-            streams_.push_back(stream);
+            launcher_ = std::move(launcher);
+            stream_ = stream;
         }
 
         /// Set the associated update scheme (for IDeviceSyncable auto-sync).
@@ -176,7 +225,7 @@ namespace opencal::backend
 
         // ── ISweep ──────────────────────────────────────────────────────────
 
-        void execute(int parity, core::Index /*step*/) override
+        void execute(const core::StepContext &context) override
         {
             // Auto-sync device parameters if needed (cold-path check, cached pointer).
             // Upload must happen BEFORE clearing the dirty flag so that if a
@@ -190,18 +239,16 @@ namespace opencal::backend
                 }
                 syncable_->clear_device_params_dirty();
             }
-            for (std::size_t g = 0; g < launchers_.size(); ++g)
-            {
-                launchers_[g](parity, streams_[g]);
-            }
+            if (launcher_)
+                launcher_(context.parity, stream_);
             // After kernel execution, device-side macro and PDF are ahead of host.
             fetch_policy_.mark_all_dirty();
         }
 
-        /// Number of registered GPUs.
-        std::size_t gpu_count() const
+        /// Whether a device launcher has been bound to this sweep.
+        bool has_launcher() const
         {
-            return launchers_.size();
+            return static_cast<bool>(launcher_);
         }
 
         /// Access the fetch policy (for observer-driven D2H and checkpoint).
@@ -244,8 +291,8 @@ namespace opencal::backend
         }
 
       private:
-        std::vector<KernelLauncher> launchers_;
-        std::vector<void *> streams_;
+        KernelLauncher launcher_;
+        void *stream_ = nullptr;
         std::shared_ptr<core::IStepScheme> scheme_;
         IDeviceSyncable *syncable_ = nullptr;       // cached, may be null
         std::function<void()> param_uploader_;      // re-uploads DeviceDynamics params

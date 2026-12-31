@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/sampling_domain.hpp>
 #include <OpenCAL/core/types.hpp>
 
 namespace opencal::pipeline
@@ -84,6 +85,16 @@ namespace opencal::core
         virtual bool needs_host_pdf() const
         {
             return false;
+        }
+
+        /// Declare the minimal host-side data footprint this observer reads.
+        ///
+        /// Defaults to FullField whenever `needs_host_macro()` is true so
+        /// existing observers remain correct without overriding this method.
+        virtual SamplingRequest sampling_request() const
+        {
+            return SamplingRequest{
+                needs_host_macro() ? SamplingKind::FullField : SamplingKind::None, {}, 0, 0, 0, 0};
         }
 
         /// End-of-run hook for observers that accumulate across steps.

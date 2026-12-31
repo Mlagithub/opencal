@@ -5,6 +5,7 @@
 #include <OpenCAL/pipeline/pdf/pdf_level_transfer.hpp>
 
 #include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/level_meta_codec.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
@@ -27,22 +28,6 @@ namespace opencal::pipeline
 {
     namespace
     {
-        template <class T> void append_value(std::vector<char> &out, const T &value)
-        {
-            const char *bytes = reinterpret_cast<const char *>(&value);
-            out.insert(out.end(), bytes, bytes + sizeof(T));
-        }
-
-        template <class T> T read_value(const char *&cursor, const char *end)
-        {
-            if (cursor + sizeof(T) > end)
-                throw std::runtime_error("PdfLevelSynchronizer: truncated metadata stream");
-            T value{};
-            std::memcpy(&value, cursor, sizeof(T));
-            cursor += sizeof(T);
-            return value;
-        }
-
         int floor_half(int value)
         {
             return value >= 0 ? value / 2 : -((-value + 1) / 2);
@@ -118,13 +103,13 @@ namespace opencal::pipeline
     std::vector<char> PdfLevelSynchronizer::serialize_local_meta() const
     {
         const int rank = current_rank();
-        std::vector<GlobalBlock> local;
+        std::vector<communication::LevelBlockMeta> local;
         auto collect = [&](const SimulationAssembly &assembly, int level)
         {
             for (std::size_t index = 0; index < assembly.blocks.size(); ++index)
             {
                 const auto &blk = assembly.blocks[index];
-                GlobalBlock block;
+                communication::LevelBlockMeta block;
                 block.level = level;
                 block.owner_rank = rank;
                 block.local_index = index;
@@ -136,101 +121,26 @@ namespace opencal::pipeline
         };
         collect(*coarse_, 0);
         collect(*fine_, 1);
-        std::sort(local.begin(), local.end(),
-                  [](const GlobalBlock &left, const GlobalBlock &right)
-                  {
-                      if (left.level != right.level)
-                          return left.level < right.level;
-                      return left.block_id < right.block_id;
-                  });
-
-        std::vector<char> frame;
-        append_value<std::uint32_t>(frame, static_cast<std::uint32_t>(local.size()));
-        for (const GlobalBlock &block : local)
-        {
-            append_value<std::int32_t>(frame, block.level);
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(block.block_id));
-            append_value<std::int32_t>(frame, static_cast<std::int32_t>(block.local_index));
-            const domain::BlockDomain &domain = block.domain;
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.nx()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.ny()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.nz()));
-            append_value<std::int32_t>(frame, static_cast<std::int32_t>(domain.halo_x()));
-            append_value<std::int32_t>(frame, static_cast<std::int32_t>(domain.halo_y()));
-            append_value<std::int32_t>(frame, static_cast<std::int32_t>(domain.halo_z()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.off_x()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.off_y()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(domain.off_z()));
-            append_value<std::int32_t>(frame, domain.level());
-            append_value<std::uint8_t>(frame, static_cast<std::uint8_t>(domain.per_x()));
-            append_value<std::uint8_t>(frame, static_cast<std::uint8_t>(domain.per_y()));
-            append_value<std::uint8_t>(frame, static_cast<std::uint8_t>(domain.per_z()));
-            append_value<std::uint64_t>(frame, static_cast<std::uint64_t>(block.solid.size()));
-            if (!block.solid.empty())
-            {
-                const char *bytes = reinterpret_cast<const char *>(block.solid.data());
-                frame.insert(frame.end(), bytes, bytes + block.solid.size());
-            }
-        }
-        return frame;
+        return communication::serialize_level_meta_frame(std::move(local));
     }
 
     std::vector<PdfLevelSynchronizer::GlobalBlock> PdfLevelSynchronizer::parse_frames(
         const std::vector<char> &gathered) const
     {
+        std::vector<communication::LevelBlockMeta> raw =
+            communication::parse_level_meta_frames(gathered, "PdfLevelSynchronizer");
         std::vector<GlobalBlock> result;
-        const char *cursor = gathered.data();
-        const char *end = gathered.data() + gathered.size();
-        int frame_rank = 0;
-        while (cursor < end)
+        result.reserve(raw.size());
+        for (communication::LevelBlockMeta &entry : raw)
         {
-            const std::uint64_t frame_size = read_value<std::uint64_t>(cursor, end);
-            if (cursor + frame_size > end)
-                throw std::runtime_error("PdfLevelSynchronizer: truncated metadata frame");
-            const char *frame_end = cursor + frame_size;
-            const std::uint32_t block_count = read_value<std::uint32_t>(cursor, frame_end);
-            for (std::uint32_t index = 0; index < block_count; ++index)
-            {
-                GlobalBlock block;
-                block.owner_rank = frame_rank;
-                block.level = read_value<std::int32_t>(cursor, frame_end);
-                block.block_id =
-                    static_cast<core::Index>(read_value<std::uint64_t>(cursor, frame_end));
-                block.local_index =
-                    static_cast<std::size_t>(read_value<std::int32_t>(cursor, frame_end));
-                const std::uint64_t nx = read_value<std::uint64_t>(cursor, frame_end);
-                const std::uint64_t ny = read_value<std::uint64_t>(cursor, frame_end);
-                const std::uint64_t nz = read_value<std::uint64_t>(cursor, frame_end);
-                const int halo_x = read_value<std::int32_t>(cursor, frame_end);
-                const int halo_y = read_value<std::int32_t>(cursor, frame_end);
-                const int halo_z = read_value<std::int32_t>(cursor, frame_end);
-                const std::uint64_t off_x = read_value<std::uint64_t>(cursor, frame_end);
-                const std::uint64_t off_y = read_value<std::uint64_t>(cursor, frame_end);
-                const std::uint64_t off_z = read_value<std::uint64_t>(cursor, frame_end);
-                const int domain_level = read_value<std::int32_t>(cursor, frame_end);
-                const bool per_x = read_value<std::uint8_t>(cursor, frame_end) != 0;
-                const bool per_y = read_value<std::uint8_t>(cursor, frame_end) != 0;
-                const bool per_z = read_value<std::uint8_t>(cursor, frame_end) != 0;
-                const std::uint64_t solid_size = read_value<std::uint64_t>(cursor, frame_end);
-                if (cursor + solid_size > frame_end)
-                    throw std::runtime_error("PdfLevelSynchronizer: truncated solid mask");
-                block.solid.resize(static_cast<std::size_t>(solid_size));
-                if (solid_size != 0)
-                {
-                    std::memcpy(block.solid.data(), cursor, static_cast<std::size_t>(solid_size));
-                    cursor += solid_size;
-                }
-                block.domain = domain::BlockDomain(
-                    block.block_id, static_cast<core::Index>(nx), static_cast<core::Index>(ny),
-                    static_cast<core::Index>(nz), halo_x, halo_y, halo_z,
-                    static_cast<core::Index>(off_x), static_cast<core::Index>(off_y),
-                    static_cast<core::Index>(off_z), domain_level, per_x, per_y, per_z);
-                result.push_back(std::move(block));
-            }
-            if (cursor != frame_end)
-                throw std::runtime_error("PdfLevelSynchronizer: metadata frame has trailing bytes");
-            cursor = frame_end;
-            ++frame_rank;
+            GlobalBlock block;
+            block.level = entry.level;
+            block.owner_rank = entry.owner_rank;
+            block.block_id = entry.block_id;
+            block.local_index = entry.local_index;
+            block.domain = entry.domain;
+            block.solid = std::move(entry.solid);
+            result.push_back(std::move(block));
         }
         return result;
     }

@@ -15,6 +15,7 @@
 
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/dynamics/collision_rules.hpp>
 #include <OpenCAL/dynamics/physics_config.hpp>
 
 #include <stdexcept>
@@ -40,19 +41,16 @@ namespace opencal::dynamics
         /// express that asymmetry, so the narrower moment lattice set is recorded
         /// here instead of being repeated in the moment registry.
         bool moment_d2q9 = true;
+        /// Whether the collision model has a compiled device kernel mirror.
+        bool device_mirror = false;
     };
 
-    inline constexpr RuleInfo kRuleTable[] = {
-        // name            pdf   moment d2q9  d3q19 d3q27 sgs   force  moment_d2q9
-        {"BGK", true, true, true, true, true, true, true},
-        {"MRT", true, false, true, true, true, true, true},
-        {"TRT", true, false, true, true, true, true, true},
-        {"Regularized", true, false, true, true, true, true, true},
-        {"Cumulant", true, true, true, true, true, true, true, false},
-        {"CentralMoment", true, true, true, true, true, true, true},
-        {"Smagorinsky", true, false, true, true, false, false, true},
-        {"Wale", true, false, true, true, false, false, true},
-    };
+#define OPENCAL_MAKE_RULE_INFO(name, pdf, moment, d2q9, d3q19, d3q27, sgs, force, m_d2q9, device)  \
+    {name, pdf, moment, d2q9, d3q19, d3q27, sgs, force, m_d2q9, device},
+
+    inline constexpr RuleInfo kRuleTable[] = {OPENCAL_COLLISION_RULES(OPENCAL_MAKE_RULE_INFO)};
+
+#undef OPENCAL_MAKE_RULE_INFO
 
     inline constexpr const RuleInfo *find_rule(std::string_view name)
     {

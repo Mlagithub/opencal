@@ -104,9 +104,14 @@ namespace opencal
             EXPECT_TRUE(pull.step_completed());
 
             raw->mask = 0u;
-            pull.execute(StepStage::Update, batch, 0);
+            pull.execute_nodes(batch, core::StepContext{0, 0});
             EXPECT_TRUE(pull.step_completed());
-            EXPECT_THROW(pull.execute(StepStage::Reconstruct, batch, 0), std::invalid_argument);
+            EXPECT_THROW(pull.execute(StepStage::Reconstruct, core::StepContext{0, 0}),
+                         std::invalid_argument);
+            const core::StepContext tiled{1, 3, 0, core::TileRange{1, 3}};
+            pull.execute_nodes(batch, tiled);
+            EXPECT_EQ(raw->nodes, 2u);
+            EXPECT_EQ(raw->parity, 1);
         }
 
         TEST(PdfCollisionOperator, TraversalOrderKeepsCollisionBitwiseIdentical)
@@ -462,6 +467,123 @@ namespace opencal
             check_parallel_stream_matches_serial<core::lattice::D3Q19>(5, 5, 5, true, true, true);
             check_parallel_stream_matches_serial<core::lattice::D3Q19>(5, 5, 5, false, true, false);
             check_parallel_stream_matches_serial<core::lattice::D3Q27>(4, 4, 4, true, true, true);
+        }
+
+        template <typename L> void check_contiguous_bgk_matches_scalar(core::Index count)
+        {
+            const core::real_t omega = core::real_t(1.4);
+            domain::FieldStorage simd_storage(count, L::Q);
+            domain::FieldStorage scalar_storage(count, L::Q);
+            domain::FieldStorage simd_macro_storage(count, 4);
+            domain::FieldStorage scalar_macro_storage(count, 4);
+
+            opencal::representation::pdf::PdfView<L> simd_pdf(simd_storage, count, 1, 1);
+            opencal::representation::pdf::PdfView<L> scalar_pdf(scalar_storage, count, 1, 1);
+            opencal::representation::pdf::MacroView simd_macro(simd_macro_storage, count, 1, 1);
+            opencal::representation::pdf::MacroView scalar_macro(scalar_macro_storage, count, 1, 1);
+
+            for (core::Index idx = 0; idx < count; ++idx)
+            {
+                for (int q = 0; q < L::Q; ++q)
+                {
+                    const core::real_t base =
+                        L::w_at(q) * (core::real_t(1.0) + core::real_t(0.01) * (idx % 7) +
+                                      core::real_t(0.002) * (q % 5));
+                    simd_pdf.write(idx, q, 1) = base;
+                    scalar_pdf.write(idx, q, 1) = base;
+                }
+            }
+
+            std::uint64_t simd_mask = 0;
+            std::uint64_t scalar_mask = 0;
+            dynamics::relaxation::bgk_collapse_contiguous_run<L>(simd_pdf, simd_macro, 0, count, 1,
+                                                                 omega, simd_mask);
+            dynamics::relaxation::bgk_collapse_contiguous_scalar<L>(scalar_pdf, scalar_macro, 0,
+                                                                    count, 1, omega, scalar_mask);
+
+            EXPECT_EQ(simd_mask, scalar_mask);
+            EXPECT_EQ(std::memcmp(simd_storage.data(), scalar_storage.data(),
+                                  count * L::Q * sizeof(core::real_t)),
+                      0);
+            EXPECT_EQ(std::memcmp(simd_macro_storage.data(), scalar_macro_storage.data(),
+                                  count * 4 * sizeof(core::real_t)),
+                      0);
+        }
+
+        TEST(PdfCollisionOperator, ContiguousBgkSimdMatchesScalarBitwise)
+        {
+            check_contiguous_bgk_matches_scalar<core::lattice::D2Q9>(19);
+            check_contiguous_bgk_matches_scalar<core::lattice::D3Q19>(21);
+            check_contiguous_bgk_matches_scalar<core::lattice::D3Q27>(17);
+
+            using L = core::lattice::D2Q9;
+            constexpr core::Index count = 9;
+            domain::FieldStorage storage(count, L::Q);
+            domain::FieldStorage macro_storage(count, 4);
+            opencal::representation::pdf::PdfView<L> pdf(storage, count, 1, 1);
+            opencal::representation::pdf::MacroView macro(macro_storage, count, 1, 1);
+            for (core::Index idx = 0; idx < count; ++idx)
+                for (int q = 0; q < L::Q; ++q)
+                    pdf.write(idx, q, 1) = L::w_at(q);
+            pdf.write(2, 0, 1) = core::real_t(-5.0);
+            std::uint64_t mask = 0;
+            dynamics::relaxation::bgk_collapse_contiguous_run<L>(pdf, macro, 0, count, 1,
+                                                                 core::real_t(1.5), mask);
+            EXPECT_NE(mask & core::kStabilityBitNegativeDensity, 0u);
+        }
+
+        TEST(PdfStreaming, BrickFusedInnerMatchesReferenceBitwise)
+        {
+            using L = core::lattice::D3Q19;
+            constexpr core::Index nx = 12;
+            constexpr core::Index ny = 10;
+            constexpr core::Index nz = 8;
+            const core::Index total = nx * ny * nz;
+            opencal::GridSpec spec;
+            spec.Nx = nx;
+            spec.Ny = ny;
+            spec.Nz = nz;
+            spec.per_x = true;
+            spec.per_y = true;
+            spec.per_z = true;
+
+            const domain::BlockDomain block(0, nx, ny, nz, 0, 0, 0, 0, 0, 0, 0, true, true, true);
+            domain::FlagField flags(total);
+            for (core::Index node = 0; node < total; ++node)
+                flags.set_flag(node, NodeFlag::FLUID);
+            auto classified = domain::GridClassifier::classify_points(block, flags, spec);
+            domain::GridClassifier::build_inner_outer<L>(classified, nx, ny, nz);
+            domain::GridClassifier::build_links<L>(classified, block, spec);
+            const auto partition = opencal::representation::pdf::make_stream_partition<L>(
+                classified.index_lists, nx, ny, nz);
+            ASSERT_FALSE(partition.full_deep_bricks.empty());
+
+            domain::FieldStorage reference(total, L::Q);
+            domain::FieldStorage bricked(total, L::Q);
+            opencal::representation::pdf::PdfView<L> ref_view(reference, nx, ny, nz, true, true,
+                                                              true);
+            opencal::representation::pdf::PdfView<L> brk_view(bricked, nx, ny, nz, true, true,
+                                                              true);
+            for (core::Index node = 0; node < total; ++node)
+                for (int q = 0; q < L::Q; ++q)
+                {
+                    const core::real_t value = 1000.0 * q + node + 0.125;
+                    ref_view.write(node, q, 0) = value;
+                    brk_view.write(node, q, 0) = value;
+                }
+
+            opencal::representation::pdf::stream_pdf_in_place<L>(ref_view, 0,
+                                                                 classified.link_table);
+            backend::stream_pdf_inner_cross_brick<L>(brk_view, 0, classified.link_table, partition,
+                                                     BackendKind::CpuOmp);
+            for (const auto &brick : partition.full_deep_bricks)
+                opencal::representation::pdf::stream_pdf_brick_internal<L>(brk_view, 0, brick);
+            backend::stream_pdf_in_place<L>(brk_view, 0, classified.link_table, &partition,
+                                            PdfStreamPhase::RemainingEdges, BackendKind::CpuOmp);
+
+            EXPECT_EQ(
+                std::memcmp(reference.data(), bricked.data(), total * L::Q * sizeof(core::real_t)),
+                0);
         }
 
     } // namespace

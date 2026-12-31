@@ -1,9 +1,11 @@
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/pipeline/tile_scheduler.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,8 +28,7 @@ namespace opencal
             {
                 return schedule_;
             }
-            void execute(StepStage stage, core::span<const core::Index> /*nodes*/,
-                         int /*p*/) override
+            void execute(StepStage stage, const core::StepContext & /*context*/) override
             {
                 seen.push_back(stage);
                 if (stage == StepStage::Swap)
@@ -55,7 +56,7 @@ namespace opencal
             std::vector<std::string> *order = nullptr;
             const char *name = "";
 
-            void execute(int /*parity*/, core::Index /*step*/) override
+            void execute(const core::StepContext & /*context*/) override
             {
                 if (order)
                     order->push_back(name);
@@ -216,6 +217,86 @@ namespace opencal
             scheme::PdfScheme pdf(registry);
             core::IStepScheme &scheme = pdf;
             EXPECT_EQ(scheme.schedule().size(), pdf.schedule().size());
+        }
+
+        TEST(StepSchedule, TileSchedulerPartitionsFullRangeWithTail)
+        {
+            pipeline::TileScheduler scheduler(4);
+            EXPECT_EQ(scheduler.tile_count(0), 0u);
+            EXPECT_EQ(scheduler.tile_count(10), 3u);
+
+            std::vector<std::pair<core::Index, core::Index>> tiles;
+            scheduler.for_each_tile(10, [&](const core::TileRange &tile)
+                                    { tiles.emplace_back(tile.begin, tile.end); });
+            ASSERT_EQ(tiles.size(), 3u);
+            EXPECT_EQ(tiles[0], (std::pair<core::Index, core::Index>{0, 4}));
+            EXPECT_EQ(tiles[1], (std::pair<core::Index, core::Index>{4, 8}));
+            EXPECT_EQ(tiles[2], (std::pair<core::Index, core::Index>{8, 10}));
+
+            const std::vector<core::Index> nodes{10, 20, 30, 40, 50};
+            const core::span<const core::Index> all(nodes.data(), nodes.size());
+            EXPECT_EQ(core::TileRange{}.slice(all).size(), 5u);
+            const auto sliced = core::TileRange{1, 4}.slice(all);
+            ASSERT_EQ(sliced.size(), 3u);
+            EXPECT_EQ(sliced[0], 20u);
+            EXPECT_EQ(sliced[2], 40u);
+        }
+
+        TEST(StepSchedule, SweepSchedulerForwardsStepContextAndRespectsDependencyGroups)
+        {
+            struct ContextSweep final : core::ISweep
+            {
+                std::atomic<int> *counter = nullptr;
+                int *recorded_value = nullptr;
+                core::StepContext last{};
+
+                void execute(const core::StepContext &context) override
+                {
+                    last = context;
+                    if (counter && recorded_value)
+                        *recorded_value = counter->fetch_add(1, std::memory_order_relaxed);
+                }
+            };
+
+            pipeline::PerformanceRegistry registry;
+            pipeline::SweepScheduler scheduler(registry);
+
+            std::atomic<int> counter{0};
+            int first_order = -1;
+            int group_a_order = -1;
+            int group_b_order = -1;
+            int final_order = -1;
+
+            auto first = std::make_shared<ContextSweep>();
+            first->counter = &counter;
+            first->recorded_value = &first_order;
+            auto group_a = std::make_shared<ContextSweep>();
+            group_a->counter = &counter;
+            group_a->recorded_value = &group_a_order;
+            auto group_b = std::make_shared<ContextSweep>();
+            group_b->counter = &counter;
+            group_b->recorded_value = &group_b_order;
+            auto final = std::make_shared<ContextSweep>();
+            final->counter = &counter;
+            final->recorded_value = &final_order;
+
+            ASSERT_TRUE(scheduler.add_sweep(SweepPhase::InnerCollision, first, "first", 0));
+            ASSERT_TRUE(scheduler.add_sweep(SweepPhase::InnerCollision, group_a, "group_a", 1));
+            ASSERT_TRUE(scheduler.add_sweep(SweepPhase::InnerCollision, group_b, "group_b", 1));
+            ASSERT_TRUE(scheduler.add_sweep(SweepPhase::InnerCollision, final, "final", 0));
+
+            const core::StepContext expected{1, 42, 2, core::TileRange{8, 16}};
+            scheduler.execute(StepStage::InnerCollision, expected);
+
+            EXPECT_EQ(first_order, 0);
+            EXPECT_EQ(group_a_order + group_b_order, 1 + 2);
+            EXPECT_EQ(final_order, 3);
+            EXPECT_EQ(group_a->last.parity, 1);
+            EXPECT_EQ(group_a->last.step, 42u);
+            EXPECT_EQ(group_a->last.level, 2);
+            EXPECT_EQ(group_a->last.tile.begin, 8u);
+            EXPECT_EQ(group_a->last.tile.end, 16u);
+            EXPECT_EQ(registry.sweeps().size(), 4u);
         }
 
     } // namespace

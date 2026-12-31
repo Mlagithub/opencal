@@ -1161,12 +1161,12 @@ namespace opencal::scheme
                     "MomentPreStreamBoundarySweep: boundary must not be null");
         }
 
-        void execute(int /*parity*/, core::Index step) override
+        void execute(const core::StepContext &context) override
         {
             if (device_handled_ && engine_->uses_gpu())
                 return;
-            auto context = detail::make_moment_boundary_context(block_, step);
-            boundary_->apply(StepStage::Reconstruct, context);
+            auto boundary_context = detail::make_moment_boundary_context(block_, context.step);
+            boundary_->apply(StepStage::Reconstruct, boundary_context);
         }
 
       private:
@@ -1200,12 +1200,12 @@ namespace opencal::scheme
                     "MomentPostStreamBoundarySweep: boundary must not be null");
         }
 
-        void execute(int /*parity*/, core::Index step) override
+        void execute(const core::StepContext &context) override
         {
             if (device_handled_ && engine_->uses_gpu())
                 return;
-            auto context = detail::make_moment_boundary_context(block_, step);
-            boundary_->apply(StepStage::ApplyBoundary, context);
+            auto boundary_context = detail::make_moment_boundary_context(block_, context.step);
+            boundary_->apply(StepStage::ApplyBoundary, boundary_context);
         }
 
       private:
@@ -1227,7 +1227,7 @@ namespace opencal::scheme
         {
         }
 
-        void execute(int /*parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
             engine_->collide_emit_pass();
         }
@@ -1248,7 +1248,7 @@ namespace opencal::scheme
         {
         }
 
-        void execute(int /*parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
             engine_->gather_pass();
         }
@@ -1270,7 +1270,7 @@ namespace opencal::scheme
         {
         }
 
-        void execute(int /*parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
             engine_->gather_interior_pass();
         }
@@ -1291,7 +1291,7 @@ namespace opencal::scheme
         {
         }
 
-        void execute(int /*parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
             engine_->cut_link_wall_pass();
         }
@@ -1312,7 +1312,7 @@ namespace opencal::scheme
         {
         }
 
-        void execute(int /*parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
         }
 
@@ -1377,10 +1377,10 @@ namespace opencal::scheme
 
             engine_->attach_scheduler(scheduler_);
             scheduler_.set_update_hook(
-                [this](int parity, core::Index step)
+                [this](const core::StepContext &context)
                 {
                     for (StepStage stage : schedule_.stages())
-                        scheduler_.execute(stage, parity, step);
+                        scheduler_.execute(stage, context);
                 });
 
             register_internal_sweep(
@@ -1567,9 +1567,9 @@ namespace opencal::scheme
             scheduler_.set_mpi_enabled(enabled);
         }
 
-        void execute(StepStage stage, core::span<const core::Index> /*nodes*/, int parity) override
+        void execute(StepStage stage, const core::StepContext &context) override
         {
-            scheduler_.execute(stage, parity, static_cast<core::Index>(engine_->step_index()));
+            scheduler_.execute(stage, context);
         }
 
         engine_t &engine()

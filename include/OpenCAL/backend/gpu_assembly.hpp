@@ -13,6 +13,7 @@
 
 #include <OpenCAL/backend/gpu_memory.hpp>
 #include <OpenCAL/communication/gpu_halo_stream.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
 
 #include <cuda_runtime.h>
 
@@ -36,15 +37,13 @@ namespace opencal::backend
     /// both callers must read this one predicate or their indices can drift apart.
     inline bool collision_has_device_mirror(const std::string &collision_type)
     {
-        return collision_type == "BGK" || collision_type == "TRT" || collision_type == "MRT" ||
-               collision_type == "Cumulant" || collision_type == "Regularized" ||
-               collision_type == "Smagorinsky" || collision_type == "Wale" ||
-               collision_type == "CentralMoment";
+        const dynamics::RuleInfo *rule = dynamics::find_rule(collision_type);
+        return rule != nullptr && rule->device_mirror;
     }
 
     struct DeviceDistribution
     {
-        /// PDF storage: 2 × Q × N_local (double-buffered for even/odd parity)
+        /// Single-buffered PDF storage: Q x N_local (AA parity slot swap).
         DeviceFieldStorage pdf_storage;
 
         /// Macro storage: 4 × N_local (rho, ux, uy, [uz])

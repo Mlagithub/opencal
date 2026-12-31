@@ -115,7 +115,7 @@ namespace opencal::pipeline
             {
             }
 
-            void execute(int /*parity*/, core::Index /*step*/) override
+            void execute(const core::StepContext & /*context*/) override
             {
                 if (action_)
                     action_();

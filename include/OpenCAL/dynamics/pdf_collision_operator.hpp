@@ -6,10 +6,15 @@
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/domain/neighbor_offsets.hpp>
 #include <OpenCAL/dynamics/channel.hpp>
+#include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
+#include <OpenCAL/dynamics/combinator/add_source.hpp>
+#include <OpenCAL/dynamics/composed_collision.hpp>
+#include <OpenCAL/dynamics/force/guo_force.hpp>
 #include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/pdf_collision_config.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
 #include <OpenCAL/interfaces/ICollisionOperator.hpp>
+#include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <cstdint>
@@ -157,6 +162,107 @@ namespace opencal::dynamics
         std::uint64_t last_error_mask() const override
         {
             return err_mask_;
+        }
+
+        static constexpr bool is_contiguous_bgk =
+            std::is_same_v<Collision, ComposedCollision<Lattice, BgkCollision<Lattice>>> ||
+            std::is_same_v<Collision,
+                           ComposedCollision<Lattice, AddSource<BgkCollision<Lattice>,
+                                                                GuoForce<Lattice>, Lattice>>>;
+
+        bool supports_contiguous_bgk() const noexcept
+        {
+            return is_contiguous_bgk;
+        }
+
+        /// Fuse intra-brick streaming swaps with unit-stride AVX2 BGK collision
+        /// so each full brick is visited once while resident in L1/L2 cache.
+        void relax_fused_bricks(view_t view, core::span<const representation::pdf::PdfBrick> bricks,
+                                core::span<const representation::pdf::NodeRun> tail_runs,
+                                int parity, BackendKind backend_kind)
+        {
+            if constexpr (is_contiguous_bgk)
+            {
+                const int next_parity = 1 - parity;
+                const real_t omega = collision_.base_omega();
+                std::uint64_t mask = backend::run_range_mask(
+                    backend_kind, 0, static_cast<core::Index>(bricks.size()),
+                    [&](core::Index brick_index)
+                    {
+                        const auto &brick = bricks[brick_index];
+                        representation::pdf::stream_pdf_brick_internal<Lattice>(view, parity,
+                                                                                brick);
+                        std::uint64_t local_mask = 0;
+                        const core::Index nx = view.nx();
+                        const core::Index ny = view.ny();
+                        const core::Index count = static_cast<core::Index>(brick.x1 - brick.x0);
+                        for (int iz = brick.z0; iz < brick.z1; ++iz)
+                        {
+                            const core::Index z_base = static_cast<core::Index>(iz) * ny * nx;
+                            for (int iy = brick.y0; iy < brick.y1; ++iy)
+                            {
+                                const core::Index row_begin = z_base +
+                                                              static_cast<core::Index>(iy) * nx +
+                                                              static_cast<core::Index>(brick.x0);
+                                relaxation::bgk_collapse_contiguous_run<Lattice>(
+                                    view, macro_, row_begin, count, next_parity, omega, local_mask);
+                            }
+                        }
+                        return local_mask;
+                    });
+                if (!tail_runs.empty())
+                {
+                    mask |= backend::run_range_mask(
+                        backend_kind, 0, static_cast<core::Index>(tail_runs.size()),
+                        [&](core::Index run_index)
+                        {
+                            const auto &run = tail_runs[run_index];
+                            std::uint64_t local_mask = 0;
+                            relaxation::bgk_collapse_contiguous_run<Lattice>(
+                                view, macro_, run.begin, run.count, next_parity, omega, local_mask);
+                            return local_mask;
+                        });
+                }
+                err_mask_ = mask;
+            }
+            else
+            {
+                (void)view;
+                (void)bricks;
+                (void)tail_runs;
+                (void)parity;
+                (void)backend_kind;
+                err_mask_ = 0;
+            }
+        }
+
+        /// Vectorized BGK collision over precomputed row-aligned contiguous runs.
+        void relax_runs(view_t view, core::span<const representation::pdf::NodeRun> runs,
+                        int parity, BackendKind backend_kind)
+        {
+            if constexpr (is_contiguous_bgk)
+            {
+                const int next_parity = 1 - parity;
+                const real_t omega = collision_.base_omega();
+                err_mask_ = backend::run_range_mask(
+                    backend_kind, 0, static_cast<core::Index>(runs.size()),
+                    [&](core::Index run_index)
+                    {
+                        const auto &run = runs[run_index];
+                        std::uint64_t local_mask = 0;
+                        relaxation::bgk_collapse_contiguous_run<Lattice>(
+                            view, macro_, run.begin, run.count, next_parity, omega, local_mask);
+                        return local_mask;
+                    });
+            }
+            else
+            {
+                (void)view;
+                (void)runs;
+                (void)parity;
+                (void)backend_kind;
+                err_mask_ = 0;
+            }
         }
 
         // ── IPdfCollisionConfig ─────────────────────────────────────────────

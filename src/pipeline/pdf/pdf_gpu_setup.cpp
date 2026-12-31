@@ -298,14 +298,10 @@ namespace opencal
                     }
                     dev.distributions.push_back(std::move(dd));
 
-                    // 观测与断点读宿主副本，页锁定内存让 D2H 直接写进去。
-                    dev.pinned_guards.push_back(backend::PinnedMemoryGuard::pin(*d.pdf_storage()));
+                    // Keep host PDF unpinned until a full-field reader (snapshot
+                    // or checkpoint) actually requests it so probe-only GPU runs
+                    // avoid locking 1xQxN host memory at startup.
                     dev.pinned_guards.push_back(backend::PinnedMemoryGuard::pin(*d.macro_storage));
-                    if (d.force_storage)
-                    {
-                        dev.pinned_guards.push_back(
-                            backend::PinnedMemoryGuard::pin(*d.force_storage));
-                    }
 
                     // ── Auxiliary device buffers ──
                     GpuDistState st;
@@ -448,7 +444,7 @@ namespace opencal
                     stream_cfg.split_phases = partition != nullptr;
 
                     auto gpu_stream_inner = std::make_shared<backend::GpuStreamingSweep>();
-                    gpu_stream_inner->add_gpu(
+                    gpu_stream_inner->set_launcher(
                         [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
                          keep_links = st.d_links](int parity, void *st_void)
                         {
@@ -462,7 +458,7 @@ namespace opencal
                                        "gpu_stream_inner");
 
                     auto gpu_stream_outer = std::make_shared<backend::GpuStreamingSweep>();
-                    gpu_stream_outer->add_gpu(
+                    gpu_stream_outer->set_launcher(
                         [d_pdf = st.d_pdf, N_total, stream_cfg, lattice_tag,
                          keep_links = st.d_links](int parity, void *st_void)
                         {
@@ -527,7 +523,8 @@ namespace opencal
                             }
                         };
 
-                        sweep.add_gpu(std::move(launcher), static_cast<void *>(dev.compute_stream));
+                        sweep.set_launcher(std::move(launcher),
+                                           static_cast<void *>(dev.compute_stream));
                     };
 
                     if (N_inner > 0)
@@ -585,12 +582,59 @@ namespace opencal
                     // ── D2H fetch callbacks ──
                     {
                         auto &fp = gpu_sweep->fetch_policy();
+                        fp.block_ordinal = block_ordinal;
+                        fp.distribution = static_cast<std::size_t>(i);
                         auto stream0 = dev.compute_stream;
+                        const core::Index macro_stride = h_macro->padded_nodes();
 
                         fp.fetch_macro = [d_macro = st.d_macro, h_macro, sz_macro, stream0]()
                         {
                             cudaMemcpyAsync(h_macro->data(), d_macro, sz_macro,
                                             cudaMemcpyDeviceToHost, stream0);
+                            cudaStreamSynchronize(stream0);
+                        };
+
+                        fp.fetch_macro_nodes = [d_macro = st.d_macro, h_macro, macro_stride,
+                                                stream0](core::span<const core::Index> nodes)
+                        {
+                            if (nodes.empty())
+                                return;
+                            core::real_t *host_base = h_macro->data();
+                            const int components = static_cast<int>(h_macro->num_components());
+                            for (int c = 0; c < components; ++c)
+                            {
+                                const core::Index base_offset =
+                                    static_cast<core::Index>(c) * macro_stride;
+                                for (core::Index node : nodes)
+                                {
+                                    if (node >= macro_stride)
+                                        continue;
+                                    const core::Index offset = base_offset + node;
+                                    cudaMemcpyAsync(host_base + offset, d_macro + offset,
+                                                    sizeof(core::real_t), cudaMemcpyDeviceToHost,
+                                                    stream0);
+                                }
+                            }
+                            cudaStreamSynchronize(stream0);
+                        };
+
+                        fp.fetch_macro_range = [d_macro = st.d_macro, h_macro, macro_stride,
+                                                stream0](core::Index begin, core::Index end)
+                        {
+                            if (begin >= end || begin >= macro_stride)
+                                return;
+                            const core::Index finish = std::min(end, macro_stride);
+                            const std::size_t bytes =
+                                static_cast<std::size_t>(finish - begin) * sizeof(core::real_t);
+                            core::real_t *host_base = h_macro->data();
+                            const int components = static_cast<int>(h_macro->num_components());
+                            for (int c = 0; c < components; ++c)
+                            {
+                                const core::Index offset =
+                                    static_cast<core::Index>(c) * macro_stride + begin;
+                                cudaMemcpyAsync(host_base + offset, d_macro + offset, bytes,
+                                                cudaMemcpyDeviceToHost, stream0);
+                            }
                             cudaStreamSynchronize(stream0);
                         };
 
@@ -654,7 +698,7 @@ namespace opencal
                             continue;
                         }
                         auto &fp = sw->fetch_policy();
-                        if (fp.macros_dirty)
+                        if (fp.is_field_dirty(backend::kGpuFieldMacro))
                             any_dirty = true;
                         bool fetched = fp.fetch_macro_if_needed();
                         if (fetched)
@@ -663,6 +707,46 @@ namespace opencal
                     }
                     OPENCAL_TRACE("GPU: pre-observer D2H — macros_dirty=", any_dirty,
                                   " fetched=", any_fetched);
+                });
+
+            sim.driver->set_partial_macro_fetch_callback(
+                [gpu_collision_sweeps =
+                     ctx.gpu_collision_sweeps](core::span<const core::SamplingRequest> requests)
+                {
+                    for (const auto &request : requests)
+                    {
+                        if (request.kind == core::SamplingKind::Box)
+                        {
+                            for (auto &sw : gpu_collision_sweeps)
+                            {
+                                if (!sw)
+                                    continue;
+                                auto &fp = sw->fetch_policy();
+                                if (fp.block_ordinal == request.block_ordinal &&
+                                    fp.distribution == request.distribution)
+                                    fp.fetch_macro_range_if_needed(request.begin, request.end);
+                            }
+                            continue;
+                        }
+                        if (request.kind != core::SamplingKind::Nodes || request.nodes.empty())
+                            continue;
+                        for (auto &sw : gpu_collision_sweeps)
+                        {
+                            if (!sw)
+                                continue;
+                            auto &fp = sw->fetch_policy();
+                            std::vector<core::Index> local_nodes;
+                            for (const auto &sample : request.nodes)
+                            {
+                                if (sample.block_ordinal == fp.block_ordinal &&
+                                    sample.distribution == fp.distribution)
+                                    local_nodes.push_back(sample.node);
+                            }
+                            if (!local_nodes.empty())
+                                fp.fetch_macro_nodes_if_needed(core::span<const core::Index>(
+                                    local_nodes.data(), local_nodes.size()));
+                        }
+                    }
                 });
 
             // The distribution payload is fetched only when an observer declares

@@ -14,13 +14,14 @@ namespace opencal::pipeline
         if (!levels_.empty())
             return execute_hierarchy_step();
 
-        const int parity = scheme.current_parity();
+        const core::StepContext context{scheme.current_parity(), scheme.step_index(), /*level=*/0,
+                                        core::TileRange{}};
         {
             ScopedStepTimer step_timer(perf_registry_);
             // The driver is the only place that turns a schedule into calls: a
             // step is exactly the scheme's declared stages, in order.
             for (StepStage stage : scheme.schedule().stages())
-                scheme.execute(stage, core::span<const core::Index>{}, parity);
+                scheme.execute(stage, context);
         }
 
         // A rejected Swap has no committed state to publish, but it can still be
@@ -165,11 +166,12 @@ namespace opencal::pipeline
             plan.scheme->state_restored();
     }
 
-    bool Driver::run_scheme_step(core::IStepScheme &scheme)
+    bool Driver::run_scheme_step(core::IStepScheme &scheme, int level)
     {
-        const int parity = scheme.current_parity();
+        const core::StepContext context{scheme.current_parity(), scheme.step_index(), level,
+                                        core::TileRange{}};
         for (StepStage stage : scheme.schedule().stages())
-            scheme.execute(stage, core::span<const core::Index>{}, parity);
+            scheme.execute(stage, context);
         return scheme.step_completed();
     }
 
@@ -201,7 +203,7 @@ namespace opencal::pipeline
                     if (plan.level > 0 && level_before_substep_)
                         level_before_substep_(plan.level, static_cast<int>(substep),
                                               static_cast<int>(substeps));
-                    if (!run_scheme_step(*plan.scheme))
+                    if (!run_scheme_step(*plan.scheme, plan.level))
                     {
                         completed = false;
                         break;
@@ -292,23 +294,52 @@ namespace opencal::pipeline
         // 无条件执行会让采样间隔形同虚设。
         std::vector<core::IObserver *> scheduled;
         scheduled.reserve(observers_.size());
-        bool need_macro = false;
+        std::vector<core::SamplingRequest> partial_requests;
+        bool need_full_macro = false;
         bool need_pdf = false;
         for (auto &obs : observers_)
         {
             if (!obs->should_execute(step))
                 continue;
-            need_macro = need_macro || obs->needs_host_macro();
+            if (obs->needs_host_macro())
+            {
+                core::SamplingRequest request = obs->sampling_request();
+                if (request.kind == core::SamplingKind::Nodes ||
+                    request.kind == core::SamplingKind::Box)
+                {
+                    partial_requests.push_back(std::move(request));
+                }
+                else if (request.kind != core::SamplingKind::None)
+                {
+                    need_full_macro = true;
+                }
+            }
             need_pdf = need_pdf || obs->needs_host_pdf();
             scheduled.push_back(obs.get());
         }
 
-        // GPU backends use this to fetch host state before observers read it.
-        if (need_macro && pre_observer_cb_)
+        // GPU backends fetch full fields only when required; sparse probe
+        // steps use the partial callback so they transfer only target nodes.
+        if (need_full_macro && pre_observer_cb_)
         {
-            OPENCAL_TRACE("Driver: invoking pre-observer D2H callback (step=",
+            OPENCAL_TRACE("Driver: invoking pre-observer full D2H callback (step=",
                           static_cast<long long>(step), ")");
             pre_observer_cb_();
+        }
+        else if (!partial_requests.empty())
+        {
+            if (partial_macro_fetch_cb_)
+            {
+                OPENCAL_TRACE(
+                    "Driver: invoking partial D2H callback (step=", static_cast<long long>(step),
+                    ", requests=", partial_requests.size(), ")");
+                partial_macro_fetch_cb_(core::span<const core::SamplingRequest>(
+                    partial_requests.data(), partial_requests.size()));
+            }
+            else if (pre_observer_cb_)
+            {
+                pre_observer_cb_();
+            }
         }
 
         // PDF 的抓取仍发生在第一个声明需要它的观察器之前：负载远大于宏观场，

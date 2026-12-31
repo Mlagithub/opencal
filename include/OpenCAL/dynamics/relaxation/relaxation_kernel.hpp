@@ -10,6 +10,8 @@
 #include <OpenCAL/dynamics/collision_concepts.hpp>
 #include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/dynamics/noneq_stress.hpp>
+#include <OpenCAL/dynamics/relaxation/simd_register.hpp>
+#include <OpenCAL/dynamics/rules/bgk_rule.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <array>
@@ -275,6 +277,185 @@ namespace opencal::dynamics::relaxation
             FluidGuardPolicy<Lattice, RelaxOp>{},
             FluidCollapse<Lattice, RelaxOp>{relax_op, material_properties, material_ids}, err_mask,
             force, extra);
+    }
+
+    /// Scalar BGK collapse over one contiguous x-run `[begin, begin + count)`.
+    ///
+    /// Matches `gather_then_collapse` operation order so SIMD tails and scalar
+    /// builds stay bitwise identical.
+    template <typename Lattice>
+    inline void bgk_collapse_contiguous_scalar(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                                               opencal::representation::pdf::MacroView &macro,
+                                               core::Index begin, core::Index count,
+                                               int next_parity, core::real_t omega,
+                                               std::uint64_t &err_mask)
+    {
+        constexpr int Q = Lattice::Q;
+        constexpr int D = Lattice::D;
+        core::real_t *slots[Q];
+        for (int q = 0; q < Q; ++q)
+            slots[q] = pdfs.slot_data(q, next_parity) + begin;
+
+        core::real_t *rho_ptr = macro.rho_data() + begin;
+        core::real_t *ux_ptr = macro.ux_data() + begin;
+        core::real_t *uy_ptr = D >= 2 ? macro.uy_data() + begin : nullptr;
+        core::real_t *uz_ptr = D >= 3 ? macro.uz_data() + begin : nullptr;
+
+        for (core::Index offset = 0; offset < count; ++offset)
+        {
+            core::real_t f_in[Q];
+            core::real_t rho = core::real_t(0);
+            core::real_t momentum[D] = {};
+            for (int q = 0; q < Q; ++q)
+            {
+                const core::real_t value = slots[q][offset];
+                f_in[q] = value;
+                rho += value;
+                for (int d = 0; d < D; ++d)
+                    momentum[d] += value * static_cast<core::real_t>(Lattice::c_at(q, d));
+            }
+            const core::real_t inv_rho = core::real_t(1) / rho;
+            core::real_t velocity[D];
+            core::real_t velocity_squared = core::real_t(0);
+            for (int d = 0; d < D; ++d)
+            {
+                velocity[d] = momentum[d] * inv_rho;
+                velocity_squared += velocity[d] * velocity[d];
+            }
+            rho_ptr[offset] = rho;
+            ux_ptr[offset] = velocity[0];
+            if constexpr (D >= 2)
+                uy_ptr[offset] = velocity[1];
+            if constexpr (D >= 3)
+                uz_ptr[offset] = velocity[2];
+
+            err_mask |= core::stability_mask(rho, velocity_squared, Lattice::cs_sq);
+
+            for (int q = 0; q < Q; ++q)
+            {
+                core::real_t cu = core::real_t(0);
+                core::real_t u2 = core::real_t(0);
+                for (int d = 0; d < D; ++d)
+                {
+                    const core::real_t component = velocity[d];
+                    cu += static_cast<core::real_t>(Lattice::c_at(q, d)) * component;
+                    u2 += component * component;
+                }
+                const core::real_t feq =
+                    rules::equilibrium_from<Lattice, core::real_t>(q, rho, cu, u2);
+                slots[q][offset] = f_in[q] - omega * (f_in[q] - feq);
+            }
+        }
+    }
+
+    /// Vectorized BGK collapse over one contiguous x-run `[begin, begin + count)`.
+    ///
+    /// Uses unit-stride AVX2 loads/stores without FMA contraction so every lane
+    /// matches `gather_then_collapse` bit-for-bit on x86-64 AVX2 hosts.
+    template <typename Lattice>
+    inline void bgk_collapse_contiguous_run(opencal::representation::pdf::PdfView<Lattice> &pdfs,
+                                            opencal::representation::pdf::MacroView &macro,
+                                            core::Index begin, core::Index count, int next_parity,
+                                            core::real_t omega, std::uint64_t &err_mask)
+    {
+#if defined(__AVX2__)
+        using real_t = core::real_t;
+        using LaneT = Lane<real_t>;
+        using RegT = SimdRegister<real_t>;
+        constexpr int W = LaneT::width;
+        constexpr int Q = Lattice::Q;
+        constexpr int D = Lattice::D;
+
+        core::Index offset = 0;
+        if (count >= static_cast<core::Index>(W))
+        {
+            real_t *slots[Q];
+            for (int q = 0; q < Q; ++q)
+                slots[q] = pdfs.slot_data(q, next_parity) + begin;
+
+            real_t *rho_ptr = macro.rho_data() + begin;
+            real_t *ux_ptr = macro.ux_data() + begin;
+            real_t *uy_ptr = D >= 2 ? macro.uy_data() + begin : nullptr;
+            real_t *uz_ptr = D >= 3 ? macro.uz_data() + begin : nullptr;
+            const LaneT one(real_t(1));
+            const LaneT omega_v(omega);
+            const typename RegT::type cs_sq_v = RegT::set1(Lattice::cs_sq);
+
+            for (; offset + static_cast<core::Index>(W) <= count; offset += W)
+            {
+                LaneT f_in[Q];
+                LaneT rho;
+                LaneT momentum[D];
+
+                for (int q = 0; q < Q; ++q)
+                {
+                    const LaneT value = LaneT::load(slots[q] + offset);
+                    f_in[q] = value;
+                    rho += value;
+                    for (int d = 0; d < D; ++d)
+                    {
+                        const int c_qd = Lattice::c_at(q, d);
+                        if (c_qd == 1)
+                            momentum[d] += value;
+                        else if (c_qd == -1)
+                            momentum[d] -= value;
+                        else if (c_qd != 0)
+                            momentum[d] += value * static_cast<real_t>(c_qd);
+                    }
+                }
+
+                const LaneT inv_rho = one / rho;
+                LaneT velocity[D];
+                LaneT velocity_squared;
+                for (int d = 0; d < D; ++d)
+                {
+                    velocity[d] = momentum[d] * inv_rho;
+                    velocity_squared += velocity[d] * velocity[d];
+                }
+
+                LaneT::store(rho_ptr + offset, rho);
+                LaneT::store(ux_ptr + offset, velocity[0]);
+                if constexpr (D >= 2)
+                    LaneT::store(uy_ptr + offset, velocity[1]);
+                if constexpr (D >= 3)
+                    LaneT::store(uz_ptr + offset, velocity[2]);
+
+                if (RegT::any_le_zero(rho.v))
+                    err_mask |= core::kStabilityBitNegativeDensity;
+                if (RegT::any_nan(rho.v))
+                    err_mask |= core::kStabilityBitNotANumber;
+                if (RegT::any_ge(velocity_squared.v, cs_sq_v))
+                    err_mask |= core::kStabilityBitMachExceeded;
+
+                for (int q = 0; q < Q; ++q)
+                {
+                    LaneT cu;
+                    for (int d = 0; d < D; ++d)
+                    {
+                        const int c_qd = Lattice::c_at(q, d);
+                        if (c_qd == 1)
+                            cu += velocity[d];
+                        else if (c_qd == -1)
+                            cu -= velocity[d];
+                        else if (c_qd != 0)
+                            cu += velocity[d] * static_cast<real_t>(c_qd);
+                    }
+                    const LaneT feq =
+                        rules::equilibrium_from<Lattice, LaneT>(q, rho, cu, velocity_squared);
+                    const LaneT f_out = f_in[q] - omega_v * (f_in[q] - feq);
+                    LaneT::store(slots[q] + offset, f_out);
+                }
+            }
+        }
+        if (offset < count)
+        {
+            bgk_collapse_contiguous_scalar<Lattice>(pdfs, macro, begin + offset, count - offset,
+                                                    next_parity, omega, err_mask);
+        }
+#else
+        bgk_collapse_contiguous_scalar<Lattice>(pdfs, macro, begin, count, next_parity, omega,
+                                                err_mask);
+#endif
     }
 
 } // namespace opencal::dynamics::relaxation

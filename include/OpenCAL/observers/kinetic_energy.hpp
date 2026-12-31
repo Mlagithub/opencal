@@ -39,6 +39,11 @@ namespace opencal::observers
             return services.moment() != nullptr || services.macro().has_value();
         }
 
+        core::SamplingRequest sampling_request() const override
+        {
+            return core::SamplingRequest{core::SamplingKind::GlobalReduction, {}, 0, 0, 0, 0};
+        }
+
       protected:
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 

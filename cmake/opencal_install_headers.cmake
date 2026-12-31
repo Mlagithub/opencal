@@ -64,6 +64,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/communication/halo_tag_codec.hpp
     include/OpenCAL/communication/halo_topology_builder.hpp
     include/OpenCAL/communication/halo_transport.hpp
+    include/OpenCAL/communication/level_meta_codec.hpp
     include/OpenCAL/communication/mpi_block_info.hpp
     include/OpenCAL/communication/mpi_environment.hpp
     include/OpenCAL/core/assert_policy.hpp
@@ -90,8 +91,11 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/registry.hpp
     include/OpenCAL/core/run_status.hpp
     include/OpenCAL/core/safety_guards.hpp
+    include/OpenCAL/core/sampling_domain.hpp
+    include/OpenCAL/core/simd.hpp
     include/OpenCAL/core/stability_mask.hpp
     include/OpenCAL/core/static_for.hpp
+    include/OpenCAL/core/step_context.hpp
     include/OpenCAL/core/timer.hpp
     include/OpenCAL/core/types.hpp
     include/OpenCAL/core/unit_conversion.hpp
@@ -130,6 +134,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/dynamics/collision/pdf/bgk_collision.hpp
     include/OpenCAL/dynamics/collision/pdf/regularized_collision.hpp
     include/OpenCAL/dynamics/collision_concepts.hpp
+    include/OpenCAL/dynamics/collision_rules.hpp
     include/OpenCAL/dynamics/combinator/add_sgs.hpp
     include/OpenCAL/dynamics/combinator/add_source.hpp
     include/OpenCAL/dynamics/combinator/lift_to_moment_space.hpp
@@ -162,6 +167,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/dynamics/registered_models.hpp
     include/OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp
     include/OpenCAL/dynamics/relaxation/relaxation_kernel.hpp
+    include/OpenCAL/dynamics/relaxation/simd_register.hpp
     include/OpenCAL/dynamics/rules/bgk_rule.hpp
     include/OpenCAL/dynamics/rules/central_moment_rule.hpp
     include/OpenCAL/dynamics/rules/cumulant_rule.hpp
@@ -280,6 +286,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/pipeline/state_factory.hpp
     include/OpenCAL/pipeline/sweep_scheduler.hpp
     include/OpenCAL/pipeline/sweeps.hpp
+    include/OpenCAL/pipeline/tile_scheduler.hpp
     include/OpenCAL/pipeline/time_step_manager.hpp
     include/OpenCAL/preprocessing/bvh.hpp
     include/OpenCAL/preprocessing/cut_link_plan.hpp

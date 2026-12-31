@@ -33,7 +33,7 @@ namespace opencal::dynamics::thermal
                         domain::ForceView &force_field, core::span<const core::Index> fluid_nodes,
                         core::real_t g_beta, core::real_t T_ref, int gravity_dir = 1);
 
-        void execute(int current_parity, core::Index step) override;
+        void execute(const core::StepContext &context) override;
 
         void set_g_beta(core::real_t g_beta)
         {

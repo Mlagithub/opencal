@@ -24,10 +24,10 @@ namespace opencal::dynamics::phase_field
     }
 
     template <typename SL>
-    void PhaseFieldWettingSweep<SL>::execute(int current_parity, core::Index /*step*/)
+    void PhaseFieldWettingSweep<SL>::execute(const core::StepContext &context)
     {
         constexpr int Q = SL::Q;
-        int next_parity = 1 - current_parity;
+        int next_parity = 1 - context.parity;
         core::real_t xi_val = xi();
         core::real_t cos_theta = std::cos(theta_eq_);
 
@@ -54,7 +54,7 @@ namespace opencal::dynamics::phase_field
                 {
                     ::opencal::core::real_t phi_target = phi_wall + wetting_strength * f_phi;
                     int opp_q = SL::opp[q];
-                    const ::opencal::core::real_t g_opp = g_pdfs_.f(idx, opp_q, current_parity);
+                    const ::opencal::core::real_t g_opp = g_pdfs_.f(idx, opp_q, context.parity);
                     g_pdfs_.f(idx, q, next_parity) =
                         -g_opp + ::opencal::core::real_t(2) * SL::w_at(q) * phi_target;
                 }
@@ -62,7 +62,7 @@ namespace opencal::dynamics::phase_field
                 {
                     // 邻居非流体 → 标准反弹
                     int opp_q = SL::opp[q];
-                    g_pdfs_.f(idx, q, next_parity) = g_pdfs_.f(idx, opp_q, current_parity);
+                    g_pdfs_.f(idx, q, next_parity) = g_pdfs_.f(idx, opp_q, context.parity);
                 }
             }
         }

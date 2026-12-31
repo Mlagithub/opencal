@@ -20,9 +20,9 @@ namespace opencal::scheme
         scheduler_.sync_host_state();
     }
 
-    void PdfScheme::execute(StepStage stage, core::span<const core::Index> /*nodes*/, int parity)
+    void PdfScheme::execute(StepStage stage, const core::StepContext &context)
     {
-        scheduler_.execute(stage, parity, time_step_.step());
+        scheduler_.execute(stage, context);
     }
 
 } // namespace opencal::scheme

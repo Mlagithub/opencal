@@ -29,6 +29,7 @@
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/communication/grid_transfer_operator.hpp>
 #include <OpenCAL/communication/halo_transport.hpp>
+#include <OpenCAL/communication/level_meta_codec.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
@@ -54,23 +55,6 @@ namespace opencal::pipeline
 {
     namespace level_transfer_detail
     {
-        template <class T> inline void append_value(std::vector<char> &out, const T &value)
-        {
-            const char *bytes = reinterpret_cast<const char *>(&value);
-            out.insert(out.end(), bytes, bytes + sizeof(T));
-        }
-
-        template <class T> inline T read_value(const char *&cursor, const char *end)
-        {
-            if (cursor + sizeof(T) > end)
-                throw std::runtime_error(
-                    "MomentLevelSynchronizer: truncated block metadata stream");
-            T value{};
-            std::memcpy(&value, cursor, sizeof(T));
-            cursor += sizeof(T);
-            return value;
-        }
-
         inline int floor_half(int value)
         {
             return value >= 0 ? value / 2 : -((-value + 1) / 2);
@@ -325,61 +309,19 @@ namespace opencal::pipeline
             std::vector<LocalMeta> local_blocks;
             collect_local_meta(0, *coarse_engine_, local_blocks);
             collect_local_meta(1, *fine_engine_, local_blocks);
-            std::sort(local_blocks.begin(), local_blocks.end(),
-                      [](const LocalMeta &left, const LocalMeta &right)
-                      {
-                          if (left.level != right.level)
-                              return left.level < right.level;
-                          return left.block_id < right.block_id;
-                      });
-
-            std::vector<char> frame;
-            level_transfer_detail::append_value<std::uint32_t>(
-                frame, static_cast<std::uint32_t>(local_blocks.size()));
-            for (const LocalMeta &meta : local_blocks)
+            std::vector<communication::LevelBlockMeta> entries;
+            entries.reserve(local_blocks.size());
+            for (LocalMeta &meta : local_blocks)
             {
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(meta.level));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(meta.block_id));
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(meta.engine_index));
-                const domain::BlockDomain &domain = meta.domain;
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.nx()));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.ny()));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.nz()));
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(domain.halo_x()));
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(domain.halo_y()));
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(domain.halo_z()));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.off_x()));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.off_y()));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(domain.off_z()));
-                level_transfer_detail::append_value<std::int32_t>(
-                    frame, static_cast<std::int32_t>(domain.level()));
-                level_transfer_detail::append_value<std::uint8_t>(
-                    frame, static_cast<std::uint8_t>(domain.per_x() ? 1 : 0));
-                level_transfer_detail::append_value<std::uint8_t>(
-                    frame, static_cast<std::uint8_t>(domain.per_y() ? 1 : 0));
-                level_transfer_detail::append_value<std::uint8_t>(
-                    frame, static_cast<std::uint8_t>(domain.per_z() ? 1 : 0));
-                level_transfer_detail::append_value<std::uint64_t>(
-                    frame, static_cast<std::uint64_t>(meta.solid.size()));
-                if (!meta.solid.empty())
-                {
-                    const char *bytes = reinterpret_cast<const char *>(meta.solid.data());
-                    frame.insert(frame.end(), bytes, bytes + meta.solid.size());
-                }
+                communication::LevelBlockMeta entry;
+                entry.level = meta.level;
+                entry.block_id = meta.block_id;
+                entry.local_index = static_cast<std::size_t>(meta.engine_index);
+                entry.domain = meta.domain;
+                entry.solid = std::move(meta.solid);
+                entries.push_back(std::move(entry));
             }
-            return frame;
+            return communication::serialize_level_meta_frame(std::move(entries));
         }
 
         static void collect_local_meta(int expected_level, const Engine &engine,
@@ -407,84 +349,26 @@ namespace opencal::pipeline
 
         std::vector<ParsedBlock> parse_frames(const std::vector<char> &gathered) const
         {
+            std::vector<communication::LevelBlockMeta> raw =
+                communication::parse_level_meta_frames(gathered, "MomentLevelSynchronizer");
             std::vector<ParsedBlock> parsed;
-            const char *cursor = gathered.data();
-            const char *end = gathered.data() + gathered.size();
-            int frame_rank = 0;
-            while (cursor < end)
+            parsed.reserve(raw.size());
+            for (communication::LevelBlockMeta &entry : raw)
             {
-                const std::uint64_t frame_size =
-                    level_transfer_detail::read_value<std::uint64_t>(cursor, end);
-                if (cursor + frame_size > end)
-                    throw std::runtime_error("MomentLevelSynchronizer: truncated metadata frame");
-                const char *frame_end = cursor + frame_size;
-                const std::uint32_t block_count =
-                    level_transfer_detail::read_value<std::uint32_t>(cursor, frame_end);
-                for (std::uint32_t block_index = 0; block_index < block_count; ++block_index)
-                {
-                    ParsedBlock block;
-                    block.owner_rank = frame_rank;
-                    block.level = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    block.block_id = static_cast<core::Index>(
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end));
-                    block.engine_index = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    const std::uint64_t nx =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const std::uint64_t ny =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const std::uint64_t nz =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const int halo_x = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    const int halo_y = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    const int halo_z = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    const std::uint64_t off_x =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const std::uint64_t off_y =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const std::uint64_t off_z =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    const int domain_level = static_cast<int>(
-                        level_transfer_detail::read_value<std::int32_t>(cursor, frame_end));
-                    const bool per_x =
-                        level_transfer_detail::read_value<std::uint8_t>(cursor, frame_end) != 0;
-                    const bool per_y =
-                        level_transfer_detail::read_value<std::uint8_t>(cursor, frame_end) != 0;
-                    const bool per_z =
-                        level_transfer_detail::read_value<std::uint8_t>(cursor, frame_end) != 0;
-                    const std::uint64_t solid_size =
-                        level_transfer_detail::read_value<std::uint64_t>(cursor, frame_end);
-                    if (cursor + solid_size > frame_end)
-                        throw std::runtime_error(
-                            "MomentLevelSynchronizer: truncated solid mask in metadata");
-                    block.solid.resize(static_cast<std::size_t>(solid_size));
-                    if (solid_size != 0)
-                    {
-                        std::memcpy(block.solid.data(), cursor,
-                                    static_cast<std::size_t>(solid_size));
-                        cursor += solid_size;
-                    }
-                    block.domain = domain::BlockDomain(
-                        block.block_id, static_cast<core::Index>(nx), static_cast<core::Index>(ny),
-                        static_cast<core::Index>(nz), halo_x, halo_y, halo_z,
-                        static_cast<core::Index>(off_x), static_cast<core::Index>(off_y),
-                        static_cast<core::Index>(off_z), domain_level, per_x, per_y, per_z);
-                    ASSERT_ENSURE(block.level == 0 || block.level == 1, ConfigValidationFailed,
-                                  "MomentLevelSynchronizer",
-                                  "only static two-level transfer (levels 0 and 1) is supported");
-                    ASSERT_ENSURE(block.domain.level() == block.level, ConfigValidationFailed,
-                                  "MomentLevelSynchronizer",
-                                  "block domain level disagrees with its metadata level");
-                    parsed.push_back(std::move(block));
-                }
-                ASSERT_ENSURE(cursor == frame_end, ConfigValidationFailed,
-                              "MomentLevelSynchronizer", "metadata frame has trailing bytes");
-                cursor = frame_end;
-                ++frame_rank;
+                ASSERT_ENSURE(entry.level == 0 || entry.level == 1, ConfigValidationFailed,
+                              "MomentLevelSynchronizer",
+                              "only static two-level transfer (levels 0 and 1) is supported");
+                ASSERT_ENSURE(entry.domain.level() == entry.level, ConfigValidationFailed,
+                              "MomentLevelSynchronizer",
+                              "block domain level disagrees with its metadata level");
+                ParsedBlock block;
+                block.owner_rank = entry.owner_rank;
+                block.level = entry.level;
+                block.block_id = entry.block_id;
+                block.engine_index = static_cast<int>(entry.local_index);
+                block.domain = entry.domain;
+                block.solid = std::move(entry.solid);
+                parsed.push_back(std::move(block));
             }
             return parsed;
         }

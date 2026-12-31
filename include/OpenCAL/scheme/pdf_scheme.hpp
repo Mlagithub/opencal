@@ -159,11 +159,18 @@ namespace opencal::scheme
             return schedule_;
         }
 
-        void execute(StepStage stage, core::span<const core::Index> nodes, int parity) override;
+        void execute(StepStage stage, const core::StepContext &context) override;
 
         void stream(int /*current_parity*/, PdfStreamPhase /*phase*/) override
         {
             throw std::logic_error("PdfScheme: streaming is performed by each distribution engine");
+        }
+
+        void execute_nodes(core::span<const core::Index> /*nodes*/,
+                           const core::StepContext & /*context*/) override
+        {
+            throw std::logic_error(
+                "PdfScheme: node-batch execution is performed by each distribution engine");
         }
 
         bool step_completed() const override
@@ -322,13 +329,19 @@ namespace opencal::scheme
             return schedule;
         }
 
-        void execute(StepStage stage, core::span<const core::Index> nodes, int parity) override
+        void execute(StepStage stage, const core::StepContext &context) override
         {
             if (stage != StepStage::Update)
             {
                 throw std::invalid_argument("PullEngine executes only the Update stage");
             }
-            collide_and_stream_batch(nodes, parity);
+            execute_nodes(core::span<const core::Index>{}, context);
+        }
+
+        void execute_nodes(core::span<const core::Index> nodes,
+                           const core::StepContext &context) override
+        {
+            collide_and_stream_batch(context.tile.slice(nodes), context.parity);
         }
 
         bool step_completed() const override
@@ -351,6 +364,107 @@ namespace opencal::scheme
             override
         {
             stream_partition_ = std::move(partition);
+        }
+
+        bool supports_fused_inner_brick() const override
+        {
+            if (!stream_partition_ || !link_table_ || force_field_ != nullptr ||
+                material_properties_ != nullptr)
+                return false;
+            const auto force = body_force();
+            if (force[0] != core::real_t(0) || force[1] != core::real_t(0) ||
+                force[2] != core::real_t(0))
+                return false;
+            using PureBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<Lattice, dynamics::BgkCollision<Lattice>>>;
+            using GuoBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<
+                             Lattice, dynamics::AddSource<dynamics::BgkCollision<Lattice>,
+                                                          dynamics::GuoForce<Lattice>, Lattice>>>;
+            return dynamic_cast<const PureBgk *>(collision_op_.get()) != nullptr ||
+                   dynamic_cast<const GuoBgk *>(collision_op_.get()) != nullptr;
+        }
+
+        void execute_fused_inner(const core::StepContext &context) override
+        {
+            if (!stream_partition_ || !link_table_)
+                throw std::logic_error("PullEngine: stream partition or link table is not bound");
+            using PureBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<Lattice, dynamics::BgkCollision<Lattice>>>;
+            using GuoBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<
+                             Lattice, dynamics::AddSource<dynamics::BgkCollision<Lattice>,
+                                                          dynamics::GuoForce<Lattice>, Lattice>>>;
+            auto *pure_bgk = dynamic_cast<PureBgk *>(collision_op_.get());
+            auto *guo_bgk = pure_bgk ? nullptr : dynamic_cast<GuoBgk *>(collision_op_.get());
+            if (!pure_bgk && !guo_bgk)
+            {
+                stream(context.parity, PdfStreamPhase::InnerEdges);
+                execute_nodes(
+                    core::span<const core::Index>(stream_partition_->deep_inner_nodes.data(),
+                                                  stream_partition_->deep_inner_nodes.size()),
+                    context);
+                return;
+            }
+
+            if (context.tile.empty())
+                backend::stream_pdf_inner_cross_brick<Lattice>(pdfs_, context.parity, *link_table_,
+                                                               *stream_partition_, backend_);
+
+            const core::span<const representation::pdf::PdfBrick> all_bricks(
+                stream_partition_->full_deep_bricks.data(),
+                stream_partition_->full_deep_bricks.size());
+            const auto selected_bricks = context.tile.slice(all_bricks);
+            const core::span<const representation::pdf::NodeRun> tail_runs =
+                context.tile.empty() ? core::span<const representation::pdf::NodeRun>(
+                                           stream_partition_->non_brick_deep_inner_runs.data(),
+                                           stream_partition_->non_brick_deep_inner_runs.size())
+                                     : core::span<const representation::pdf::NodeRun>{};
+            if (pure_bgk)
+            {
+                pure_bgk->relax_fused_bricks(pdfs_, selected_bricks, tail_runs, context.parity,
+                                             backend_);
+                err_mask_ |= pure_bgk->last_error_mask();
+            }
+            else
+            {
+                guo_bgk->relax_fused_bricks(pdfs_, selected_bricks, tail_runs, context.parity,
+                                            backend_);
+                err_mask_ |= guo_bgk->last_error_mask();
+            }
+        }
+
+        void execute_late_runs(const core::StepContext &context) override
+        {
+            if (!stream_partition_)
+                return;
+            using PureBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<Lattice, dynamics::BgkCollision<Lattice>>>;
+            using GuoBgk = dynamics::PdfCollisionOperator<
+                Lattice, dynamics::ComposedCollision<
+                             Lattice, dynamics::AddSource<dynamics::BgkCollision<Lattice>,
+                                                          dynamics::GuoForce<Lattice>, Lattice>>>;
+            auto *pure_bgk = dynamic_cast<PureBgk *>(collision_op_.get());
+            auto *guo_bgk = pure_bgk ? nullptr : dynamic_cast<GuoBgk *>(collision_op_.get());
+            if (!pure_bgk && !guo_bgk)
+            {
+                execute_nodes(core::span<const core::Index>(stream_partition_->late_nodes.data(),
+                                                            stream_partition_->late_nodes.size()),
+                              context);
+                return;
+            }
+            const core::span<const representation::pdf::NodeRun> all_runs(
+                stream_partition_->late_runs.data(), stream_partition_->late_runs.size());
+            if (pure_bgk)
+            {
+                pure_bgk->relax_runs(pdfs_, context.tile.slice(all_runs), context.parity, backend_);
+                err_mask_ |= pure_bgk->last_error_mask();
+            }
+            else
+            {
+                guo_bgk->relax_runs(pdfs_, context.tile.slice(all_runs), context.parity, backend_);
+                err_mask_ |= guo_bgk->last_error_mask();
+            }
         }
 
         // ── Fused collide-and-stream ────────────────────────────────────────

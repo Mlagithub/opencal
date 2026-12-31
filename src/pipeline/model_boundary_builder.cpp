@@ -45,9 +45,9 @@ namespace opencal::pipeline
             {
             }
 
-            void execute(int current_parity, core::Index) override
+            void execute(const core::StepContext &context) override
             {
-                const int next_parity = 1 - current_parity;
+                const int next_parity = 1 - context.parity;
                 core::Vector<core::real_t, ThermalLattice::D> u_zero{};
                 const domain::GridGeometry geometry(g_pdfs_.nx(), g_pdfs_.ny(), g_pdfs_.nz(),
                                                     g_pdfs_.per_x(), g_pdfs_.per_y(),

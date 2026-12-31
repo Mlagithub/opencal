@@ -26,7 +26,7 @@ namespace opencal::pipeline
     }
 
     bool SweepScheduler::add_sweep(SweepPhase phase, std::shared_ptr<core::ISweep> sweep,
-                                   std::string label)
+                                   std::string label, std::uint32_t dependency_group)
     {
         if (!sweep)
             return false;
@@ -36,7 +36,8 @@ namespace opencal::pipeline
 
         const std::size_t perf_id = perf_registry_.ensure_sweep(label);
         auto *stability = dynamic_cast<core::IStabilitySweep *>(sweep.get());
-        buckets_[index].push_back({std::move(sweep), std::move(label), perf_id, stability});
+        buckets_[index].push_back(
+            {std::move(sweep), std::move(label), perf_id, stability, dependency_group});
         return true;
     }
 
@@ -92,20 +93,58 @@ namespace opencal::pipeline
         swap_hook_ = std::move(hook);
     }
 
-    void SweepScheduler::set_update_hook(std::function<void(int, core::Index)> hook)
+    void SweepScheduler::set_update_hook(std::function<void(const core::StepContext &)> hook)
     {
         update_hook_ = std::move(hook);
     }
 
     void SweepScheduler::run_sweeps(const std::vector<LabeledSweep> &sweeps, SweepPhase phase,
-                                    int parity, core::Index step)
+                                    const core::StepContext &context)
     {
         ScopedPhaseTimer timer(perf_registry_, phase);
-        for (const auto &entry : sweeps)
+#ifdef OPENCAL_ENABLE_PERFORMANCE
+        bool has_parallel_group = false;
+        for (std::size_t i = 1; i < sweeps.size(); ++i)
         {
-            ScopedSweepTimer sweep_timer(perf_registry_, entry.perf_id);
-            entry.sweep->execute(parity, step);
+            if (sweeps[i].dependency_group != 0 &&
+                sweeps[i].dependency_group == sweeps[i - 1].dependency_group)
+            {
+                has_parallel_group = true;
+                break;
+            }
         }
+        if (has_parallel_group)
+        {
+            // Parallel workers write durations into disjoint slots so
+            // PerformanceRegistry updates stay single-threaded after the barrier.
+            std::vector<std::uint64_t> elapsed_ns(sweeps.size(), 0);
+            TileScheduler::execute_dependency_groups(
+                sweeps, context,
+                [&](std::size_t index, const LabeledSweep &entry, const core::StepContext &ctx)
+                {
+                    core::Timer sweep_timer;
+                    entry.sweep->execute(ctx);
+                    elapsed_ns[index] = sweep_timer.elapsed_ns();
+                });
+            for (std::size_t index = 0; index < sweeps.size(); ++index)
+            {
+                const std::size_t perf_id = sweeps[index].perf_id;
+                if (perf_id != PerformanceRegistry::kNoSweep)
+                {
+                    perf_registry_.sweep_at(perf_id).total_ns += elapsed_ns[index];
+                    perf_registry_.sweep_at(perf_id).call_count++;
+                }
+            }
+            return;
+        }
+#endif
+        TileScheduler::execute_dependency_groups(
+            sweeps, context,
+            [&](std::size_t /*index*/, const LabeledSweep &entry, const core::StepContext &ctx)
+            {
+                ScopedSweepTimer sweep_timer(perf_registry_, entry.perf_id);
+                entry.sweep->execute(ctx);
+            });
     }
 
     void SweepScheduler::reset_error_masks()
@@ -171,7 +210,7 @@ namespace opencal::pipeline
         return true;
     }
 
-    void SweepScheduler::execute(StepStage stage, int parity, core::Index step)
+    void SweepScheduler::execute(StepStage stage, const core::StepContext &context)
     {
         switch (stage)
         {
@@ -182,21 +221,18 @@ namespace opencal::pipeline
             reset_error_masks();
             if (reconstruct_hook_)
                 reconstruct_hook_();
-            run_sweeps(sweeps_for(SweepPhase::PreCollision), SweepPhase::PreCollision, parity,
-                       step);
+            run_sweeps(sweeps_for(SweepPhase::PreCollision), SweepPhase::PreCollision, context);
             break;
         case StepStage::BeginHalo:
             if (halo_begin_)
-                halo_begin_(parity);
+                halo_begin_(context.parity);
             break;
         case StepStage::InnerCollision:
         case StepStage::Collide:
-            run_sweeps(sweeps_for(SweepPhase::InnerCollision), SweepPhase::InnerCollision, parity,
-                       step);
+            run_sweeps(sweeps_for(SweepPhase::InnerCollision), SweepPhase::InnerCollision, context);
             break;
         case StepStage::StreamInterior:
-            run_sweeps(sweeps_for(SweepPhase::InteriorStream), SweepPhase::InteriorStream, parity,
-                       step);
+            run_sweeps(sweeps_for(SweepPhase::InteriorStream), SweepPhase::InteriorStream, context);
             break;
         case StepStage::EndHalo:
             if (halo_end_)
@@ -204,29 +240,27 @@ namespace opencal::pipeline
             break;
         case StepStage::Stream:
         case StepStage::OuterCollision:
-            run_sweeps(sweeps_for(SweepPhase::OuterCollision), SweepPhase::OuterCollision, parity,
-                       step);
+            run_sweeps(sweeps_for(SweepPhase::OuterCollision), SweepPhase::OuterCollision, context);
             break;
         case StepStage::ApplyBoundary:
-            run_sweeps(sweeps_for(SweepPhase::Boundary), SweepPhase::Boundary, parity, step);
+            run_sweeps(sweeps_for(SweepPhase::Boundary), SweepPhase::Boundary, context);
             if (boundary_done_hook_)
                 boundary_done_hook_();
             break;
         case StepStage::EvaluateMoments:
-            run_sweeps(sweeps_for(SweepPhase::PostCollision), SweepPhase::PostCollision, parity,
-                       step);
+            run_sweeps(sweeps_for(SweepPhase::PostCollision), SweepPhase::PostCollision, context);
             break;
         case StepStage::Update:
             if (update_hook_)
             {
-                update_hook_(parity, step);
+                update_hook_(context);
             }
             else
             {
                 run_sweeps(sweeps_for(SweepPhase::InnerCollision), SweepPhase::InnerCollision,
-                           parity, step);
+                           context);
                 run_sweeps(sweeps_for(SweepPhase::OuterCollision), SweepPhase::OuterCollision,
-                           parity, step);
+                           context);
             }
             break;
         case StepStage::Swap:

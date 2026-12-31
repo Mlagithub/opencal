@@ -52,7 +52,7 @@ namespace opencal::dynamics::multiphase
         {
         }
 
-        void execute(int /*current_parity*/, core::Index /*step*/) override
+        void execute(const core::StepContext & /*context*/) override
         {
             constexpr int Q = Lattice::Q;
             constexpr int D = Lattice::D;

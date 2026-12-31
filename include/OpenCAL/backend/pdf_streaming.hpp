@@ -35,4 +35,17 @@ namespace opencal::backend
             { run_range(backend, begin, end, body); });
     }
 
+    /// Run the cross-brick portion of the inner streaming pass under `backend`.
+    template <typename Lattice>
+    void stream_pdf_inner_cross_brick(representation::pdf::PdfView<Lattice> &pdfs, int parity,
+                                      const domain::LinkTable &links,
+                                      const representation::pdf::PdfStreamPartition &partition,
+                                      BackendKind backend)
+    {
+        representation::pdf::stream_pdf_inner_cross_brick<Lattice>(
+            pdfs, parity, links, partition,
+            [backend](core::Index begin, core::Index end, auto &&body)
+            { run_range(backend, begin, end, body); });
+    }
+
 } // namespace opencal::backend

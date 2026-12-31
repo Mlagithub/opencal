@@ -15,7 +15,7 @@ namespace opencal::dynamics::thermal
     {
     }
 
-    void BoussinesqForce::execute(int /*current_parity*/, core::Index /*step*/)
+    void BoussinesqForce::execute(const core::StepContext & /*context*/)
     {
         for (core::Index idx : fluid_nodes_)
         {

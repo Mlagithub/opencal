@@ -1,5 +1,6 @@
 #pragma once
 
+#include <OpenCAL/core/step_context.hpp>
 #include <OpenCAL/core/types.hpp>
 
 #include <cstdint>
@@ -16,13 +17,11 @@ namespace opencal::core
         virtual ~ISweep() = default;
 
         /**
-         * @brief Execute the sweep.
+         * @brief Execute the sweep for the supplied step context.
          *
-         * @param current_parity The parity of the current time step (0 or 1).
-         *                       Read from this parity, write to (1 - current_parity).
-         * @param step The current simulation step number.
+         * An empty `context.tile` covers the sweep's full configured domain.
          */
-        virtual void execute(int current_parity, Index step) = 0;
+        virtual void execute(const StepContext &context) = 0;
 
         /// Copy device-owned results back to host memory when a reader outside
         /// the run loop needs them (such as an explicit checkpoint save).  Host

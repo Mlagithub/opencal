@@ -1,3 +1,4 @@
+#include <OpenCAL/communication/level_meta_codec.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
@@ -6,6 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
 #include <vector>
 
 namespace opencal
@@ -130,6 +134,99 @@ namespace opencal
                                                             /*has_macro=*/false);
             pipeline::pdf::MacroscopicPack strategy;
             EXPECT_THROW(strategy.make_codec(dist), std::invalid_argument);
+        }
+
+        namespace
+        {
+            std::vector<char> wrap_frame(const std::vector<char> &frame)
+            {
+                std::vector<char> out;
+                const std::uint64_t size = static_cast<std::uint64_t>(frame.size());
+                const char *size_bytes = reinterpret_cast<const char *>(&size);
+                out.insert(out.end(), size_bytes, size_bytes + sizeof(size));
+                out.insert(out.end(), frame.begin(), frame.end());
+                return out;
+            }
+        } // namespace
+
+        TEST(LevelMetaCodec, RoundTripsAndSortsCanonically)
+        {
+            communication::LevelBlockMeta fine;
+            fine.level = 1;
+            fine.block_id = 10;
+            fine.local_index = 2;
+            fine.domain = domain::BlockDomain(10, 8, 8, 1, 1, 1, 0, 4, 4, 0, 1, true, false, false);
+            fine.solid = {0, 1, 0};
+
+            communication::LevelBlockMeta coarse_b;
+            coarse_b.level = 0;
+            coarse_b.block_id = 5;
+            coarse_b.local_index = 1;
+            coarse_b.domain =
+                domain::BlockDomain(5, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, false, true, false);
+
+            communication::LevelBlockMeta coarse_a;
+            coarse_a.level = 0;
+            coarse_a.block_id = 2;
+            coarse_a.local_index = 0;
+            coarse_a.domain =
+                domain::BlockDomain(2, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, false, false, false);
+
+            const std::vector<char> frame =
+                communication::serialize_level_meta_frame({fine, coarse_b, coarse_a});
+            const std::vector<communication::LevelBlockMeta> parsed =
+                communication::parse_level_meta_frames(wrap_frame(frame), "Test");
+
+            ASSERT_EQ(parsed.size(), 3u);
+            EXPECT_EQ(parsed[0].level, 0);
+            EXPECT_EQ(parsed[0].block_id, 2u);
+            EXPECT_EQ(parsed[1].level, 0);
+            EXPECT_EQ(parsed[1].block_id, 5u);
+            EXPECT_EQ(parsed[2].level, 1);
+            EXPECT_EQ(parsed[2].block_id, 10u);
+            EXPECT_EQ(parsed[2].solid, fine.solid);
+            EXPECT_TRUE(parsed[2].domain.per_x());
+            EXPECT_FALSE(parsed[2].domain.per_y());
+        }
+
+        TEST(LevelMetaCodec, RejectsCorruptFrames)
+        {
+            const std::vector<char> valid = communication::serialize_level_meta_frame({});
+
+            // Bad magic
+            std::vector<char> bad_magic = valid;
+            const std::uint32_t wrong_magic = 0xDEADBEEFu;
+            std::memcpy(bad_magic.data(), &wrong_magic, sizeof(wrong_magic));
+            EXPECT_THROW(communication::parse_level_meta_frames(wrap_frame(bad_magic), "Test"),
+                         std::runtime_error);
+
+            // Unsupported version
+            std::vector<char> bad_version = valid;
+            const std::uint32_t wrong_version = 99u;
+            std::memcpy(bad_version.data() + sizeof(std::uint32_t), &wrong_version,
+                        sizeof(wrong_version));
+            EXPECT_THROW(communication::parse_level_meta_frames(wrap_frame(bad_version), "Test"),
+                         std::runtime_error);
+
+            // Oversized block count
+            std::vector<char> bad_count = valid;
+            const std::uint32_t huge_count = communication::kMaxLevelMetaBlocks + 1u;
+            std::memcpy(bad_count.data() + 2 * sizeof(std::uint32_t), &huge_count,
+                        sizeof(huge_count));
+            EXPECT_THROW(communication::parse_level_meta_frames(wrap_frame(bad_count), "Test"),
+                         std::runtime_error);
+
+            // Trailing bytes
+            std::vector<char> trailing = valid;
+            trailing.push_back(0x42);
+            EXPECT_THROW(communication::parse_level_meta_frames(wrap_frame(trailing), "Test"),
+                         std::runtime_error);
+
+            // Truncated frame payload
+            std::vector<char> truncated = wrap_frame(valid);
+            truncated.pop_back();
+            EXPECT_THROW(communication::parse_level_meta_frames(truncated, "Test"),
+                         std::runtime_error);
         }
 
     } // namespace

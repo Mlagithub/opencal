@@ -272,15 +272,16 @@ endif()
 
 # Wide CPU kernels.  The moment gather batches one AVX2 register of cells
 # (4 doubles or 8 floats) per step along x.  OFF keeps the scalar node loop,
-# which is also the reference a wide kernel is checked against.
+# which is also the reference a wide kernel is checked against.  Apply the
+# flag privately so downstream consumers are not forced onto AVX2 globally.
 option(OPENCAL_ENABLE_SIMD "Enable AVX2 wide kernels (x86 only)" ON)
 if(OPENCAL_ENABLE_SIMD)
     if(MSVC)
-        target_compile_options(OpenCAL++ PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
+        target_compile_options(OpenCAL++ PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(OpenCAL++ PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-mavx2>)
+        target_compile_options(OpenCAL++ PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-mavx2>)
     endif()
-    message(STATUS "SIMD wide kernels: ENABLED (AVX2)")
+    message(STATUS "SIMD wide kernels: ENABLED (AVX2, private)")
 else()
     message(STATUS "SIMD wide kernels: DISABLED (scalar only)")
 endif()

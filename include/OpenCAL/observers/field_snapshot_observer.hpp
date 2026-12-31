@@ -51,6 +51,11 @@ namespace opencal::observers
         /// 也不按表示分叉：力矩表示同样给出一个目标。
         bool supports(const IObservationServices &services) const override;
 
+        core::SamplingRequest sampling_request() const override
+        {
+            return core::SamplingRequest{core::SamplingKind::FullField, {}, 0, 0, 0, 0};
+        }
+
       private:
         mutable std::unique_ptr<ObserverOutput> out_;
         /// 每块一个采样目标；宏观场入口与附加字段都在配置期绑定。

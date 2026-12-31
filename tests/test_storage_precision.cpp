@@ -1,4 +1,5 @@
 #include <OpenCAL/OpenCAL.hpp>
+#include <OpenCAL/core/simd.hpp>
 
 #include <gtest/gtest.h>
 
@@ -49,6 +50,33 @@ TEST(StoragePrecision, AlignedPadding)
     // padded tail is allocated and addressable
     s.component(1)[15] = 2.0;
     EXPECT_DOUBLE_EQ(s.component(1)[15], 2.0);
+}
+
+TEST(StoragePrecision, FieldStorageBasePointerAndComponentsAre64ByteAligned)
+{
+    constexpr std::size_t double_align = 64u / sizeof(double);
+    domain::BasicFieldStorage<double> doubles(13, 4, 0.0, double_align);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(doubles.data()) % 64u, 0u);
+    for (core::Index component_index = 0; component_index < doubles.num_components();
+         ++component_index)
+    {
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(doubles.component(component_index)) % 64u, 0u);
+    }
+
+    constexpr std::size_t float_align = 64u / sizeof(float);
+    domain::BasicFieldStorage<float> floats(17, 3, 0.0f, float_align);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(floats.data()) % 64u, 0u);
+    for (core::Index component_index = 0; component_index < floats.num_components();
+         ++component_index)
+    {
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(floats.component(component_index)) % 64u, 0u);
+    }
+}
+
+TEST(StoragePrecision, RuntimeSimdDetectionIsConsistent)
+{
+    const bool avx2 = core::has_avx2();
+    EXPECT_EQ(core::active_simd_isa(), avx2 ? core::SimdIsa::Avx2 : core::SimdIsa::Scalar);
 }
 
 // =============================================================================

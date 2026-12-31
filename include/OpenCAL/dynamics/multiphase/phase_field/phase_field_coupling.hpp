@@ -53,7 +53,7 @@ namespace opencal::dynamics::phase_field
                            core::real_t mobility = 0.1, bool consistent_flux = false,
                            const std::string &equation = "AllenCahn");
 
-        void execute(int current_parity, core::Index step) override;
+        void execute(const core::StepContext &context) override;
 
         // --- Accessors ---
         void set_gravity(const core::Vector<core::real_t, 3> &g)

@@ -70,7 +70,7 @@ namespace opencal
             auto *raw = condition.get();
             pipeline::BoundarySweep sweep(std::move(condition));
 
-            sweep.execute(1, 0);
+            sweep.execute(core::StepContext{1, 0});
 
             EXPECT_EQ(raw->calls, 1);
             EXPECT_EQ(raw->parity, 1);

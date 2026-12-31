@@ -1,5 +1,6 @@
 // 观测前宿主数据抓取的门控：只有本步真正执行、且声明需要宿主宏观场的
 // 观察器才应触发一次全网格 D2H。
+#include <OpenCAL/backend/gpu_sweep.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
@@ -100,8 +101,7 @@ namespace opencal
                 return schedule_;
             }
 
-            void execute(StepStage stage, core::span<const core::Index> /*nodes*/,
-                         int /*parity*/) override
+            void execute(StepStage stage, const core::StepContext & /*context*/) override
             {
                 if (stage == StepStage::Swap)
                     ++index;
@@ -184,6 +184,92 @@ namespace opencal
             EXPECT_EQ(pdf_only->processed(), 2);
             EXPECT_EQ(h.macro_fetches, 0);
             EXPECT_EQ(h.pdf_fetches, 2);
+        }
+
+        TEST(DriverObserverGating, SparseNodeObserverUsesPartialFetchInsteadOfFullField)
+        {
+            class NodeProbeObserver final : public GatingObserver
+            {
+              public:
+                explicit NodeProbeObserver(core::Index interval)
+                    : GatingObserver(interval, /*needs_macro=*/true)
+                {
+                }
+
+                core::SamplingRequest sampling_request() const override
+                {
+                    core::SamplingRequest request;
+                    request.kind = core::SamplingKind::Nodes;
+                    request.block_ordinal = 1;
+                    request.distribution = 0;
+                    request.nodes.push_back(core::BlockNodeSample{1, 0, 7});
+                    return request;
+                }
+            };
+
+            Harness h;
+            int partial_calls = 0;
+            std::size_t requested_nodes = 0;
+            h.driver.set_partial_macro_fetch_callback(
+                [&](core::span<const core::SamplingRequest> requests)
+                {
+                    ++partial_calls;
+                    for (const auto &request : requests)
+                        requested_nodes += request.nodes.size();
+                });
+
+            auto probe = std::make_shared<NodeProbeObserver>(25);
+            auto snapshot = std::make_shared<GatingObserver>(100, /*needs_macro=*/true);
+            h.driver.add_observer(probe);
+            h.driver.add_observer(snapshot);
+
+            h.run();
+
+            // Full fetch only on steps 0 and 100 where the full-field observer runs;
+            // steps 25, 50 and 75 transfer only the requested node.
+            EXPECT_EQ(h.macro_fetches, 2);
+            EXPECT_EQ(partial_calls, 3);
+            EXPECT_EQ(requested_nodes, 3u);
+        }
+
+        TEST(DriverObserverGating, GpuFetchPolicyTracksPerBlockFieldDirtyBits)
+        {
+            backend::GpuDataFetchPolicy policy;
+            policy.block_ordinal = 2;
+            policy.distribution = 1;
+            int full_macro_calls = 0;
+            int partial_node_calls = 0;
+            int partial_range_calls = 0;
+            int full_pdf_calls = 0;
+
+            policy.fetch_macro = [&]() { ++full_macro_calls; };
+            policy.fetch_macro_nodes = [&](core::span<const core::Index>) { ++partial_node_calls; };
+            policy.fetch_macro_range = [&](core::Index, core::Index) { ++partial_range_calls; };
+            policy.fetch_pdf = [&]() { ++full_pdf_calls; };
+
+            policy.mark_all_dirty();
+            EXPECT_TRUE(policy.is_field_dirty(backend::kGpuFieldMacro));
+            EXPECT_TRUE(policy.is_field_dirty(backend::kGpuFieldPdf));
+
+            const core::Index node = 5;
+            EXPECT_TRUE(
+                policy.fetch_macro_nodes_if_needed(core::span<const core::Index>(&node, 1)));
+            EXPECT_EQ(partial_node_calls, 1);
+            EXPECT_EQ(full_macro_calls, 0);
+            EXPECT_TRUE(policy.is_field_dirty(backend::kGpuFieldMacro));
+
+            EXPECT_TRUE(policy.fetch_macro_range_if_needed(2, 6));
+            EXPECT_EQ(partial_range_calls, 1);
+            EXPECT_TRUE(policy.is_field_dirty(backend::kGpuFieldMacro));
+
+            EXPECT_TRUE(policy.fetch_macro_if_needed());
+            EXPECT_EQ(full_macro_calls, 1);
+            EXPECT_FALSE(policy.is_field_dirty(backend::kGpuFieldMacro));
+            EXPECT_TRUE(policy.is_field_dirty(backend::kGpuFieldPdf));
+
+            EXPECT_TRUE(policy.fetch_pdf_if_needed());
+            EXPECT_EQ(full_pdf_calls, 1);
+            EXPECT_FALSE(policy.is_field_dirty(backend::kGpuFieldPdf));
         }
 
     } // namespace

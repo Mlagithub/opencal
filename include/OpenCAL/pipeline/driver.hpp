@@ -12,6 +12,7 @@
 //  The driver never looks at a representation, a sweep or a collision operator.
 
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/sampling_domain.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_forest.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
@@ -125,6 +126,15 @@ namespace opencal::pipeline
             pre_observer_cb_ = std::move(cb);
         }
 
+        /// Optional callback that fetches only sparse node sets or ranges
+        /// requested by scheduled observers (e.g. PointProbe / LineProbe)
+        /// instead of pulling the full macroscopic field.
+        void set_partial_macro_fetch_callback(
+            std::function<void(core::span<const core::SamplingRequest>)> cb)
+        {
+            partial_macro_fetch_cb_ = std::move(cb);
+        }
+
         /// Distribution data is fetched only for observers that declare they need
         /// it: the transfer is far larger than the macroscopic field.
         void set_pdf_fetch_callback(std::function<void()> cb)
@@ -222,7 +232,7 @@ namespace opencal::pipeline
         /// decide whether the deferred cross-rank stability reduction has to be
         /// forced before the step is published.
         bool has_scheduled_observer(core::Index step) const;
-        bool run_scheme_step(core::IStepScheme &scheme);
+        bool run_scheme_step(core::IStepScheme &scheme, int level);
         StepOutcome execute_hierarchy_step();
 
         /// The single converged/diverged decision.  A representation without a
@@ -250,6 +260,7 @@ namespace opencal::pipeline
         std::vector<std::shared_ptr<core::IObserver>> observers_;
         PerformanceRegistry perf_registry_;
         std::function<void()> pre_observer_cb_;
+        std::function<void(core::span<const core::SamplingRequest>)> partial_macro_fetch_cb_;
         std::function<void()> pdf_fetch_cb_;
         bool pdf_fetch_enabled_ = false;
         std::vector<LevelPlan> levels_;

@@ -92,6 +92,25 @@ namespace opencal::observers
                       {"X", "Y", "Z", "rho", "ux", "uy", "uz"}, false);
     }
 
+    core::SamplingRequest LineProbe::sampling_request() const
+    {
+        core::SamplingRequest request;
+        if (samples_.empty())
+        {
+            request.kind = core::SamplingKind::None;
+            return request;
+        }
+        request.kind = core::SamplingKind::Nodes;
+        request.nodes.reserve(samples_.size());
+        for (const auto &sample : samples_)
+        {
+            const auto &target = targets_[sample.target];
+            request.nodes.push_back(
+                core::BlockNodeSample{target.block_index, target.distribution, sample.node});
+        }
+        return request;
+    }
+
     std::vector<core::real_t> LineProbe::compute(core::Index /*step*/, int /*parity*/) const
     {
         // 每个块只取一次宏观场：样本按块分组，逐样本取会让同一步的宏观场重复

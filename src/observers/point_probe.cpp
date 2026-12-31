@@ -80,6 +80,22 @@ namespace opencal::observers
                       {"Density", "VelocityX", "VelocityY", "VelocityZ"}, false);
     }
 
+    core::SamplingRequest PointProbe::sampling_request() const
+    {
+        core::SamplingRequest request;
+        if (target_ == nullptr)
+        {
+            request.kind = core::SamplingKind::None;
+            return request;
+        }
+        request.kind = core::SamplingKind::Nodes;
+        request.block_ordinal = target_->block_index;
+        request.distribution = target_->distribution;
+        request.nodes.push_back(
+            core::BlockNodeSample{target_->block_index, target_->distribution, probe_idx_});
+        return request;
+    }
+
     std::vector<core::real_t> PointProbe::compute(core::Index /*step*/, int /*parity*/) const
     {
         if (target_ == nullptr)

@@ -88,9 +88,9 @@ namespace opencal
 
             // Corrupt next layer before Swap and confirm the step is rejected without
             // advancing step_index() or flipping the buffer parity.
-            scheme.execute(StepStage::Reconstruct, core::span<const core::Index>{}, 1);
+            scheme.execute(StepStage::Reconstruct, core::StepContext{1, scheme.step_index()});
             scheme.engine().next_view().set_rho(0, std::numeric_limits<core::real_t>::quiet_NaN());
-            scheme.execute(StepStage::Swap, core::span<const core::Index>{}, 1);
+            scheme.execute(StepStage::Swap, core::StepContext{1, scheme.step_index()});
 
             EXPECT_FALSE(scheme.step_completed());
             EXPECT_EQ(scheme.step_index(), 1u);
@@ -108,7 +108,7 @@ namespace opencal
                 std::vector<std::string> *order = nullptr;
                 std::function<void()> on_execute;
 
-                void execute(int /*parity*/, core::Index /*step*/) override
+                void execute(const core::StepContext & /*context*/) override
                 {
                     if (order)
                         order->push_back(label);

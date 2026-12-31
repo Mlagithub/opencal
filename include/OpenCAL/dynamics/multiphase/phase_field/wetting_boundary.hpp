@@ -55,7 +55,7 @@ namespace opencal::dynamics::phase_field
                                core::real_t kappa, core::real_t phi_A, core::real_t phi_B,
                                core::real_t theta_eq);
 
-        void execute(int current_parity, core::Index step) override;
+        void execute(const core::StepContext &context) override;
 
         void set_contact_angle(core::real_t theta_rad)
         {
