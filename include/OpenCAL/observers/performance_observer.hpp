@@ -1,7 +1,10 @@
 #pragma once
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/core/performance_timer.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/logger.hpp>
@@ -9,9 +12,6 @@
 #include <OpenCAL/observers/csv_format.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
-#include <OpenCAL/pipeline/performance_timer.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <array>
 #include <chrono>

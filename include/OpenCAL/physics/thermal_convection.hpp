@@ -5,6 +5,9 @@
 //
 //  Registered as "ThermalConvection" in ModelRegistry.
 
+#include <OpenCAL/assembly/distribution_spec.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -13,15 +16,11 @@
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/material_spec.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_bgk.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/thermal_equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
 
 #include <paramweave/parameter.h>
 

@@ -48,9 +48,9 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
-#include <type_traits>
 #include <vector>
 
 namespace opencal::backend
@@ -87,6 +87,11 @@ namespace opencal::backend
 
             void reset(Index stride, int comps)
             {
+                if (data_)
+                {
+                    cudaFree(data_);
+                    data_ = nullptr;
+                }
                 stride_ = stride;
                 comps_ = comps;
                 const std::size_t bytes = static_cast<std::size_t>(stride) *
@@ -201,6 +206,60 @@ namespace opencal::backend
         /// 一个格点上与方向无关的重建输入，字段与宿主侧同名。
         template <int D> using DeviceTerms = dynamics::moment_math::MomentTerms<D, real_t>;
 
+        /// 逐节点体力场的设备视图。`fx/fy/fz` 为空时回退到均匀体力，调用方
+        /// 仍按原有标量路径运行；非空时每个节点直接按平坦下标取自己的力。
+        struct DeviceNodeForce
+        {
+            const real_t *force_x = nullptr;
+            const real_t *force_y = nullptr;
+            const real_t *force_z = nullptr;
+
+            __device__ __forceinline__ bool present() const
+            {
+                return force_x != nullptr;
+            }
+
+            __device__ __forceinline__ void load(Index n, real_t out[3]) const
+            {
+                if (force_x != nullptr)
+                {
+                    out[0] = force_x[n];
+                    out[1] = force_y[n];
+                    out[2] = force_z[n];
+                }
+                else
+                {
+                    out[0] = real_t(0);
+                    out[1] = real_t(0);
+                    out[2] = real_t(0);
+                }
+            }
+
+            __device__ __forceinline__ bool load_nonzero(Index n, real_t out[3]) const
+            {
+                load(n, out);
+                return out[0] != real_t(0) || out[1] != real_t(0) || out[2] != real_t(0);
+            }
+        };
+
+        __device__ __forceinline__ bool force_nonzero(const real_t f[3])
+        {
+            return f[0] != real_t(0) || f[1] != real_t(0) || f[2] != real_t(0);
+        }
+
+        /// 读取节点体力：逐节点场优先，否则使用均匀体力分量。
+        __device__ __forceinline__ bool resolve_node_force(const DeviceNodeForce &field, Index n,
+                                                           real_t uniform_x, real_t uniform_y,
+                                                           real_t uniform_z, real_t out[3])
+        {
+            if (field.present())
+                return field.load_nonzero(n, out);
+            out[0] = uniform_x;
+            out[1] = uniform_y;
+            out[2] = uniform_z;
+            return force_nonzero(out);
+        }
+
         /// 从 shared（gather）读出的 (rho, u, pi) 构造重建项；三阶分量由 collide
         /// 落盘后按方向读取，不在这里重算。
         template <int D, bool ORDER3>
@@ -251,7 +310,10 @@ namespace opencal::backend
                                   real_t *__restrict__ omega_eff, real_t *__restrict__ t3_out,
                                   const std::uint8_t *__restrict__ solid, Index num_nodes,
                                   Index stride, real_t omega, real_t smag_cs, real_t wale_cw,
-                                  real_t force_x, real_t force_y, real_t force_z)
+                                  real_t force_x, real_t force_y, real_t force_z,
+                                  const real_t *__restrict__ force_field_x,
+                                  const real_t *__restrict__ force_field_y,
+                                  const real_t *__restrict__ force_field_z)
         {
             constexpr int D = Lattice::D;
             constexpr int NPI = D * (D + 1) / 2;
@@ -322,11 +384,12 @@ namespace opencal::backend
 
             // Guo 源对二阶矩的增量。与 CPU stage_i_collide 的加力分支同式，半力系数
             // 使用该点实际生效的 omega_eff（与 CPU moment_pi_increment 一致）。
+            const DeviceNodeForce force_field{force_field_x, force_field_y, force_field_z};
+            real_t force[3];
             const bool has_force =
-                force_x != real_t(0) || force_y != real_t(0) || force_z != real_t(0);
+                resolve_node_force(force_field, n, force_x, force_y, force_z, force);
             if (has_force && rho > real_t(0))
             {
-                const real_t force[3] = {force_x, force_y, force_z};
                 real_t u_phys[3];
                 real_t u_post[3];
                 dynamics::rules::effective_velocity<Lattice>(rho, u, force, u_phys);
@@ -400,7 +463,8 @@ namespace opencal::backend
             const real_t *__restrict__ t3_in, const std::uint8_t *__restrict__ solid,
             const std::uint8_t *__restrict__ owned, const domain::BlockTransform transform,
             Index stride, real_t force_x, real_t force_y, real_t force_z, int *__restrict__ diverge,
-            int tile_phase)
+            int tile_phase, const real_t *__restrict__ force_field_x,
+            const real_t *__restrict__ force_field_y, const real_t *__restrict__ force_field_z)
         {
             constexpr int D = Lattice::D;
             constexpr int Q = Lattice::Q;
@@ -508,9 +572,10 @@ namespace opencal::backend
             }
             __syncthreads();
 
-            const bool has_force =
+            const DeviceNodeForce force_field{force_field_x, force_field_y, force_field_z};
+            const bool has_uniform_force =
                 force_x != real_t(0) || force_y != real_t(0) || force_z != real_t(0);
-            const real_t force[3] = {force_x, force_y, force_z};
+            const real_t uniform_force[3] = {force_x, force_y, force_z};
             constexpr real_t cs2 = Lattice::cs_sq;
 
             // ---- 2) 每个内部格点按方向累加 ----
@@ -584,6 +649,47 @@ namespace opencal::backend
                     real_t u_n[3];
                     for (int d = 0; d < D; ++d)
                         u_n[d] = sm[static_cast<Index>(1 + d) * SH + s];
+                    real_t force[3];
+                    bool has_force = has_uniform_force;
+                    if (force_field.present())
+                    {
+                        int fxg = global_x - c0;
+                        int fyg = global_y - c1;
+                        int fzg = global_z - c2;
+                        if (fxg < 0)
+                            fxg += nx;
+                        else if (fxg >= nx)
+                            fxg -= nx;
+                        if constexpr (D >= 2)
+                        {
+                            if (fyg < 0)
+                                fyg += ny;
+                            else if (fyg >= ny)
+                                fyg -= ny;
+                        }
+                        else
+                            fyg = 0;
+                        if constexpr (D >= 3)
+                        {
+                            if (fzg < 0)
+                                fzg += nz;
+                            else if (fzg >= nz)
+                                fzg -= nz;
+                        }
+                        else
+                            fzg = 0;
+                        const Index nf = static_cast<Index>(fxg) +
+                                         static_cast<Index>(nx) *
+                                             (static_cast<Index>(fyg) +
+                                              static_cast<Index>(ny) * static_cast<Index>(fzg));
+                        has_force = force_field.load_nonzero(nf, force);
+                    }
+                    else
+                    {
+                        force[0] = uniform_force[0];
+                        force[1] = uniform_force[1];
+                        force[2] = uniform_force[2];
+                    }
                     if (has_force && rho_n > real_t(0))
                         dynamics::rules::post_velocity<Lattice>(rho_n, u_n, force, u_n);
 
@@ -708,7 +814,9 @@ namespace opencal::backend
                                       int payload, real_t *__restrict__ macro_out,
                                       real_t *__restrict__ pi_post, real_t *__restrict__ omega_eff,
                                       real_t *__restrict__ t3_out, real_t force_x, real_t force_y,
-                                      real_t force_z)
+                                      real_t force_z, const real_t *__restrict__ force_field_x,
+                                      const real_t *__restrict__ force_field_y,
+                                      const real_t *__restrict__ force_field_z)
         {
             constexpr int D = Lattice::D;
             constexpr int NPI = D * (D + 1) / 2;
@@ -733,8 +841,9 @@ namespace opencal::backend
                 real_t t3_local[NT3] = {};
                 if (rho > real_t(0))
                 {
-                    const real_t force[3] = {force_x, force_y, force_z};
-                    if (force[0] != real_t(0) || force[1] != real_t(0) || force[2] != real_t(0))
+                    const DeviceNodeForce force_field{force_field_x, force_field_y, force_field_z};
+                    real_t force[3];
+                    if (resolve_node_force(force_field, n, force_x, force_y, force_z, force))
                         dynamics::rules::post_velocity<Lattice>(rho, u, force, u);
                     real_t pi_local[NPI];
                     for (int c = 0; c < NPI; ++c)
@@ -844,7 +953,8 @@ namespace opencal::backend
             const real_t *__restrict__ zone_velocity, int num_zones,
             const domain::BlockTransform transform, Index stride, real_t force_x, real_t force_y,
             real_t force_z, real_t *__restrict__ records, int num_records,
-            int *__restrict__ diverge)
+            int *__restrict__ diverge, const real_t *__restrict__ force_field_x,
+            const real_t *__restrict__ force_field_y, const real_t *__restrict__ force_field_z)
         {
             constexpr int D = Lattice::D;
             constexpr int NPI = D * (D + 1) / 2;
@@ -875,9 +985,10 @@ namespace opencal::backend
 
             // cur 侧：后碰撞速度（有力时加 F/rho）与松弛后的 Pi，与 CPU node_terms()
             // 一致；同一目标点的全部 link 共用这一份重建项。
+            const DeviceNodeForce force_field{force_field_x, force_field_y, force_field_z};
+            real_t force[3];
             const bool has_force =
-                force_x != real_t(0) || force_y != real_t(0) || force_z != real_t(0);
-            const real_t force[3] = {force_x, force_y, force_z};
+                resolve_node_force(force_field, target, force_x, force_y, force_z, force);
             const real_t rho_c = macro_in[target];
             real_t u_c[3] = {real_t(0), real_t(0), real_t(0)};
             for (int d = 0; d < D; ++d)
@@ -937,8 +1048,15 @@ namespace opencal::backend
                         real_t u_ff[3] = {real_t(0), real_t(0), real_t(0)};
                         for (int d = 0; d < D; ++d)
                             u_ff[d] = macro_in[static_cast<Index>(1 + d) * stride + ff];
-                        if (has_force && rho_ff > real_t(0))
+                        if (!force_field.present() && has_force && rho_ff > real_t(0))
                             dynamics::rules::post_velocity<Lattice>(rho_ff, u_ff, force, u_ff);
+                        else if (force_field.present())
+                        {
+                            real_t force_ff[3];
+                            if (force_field.load_nonzero(ff, force_ff) && rho_ff > real_t(0))
+                                dynamics::rules::post_velocity<Lattice>(rho_ff, u_ff, force_ff,
+                                                                        u_ff);
+                        }
 
                         real_t pi_ff[NPI];
                         for (int c = 0; c < NPI; ++c)
@@ -1378,6 +1496,8 @@ namespace opencal::backend
 
             void collide() override
             {
+                if (has_force_field_)
+                    refresh_force_field();
                 const std::size_t blocks =
                     (static_cast<std::size_t>(cfg_.num_nodes) + kThreads - 1) / kThreads;
                 dispatch_collide(static_cast<unsigned>(blocks));
@@ -1523,6 +1643,51 @@ namespace opencal::backend
             void set_body_force(const std::array<real_t, 3> &force) override
             {
                 cfg_.body_force = force;
+            }
+
+            bool set_force_field(const real_t *force_x, const real_t *force_y,
+                                 const real_t *force_z, Index stride) override
+            {
+                if (force_x == nullptr || force_y == nullptr || force_z == nullptr ||
+                    stride < cfg_.num_nodes)
+                {
+                    clear_force_field();
+                    return force_x == nullptr;
+                }
+                if (force_stride_ != stride)
+                {
+                    for (int c = 0; c < 3; ++c)
+                        force_buf_[c].reset(stride, 1);
+                    force_stride_ = stride;
+                }
+                host_force_[0] = force_x;
+                host_force_[1] = force_y;
+                host_force_[2] = force_z;
+                has_force_field_ = true;
+                force_uploaded_ = false;
+                return true;
+            }
+
+            void refresh_force_field() override
+            {
+                if (!has_force_field_)
+                    return;
+                for (int c = 0; c < 3; ++c)
+                    cuda_ok(
+                        cudaMemcpyAsync(force_buf_[c].data(), host_force_[c],
+                                        static_cast<std::size_t>(force_stride_) * sizeof(real_t),
+                                        cudaMemcpyHostToDevice, stream_),
+                        "force field upload");
+                force_uploaded_ = true;
+            }
+
+            void clear_force_field() override
+            {
+                has_force_field_ = false;
+                force_uploaded_ = false;
+                host_force_[0] = nullptr;
+                host_force_[1] = nullptr;
+                host_force_[2] = nullptr;
             }
 
             /// 移动壁速度。壁面可以在引擎挂上之后才注册，所以由宿主逐步提供；内容没
@@ -1776,6 +1941,19 @@ namespace opencal::backend
                 cuda_ok(cudaStreamSynchronize(stream_), "download sync");
             }
 
+            const real_t *force_field_x() const
+            {
+                return has_force_field_ && force_uploaded_ ? force_buf_[0].data() : nullptr;
+            }
+            const real_t *force_field_y() const
+            {
+                return has_force_field_ && force_uploaded_ ? force_buf_[1].data() : nullptr;
+            }
+            const real_t *force_field_z() const
+            {
+                return has_force_field_ && force_uploaded_ ? force_buf_[2].data() : nullptr;
+            }
+
             template <class Lattice, MomentGpuCollision KIND, MomentGpuSgs SGS, bool ORDER3,
                       bool HAS_SOLID>
             void launch_collide_one(unsigned blocks)
@@ -1788,7 +1966,8 @@ namespace opencal::backend
                     <<<blocks, kThreads, 0, stream_>>>(
                         macro_[parity_].data(), pi_[parity_].data(), pi_post_.data(), omega_.data(),
                         t3_.data(), solid, cfg_.num_nodes, cfg_.stride, cfg_.omega,
-                        cfg_.smagorinsky_cs, cfg_.wale_cw, force_x, force_y, force_z);
+                        cfg_.smagorinsky_cs, cfg_.wale_cw, force_x, force_y, force_z,
+                        force_field_x(), force_field_y(), force_field_z());
                 cuda_ok(cudaGetLastError(), "collide launch");
             }
 
@@ -1864,7 +2043,8 @@ namespace opencal::backend
                         owned_.bytes() > 0 ? static_cast<const std::uint8_t *>(owned_.data())
                                            : nullptr,
                         cfg_.transform, cfg_.stride, cfg_.body_force[0], cfg_.body_force[1],
-                        cfg_.body_force[2], diverge_, tile_phase);
+                        cfg_.body_force[2], diverge_, tile_phase, force_field_x(), force_field_y(),
+                        force_field_z());
                 cuda_ok(cudaGetLastError(), "gather launch");
             }
 
@@ -1919,7 +2099,8 @@ namespace opencal::backend
                 moment_halo_unpack_kernel<Lattice, ORDER3><<<blocks, kThreads, 0, stream>>>(
                     in, d_nodes, count, cfg_.stride, cfg_.halo_payload, macro_[parity_].data(),
                     pi_post_.data(), omega_.data(), t3_.data(), cfg_.body_force[0],
-                    cfg_.body_force[1], cfg_.body_force[2]);
+                    cfg_.body_force[1], cfg_.body_force[2], force_field_x(), force_field_y(),
+                    force_field_z());
                 cuda_ok(cudaGetLastError(), "halo unpack launch");
             }
 
@@ -1952,7 +2133,6 @@ namespace opencal::backend
                 }
             }
 
-
             /// 壁面力一条记录的分量数，必须与 WallForceSink::record_size() 一致。
             std::size_t record_size() const
             {
@@ -1970,7 +2150,8 @@ namespace opencal::backend
                     static_cast<const int *>(wall_offsets_.data()), wall_nodes_,
                     static_cast<const real_t *>(zone_velocity_.data()), wall_zones_, cfg_.transform,
                     cfg_.stride, cfg_.body_force[0], cfg_.body_force[1], cfg_.body_force[2],
-                    static_cast<real_t *>(wall_records_.data()), num_wall_links_, diverge_);
+                    static_cast<real_t *>(wall_records_.data()), num_wall_links_, diverge_,
+                    force_field_x(), force_field_y(), force_field_z());
                 cuda_ok(cudaGetLastError(), "cut link wall launch");
             }
 
@@ -2249,6 +2430,11 @@ namespace opencal::backend
                 }
             };
 
+            DeviceBuffer force_buf_[3];
+            const real_t *host_force_[3] = {nullptr, nullptr, nullptr};
+            Index force_stride_ = 0;
+            bool has_force_field_ = false;
+            bool force_uploaded_ = false;
             std::unordered_map<HaloNodesKey, Index *, HaloNodesKeyHash> halo_nodes_cache_;
             DeviceRaw halo_values_;
             real_t *h_halo_send_pinned_ = nullptr;

@@ -100,7 +100,7 @@ option(OPENCAL_ENABLE_SANITIZERS "Enable CPU Address/UndefinedBehavior sanitizer
 # option defaults to OFF so a plain checkout keeps using the deterministic
 # built-in heuristic; turning it on requires the submodules to be initialised
 # and fails configuration otherwise instead of silently falling back.
-option(OPENCAL_USE_METIS "Build METIS from contrib submodules for graph partitioning" OFF)
+option(OPENCAL_USE_METIS "Build METIS from contrib submodules for graph partitioning" ON)
 
 if(OPENCAL_ENABLE_SANITIZERS)
     if(OPENCAL_ENABLE_CUDA)
@@ -172,9 +172,10 @@ add_library(OpenCAL++ STATIC
     src/pipeline/interaction_registry.cpp
     src/pipeline/coupling_descriptors.cpp
     src/pipeline/model_boundary_builder.cpp
-    src/pipeline/sweep_scheduler.cpp
     src/scheme/pdf_scheme.cpp
+    src/scheme/sweep_scheduler.cpp
     src/dynamics/channel.cpp
+    src/dynamics/registered_models.cpp
     src/dynamics/multi_distribution/thermal/boussinesq_coupling.cpp
     src/dynamics/multiphase/phase_field/phase_field_coupling.cpp
     src/dynamics/multiphase/phase_field/wetting_boundary.cpp

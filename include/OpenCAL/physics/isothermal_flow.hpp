@@ -3,6 +3,8 @@
 //  isothermal_flow.hpp — IsothermalFlowModel (weakly compressible, N=1)
 // ============================================================================
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -10,9 +12,6 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
 
 #include <paramweave/parameter.h>
 

@@ -6,8 +6,7 @@
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
-#include <OpenCAL/scheme/pdf_scheme_factory.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
@@ -15,6 +14,7 @@
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/scheme/pdf_scheme_factory.hpp>
 
 #include "moment_assembler.hpp"
 #include "moment_builder_support.hpp"

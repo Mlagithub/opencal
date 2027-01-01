@@ -45,6 +45,7 @@ add_executable(opencal_tests
     test_domain_geometry.cpp
     test_ibm_fsi.cpp
     test_octree_forest.cpp
+    test_regrid_pipeline.cpp
     test_preprocessing_blocks.cpp
     test_mpi_failure_propagation.cpp
     test_cut_link_plan.cpp
@@ -120,6 +121,7 @@ set_source_files_properties(
     test_domain_geometry.cpp
     test_ibm_fsi.cpp
     test_octree_forest.cpp
+    test_regrid_pipeline.cpp
     test_preprocessing_blocks.cpp
     test_cut_link_plan.cpp
     test_domain_scalability.cpp
@@ -171,7 +173,8 @@ if(OPENCAL_ENABLE_MPI)
                 "MpiSymmetry.*"
                 "MpiRealTwo.*"
                 "MpiStability.*"
-                "MpiAmr.*")
+                "MpiAmr.*"
+                "MpiGpuShanChen.*")
             string(REPLACE "*" "" mpi_case_name "${mpi_case}")
             string(REPLACE "." "_" mpi_case_name "${mpi_case_name}")
             add_test(

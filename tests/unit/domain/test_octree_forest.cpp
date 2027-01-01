@@ -67,24 +67,26 @@ namespace opencal::domain
         {
             OctreeForest forest(2, 2, 2);
             // Refine root 0 to level 2.
-            const RegridPlan p1 = forest.regrid([](const OctreeNodeKey &k)
-                                                { return k.root_index == 0 ? RegridMarker::Refine
-                                                                           : RegridMarker::Keep; });
+            const RegridPlan p1 = forest.regrid(
+                [](const OctreeNodeKey &k)
+                { return k.root_index == 0 ? RegridMarker::Refine : RegridMarker::Keep; });
             EXPECT_EQ(p1.splits.size(), 1u);
             EXPECT_TRUE(forest.is_balanced_2to1());
 
-            const RegridPlan p2 = forest.regrid([](const OctreeNodeKey &k)
-                                                { return (k.root_index == 0 && k.level == 1 &&
-                                                          k.x == 0 && k.y == 0)
-                                                             ? RegridMarker::Refine
-                                                             : RegridMarker::Keep; });
+            const RegridPlan p2 = forest.regrid(
+                [](const OctreeNodeKey &k)
+                {
+                    return (k.root_index == 0 && k.level == 1 && k.x == 0 && k.y == 0)
+                               ? RegridMarker::Refine
+                               : RegridMarker::Keep;
+                });
             EXPECT_EQ(p2.splits.size(), 1u);
             EXPECT_TRUE(forest.is_balanced_2to1());
 
             // Coarsen all level-2 siblings back to level 1.
-            const RegridPlan p3 = forest.regrid([](const OctreeNodeKey &k)
-                                                { return k.level == 2 ? RegridMarker::Coarsen
-                                                                      : RegridMarker::Keep; });
+            const RegridPlan p3 = forest.regrid(
+                [](const OctreeNodeKey &k)
+                { return k.level == 2 ? RegridMarker::Coarsen : RegridMarker::Keep; });
             EXPECT_EQ(p3.merges.size(), 1u);
             EXPECT_TRUE(forest.is_balanced_2to1());
             EXPECT_EQ(forest.max_level(), 1);
@@ -152,8 +154,9 @@ namespace opencal::domain
                 const auto *leaf = forest.find(key);
                 ASSERT_NE(leaf, nullptr);
                 // All leaves initially lived on rank 0 before rebalance.
-                rank0.emplace(leaf->block_id,
-                              std::vector<double>{static_cast<double>(leaf->block_id.value()), 42.0});
+                rank0.emplace(
+                    leaf->block_id,
+                    std::vector<double>{static_cast<double>(leaf->block_id.value()), 42.0});
             }
 
             auto send_fn = [&](int /*dst*/, BlockId id, const std::vector<double> &payload)
@@ -183,18 +186,40 @@ namespace opencal::domain
             ASSERT_TRUE(forest.refine_leaf(c0));
 
             int max_level = 0;
+            std::size_t volume = 0;
+            std::size_t level1 = 0;
+            std::size_t level2 = 0;
             std::size_t count = materialize_octree_leaves(
                 forest, 16, 16, 16,
-                [&](BlockId /*id*/, int level, int /*ox*/, int /*oy*/, int /*oz*/, int nx, int ny,
-                    int nz)
+                [&](BlockId /*id*/, int level, int ox, int oy, int oz, int nx, int ny, int nz)
                 {
                     max_level = std::max(max_level, level);
-                    EXPECT_EQ(nx, 16);
-                    EXPECT_EQ(ny, 16);
-                    EXPECT_EQ(nz, 16);
+                    volume += static_cast<std::size_t>(nx) * ny * nz;
+                    // Leaf cell size halves per level; origins align to it.
+                    const int expected = 16 >> level;
+                    EXPECT_EQ(nx, expected);
+                    EXPECT_EQ(ny, expected);
+                    EXPECT_EQ(nz, expected);
+                    EXPECT_EQ(ox % expected, 0);
+                    EXPECT_EQ(oy % expected, 0);
+                    EXPECT_EQ(oz % expected, 0);
+                    EXPECT_GE(ox, 0);
+                    EXPECT_LT(ox, 16);
+                    EXPECT_GE(oy, 0);
+                    EXPECT_LT(oy, 16);
+                    EXPECT_GE(oz, 0);
+                    EXPECT_LT(oz, 16);
+                    if (level == 1)
+                        ++level1;
+                    if (level == 2)
+                        ++level2;
                 });
             EXPECT_EQ(count, forest.num_leaves());
             EXPECT_EQ(max_level, 2);
+            EXPECT_EQ(level1, 7u);
+            EXPECT_EQ(level2, 8u);
+            // Leaves tile the root block exactly: no overlap, no gap.
+            EXPECT_EQ(volume, 16u * 16u * 16u);
         }
     } // namespace
 } // namespace opencal::domain

@@ -24,6 +24,7 @@
 
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/interfaces/IConvergenceMonitor.hpp>
 #include <OpenCAL/observers/observer_base.hpp>
 
 #include <cstddef>
@@ -41,7 +42,7 @@ namespace opencal::observers
     /// 类型名，避免采样头与监控头互相包含。
     struct SampleTarget;
 
-    class ConvergenceMonitor : public ObserverBase
+    class ConvergenceMonitor : public ObserverBase, public core::IConvergenceMonitor
     {
       public:
         enum class Mode
@@ -63,13 +64,13 @@ namespace opencal::observers
         // ---- Queries ----
 
         /// Whether the last check found the field converged.
-        bool has_converged() const
+        bool has_converged() const override
         {
             return converged_;
         }
 
         /// Whether numerical blowup (NaN, Inf, or velocity > 100) was detected.
-        bool has_diverged() const
+        bool has_diverged() const override
         {
             return diverged_;
         }

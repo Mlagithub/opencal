@@ -1,13 +1,13 @@
 #pragma once
 
-#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/process_rank.hpp>
+#include <OpenCAL/core/time_step_manager.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/flag_field.hpp>
 #include <OpenCAL/domain/force_field.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/io/state_codec.hpp>
-#include <OpenCAL/core/time_step_manager.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 
 #include <algorithm>
@@ -464,10 +464,11 @@ namespace opencal::io
             const auto file_rank = read_value<std::uint32_t>(source);
             const auto file_size = read_value<std::uint32_t>(source);
             (void)file_rank;
-            const auto &mpi = communication::MpiGuard::instance();
-            if (apply && mpi.enabled() && file_size != static_cast<std::uint32_t>(mpi.size()))
+            if (apply && core::process_parallel() &&
+                file_size != static_cast<std::uint32_t>(core::process_size()))
                 OPENCAL_WARN("PdfStateCodec: MPI size mismatch (checkpoint=", file_size,
-                             " current=", mpi.size(), ") — restart may use wrong decomposition");
+                             " current=", core::process_size(),
+                             ") — restart may use wrong decomposition");
 
             if (apply)
             {
@@ -573,12 +574,12 @@ namespace opencal::io
 
         static int communication_rank()
         {
-            return communication::MpiGuard::instance().rank();
+            return core::process_rank();
         }
 
         static int communication_size()
         {
-            return communication::MpiGuard::instance().size();
+            return core::process_size();
         }
 
         opencal::representation::pdf::PdfView<Lattice> *pdfs_ = nullptr;

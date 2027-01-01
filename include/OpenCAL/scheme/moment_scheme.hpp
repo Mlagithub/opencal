@@ -20,6 +20,7 @@
 #include <OpenCAL/boundaries/moment/cut_link_wall.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/enums.hpp>
+#include <OpenCAL/core/performance_timer.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/force_accumulator.hpp>
@@ -27,15 +28,15 @@
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/dynamics/relaxation/relaxation_kernel.hpp>
+#include <OpenCAL/interfaces/IForceFieldHost.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
-#include <OpenCAL/pipeline/moment_block.hpp>
-#include <OpenCAL/core/performance_timer.hpp>
-#include <OpenCAL/pipeline/sweep_scheduler.hpp>
 #include <OpenCAL/representation/moment/state.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
+#include <OpenCAL/scheme/moment_block.hpp>
+#include <OpenCAL/scheme/sweep_scheduler.hpp>
 
 #include <algorithm>
 #include <array>
@@ -523,17 +524,29 @@ namespace opencal::scheme
             return body_force_;
         }
 
-        /// Bind a per-node force field to one local block.  The device engine
-        /// only carries a uniform body force, so a device run rejects this
-        /// instead of silently ignoring the field.
+        /// Bind a per-node force field to one local block.  Both the host kernel
+        /// and the device engine read this field; the device uploads the host
+        /// values on every collide pass because PreCollision sweeps (IBM) update
+        /// them before collision.
         void set_force_field(int block_index, domain::ForceView field)
         {
-            if (uses_gpu())
-                throw std::logic_error(
-                    "HOMEEngine: the device moment engine supports only a uniform body force");
             auto &block = block_at(block_index);
             block.kernel->set_force_field(field.fx_data(), field.fy_data(), field.fz_data());
             block_force_fields_[static_cast<std::size_t>(block_index)] = field;
+            if (uses_gpu())
+            {
+                auto &gb = *gpu_blocks_[static_cast<std::size_t>(block_index)];
+                if (field.fx_data() != nullptr)
+                {
+                    if (!gb.engine->set_force_field(field.fx_data(), field.fy_data(),
+                                                    field.fz_data(), field.component_stride()))
+                        throw std::logic_error(
+                            "HOMEEngine: the device moment engine rejected the per-node force "
+                            "field");
+                }
+                else
+                    gb.engine->clear_force_field();
+            }
         }
 
         const grid_t &grid() const
@@ -588,13 +601,8 @@ namespace opencal::scheme
                  ++local_block_index)
             {
                 auto &block = *blocks_[local_block_index];
-                if (block.kernel->has_force_field())
-                {
-                    error = "block " + std::to_string(block.block_domain.block_id()) +
-                            ": the device moment kernel applies only a uniform body force, "
-                            "not a per-node force field";
-                    return false;
-                }
+                // 逐节点体力场现在由设备内核按节点读取；已绑定的块在挂载后
+                // 立即登记到对应设备引擎。
                 // 松弛规则：设备内核只实现 BGK 与 CentralMoment；Cumulant
                 // 需要完整的矩变换链，在这里明确拒绝。
                 const std::string collision_name = block.kernel->collision_name();
@@ -714,6 +722,16 @@ namespace opencal::scheme
                 // 设备引擎默认停在 0 层；挂载时宿主可能已在另一层，层号
                 // 不对齐会让首次上传与碰撞读写错层并覆盖恢复出的权威状态。
                 gb->engine->set_parity(storage.current_index());
+                const domain::ForceView &bound_field = block_force_fields_[local_block_index];
+                if (bound_field.fx_data() != nullptr &&
+                    !gb->engine->set_force_field(bound_field.fx_data(), bound_field.fy_data(),
+                                                 bound_field.fz_data(),
+                                                 bound_field.component_stride()))
+                {
+                    error = "block " + std::to_string(block.block_domain.block_id()) +
+                            ": the device moment engine rejected the per-node force field";
+                    return false;
+                }
                 built.push_back(std::move(gb));
             }
 
@@ -1397,7 +1415,7 @@ namespace opencal::scheme
      */
     template <typename Lattice = core::lattice::D2Q9, class MacroT = core::real_t,
               class PiT = core::real_t, class SgsModel = opencal::dynamics::relaxation::NoSgs>
-    class MomentScheme final : public core::IStepScheme, public ISweepHost
+    class MomentScheme final : public core::IStepScheme, public ISweepHost, public IForceFieldHost
     {
       public:
         using engine_t = HOMEEngine<Lattice, MacroT, PiT, SgsModel>;
@@ -1456,6 +1474,16 @@ namespace opencal::scheme
         const std::vector<labeled_sweep_t> &sweeps_for(SweepPhase phase) const
         {
             return scheduler_.sweeps_for(phase);
+        }
+
+        /// 逐节点体力场绑定（IBM 等 PreCollision 扫部写入，碰撞阶段读取）。
+        bool bind_force_field(int block_index, domain::ForceView field) override
+        {
+            if (block_index < 0 ||
+                static_cast<std::size_t>(block_index) >= engine_->num_local_blocks())
+                return false;
+            engine_->set_force_field(block_index, field);
+            return true;
         }
 
         // ── boundary registration ────────────────────────────────────────────

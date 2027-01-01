@@ -92,8 +92,9 @@ namespace opencal::backend
     ///   - Even (parity & 1 == 0): purely local read slot(q,0) -> collide -> write slot(opp(q),0).
     ///   - Odd  (parity & 1 == 1): pull slot(opp(q),0) from y-c_q -> collide -> push slot(q,0) to
     ///     y+c_q (reflecting locally on solid neighbors).
-    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs, core::real_t *d_macro,
-                                 const std::uint8_t *d_flags, const core::real_t *d_force,
+    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs,
+                                 core::real_t *d_macro, const std::uint8_t *d_flags,
+                                 const std::uint8_t *d_owned, const core::real_t *d_force,
                                  const void *d_params, uint64_t *d_err_mask,
                                  const domain::BlockTransform &transform, core::Index N_stride,
                                  int parity, cudaStream_t stream);

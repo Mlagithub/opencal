@@ -25,7 +25,14 @@ namespace opencal::pipeline
     class PdfLevelSynchronizer
     {
       public:
-        PdfLevelSynchronizer(SimulationAssembly &coarse, SimulationAssembly &fine);
+        PdfLevelSynchronizer(SimulationAssembly &coarse, SimulationAssembly &fine,
+                             int coarse_level = 0);
+
+        /// Restrict fine interface -> coarse interface only.
+        void restrict_only();
+
+        /// Prolongate coarse interface -> fine interface only.
+        void prolongate_only();
 
         /// Restrict the fine interface into coarse interface cells and
         /// prolongate the coarse state back into the fine interface cells.
@@ -189,6 +196,69 @@ namespace opencal::pipeline
         bool snapshot_valid_ = false;
         bool interface_empty_ = true;
         std::size_t interface_entry_count_ = 0;
+        int coarse_level_ = 0;
+    };
+
+    // ========================================================================
+    //  PdfLevelChainSynchronizer — N-level composed PDF interface exchange.
+    //  `levels` lists SimulationAssembly pointers ordered coarse -> fine.
+    // ========================================================================
+    class PdfLevelChainSynchronizer
+    {
+      public:
+        explicit PdfLevelChainSynchronizer(std::vector<SimulationAssembly *> levels)
+            : levels_(std::move(levels))
+        {
+            ASSERT_ENSURE(levels_.size() >= 2, ConfigValidationFailed, "PdfLevelChainSynchronizer",
+                          "an N-level chain needs at least two assemblies");
+            for (std::size_t i = 0; i < levels_.size(); ++i)
+                ASSERT_ENSURE(levels_[i] != nullptr, ConfigValidationFailed,
+                              "PdfLevelChainSynchronizer", "level assembly must not be null");
+            pairs_.reserve(levels_.size() - 1);
+            for (std::size_t level = 0; level + 1 < levels_.size(); ++level)
+                pairs_.push_back(std::make_unique<PdfLevelSynchronizer>(
+                    *levels_[level], *levels_[level + 1], static_cast<int>(level)));
+        }
+
+        PdfLevelSynchronizer &pair(std::size_t level)
+        {
+            ASSERT_ENSURE(level < pairs_.size(), InvalidArgument, "PdfLevelChainSynchronizer",
+                          "level pair index out of range");
+            return *pairs_[level];
+        }
+
+        void synchronize()
+        {
+            for (std::size_t level = pairs_.size(); level-- > 0;)
+                pairs_[level]->restrict_only();
+            for (std::size_t level = 0; level < pairs_.size(); ++level)
+                pairs_[level]->prolongate_only();
+        }
+
+        void begin_coarse_step()
+        {
+            for (auto &pair : pairs_)
+                pair->begin_coarse_step();
+        }
+
+        void interpolate_fine(int level, int substep, int substeps)
+        {
+            if (level <= 0 || static_cast<std::size_t>(level) > pairs_.size() || substeps <= 0)
+                return;
+            pairs_[static_cast<std::size_t>(level - 1)]->interpolate_fine(substep, substeps);
+        }
+
+        bool interface_empty() const
+        {
+            for (const auto &pair : pairs_)
+                if (!pair->interface_empty())
+                    return false;
+            return true;
+        }
+
+      private:
+        std::vector<SimulationAssembly *> levels_;
+        std::vector<std::unique_ptr<PdfLevelSynchronizer>> pairs_;
     };
 
 } // namespace opencal::pipeline

@@ -25,7 +25,7 @@
 //                                        PhaseMrtTransform<D2Q9>>;
 // ============================================================================
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/channel.hpp>

@@ -26,7 +26,7 @@
 //    ZcsBgkCollision<D2Q9> collision(omega);
 // ============================================================================
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/lattice/lattice_macros.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>

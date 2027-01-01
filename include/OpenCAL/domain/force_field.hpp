@@ -30,6 +30,7 @@ namespace opencal::domain
               num_nodes_(storage.num_nodes()), nx_(nx), ny_(ny), nz_(nz), per_x_(per_x),
               per_y_(per_y), per_z_(per_z)
         {
+            component_stride_ = storage.padded_nodes();
         }
 
         ForceView(core::real_t *fx, core::real_t *fy, core::real_t *fz, core::Index num_nodes,
@@ -38,11 +39,18 @@ namespace opencal::domain
             : fx_(fx), fy_(fy), fz_(fz), num_nodes_(num_nodes), nx_(nx), ny_(ny), nz_(nz),
               per_x_(per_x), per_y_(per_y), per_z_(per_z)
         {
+            component_stride_ = num_nodes;
         }
 
         core::Index num_nodes() const
         {
             return num_nodes_;
+        }
+
+        /// Element stride between the fx / fy / fz component arrays.
+        core::Index component_stride() const
+        {
+            return component_stride_;
         }
 
         // ---- Topology queries ----
@@ -166,6 +174,7 @@ namespace opencal::domain
         core::real_t *fy_;
         core::real_t *fz_;
         core::Index num_nodes_;
+        core::Index component_stride_ = 0;
         core::Index nx_, ny_, nz_;
         bool per_x_, per_y_, per_z_;
     };

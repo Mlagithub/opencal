@@ -10,6 +10,7 @@
 #include <OpenCAL/core/face_direction.hpp>
 #include <OpenCAL/domain/block_id.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -243,7 +244,10 @@ namespace opencal::domain
     /// Materialize the SFC-ordered leaves of an `OctreeForest` into a
     /// `BlockForest`-like container with per-block AMR level metadata.
     /// `add_block_fn(BlockId id, int level, int ox, int oy, int oz, int nx, int ny, int nz)`
-    /// receives each leaf's logical extents scaled to the leaf's level (ratio 2).
+    /// receives each leaf's logical extents scaled to the leaf's level (ratio 2):
+    /// a level-`L` leaf has `root_block_n >> L` cells per axis (clamped to 1)
+    /// and its origin is the leaf index multiplied by that cell size, so the
+    /// leaves of a root block tile it exactly without overlap.
     template <typename AddBlockFn>
     inline std::size_t materialize_octree_leaves(const OctreeForest &forest, int root_block_nx,
                                                  int root_block_ny, int root_block_nz,
@@ -258,11 +262,14 @@ namespace opencal::domain
             if (owner_rank >= 0 && leaf->rank != owner_rank)
                 continue;
             const int lvl = static_cast<int>(key.level);
-            const int ox = static_cast<int>(key.x) * root_block_nx;
-            const int oy = static_cast<int>(key.y) * root_block_ny;
-            const int oz = forest.dimension() >= 3 ? static_cast<int>(key.z) * root_block_nz : 0;
-            add_block_fn(leaf->block_id, lvl, ox, oy, oz, root_block_nx, root_block_ny,
-                         forest.dimension() >= 3 ? root_block_nz : 1);
+            const int shift = lvl < 31 ? lvl : 31;
+            const int cell_nx = std::max(1, root_block_nx >> shift);
+            const int cell_ny = std::max(1, root_block_ny >> shift);
+            const int cell_nz = forest.dimension() >= 3 ? std::max(1, root_block_nz >> shift) : 1;
+            const int ox = static_cast<int>(key.x) * cell_nx;
+            const int oy = static_cast<int>(key.y) * cell_ny;
+            const int oz = forest.dimension() >= 3 ? static_cast<int>(key.z) * cell_nz : 0;
+            add_block_fn(leaf->block_id, lvl, ox, oy, oz, cell_nx, cell_ny, cell_nz);
             ++added;
         }
         return added;

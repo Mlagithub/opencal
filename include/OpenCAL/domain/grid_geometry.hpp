@@ -153,7 +153,7 @@ namespace opencal::domain
         }
 
         // ---- 自适应细化（AMR）接口 ----
-        // 支持动态多层级加密比例（默认 1，可经 set_refinement_ratio 配置为 2^k）。
+        // 支持动态多层级加密比例（默认 2，可经 set_refinement_ratio 配置为 2^k）。
 
         int refinement_ratio() const noexcept
         {
@@ -182,8 +182,7 @@ namespace opencal::domain
             return child_coordinate / r;
         }
 
-        std::pair<int, int> child_coordinate_range(int parent_coordinate_value,
-                                                   int ratio = 0) const
+        std::pair<int, int> child_coordinate_range(int parent_coordinate_value, int ratio = 0) const
         {
             const int r = ratio > 0 ? ratio : refinement_ratio_;
             require_supported_ratio(r);
@@ -195,8 +194,7 @@ namespace opencal::domain
         {
             const int r = ratio > 0 ? ratio : refinement_ratio_;
             require_supported_ratio(r);
-            return core::LatticeIndex{child_cell.x / r, child_cell.y / r,
-                                      child_cell.z / r};
+            return core::LatticeIndex{child_cell.x / r, child_cell.y / r, child_cell.z / r};
         }
 
         core::LatticeBox child_cell_box(const core::LatticeIndex &parent_cell_value,
@@ -204,17 +202,16 @@ namespace opencal::domain
         {
             const int r = ratio > 0 ? ratio : refinement_ratio_;
             require_supported_ratio(r);
-            return core::LatticeBox{core::LatticeIndex{parent_cell_value.x * r,
-                                                       parent_cell_value.y * r,
-                                                       parent_cell_value.z * r},
-                                    core::LatticeIndex{parent_cell_value.x * r + r,
-                                                       parent_cell_value.y * r + r,
-                                                       parent_cell_value.z * r + r}};
+            return core::LatticeBox{
+                core::LatticeIndex{parent_cell_value.x * r, parent_cell_value.y * r,
+                                   parent_cell_value.z * r},
+                core::LatticeIndex{parent_cell_value.x * r + r, parent_cell_value.y * r + r,
+                                   parent_cell_value.z * r + r}};
         }
 
       private:
         core::LatticeBox box_{};
         std::uint8_t periodic_mask_ = 0;
-        int refinement_ratio_ = 1;
+        int refinement_ratio_ = 2;
     };
 } // namespace opencal::domain

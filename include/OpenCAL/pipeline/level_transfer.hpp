@@ -127,10 +127,13 @@ namespace opencal::pipeline
         static constexpr int kMaxDim = 3;
 
         MomentLevelSynchronizer(Engine &coarse_engine, Engine &fine_engine, core::real_t tau_coarse,
-                                core::real_t tau_fine, bool collective = true)
+                                core::real_t tau_fine, bool collective = true, int coarse_level = 0)
             : coarse_engine_(&coarse_engine), fine_engine_(&fine_engine),
-              operator_(tau_coarse, tau_fine), collective_(collective)
+              operator_(tau_coarse, tau_fine), collective_(collective), coarse_level_(coarse_level)
         {
+            ASSERT_ENSURE(coarse_level_ >= 0 && coarse_level_ + 1 <= kMaxLevelIndex,
+                          ConfigValidationFailed, "MomentLevelSynchronizer",
+                          "coarse refinement level is outside the supported range");
             static_assert(
                 std::is_same_v<
                     std::remove_pointer_t<decltype(std::declval<view_t &>().macro_data())>,
@@ -153,6 +156,23 @@ namespace opencal::pipeline
             run_prolongation(core::real_t(1), /*use_snapshot=*/false);
         }
 
+        /// Restrict the fine interface into the coarse interface cells only
+        /// (used by N-level chains that separate the downward and upward sweeps).
+        void restrict_only()
+        {
+            if (interface_empty_)
+                return;
+            run_restriction();
+        }
+
+        /// Prolongate the coarse state into the fine interface cells only.
+        void prolongate_only(core::real_t alpha = core::real_t(1), bool use_snapshot = false)
+        {
+            if (interface_empty_)
+                return;
+            run_prolongation(alpha, use_snapshot);
+        }
+
         /// Snapshot the coarse stencil cells before the coarse level advances
         /// so the fine substeps can interpolate between the old and new state.
         void begin_coarse_step()
@@ -163,7 +183,7 @@ namespace opencal::pipeline
                  ++block_position)
             {
                 const int engine_index = local_engine_index(block_position);
-                if (engine_index < 0 || global_blocks_[block_position].level != 0)
+                if (engine_index < 0 || global_blocks_[block_position].level != coarse_level_)
                     continue;
                 auto &block = coarse_engine_->block(engine_index);
                 view_t view = block.current_view();
@@ -220,6 +240,7 @@ namespace opencal::pipeline
 
       private:
         static constexpr int kMaxNodeComponents = kMaxDim + 1 + kMaxDim * (kMaxDim + 1) / 2;
+        static constexpr int kMaxLevelIndex = 30;
 
         struct LocalMeta
         {
@@ -307,8 +328,8 @@ namespace opencal::pipeline
         std::vector<char> serialize_local_meta() const
         {
             std::vector<LocalMeta> local_blocks;
-            collect_local_meta(0, *coarse_engine_, local_blocks);
-            collect_local_meta(1, *fine_engine_, local_blocks);
+            collect_local_meta(coarse_level_, *coarse_engine_, local_blocks);
+            collect_local_meta(coarse_level_ + 1, *fine_engine_, local_blocks);
             std::vector<communication::LevelBlockMeta> entries;
             entries.reserve(local_blocks.size());
             for (LocalMeta &meta : local_blocks)
@@ -355,9 +376,9 @@ namespace opencal::pipeline
             parsed.reserve(raw.size());
             for (communication::LevelBlockMeta &entry : raw)
             {
-                ASSERT_ENSURE(entry.level == 0 || entry.level == 1, ConfigValidationFailed,
-                              "MomentLevelSynchronizer",
-                              "only static two-level transfer (levels 0 and 1) is supported");
+                ASSERT_ENSURE(entry.level == coarse_level_ || entry.level == coarse_level_ + 1,
+                              ConfigValidationFailed, "MomentLevelSynchronizer",
+                              "block level is outside this pair's refinement band");
                 ASSERT_ENSURE(entry.domain.level() == entry.level, ConfigValidationFailed,
                               "MomentLevelSynchronizer",
                               "block domain level disagrees with its metadata level");
@@ -499,7 +520,7 @@ namespace opencal::pipeline
             std::size_t fine_count = 0;
             for (const GlobalBlock &block : global_blocks_)
             {
-                if (block.level == 0)
+                if (block.level == coarse_level_)
                     ++coarse_count;
                 else
                     ++fine_count;
@@ -513,11 +534,11 @@ namespace opencal::pipeline
             pairs_.clear();
             for (std::size_t coarse = 0; coarse < global_blocks_.size(); ++coarse)
             {
-                if (global_blocks_[coarse].level != 0)
+                if (global_blocks_[coarse].level != coarse_level_)
                     continue;
                 for (std::size_t fine = 0; fine < global_blocks_.size(); ++fine)
                 {
-                    if (global_blocks_[fine].level != 1)
+                    if (global_blocks_[fine].level != coarse_level_ + 1)
                         continue;
                     if (boxes_overlap(global_blocks_[coarse].domain, global_blocks_[fine].domain))
                         pairs_.push_back(BlockPair{coarse, fine});
@@ -571,7 +592,7 @@ namespace opencal::pipeline
             std::array<bool, 3> periodic{false, false, false};
             for (const GlobalBlock &block : global_blocks_)
             {
-                if (block.level != 0)
+                if (block.level != coarse_level_)
                     continue;
                 const auto size = inner_size(block.domain);
                 const auto origin = inner_origin(block.domain);
@@ -629,7 +650,7 @@ namespace opencal::pipeline
                                        ly < static_cast<int>(domain.inner_y_end()) &&
                                        lz >= static_cast<int>(domain.inner_z_begin()) &&
                                        lz < static_cast<int>(domain.inner_z_end());
-                    if (block.level == 0)
+                    if (block.level == coarse_level_)
                     {
                         if (inner)
                             add_cell(coarse_inner, global_x, global_y, global_z, block_position,
@@ -878,7 +899,7 @@ namespace opencal::pipeline
                  ++block_position)
             {
                 const GlobalBlock &block = global_blocks_[block_position];
-                if (block.level != 1)
+                if (block.level != coarse_level_ + 1)
                     continue;
                 const domain::BlockDomain &domain = block.domain;
                 const auto origin = memory_origin(domain);
@@ -1034,7 +1055,7 @@ namespace opencal::pipeline
             for (std::size_t block_position = 0; block_position < global_blocks_.size();
                  ++block_position)
             {
-                if (global_blocks_[block_position].level != 0)
+                if (global_blocks_[block_position].level != coarse_level_)
                     continue;
                 std::vector<core::Index> nodes;
                 for (const ProlongEntry &entry : prolong_entries_)
@@ -1060,7 +1081,7 @@ namespace opencal::pipeline
             {
                 if (global_blocks_[block_position].owner_rank != rank)
                     continue;
-                if (global_blocks_[block_position].level == 0)
+                if (global_blocks_[block_position].level == coarse_level_)
                 {
                     coarse_snapshot_[block_position].assign(
                         snapshot_nodes_[block_position].size() * kBlockComponents, core::real_t(0));
@@ -1193,8 +1214,8 @@ namespace opencal::pipeline
             {
                 if (entry.block_position != block_position)
                     continue;
-                return entry.level == 0 ? coarse_engine_->block(entry.engine_index)
-                                        : fine_engine_->block(entry.engine_index);
+                return entry.level == coarse_level_ ? coarse_engine_->block(entry.engine_index)
+                                                    : fine_engine_->block(entry.engine_index);
             }
             throw std::logic_error("MomentLevelSynchronizer: block is not local");
         }
@@ -1208,7 +1229,7 @@ namespace opencal::pipeline
             // Reset local accumulators.
             for (const LocalEntry &entry : local_entries_)
             {
-                if (entry.level != 0)
+                if (entry.level != coarse_level_)
                     continue;
                 std::fill(restrict_acc_[entry.block_position].begin(),
                           restrict_acc_[entry.block_position].end(), core::real_t(0));
@@ -1282,7 +1303,7 @@ namespace opencal::pipeline
             // Finalize coarse interface targets.
             for (const LocalEntry &entry : local_entries_)
             {
-                if (entry.level != 0)
+                if (entry.level != coarse_level_)
                     continue;
                 const std::size_t block_position = entry.block_position;
                 const auto &counts = restrict_target_counts_[block_position];
@@ -1326,7 +1347,7 @@ namespace opencal::pipeline
 
             for (const LocalEntry &entry : local_entries_)
             {
-                if (entry.level != 1)
+                if (entry.level != coarse_level_ + 1)
                     continue;
                 std::fill(prolong_acc_[entry.block_position].begin(),
                           prolong_acc_[entry.block_position].end(), core::real_t(0));
@@ -1404,7 +1425,7 @@ namespace opencal::pipeline
 
             for (const LocalEntry &entry : local_entries_)
             {
-                if (entry.level != 1)
+                if (entry.level != coarse_level_ + 1)
                     continue;
                 const std::size_t block_position = entry.block_position;
                 if (prolong_target_nodes_[block_position].empty())
@@ -1470,5 +1491,110 @@ namespace opencal::pipeline
         bool interface_empty_ = true;
         std::size_t interface_payload_bytes_ = 0;
         std::size_t interface_entry_count_ = 0;
+        int coarse_level_ = 0;
     };
+
+    // ========================================================================
+    //  MomentLevelChainSynchronizer — N-level extension of the pairwise
+    //  synchronizer.
+    //
+    //  Builds one `MomentLevelSynchronizer` per adjacent level pair (l, l+1)
+    //  and composes them into an N-level hierarchy:
+    //    - synchronize(): restrict bottom-up (finest -> coarsest) so each
+    //      coarse level sees the already-restricted finer state, then
+    //      prolongate top-down (coarsest -> finest);
+    //    - begin_coarse_step(): snapshots every level before it advances;
+    //    - interpolate_fine(level, substep, substeps): prolongates the given
+    //      level's interface from its parent's snapshot.
+    // ========================================================================
+    template <class Engine> class MomentLevelChainSynchronizer
+    {
+      public:
+        MomentLevelChainSynchronizer(std::vector<Engine *> engines, std::vector<core::real_t> taus,
+                                     bool collective = true)
+            : engines_(std::move(engines))
+        {
+            ASSERT_ENSURE(engines_.size() >= 2, ConfigValidationFailed,
+                          "MomentLevelChainSynchronizer",
+                          "an N-level chain needs at least two levels");
+            ASSERT_ENSURE(taus.size() == engines_.size(), ConfigValidationFailed,
+                          "MomentLevelChainSynchronizer",
+                          "each refinement level needs one relaxation time");
+            pairs_.reserve(engines_.size() - 1);
+            for (std::size_t level = 0; level + 1 < engines_.size(); ++level)
+            {
+                ASSERT_ENSURE(engines_[level] != nullptr && engines_[level + 1] != nullptr,
+                              ConfigValidationFailed, "MomentLevelChainSynchronizer",
+                              "level engine must not be null");
+                pairs_.push_back(std::make_unique<MomentLevelSynchronizer<Engine>>(
+                    *engines_[level], *engines_[level + 1], taus[level], taus[level + 1],
+                    collective, static_cast<int>(level)));
+            }
+        }
+
+        /// Pair (level, level + 1) synchronizer.
+        MomentLevelSynchronizer<Engine> &pair(std::size_t level)
+        {
+            ASSERT_ENSURE(level < pairs_.size(), InvalidArgument, "MomentLevelChainSynchronizer",
+                          "level pair index out of range");
+            return *pairs_[level];
+        }
+        const MomentLevelSynchronizer<Engine> &pair(std::size_t level) const
+        {
+            ASSERT_ENSURE(level < pairs_.size(), InvalidArgument, "MomentLevelChainSynchronizer",
+                          "level pair index out of range");
+            return *pairs_[level];
+        }
+        std::size_t num_levels() const noexcept
+        {
+            return engines_.size();
+        }
+
+        /// Full N-level interface exchange: restriction bottom-up, then
+        /// prolongation top-down.
+        void synchronize()
+        {
+            for (std::size_t level = pairs_.size(); level-- > 0;)
+                pairs_[level]->restrict_only();
+            for (std::size_t level = 0; level < pairs_.size(); ++level)
+                pairs_[level]->prolongate_only();
+        }
+
+        /// Snapshot every level's coarse stencil before the step begins.
+        void begin_coarse_step()
+        {
+            for (auto &pair : pairs_)
+                pair->begin_coarse_step();
+        }
+
+        /// Prolongate level `level` (>= 1) from its parent level snapshot
+        /// blended at alpha = substep / substeps.
+        void interpolate_fine(int level, int substep, int substeps)
+        {
+            if (level <= 0 || static_cast<std::size_t>(level) > pairs_.size() || substeps <= 0)
+                return;
+            pairs_[static_cast<std::size_t>(level - 1)]->interpolate_fine(substep, substeps);
+        }
+
+        bool interface_empty() const
+        {
+            for (const auto &pair : pairs_)
+                if (!pair->interface_empty())
+                    return false;
+            return true;
+        }
+
+        std::size_t interface_payload_bytes() const
+        {
+            std::size_t total = 0;
+            for (const auto &pair : pairs_)
+                total += pair->interface_payload_bytes();
+            return total;
+        }
+
+      private:
+        std::vector<Engine *> engines_;
+        std::vector<std::unique_ptr<MomentLevelSynchronizer<Engine>>> pairs_;
+    };
+
 } // namespace opencal::pipeline

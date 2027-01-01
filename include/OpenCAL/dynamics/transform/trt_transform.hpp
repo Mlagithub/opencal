@@ -6,7 +6,7 @@
 //  m[0..n_sym-1] = omega_plus  (对称/应力槽，控制剪切粘度 ν)
 //  m[n_sym..Q-1] = omega_minus (反对称/动量槽，固定魔术参数)
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>

@@ -1,13 +1,10 @@
 #pragma once
 
 #include <OpenCAL/core/assert_policy.hpp>
+#include <OpenCAL/core/process_rank.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 
 #include <logstream/log_stream.h>
-
-#ifdef OPENCAL_ENABLE_MPI
-#include <OpenCAL/communication/mpi_environment.hpp>
-#endif
 
 #include <string>
 #include <utility>
@@ -82,10 +79,9 @@ namespace opencal::io
         if (lv >= Level::Error)
         {
 #ifdef OPENCAL_ENABLE_MPI
-            auto &mpi = communication::MpiGuard::instance();
-            if (mpi.enabled() && mpi.size() > 1)
+            if (core::process_parallel() && core::process_size() > 1)
             {
-                kp::io::error("[R", mpi.rank(), "] ", detail::level_prefix(lv),
+                kp::io::error("[R", core::process_rank(), "] ", detail::level_prefix(lv),
                               std::forward<Args>(args)...);
             }
             else
@@ -125,8 +121,7 @@ namespace opencal::io
             // Temporarily disable master-only so ALL ranks see screen output.
             // init_runtime() always enables it in MPI mode, so we unconditionally
             // disable here and re-enable in the destructor.
-            auto &mpi = communication::MpiGuard::instance();
-            if (mpi.enabled() && mpi.size() > 1)
+            if (core::process_parallel() && core::process_size() > 1)
             {
                 kp::io::message.switch_only_master(false);
             }
@@ -137,8 +132,7 @@ namespace opencal::io
             detail::g_force_message_show = prev_;
 #ifdef OPENCAL_ENABLE_MPI
             // Restore master-only screen filter.
-            auto &mpi = communication::MpiGuard::instance();
-            if (mpi.enabled() && mpi.size() > 1)
+            if (core::process_parallel() && core::process_size() > 1)
             {
                 kp::io::message.switch_only_master(true);
             }
@@ -166,11 +160,9 @@ namespace opencal::io
         done = true;
 
 #ifdef OPENCAL_ENABLE_MPI
-        auto &mpi = communication::MpiGuard::instance();
-        if (mpi.enabled() && mpi.size() > 1)
+        if (core::process_parallel() && core::process_size() > 1)
         {
-            kp::io::message.set_master_checker(
-                []() -> bool { return communication::MpiGuard::instance().rank() == 0; });
+            kp::io::message.set_master_checker([]() -> bool { return core::process_rank() == 0; });
             kp::io::message.switch_only_master(true);
         }
 #endif
@@ -205,13 +197,8 @@ namespace opencal::io
         // Non-root ranks output to screen only (errors with [Rn] prefix).
         bool is_rank0 = true;
 #ifdef OPENCAL_ENABLE_MPI
-        {
-            auto &mpi = communication::MpiGuard::instance();
-            if (mpi.enabled() && mpi.size() > 1)
-            {
-                is_rank0 = (mpi.rank() == 0);
-            }
-        }
+        if (core::process_parallel() && core::process_size() > 1)
+            is_rank0 = (core::process_rank() == 0);
 #endif
 
         // kp::io::logger — file only (show_on_screen=false by default).

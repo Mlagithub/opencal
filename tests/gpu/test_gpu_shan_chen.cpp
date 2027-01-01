@@ -4,16 +4,27 @@
 
 #include <OpenCAL/backend/gpu_dynamics.hpp>
 #include <OpenCAL/backend/gpu_shan_chen.cuh>
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
+#include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/block_transform.hpp>
+#include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
+#include <OpenCAL/pipeline/simulation.hpp>
+
+#include <paramweave/parameter.h>
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace
@@ -43,7 +54,8 @@ namespace
             }
             else if constexpr (std::is_same_v<Eos, opencal::dynamics::multiphase::ShanChenEOS>)
             {
-                psi_out[static_cast<std::size_t>(idx)] = eos.psi(rho[static_cast<std::size_t>(idx)]);
+                psi_out[static_cast<std::size_t>(idx)] =
+                    eos.psi(rho[static_cast<std::size_t>(idx)]);
             }
             else
             {
@@ -113,10 +125,9 @@ namespace
                     for (int d = 0; d < D; ++d)
                         F_sq += F[d] * F[d];
                     const real_t F_mag = std::sqrt(F_sq);
-                    const real_t rho_safe =
-                        rho[static_cast<std::size_t>(idx)] < real_t(1e-6)
-                            ? real_t(1e-6)
-                            : rho[static_cast<std::size_t>(idx)];
+                    const real_t rho_safe = rho[static_cast<std::size_t>(idx)] < real_t(1e-6)
+                                                ? real_t(1e-6)
+                                                : rho[static_cast<std::size_t>(idx)];
                     const real_t F_max = real_t(0.15) * rho_safe;
                     if (F_mag > F_max)
                     {
@@ -160,8 +171,7 @@ namespace
                     const double dz = Lattice::D == 3 ? (z - cz) : 0.0;
                     const double r2 = dx * dx + dy * dy + dz * dz;
                     // Smooth droplet density profile
-                    h_rho[static_cast<std::size_t>(idx)] =
-                        0.15 + 1.45 * std::exp(-r2 / 16.0);
+                    h_rho[static_cast<std::size_t>(idx)] = 0.15 + 1.45 * std::exp(-r2 / 16.0);
                     if (add_solid_wall && y == 0)
                         h_flags[static_cast<std::size_t>(idx)] =
                             static_cast<std::uint8_t>(opencal::NodeFlag::SOLID_BOUNCE_BACK);
@@ -179,8 +189,7 @@ namespace
         transform.global_nx = nx;
         transform.global_ny = ny;
         transform.global_nz = nz;
-        transform.periodic_mask =
-            (per_x ? 1u : 0u) | (per_y ? 2u : 0u) | (per_z ? 4u : 0u);
+        transform.periodic_mask = (per_x ? 1u : 0u) | (per_y ? 2u : 0u) | (per_z ? 4u : 0u);
 
         opencal::backend::DevicePseudopotentialParams params{};
         params.G = G;
@@ -198,9 +207,9 @@ namespace
         ASSERT_EQ(cudaMalloc(&d_force, 3 * n * sizeof(real_t)), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(d_rho, h_rho.data(), n * sizeof(real_t), cudaMemcpyHostToDevice),
                   cudaSuccess);
-        ASSERT_EQ(cudaMemcpy(d_flags, h_flags.data(), n * sizeof(std::uint8_t),
-                             cudaMemcpyHostToDevice),
-                  cudaSuccess);
+        ASSERT_EQ(
+            cudaMemcpy(d_flags, h_flags.data(), n * sizeof(std::uint8_t), cudaMemcpyHostToDevice),
+            cudaSuccess);
         ASSERT_EQ(cudaMemset(d_force, 0, 3 * n * sizeof(real_t)), cudaSuccess);
 
         opencal::backend::launch_sc_compute_psi_by_eos(eos_kind, d_rho, d_flags, d_psi, n, G,
@@ -293,8 +302,8 @@ namespace
         // Single-block CPU reference (periodic X & Y).
         const Index gn = static_cast<Index>(gnx) * gny;
         std::vector<real_t> h_rho_global(static_cast<std::size_t>(gn));
-        std::vector<std::uint8_t> h_flags_global(static_cast<std::size_t>(gn),
-                                                 static_cast<std::uint8_t>(opencal::NodeFlag::FLUID));
+        std::vector<std::uint8_t> h_flags_global(
+            static_cast<std::size_t>(gn), static_cast<std::uint8_t>(opencal::NodeFlag::FLUID));
         const double cx = 0.5 * (gnx - 1);
         const double cy = 0.5 * (gny - 1);
         for (int y = 0; y < gny; ++y)
@@ -350,9 +359,9 @@ namespace
                 ASSERT_EQ(cudaMalloc(&b.d_flags, n * sizeof(std::uint8_t)), cudaSuccess);
                 ASSERT_EQ(cudaMalloc(&b.d_psi, n * sizeof(real_t)), cudaSuccess);
                 ASSERT_EQ(cudaMalloc(&b.d_force, 3 * n * sizeof(real_t)), cudaSuccess);
-                ASSERT_EQ(cudaMemcpy(b.d_rho, h_rho.data(), n * sizeof(real_t),
-                                     cudaMemcpyHostToDevice),
-                          cudaSuccess);
+                ASSERT_EQ(
+                    cudaMemcpy(b.d_rho, h_rho.data(), n * sizeof(real_t), cudaMemcpyHostToDevice),
+                    cudaSuccess);
                 ASSERT_EQ(cudaMemcpy(b.d_flags, h_flags.data(), n * sizeof(std::uint8_t),
                                      cudaMemcpyHostToDevice),
                           cudaSuccess);
@@ -447,10 +456,10 @@ namespace
                     const Index gidx = static_cast<Index>(gx + gnx * gy);
                     const Index lidx = static_cast<Index>(lx + b.nx * ly);
                     for (int d = 0; d < 2; ++d)
-                        max_force_err = std::max(
-                            max_force_err,
-                            std::abs(h_force[static_cast<std::size_t>(d) * n + lidx] -
-                                     ref_force[static_cast<std::size_t>(d) * gn + gidx]));
+                        max_force_err =
+                            std::max(max_force_err,
+                                     std::abs(h_force[static_cast<std::size_t>(d) * n + lidx] -
+                                              ref_force[static_cast<std::size_t>(d) * gn + gidx]));
                 }
             cudaFree(b.d_force);
             cudaFree(b.d_psi);
@@ -460,6 +469,173 @@ namespace
         EXPECT_LT(max_force_err, 1e-12);
     }
 
+#ifdef OPENCAL_ENABLE_MPI
+    const opencal::communication::MpiGuard &ensure_mpi_environment()
+    {
+        static opencal::communication::MpiEnvironment environment;
+        return opencal::communication::MpiGuard::instance();
+    }
+
+    // Two-rank GPU droplet: Pass 1 + cross-rank psi halo exchange + Pass 2 must
+    // reproduce the single-domain CPU Shan-Chen force on every inner node.
+    TEST(MpiGpuShanChen, TwoRankDropletMatchesCpuReference)
+    {
+        const auto &mpi = ensure_mpi_environment();
+        if (mpi.size() != 2)
+            GTEST_SKIP() << "run through mpiexec -n 2";
+        int device_count = 0;
+        if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0)
+            GTEST_SKIP() << "no CUDA device available";
+
+        using L = opencal::core::lattice::D2Q9;
+        constexpr real_t G = -5.0;
+        constexpr real_t wall_psi = 1.0;
+        constexpr real_t gravity = -2e-4;
+        const int gravity_dir = 1;
+
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto dir =
+            std::filesystem::temp_directory_path() / ("opencal_sc_mpi_" + std::to_string(stamp));
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const auto config_path = dir / "case.yaml";
+        {
+            std::ofstream out(config_path, std::ios::binary | std::ios::trunc);
+            out << R"YAML(
+Materials:
+  dense: { density: 1.8 }
+  light: { density: 0.2 }
+
+Domain:
+  Resolution: 16
+  Size: [1.0, 1.0, 0.0]
+  Periodic: ["x", "y"]
+  Decomposition:
+    Blocks: [2, 1, 1]
+
+Physics:
+  Model: "Pseudopotential"
+  Re: 75.0
+  L0: 1.0
+  G: -5.0
+  gravity: -2e-4
+  wall_psi: 1.0
+
+Execution:
+  MaxSteps: 1
+  Backend: "Cuda"
+  Convergence:
+    Enabled: false
+  Observers: []
+
+Zones:
+  - name: "ambient_fluid"
+    geometry: { type: "Box", min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 0.0] }
+    material: "dense"
+  - name: "droplet"
+    geometry:
+      type: "Cylinder"
+      center: [0.5, 0.5, 0.0]
+      radius: 0.2
+      axis: "z"
+      height: 0.0
+    material: "light"
+)YAML";
+        }
+
+        paramweave::Parameter params;
+        params.load(config_path.string());
+        auto sim = opencal::Simulation::init(params.view(), "sc_mpi", (dir / "out").string());
+        ASSERT_EQ(sim.assembly().blocks.size(), 1u);
+        ASSERT_FALSE(sim.assembly().device_assemblies.empty());
+
+        // Resolution N produces N+1 nodes per axis; read the real global extents.
+        const auto &grid = sim.assembly().global_domain;
+        const Index gnx = static_cast<Index>(grid.Nx);
+        const Index gny = static_cast<Index>(grid.Ny);
+        const Index gn = gnx * gny;
+        const opencal::domain::GridGeometry global_geom(gnx, gny, 1, true, true, false);
+        std::vector<real_t> global_rho(static_cast<std::size_t>(gn), real_t(0));
+        real_t initial_mass = 0;
+        for (auto &blk : sim.assembly().blocks)
+        {
+            auto &dist = blk.distributions.front();
+            ASSERT_TRUE(dist.macro_view.has_value());
+            auto &macro = *dist.macro_view;
+            const auto block_domain = blk.domain();
+            const opencal::domain::BlockGeometry geom(block_domain, global_geom);
+            geom.for_each_inner_cell(
+                [&](const opencal::core::LatticeIndex &, const opencal::core::LatticeIndex &g,
+                    opencal::core::Index node)
+                {
+                    const opencal::core::Index gidx = g.x + gnx * (g.y + gny * g.z);
+                    global_rho[static_cast<std::size_t>(gidx)] = macro.rho(node);
+                    initial_mass += macro.rho(node);
+                });
+        }
+        opencal::communication::global_sum_array(
+            opencal::core::span<real_t>(global_rho.data(), global_rho.size()));
+        opencal::communication::global_sum_array(opencal::core::span<real_t>(&initial_mass, 1));
+
+        std::vector<std::uint8_t> flags(static_cast<std::size_t>(gn),
+                                        static_cast<std::uint8_t>(opencal::NodeFlag::FLUID));
+        std::vector<real_t> ref_psi;
+        std::vector<real_t> ref_force;
+        compute_sc_cpu_reference<L>(global_rho, flags, gnx, gny, 1, true, true, false,
+                                    opencal::dynamics::multiphase::ShanChenEOS(1.0), G, wall_psi,
+                                    gravity, gravity_dir, ref_psi, ref_force);
+
+        ASSERT_EQ(sim.run_to(1), opencal::RunStatus::Completed);
+
+        auto &dev = sim.assembly().device_assemblies.front();
+        ASSERT_EQ(dev.distributions.size(), 1u);
+        ASSERT_TRUE(dev.distributions.front().force_storage.has_value());
+        const auto &force_dev = *dev.distributions.front().force_storage;
+        const Index stride = force_dev.num_nodes();
+        std::vector<real_t> h_force(static_cast<std::size_t>(3) * stride);
+        ASSERT_EQ(cudaMemcpy(h_force.data(), force_dev.data(), h_force.size() * sizeof(real_t),
+                             cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+
+        real_t max_force_err = 0;
+        for (auto &blk : sim.assembly().blocks)
+        {
+            const auto block_domain = blk.domain();
+            const opencal::domain::BlockGeometry geom(block_domain, global_geom);
+            geom.for_each_inner_cell(
+                [&](const opencal::core::LatticeIndex &, const opencal::core::LatticeIndex &g,
+                    opencal::core::Index node)
+                {
+                    const opencal::core::Index gidx = g.x + gnx * (g.y + gny * g.z);
+                    for (int d = 0; d < 2; ++d)
+                        max_force_err =
+                            std::max(max_force_err,
+                                     std::abs(h_force[static_cast<std::size_t>(d) * stride + node] -
+                                              ref_force[static_cast<std::size_t>(d) * gn + gidx]));
+                });
+        }
+        EXPECT_LT(max_force_err, 1e-12);
+
+        // Periodic Shan-Chen forcing conserves total mass over a step.
+        real_t final_mass = 0;
+        for (auto &blk : sim.assembly().blocks)
+        {
+            auto &dist = blk.distributions.front();
+            auto &macro = *dist.macro_view;
+            const auto block_domain = blk.domain();
+            const opencal::domain::BlockGeometry geom(block_domain, global_geom);
+            geom.for_each_inner_cell(
+                [&](const opencal::core::LatticeIndex &, const opencal::core::LatticeIndex &,
+                    opencal::core::Index node) { final_mass += macro.rho(node); });
+        }
+        opencal::communication::global_sum_array(opencal::core::span<real_t>(&final_mass, 1));
+        EXPECT_NEAR(static_cast<double>(final_mass), static_cast<double>(initial_mass), 1e-9);
+
+        sim.finalize();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+#endif
 } // namespace
 
 #endif // OPENCAL_ENABLE_CUDA

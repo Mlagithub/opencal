@@ -79,7 +79,7 @@ for (int i = 0; i < n; ++i) sum += a[i];
 - 新/修改接口禁止 `bd/bi/gx/gy/gz/fx/fy/fz/wx/wy/wz/dx/dy/dz/lo/hi/msg/rev/src/dst` 这类缩写；使用完整词（如 `block_domain`、`local_block_index`、`global_x`）。`i/j/k` 仅允许用于不超过约 10 行的循环或数学片段。`core::LatticeBox` 的固定字段名 `lo`/`hi` 以及成员访问（如 `box.lo`、`box.hi`）属于半开盒词汇本身，不在禁用范围；新局部变量仍应使用 `lower`/`upper` 等完整词。
 - 仓库根目录维护 `.clang-format` 与 `.clang-tidy` 基线；检查只针对本次变更文件，不要求重排未触达代码：
   - 格式工具固定为 clang-format 22.1.3（`python -m pip install clang-format==22.1.3`）；本地与 CI 版本不一致时 `tools/check_changed_style.py` 直接失败，升级版本需单独提交并做一次全仓重排；
-  - `contrib/` 与 `build*/` 由 `.clang-format-ignore` 排除，不在格式化范围内；
+  - `contrib/`、`build/`、`build-*/` 由 `.clang-format-ignore` 排除，不在格式化范围内；
   - include 分组顺序固定为：与源文件同名的头文件排最前（先验证头文件自包含）→ 项目头（`OpenCAL/`）→ 第一方支撑库（`assertor/`、`compi/`、`configweave/`、`logstream/`、`paramweave/`、`serializer/`、`stlcompat/`）→ 第三方库（`gtest/`、`yaml-cpp/`、`metis.h`）→ CUDA SDK → MPI/OpenMP → C 系统与平台头 → C++ 标准库 → 其他；组间空一行、组内按字典序，`#if` 条件块内的包含不跨条件边界移动；
   - 新文件用 `clang-format --dry-run --Werror <file>`；
   - 已跟踪修改文件用 `git clang-format --diff <base> -- <files>` 只检查改动行；
@@ -132,6 +132,9 @@ token 顺序固定，全小写，下划线分隔：
 只保留可复用的脚本与数据，一次性分析、出图与指标采集脚本不进入仓库。
 
 - `tools/verify.py` + `tools/verification/`：验证门禁清单与运行器（CI 与本地都用它）。
+- `tools/check_config_paths.py`、`tools/check_representation_branches.py`：分别约束算例配置路径与表示分支，作为 ctest 用例 `ConfigPathGate`、`RepresentationBranchGate` 运行。
+- `tools/refactor_baseline.py` + `tools/baseline_hashes.json`、`tools/baseline_reference.xz`：多 rank 逐位一致的重构安全网基准。
+- `tools/geometry_bench.cpp` + `tools/run_geometry_bench.py`：几何微基准（目标 `opencal_geometry_bench`）。
 - `tools/compare_outputs.py`：比较两次运行的输出目录，CSV 按列比数值、其余文件比 SHA-256，用于回归与多 rank 对拍。
 - `tools/csv_viewer/`：本地打开的 CSV 浏览器（ECharts + PapaParse）。
 
@@ -143,7 +146,7 @@ token 顺序固定，全小写，下划线分隔：
 
 ## 构建环境
 
-所有构建目录都是 Ninja + `Release` + double 精度。路径按本机实际安装写死，不依赖 vcvars。
+构建统一使用 Ninja；默认验证基线是 `Release` + double 精度，另有 Debug 与 float 诊断预设（见下）。路径按本机实际安装写死，不依赖 vcvars。
 
 | 组件 | 路径 / 版本 |
 |---|---|
@@ -156,42 +159,61 @@ token 顺序固定，全小写，下划线分隔：
 | GPU | RTX 2060 6 GB，`CMAKE_CUDA_ARCHITECTURES=75` |
 | MPI 运行 | `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` |
 | MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
-| METIS（可选） | `contrib/metis`（v5.2.1）与 `contrib/gklib` 子模块；`OPENCAL_USE_METIS=ON` 时由 `cmake/opencal_metis.cmake` 编译并链接，默认 OFF 用内置启发式。需要先 `git submodule update --init contrib/gklib contrib/metis` |
+| METIS | `contrib/metis`（v5.2.1）与 `contrib/gklib` 子模块。`OPENCAL_USE_METIS` 选项自身默认 ON，首次配置前必须 `git submodule update --init contrib/gklib contrib/metis` |
 
-已有构建目录：`build/cpu-release`（CPU + MPI，Release，含 `opencal_tests` 与 `opencal_examples`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI，Release，arch 75）、`build`（旧的 CUDA + MPI 目录，产物可能过期，不要作为验证基线）。`cpu-release-serial`、`cpu-release-f32`、`cuda-release-f32` 等预设按需配置到 `build/<preset 名>`。
+已有构建目录（都在 `build/` 下）：`build/cpu-release`（CPU + MPI + METIS，Release，含 `opencal_tests` 与 `opencal_examples`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI + METIS，Release，arch 75）、`build/cpu-asan`、`build/cpu-release-f32`。`build/CMakeCache.txt`、`build/bin/`、`build/lib/` 等是更早一次 in-source 配置的残留，产物可能过期，不得作为验证基线，也不得据此把 `build/` 当成可清理目录。
 
 五条硬约束：
 
+- **默认且只能增量构建**。全仓有 175 个 C++ 翻译单元（83 个库源文件、91 个测试、1 个示例）加 9 个 CUDA 单元，核心头文件被 90 多个翻译单元包含，全新编译是十分钟级的墙钟成本，必须避免。禁止 `cmake --build ... --clean-first`、`ninja -t clean`、删除 `build/<preset 名>` 或 `build/`、对已配置目录反复执行 `cmake --preset`；只编改动涉及的目标，不默认把 `opencal_tests` 与 `opencal_examples` 一起编。只有 `CMakeLists.txt`/`CMakePresets.json` 或工具链变更、增删源文件、以及下面 `/showIncludes` 前缀损坏这三种情况才允许重新配置，重新配置时只针对受影响的构建目录并说明原因。
 - **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。CMakeLists 在 `OPENCAL_ENABLE_CUDA=ON` 且 `MSVC_VERSION >= 1950` 时会先探测 nvcc 版本并直接 `FATAL_ERROR`，提示改用本节的 VS2022 工具集或 CUDA 13，避免只剩一句 ACCESS_VIOLATION。
 - **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
 - **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
 - **增量构建依赖 `/showIncludes` 前缀匹配**。Ninja 用 `msvc_deps_prefix` 匹配 cl 输出的包含提示记录头文件依赖；中文环境下 CMake 3.26 可能把前缀探测成 `??: ????:  ` 这类丢失形式，导致所有目标依赖数为 0、改头文件不触发重编。`CMakeLists.txt` 配置阶段会拒绝空或含 `?` 的前缀；遇到时删除 `build/<预设>/CMakeFiles/<CMake 版本>/` 下的 `CMakeCCompiler.cmake` 与 `CMakeCXXCompiler.cmake`，在 `chcp 65001` 的终端里重新执行 `cmake --preset <预设>`。配置后用 `ninja -C build/cpu-release -t deps` 抽查：项目/contrib 头文件的依赖数应大于 0（MSVC 安装目录下的 STL 头因路径含空格不被记录，属预期）。
 
-CPU 构建：
+CPU 构建（首次或 `CMakeLists.txt` / `CMakePresets.json` 变更后才配置；之后的迭代只增量构建需要的目标）：
 
 ```powershell
-cmake --preset cpu-release
-cmake --build --preset cpu-release --target opencal_tests opencal_examples
-ctest --test-dir build/cpu-release --output-on-failure
+cmake --preset cpu-release                                      # 仅首次或配置变更后
+cmake --build --preset cpu-release --target opencal_tests       # 增量，只编测试可执行文件
+ctest --test-dir build/cpu-release -R <用例名或文件模式> --output-on-failure
 ```
+
+快速语法检查只编单个对象，不链接、不编其余翻译单元（目标名由 `ninja -C build/cpu-release -t targets` 查得）：
+
+```powershell
+ninja -C build/cpu-release CMakeFiles/OpenCAL++.dir/src/<路径>.cpp.obj
+ninja -C build/cpu-release tests/CMakeFiles/opencal_tests.dir/<路径>.cpp.obj
+```
+
+增量构建的取舍：
+
+- 按改动选目标：只改测试只编 `opencal_tests`，只改示例只编 `opencal_examples`，改库源码先编 `OpenCAL++` 通过后再编需要的可执行文件。
+- `build/cuda-release` 只在改动涉及 `.cu`、`src/backend/` 设备头或 CUDA 专用宿主代码时才编；纯 CPU 迭代不碰它。
+- `tools/verify.py` 不触发编译，只运行现有 `opencal_examples` 并比对物理判据。它的 `--build-dir` 默认值是 `build`，在本机会落到 `build/` 的 in-source 残留并在找不到首选路径时递归误选可执行文件，本地运行必须显式写 `py -3 tools/verify.py --build-dir build/cpu-release --cuda-build-dir build/cuda-release`。清单有 40 个门禁（10 个 A 层、30 个 B 层），单条超时 5–40 分钟，只在改动涉及求解内核、边界、分解/MPI、GPU 或观察器指标时用 `--case` 或 `--tier A` 选跑，全量留到交付前。
+- 全量 `ctest` 留到交付前跑一次；迭代中用 `-R` 只跑改动相关用例。
+- 公共头（`core/`、`domain/` 等被大量翻译单元包含的头）改一处就会触发接近全量重编；要改公共头时先把改动攒齐再编译，不要改一处编一次。
 
 预设（推荐，`CMakePresets.json` 已内置下列环境变量，不必手工设置 `INCLUDE`/`LIB`/`PATH`）：
 
 ```powershell
-cmake --preset cpu-release          # CPU + MPI（cl 19.51）→ build/cpu-release
-cmake --preset cpu-release-serial   # CPU 无 MPI → build/cpu-release-serial
-cmake --preset cpu-asan             # CPU + MPI + Sanitizers → build/cpu-asan（不计入默认发布预设）
-cmake --preset cpu-release-metis    # CPU + MPI + 真实 METIS（contrib 子模块）→ build/cpu-release-metis
-cmake --preset cuda-release         # CUDA + MPI（cl 19.44 + nvcc 12.5，sm_75）→ build/cuda-release
+cmake --preset cpu-release          # CPU + MPI + METIS（cl 19.51）→ build/cpu-release
+cmake --preset cpu-release-serial   # CPU 无 MPI + METIS → build/cpu-release-serial
+cmake --preset cpu-asan             # CPU + MPI + Sanitizers → build/cpu-asan
+cmake --preset cpu-release-f32      # CPU + MPI + float 精度 → build/cpu-release-f32
+cmake --preset cpu-debug            # CPU + MPI Debug → build/cpu-debug
+cmake --preset cuda-release         # CUDA + MPI + METIS（cl 19.44 + nvcc 12.5，sm_75）→ build/cuda-release
+cmake --preset cuda-debug           # 同上，Debug → build/cuda-debug
+cmake --preset cuda-release-f32     # 同上，float 精度 → build/cuda-release-f32
 cmake --build --preset cuda-release
 ctest --preset cuda-release
 ```
 
 消毒器预设 `cpu-asan` 仅用于 CPU 构建：MSVC 使用 `/fsanitize=address`（当前工具链不提供 UBSan），GCC/Clang 使用 `-fsanitize=address,undefined`；不能与 `OPENCAL_ENABLE_CUDA=ON` 同时开启。ASan 运行时 DLL 位于 MSVC 的 `bin/Hostx64/x64` 目录，预设的 `PATH` 已包含该目录。
 
-预设的构建目录是 `build/<preset 名>`，与根下旧的 `build` 目录互不影响。
+预设的构建目录是 `build/<preset 名>`，嵌在 `build/` 内；`build/CMakeCache.txt` 等文件是更早的 in-source 配置残留，与预设目录共用 `build/` 这一层。删除 `build/` 或其中的 `bin/`、`lib/` 会连带破坏所有预设构建目录与增量状态。
 
-CUDA 构建：现有 `build/cuda-release` 由 `cuda-release` 预设生成（CUDA + MPI 均开启），首次配置执行 `cmake --preset cuda-release`，之后 `cmake --build --preset cuda-release`。不使用预设时的等价手工配置：
+CUDA 构建：现有 `build/cuda-release` 由 `cuda-release` 预设生成（CUDA + MPI + METIS 均开启），首次配置执行 `cmake --preset cuda-release`，之后 `cmake --build --preset cuda-release`。不使用预设时手工配置必须换一个新的构建目录，不要指向预设目录：
 
 ```powershell
 $msvc = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
@@ -200,12 +222,12 @@ $mpiSdk = "C:\Program Files (x86)\Microsoft SDKs\MPI"
 $env:INCLUDE = "$msvc\include;$sdk\Include\$v\ucrt;$sdk\Include\$v\um;$sdk\Include\$v\shared;$sdk\Include\$v\winrt;$mpiSdk\Include"
 $env:LIB = "$msvc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64;$mpiSdk\Lib\x64"
 $env:PATH = "$msvc\bin\Hostx64\x64;$sdk\bin\$v\x64;C:\Program Files\Microsoft MPI\Bin;$env:PATH"
-cmake -S . -B build/cuda-release -G Ninja `
+cmake -S . -B build/cuda-release-manual -G Ninja `
   -DCMAKE_MAKE_PROGRAM="C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe" `
   -DCMAKE_C_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
   -DCMAKE_CXX_COMPILER="C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe" `
   -DCMAKE_BUILD_TYPE=Release -DOPENCAL_ENABLE_CUDA=ON -DOPENCAL_ENABLE_MPI=ON `
-  -DCMAKE_CUDA_ARCHITECTURES=75
+  -DOPENCAL_USE_METIS=ON -DCMAKE_CUDA_ARCHITECTURES=75
 ```
 
 编译器路径必须用正斜杠，反斜杠会被 CMake 当成转义写进 `CMakeCCompiler.cmake` 而配置失败。
@@ -216,7 +238,7 @@ CUDA 多 rank 运行（`build/cuda-release` 已启用 MPI）：
 mpiexec -n 2 build\cuda-release\bin\opencal_examples.exe --config case.yaml --output-dir out\run
 ```
 
-GPU 与域分解的关系（不要退回旧的每节点多卡模型）：
+GPU 与域分解的关系：
 
 - **一个 rank 只算一张卡**。域分解只有 MPI 那一套（BlockMap / BlockDomain / IndexLists / halo 拓扑），GPU 只是这个块的计算设备；没有「每节点多卡」的配置项，要多用几张卡就多开 rank。
 - **一个 rank 可以持有多块**：块的存储、分类、边界、halo、输出都按块进行，rank 只是块的宿主。同 rank 相邻块之间的 ghost 层在内存里直接拷贝（`MpiBlockInfo::local_halos`），不走 MPI。观测器同样按块采样：配置里的坐标是全局格点，逐块命中后各自累加，跨 rank 的归约只做一次；逐 rank 的字段文件按块拆分（文件名带块号）。

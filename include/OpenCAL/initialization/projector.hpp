@@ -1,9 +1,9 @@
 #pragma once
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/config.hpp>
+#include <OpenCAL/core/model_definition.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
-#include <OpenCAL/physics/model_definition.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 namespace opencal
 {

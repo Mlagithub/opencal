@@ -40,7 +40,7 @@
 //  is therefore supplied explicitly when a block has halos, while the
 //  periodic flags keep describing only the wrap inside the block.
 
-#include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/executor.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/static_for.hpp>

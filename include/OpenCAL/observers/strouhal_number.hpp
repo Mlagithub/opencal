@@ -1,10 +1,10 @@
 #pragma once
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
 
 #include <paramweave/parameter.h>
 

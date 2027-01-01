@@ -4,7 +4,7 @@
 
 #include <OpenCAL/io/checkpoint.hpp>
 
-#include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/process_rank.hpp>
 #include <OpenCAL/io/atomic_file.hpp>
 #include <OpenCAL/io/logger.hpp>
 
@@ -133,10 +133,9 @@ namespace opencal::io
     {
         std::vector<core::Index> steps;
         std::string expected_suffix = ".ckpt";
-        auto &mpi = communication::MpiGuard::instance();
-        if (mpi.enabled())
+        if (core::process_parallel())
         {
-            expected_suffix = "_r" + std::to_string(mpi.rank()) + ".ckpt";
+            expected_suffix = "_r" + std::to_string(core::process_rank()) + ".ckpt";
         }
 
         for (auto &entry : std::filesystem::directory_iterator(dir_))
@@ -171,9 +170,8 @@ namespace opencal::io
         std::ostringstream oss;
         oss << dir_ << "/" << std::setw(12) << std::setfill('0') << step;
         // MPI: append rank suffix so ranks don't overwrite each other
-        auto &mpi = communication::MpiGuard::instance();
-        if (mpi.enabled())
-            oss << "_r" << mpi.rank();
+        if (core::process_parallel())
+            oss << "_r" << core::process_rank();
         oss << ".ckpt";
         return oss.str();
     }

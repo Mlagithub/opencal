@@ -15,6 +15,11 @@
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
+#ifdef OPENCAL_ENABLE_CUDA
+#include <OpenCAL/backend/gpu_assembly.hpp>
+
+#include <cuda_runtime.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -77,10 +82,130 @@ namespace opencal::pipeline
             return const_cast<SimulationAssembly::Distribution *>(
                 fluid_distribution(static_cast<const SimulationAssembly &>(assembly), block_index));
         }
+
+        /// Pull device-resident state into the host mirror before the
+        /// synchronizer reads it.  No-op for CPU runs.
+        void pull_assembly_host(SimulationAssembly &assembly)
+        {
+#ifdef OPENCAL_ENABLE_CUDA
+            if (!assembly.device_assemblies.empty() && assembly.scheme)
+                assembly.scheme->sync_host_state();
+#else
+            (void)assembly;
+#endif
+        }
+
+        /// Upload host-written interface state back to the device mirror so the
+        /// next GPU step sees the synchronised interface.  No-op for CPU runs.
+        void push_assembly_device(SimulationAssembly &assembly)
+        {
+#ifdef OPENCAL_ENABLE_CUDA
+            if (assembly.device_assemblies.empty())
+                return;
+            auto &dev = assembly.device_assemblies.front();
+            std::size_t flat = 0;
+            for (auto &block : assembly.blocks)
+            {
+                for (auto &dist : block.distributions)
+                {
+                    if (flat >= dev.distributions.size())
+                        return;
+                    auto &device_dist = dev.distributions[flat];
+                    if (dist.state)
+                        device_dist.pdf_storage.copy_from_host(*dist.pdf_storage());
+                    if (dist.macro_storage &&
+                        device_dist.macro_storage.num_nodes() == dist.macro_storage->padded_nodes())
+                        device_dist.macro_storage.copy_from_host(*dist.macro_storage);
+                    ++flat;
+                }
+            }
+#else
+            (void)assembly;
+#endif
+        }
+
+        /// Exchange the prepared message buffers.  When the transport accepts
+        /// device buffers the payloads travel device-to-device (staged through
+        /// device buffers for the duration of the call); otherwise the host
+        /// staging path posts the same buffers through MPI.
+        template <typename SendVec, typename RecvVec>
+        void exchange_messages(communication::IHaloTransport &transport, SendVec &sends,
+                               RecvVec &recvs)
+        {
+            if (sends.empty() && recvs.empty())
+                return;
+#ifdef OPENCAL_ENABLE_CUDA
+            if (transport.supports_device_buffers())
+            {
+                std::vector<void *> device_send(sends.size(), nullptr);
+                std::vector<void *> device_recv(recvs.size(), nullptr);
+                auto release = [&]()
+                {
+                    for (void *p : device_send)
+                        if (p)
+                            cudaFree(p);
+                    for (void *p : device_recv)
+                        if (p)
+                            cudaFree(p);
+                };
+                bool ok = true;
+                for (std::size_t i = 0; i < recvs.size() && ok; ++i)
+                {
+                    const std::size_t bytes = recvs[i].buffer.size() * sizeof(core::real_t);
+                    if (bytes == 0)
+                        continue;
+                    ok = cudaMalloc(&device_recv[i], bytes) == cudaSuccess;
+                }
+                for (std::size_t i = 0; i < sends.size() && ok; ++i)
+                {
+                    const std::size_t bytes = sends[i].buffer.size() * sizeof(core::real_t);
+                    if (bytes == 0)
+                        continue;
+                    ok = cudaMalloc(&device_send[i], bytes) == cudaSuccess &&
+                         cudaMemcpy(device_send[i], sends[i].buffer.data(), bytes,
+                                    cudaMemcpyHostToDevice) == cudaSuccess;
+                }
+                if (ok)
+                {
+                    for (std::size_t i = 0; i < recvs.size(); ++i)
+                        if (device_recv[i] != nullptr)
+                            transport.irecv_device(recvs[i].src_rank, device_recv[i],
+                                                   recvs[i].buffer.size() * sizeof(core::real_t),
+                                                   recvs[i].tag);
+                    for (std::size_t i = 0; i < sends.size(); ++i)
+                        if (device_send[i] != nullptr)
+                            transport.isend_device(sends[i].dest_rank, device_send[i],
+                                                   sends[i].buffer.size() * sizeof(core::real_t),
+                                                   sends[i].tag);
+                    transport.wait_all();
+                    for (std::size_t i = 0; i < recvs.size() && ok; ++i)
+                        if (device_recv[i] != nullptr)
+                            ok = cudaMemcpy(recvs[i].buffer.data(), device_recv[i],
+                                            recvs[i].buffer.size() * sizeof(core::real_t),
+                                            cudaMemcpyDeviceToHost) == cudaSuccess;
+                    release();
+                    if (ok)
+                        return;
+                }
+                else
+                {
+                    release();
+                }
+            }
+#endif
+            for (auto &message : recvs)
+                transport.irecv(message.src_rank, message.buffer.data(),
+                                message.buffer.size() * sizeof(core::real_t), message.tag);
+            for (auto &message : sends)
+                transport.isend(message.dest_rank, message.buffer.data(),
+                                message.buffer.size() * sizeof(core::real_t), message.tag);
+            transport.wait_all();
+        }
     } // namespace
 
-    PdfLevelSynchronizer::PdfLevelSynchronizer(SimulationAssembly &coarse, SimulationAssembly &fine)
-        : coarse_(&coarse), fine_(&fine)
+    PdfLevelSynchronizer::PdfLevelSynchronizer(SimulationAssembly &coarse, SimulationAssembly &fine,
+                                               int coarse_level)
+        : coarse_(&coarse), fine_(&fine), coarse_level_(coarse_level)
     {
         const GridSpec &fine_grid = fine.global_domain;
         dim_ = fine_grid.Nz > 1 ? 3 : 2;
@@ -137,8 +262,8 @@ namespace opencal::pipeline
                 local.push_back(std::move(block));
             }
         };
-        collect(*coarse_, 0);
-        collect(*fine_, 1);
+        collect(*coarse_, coarse_level_);
+        collect(*fine_, coarse_level_ + 1);
         return communication::serialize_level_meta_frame(std::move(local));
     }
 
@@ -170,9 +295,9 @@ namespace opencal::pipeline
         const std::vector<GlobalBlock> parsed = parse_frames(gathered);
         for (const GlobalBlock &block : parsed)
         {
-            if (block.level == 0)
+            if (block.level == coarse_level_)
                 coarse_blocks_.push_back(block);
-            else if (block.level == 1)
+            else if (block.level == coarse_level_ + 1)
                 fine_blocks_.push_back(block);
             else
                 throw std::runtime_error("PdfLevelSynchronizer: unsupported refinement level");
@@ -221,7 +346,7 @@ namespace opencal::pipeline
                                        lz >= static_cast<int>(domain.inner_z_begin()) &&
                                        lz < static_cast<int>(domain.inner_z_end());
                     const CellRef ref{block.owner_rank, block.local_index, node};
-                    if (level == 0)
+                    if (level == coarse_level_)
                     {
                         if (inner)
                             add_cell(coarse_inner, global_x, global_y, global_z, ref, true);
@@ -238,8 +363,8 @@ namespace opencal::pipeline
                 }
             }
         };
-        scan_blocks(coarse_blocks_, 0);
-        scan_blocks(fine_blocks_, 1);
+        scan_blocks(coarse_blocks_, coarse_level_);
+        scan_blocks(fine_blocks_, coarse_level_ + 1);
 
         auto wrap_key = [&](std::array<int, 3> c, const int dims[3]) -> CoordKey
         {
@@ -250,7 +375,7 @@ namespace opencal::pipeline
         };
         auto solid_at = [&](const CellRef &ref, int level) -> bool
         {
-            const auto &blocks = level == 0 ? coarse_blocks_ : fine_blocks_;
+            const auto &blocks = level == coarse_level_ ? coarse_blocks_ : fine_blocks_;
             for (const auto &block : blocks)
             {
                 if (block.owner_rank == ref.owner_rank && block.local_index == ref.local_index)
@@ -684,26 +809,25 @@ namespace opencal::pipeline
             out[3] = rho * uz;
 
         const int neq_offset = 1 + dim_;
-        dispatch_by_lattice(dist->lattice_tag,
-                            [&](auto lat)
-                            {
-                                using Lattice = typename decltype(lat)::type;
-                                const auto &pdfs =
-                                    const_cast<SimulationAssembly::Distribution *>(dist)
-                                        ->pdf_view<Lattice>();
-                                core::Vector<core::real_t, Lattice::D> velocity{};
-                                velocity[0] = ux;
-                                if constexpr (Lattice::D >= 2)
-                                    velocity[1] = uy;
-                                if constexpr (Lattice::D >= 3)
-                                    velocity[2] = uz;
-                                for (int q = 0; q < Lattice::Q && q < q_; ++q)
-                                {
-                                    const core::real_t feq =
-                                        dynamics::compute_feq<Lattice>(q, rho, velocity);
-                                    out[neq_offset + q] = pdfs.read(ref.node, q, parity) - feq;
-                                }
-                            });
+        dispatch_by_lattice(
+            dist->lattice_tag,
+            [&](auto lat)
+            {
+                using Lattice = typename decltype(lat)::type;
+                const auto &pdfs =
+                    const_cast<SimulationAssembly::Distribution *>(dist)->pdf_view<Lattice>();
+                core::Vector<core::real_t, Lattice::D> velocity{};
+                velocity[0] = ux;
+                if constexpr (Lattice::D >= 2)
+                    velocity[1] = uy;
+                if constexpr (Lattice::D >= 3)
+                    velocity[2] = uz;
+                for (int q = 0; q < Lattice::Q && q < q_; ++q)
+                {
+                    const core::real_t feq = dynamics::compute_feq<Lattice>(q, rho, velocity);
+                    out[neq_offset + q] = pdfs.read(ref.node, q, parity) - feq;
+                }
+            });
     }
 
     void PdfLevelSynchronizer::write_state(SimulationAssembly &assembly, const CellRef &ref,
@@ -751,6 +875,7 @@ namespace opencal::pipeline
 
     void PdfLevelSynchronizer::gather_coarse_sources(std::vector<core::real_t> &values)
     {
+        pull_assembly_host(*coarse_);
         const int rank = current_rank();
         const int comps = components();
         const int parity = coarse_->scheme ? coarse_->scheme->current_parity() : 0;
@@ -766,9 +891,6 @@ namespace opencal::pipeline
         if (!transport_ || (prolong_sends_.empty() && prolong_recvs_.empty()))
             return;
 
-        for (auto &msg : prolong_recvs_)
-            transport_->irecv(msg.src_rank, msg.buffer.data(),
-                              msg.buffer.size() * sizeof(core::real_t), msg.tag);
         for (auto &msg : prolong_sends_)
         {
             for (std::size_t k = 0; k < msg.source_indices.size(); ++k)
@@ -778,10 +900,8 @@ namespace opencal::pipeline
                             values.data() + src * static_cast<std::size_t>(comps),
                             static_cast<std::size_t>(comps) * sizeof(core::real_t));
             }
-            transport_->isend(msg.dest_rank, msg.buffer.data(),
-                              msg.buffer.size() * sizeof(core::real_t), msg.tag);
         }
-        transport_->wait_all();
+        exchange_messages(*transport_, prolong_sends_, prolong_recvs_);
         for (const auto &msg : prolong_recvs_)
         {
             for (std::size_t k = 0; k < msg.source_indices.size(); ++k)
@@ -845,10 +965,12 @@ namespace opencal::pipeline
         }
     }
 
-    void PdfLevelSynchronizer::synchronize()
+    void PdfLevelSynchronizer::restrict_only()
     {
         if (interface_empty_)
             return;
+        pull_assembly_host(*coarse_);
+        pull_assembly_host(*fine_);
         const int rank = current_rank();
         const int comps = components();
         const int fine_parity = fine_->scheme ? fine_->scheme->current_parity() : 0;
@@ -856,7 +978,6 @@ namespace opencal::pipeline
                                 core::real_t(0));
         std::vector<core::real_t> scratch(static_cast<std::size_t>(comps), core::real_t(0));
 
-        // Local fine-to-coarse restriction (zero MPI).
         for (std::size_t index = 0; index < restrict_targets_.size(); ++index)
         {
             const RestrictTarget &target = restrict_targets_[index];
@@ -874,12 +995,8 @@ namespace opencal::pipeline
             }
         }
 
-        // Local P2P fine-to-coarse transfer (replaces global MPI_Allreduce).
         if (transport_ && (!restrict_sends_.empty() || !restrict_recvs_.empty()))
         {
-            for (auto &msg : restrict_recvs_)
-                transport_->irecv(msg.src_rank, msg.buffer.data(),
-                                  msg.buffer.size() * sizeof(core::real_t), msg.tag);
             for (auto &msg : restrict_sends_)
             {
                 for (std::size_t k = 0; k < msg.items.size(); ++k)
@@ -887,10 +1004,8 @@ namespace opencal::pipeline
                     read_state(*fine_, msg.items[k].child, fine_parity,
                                msg.buffer.data() + k * static_cast<std::size_t>(comps));
                 }
-                transport_->isend(msg.dest_rank, msg.buffer.data(),
-                                  msg.buffer.size() * sizeof(core::real_t), msg.tag);
             }
-            transport_->wait_all();
+            exchange_messages(*transport_, restrict_sends_, restrict_recvs_);
             for (const auto &msg : restrict_recvs_)
             {
                 for (std::size_t k = 0; k < msg.target_indices.size(); ++k)
@@ -907,12 +1022,29 @@ namespace opencal::pipeline
         }
 
         restore_coarse_interface(restrict_values_);
-        gather_coarse_sources(coarse_current_);
-        prolongate_fine(coarse_current_);
+        push_assembly_device(*coarse_);
         if (coarse_->observation_services)
             coarse_->observation_services->state_restored();
+    }
+
+    void PdfLevelSynchronizer::prolongate_only()
+    {
+        if (interface_empty_)
+            return;
+        pull_assembly_host(*coarse_);
+        gather_coarse_sources(coarse_current_);
+        prolongate_fine(coarse_current_);
+        push_assembly_device(*fine_);
         if (fine_->observation_services)
             fine_->observation_services->state_restored();
+    }
+
+    void PdfLevelSynchronizer::synchronize()
+    {
+        if (interface_empty_)
+            return;
+        restrict_only();
+        prolongate_only();
     }
 
     void PdfLevelSynchronizer::begin_coarse_step()
@@ -933,12 +1065,14 @@ namespace opencal::pipeline
         if (!snapshot_valid_ || coarse_snapshot_.size() != coarse_current_.size())
         {
             prolongate_fine(coarse_current_);
+            push_assembly_device(*fine_);
             return;
         }
         for (std::size_t i = 0; i < coarse_current_.size(); ++i)
             coarse_blended_[i] =
                 (core::real_t(1) - alpha) * coarse_snapshot_[i] + alpha * coarse_current_[i];
         prolongate_fine(coarse_blended_);
+        push_assembly_device(*fine_);
     }
 
 } // namespace opencal::pipeline

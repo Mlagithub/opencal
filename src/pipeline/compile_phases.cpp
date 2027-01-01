@@ -28,7 +28,8 @@
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/initialization/projector.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 #include <OpenCAL/observers/force_coefficients.hpp>

@@ -356,21 +356,21 @@ namespace
     TEST(GridGeometry, AmrReservedParentChildQueries)
     {
         const domain::GridGeometry grid(8, 8, 8);
-        EXPECT_EQ(grid.refinement_ratio(), 1);
-        EXPECT_EQ(grid.parent_coordinate(5), 5);
+        EXPECT_EQ(grid.refinement_ratio(), 2);
+        EXPECT_EQ(grid.parent_coordinate(5), 2);
         const auto range = grid.child_coordinate_range(5);
-        EXPECT_EQ(range.first, 5);
-        EXPECT_EQ(range.second, 6);
+        EXPECT_EQ(range.first, 10);
+        EXPECT_EQ(range.second, 12);
         const core::LatticeIndex parent = grid.parent_cell(LatticeIndex{5, 4, 7});
-        EXPECT_EQ(parent, (LatticeIndex{5, 4, 7}));
+        EXPECT_EQ(parent, (LatticeIndex{2, 2, 3}));
         const core::LatticeBox children = grid.child_cell_box(LatticeIndex{5, 4, 7});
-        EXPECT_EQ(children.lo, (LatticeIndex{5, 4, 7}));
-        EXPECT_EQ(children.hi, (LatticeIndex{6, 5, 8}));
-        EXPECT_EQ(children.volume(), std::size_t(1));
-        EXPECT_THROW(grid.parent_coordinate(5, 2), ConfigValidationFailed);
-        EXPECT_THROW(grid.child_coordinate_range(5, 2), ConfigValidationFailed);
-        EXPECT_THROW(grid.parent_cell(LatticeIndex{5, 4, 7}, 2), ConfigValidationFailed);
-        EXPECT_THROW(grid.child_cell_box(LatticeIndex{5, 4, 7}, 2), ConfigValidationFailed);
+        EXPECT_EQ(children.lo, (LatticeIndex{10, 8, 14}));
+        EXPECT_EQ(children.hi, (LatticeIndex{12, 10, 16}));
+        EXPECT_EQ(children.volume(), std::size_t(8));
+        EXPECT_THROW(grid.parent_coordinate(5, 3), ConfigValidationFailed);
+        EXPECT_THROW(grid.child_coordinate_range(5, 3), ConfigValidationFailed);
+        EXPECT_THROW(grid.parent_cell(LatticeIndex{5, 4, 7}, 3), ConfigValidationFailed);
+        EXPECT_THROW(grid.child_cell_box(LatticeIndex{5, 4, 7}, 3), ConfigValidationFailed);
     }
 
     TEST(BlockGeometry, AmrReservedQueriesDelegateToGrid)
@@ -379,12 +379,12 @@ namespace
         const domain::GridGeometry grid(8, 8, 8);
         const domain::BlockGeometry geometry(block, grid);
         EXPECT_EQ(geometry.level(), 1);
-        EXPECT_EQ(geometry.parent_cell(LatticeIndex{5, 4, 3}), (LatticeIndex{5, 4, 3}));
+        EXPECT_EQ(geometry.parent_cell(LatticeIndex{5, 4, 3}), (LatticeIndex{2, 2, 1}));
         const core::LatticeBox children = geometry.child_cell_box(LatticeIndex{5, 4, 3});
-        EXPECT_EQ(children.lo, (LatticeIndex{5, 4, 3}));
-        EXPECT_EQ(children.hi, (LatticeIndex{6, 5, 4}));
-        EXPECT_THROW(geometry.parent_cell(LatticeIndex{5, 4, 3}, 2), ConfigValidationFailed);
-        EXPECT_THROW(geometry.child_cell_box(LatticeIndex{5, 4, 3}, 2), ConfigValidationFailed);
+        EXPECT_EQ(children.lo, (LatticeIndex{10, 8, 6}));
+        EXPECT_EQ(children.hi, (LatticeIndex{12, 10, 8}));
+        EXPECT_THROW(geometry.parent_cell(LatticeIndex{5, 4, 3}, 3), ConfigValidationFailed);
+        EXPECT_THROW(geometry.child_cell_box(LatticeIndex{5, 4, 3}, 3), ConfigValidationFailed);
     }
 
     TEST(GridSpec, NumNodesGuardsProductOverflowAndUnsetGrid)

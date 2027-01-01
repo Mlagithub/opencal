@@ -19,7 +19,7 @@
 //  碰撞从 m 恢复 (rho, Pi)，交给 shared rule 做无迹投影，再写回 m。
 // ============================================================================
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>

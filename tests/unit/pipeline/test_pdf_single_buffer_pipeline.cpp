@@ -381,8 +381,20 @@ Zones: []
             const ParsedYaml yaml("gpu_stage", yaml_text);
             const fs::path output_dir = make_output_dir("gpu_stage");
 
+            // This case covers the legacy two-phase pipeline ordering; the
+            // default 1-pass fused AA kernel has no inner/outer split.
+#ifdef _WIN32
+            _putenv_s("OPENCAL_GPU_FUSED_AA", "0");
+#else
+            setenv("OPENCAL_GPU_FUSED_AA", "0", 1);
+#endif
             auto sim =
                 Simulation::init(yaml.view(), "single_buffer_gpu_stage", output_dir.string());
+#ifdef _WIN32
+            _putenv_s("OPENCAL_GPU_FUSED_AA", "");
+#else
+            unsetenv("OPENCAL_GPU_FUSED_AA");
+#endif
             auto &assembly = sim.assembly();
             auto *pdf_scheme = dynamic_cast<scheme::PdfScheme *>(assembly.scheme.get());
             ASSERT_NE(pdf_scheme, nullptr);

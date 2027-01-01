@@ -11,7 +11,7 @@
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/moment_collision_operator.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/io/logger.hpp>

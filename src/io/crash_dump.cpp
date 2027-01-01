@@ -1,9 +1,9 @@
 #include <OpenCAL/io/crash_dump.hpp>
 
-#include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/lattice/D2Q9.hpp>
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
+#include <OpenCAL/core/process_rank.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 namespace opencal::io
@@ -32,7 +32,7 @@ namespace opencal::io
                 << tm_buf.tm_mday << "_" << std::setw(2) << tm_buf.tm_hour << std::setw(2)
                 << tm_buf.tm_min << std::setw(2) << tm_buf.tm_sec << "_step" << std::setw(8)
                 << std::setfill('0') << step;
-        const int rank = communication::MpiGuard::instance().rank();
+        const int rank = core::process_rank();
         dirname << "/rank_" << rank;
 
         std::string dir = dirname.str();

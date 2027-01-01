@@ -16,7 +16,7 @@
 //  keeps this loop at one pass over Q.
 // ============================================================================
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/bgk_param_interface.hpp>

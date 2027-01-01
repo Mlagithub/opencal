@@ -12,6 +12,7 @@
 #include <OpenCAL/pipeline/driver.hpp>
 #include <OpenCAL/pipeline/level_transfer.hpp>
 #include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
+#include <OpenCAL/pipeline/pdf/pdf_level_transfer.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
@@ -344,6 +345,118 @@ namespace opencal
                 for (int component = 0; component < kNp; ++component)
                     view.set_pi(node, component, real_t(0));
             }
+        }
+
+        TEST(LevelHierarchy, ThreeLevelChainSynchronizesConservatively)
+        {
+            const GridSpec grid0 = make_grid(8, 8);
+            const GridSpec grid1 = make_grid(16, 16);
+            const GridSpec grid2 = make_grid(32, 32);
+            const domain::BlockDomain domain0(0, 8, 8, 1, 0, 0, 0, 0, 0, 0, 0, true, true, false);
+            const domain::BlockDomain domain1(1, 10, 10, 1, 1, 1, 0, 4, 4, 0, 1, true, true, false);
+            const domain::BlockDomain domain2(2, 10, 10, 1, 1, 1, 0, 12, 12, 0, 2, true, true,
+                                              false);
+            auto storage0 = std::make_shared<Storage>(domain0.total_nodes());
+            auto storage1 = std::make_shared<Storage>(domain1.total_nodes());
+            auto storage2 = std::make_shared<Storage>(domain2.total_nodes());
+
+            const real_t omega0 = real_t(1) / real_t(0.9);
+            const real_t omega1 = real_t(1) / real_t(0.8);
+            const real_t omega2 = real_t(1) / real_t(0.7);
+            auto block0 = make_block(domain0, grid0, omega0, std::move(storage0));
+            auto block1 = make_block(domain1, grid1, omega1, std::move(storage1));
+            auto block2 = make_block(domain2, grid2, omega2, std::move(storage2));
+
+            auto make_single = [](const GridSpec &grid, std::unique_ptr<Block> block, real_t omega)
+            {
+                std::vector<std::unique_ptr<Block>> blocks;
+                blocks.push_back(std::move(block));
+                return std::make_unique<Engine>(grid, std::move(blocks), nullptr, omega);
+            };
+            auto engine0 = make_single(grid0, std::move(block0), omega0);
+            auto engine1 = make_single(grid1, std::move(block1), omega1);
+            auto engine2 = make_single(grid2, std::move(block2), omega2);
+
+            engine0->initialize(
+                [&](int x, int y, int, View view, Index node)
+                { fill_smooth(static_cast<Index>(x), static_cast<Index>(y), 8, 8, view, node); });
+            engine1->initialize(
+                [&](int x, int y, int, View view, Index node)
+                { fill_smooth(static_cast<Index>(x), static_cast<Index>(y), 16, 16, view, node); });
+            engine2->initialize(
+                [&](int x, int y, int, View view, Index node)
+                { fill_smooth(static_cast<Index>(x), static_cast<Index>(y), 32, 32, view, node); });
+
+            std::vector<Engine *> engines{engine0.get(), engine1.get(), engine2.get()};
+            std::vector<real_t> taus{real_t(0.9), real_t(0.8), real_t(0.7)};
+            pipeline::MomentLevelChainSynchronizer<Engine> chain(engines, taus,
+                                                                 /*collective=*/false);
+            EXPECT_FALSE(chain.pair(0).interface_empty());
+            EXPECT_FALSE(chain.pair(1).interface_empty());
+            EXPECT_GT(chain.interface_payload_bytes(), 0u);
+
+            auto totals = [&]()
+            {
+                struct Totals
+                {
+                    double mass = 0.0;
+                    double px = 0.0;
+                    double py = 0.0;
+                } out;
+                auto accumulate = [&](Engine &engine, const GridSpec &grid, int skip_lower,
+                                      int skip_upper, bool skip, double weight)
+                {
+                    const domain::GridGeometry global_geometry(grid);
+                    for (std::size_t b = 0; b < engine.num_local_blocks(); ++b)
+                    {
+                        Block &block = engine.block(static_cast<int>(b));
+                        View view = block.current_view();
+                        const domain::BlockGeometry geometry(block.domain(), global_geometry);
+                        geometry.for_each_inner_cell(
+                            [&](const core::LatticeIndex &, const core::LatticeIndex &global,
+                                core::Index node)
+                            {
+                                if (skip && global.x >= skip_lower && global.x < skip_upper &&
+                                    global.y >= skip_lower && global.y < skip_upper)
+                                    return;
+                                const double rho = static_cast<double>(view.rho(node));
+                                out.mass += rho * weight;
+                                out.px += rho * static_cast<double>(view.u(node, 0)) * weight;
+                                out.py += rho * static_cast<double>(view.u(node, 1)) * weight;
+                            });
+                    }
+                };
+                // Cell areas relative to level 2: level 0 is 4x, level 1 is 2x.
+                accumulate(*engine0, grid0, 2, 6, true, 16.0);
+                accumulate(*engine1, grid1, 6, 10, true, 4.0);
+                accumulate(*engine2, grid2, 0, 0, false, 1.0);
+                return out;
+            };
+
+            const auto before = totals();
+            chain.begin_coarse_step();
+            chain.synchronize();
+            const auto after = totals();
+            EXPECT_NEAR(after.mass, before.mass, 1e-12);
+            EXPECT_NEAR(after.px, before.px, 1e-12);
+            EXPECT_NEAR(after.py, before.py, 1e-12);
+            // Midpoint prolongation from the pre-step snapshot must produce a
+            // finite bounded state.
+            chain.interpolate_fine(2, 1, 2);
+            const auto interpolated = totals();
+            EXPECT_TRUE(std::isfinite(interpolated.mass));
+            EXPECT_NEAR(interpolated.mass, before.mass, 0.05);
+        }
+
+        TEST(LevelHierarchy, PdfLevelChainExposesNLevelInterface)
+        {
+            using Chain = pipeline::PdfLevelChainSynchronizer;
+            auto synchronize = &Chain::synchronize;
+            auto begin = &Chain::begin_coarse_step;
+            auto interpolate = &Chain::interpolate_fine;
+            EXPECT_NE(synchronize, nullptr);
+            EXPECT_NE(begin, nullptr);
+            EXPECT_NE(interpolate, nullptr);
         }
 
         struct SingleBlockFixture

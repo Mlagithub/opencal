@@ -13,6 +13,7 @@
 //  exchange round, so reading them would report a value that the neighbouring
 //  block already owns (and count the same cell twice).
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/communication/global_reduce.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_index.hpp>
@@ -23,7 +24,6 @@
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
 #include <OpenCAL/observers/output_naming.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <algorithm>
 #include <functional>

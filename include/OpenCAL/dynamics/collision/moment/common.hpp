@@ -8,7 +8,7 @@
 //  rate computation is shared because every policy uses the same subgrid hook;
 //  `HasSgs` removes the branch entirely when no model is configured.
 
-#include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/executor.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/material_property.hpp>

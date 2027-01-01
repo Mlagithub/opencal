@@ -10,7 +10,7 @@
 //  distribution side, plus the registry that maps a configuration name to an
 //  adapter.  No collision rule inherits from another.
 
-#include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/executor.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>

@@ -20,11 +20,14 @@
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
+#include <OpenCAL/pipeline/auto_regrid.hpp>
 #include <OpenCAL/pipeline/material_spec.hpp>
 #include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <configweave/config.h>
 
+#include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -33,6 +36,11 @@
 
 namespace opencal
 {
+    namespace dynamics::ibm
+    {
+        class IbmSweep;
+    }
+
     // ============================================================================
     //  Simulation — de-templated unified API
     // ============================================================================
@@ -117,6 +125,46 @@ namespace opencal
         /// continues from the file instead of starting at zero.
         bool restore_checkpoint();
 
+        /// Rigid immersed body description for Multi-Direct Forcing IBM.
+        /// A 2D body is a cylinder ring, a 3D body a Fibonacci sphere; both use
+        /// the marker weight that makes the regularised delta integrate to the
+        /// body surface.
+        struct ImmersedBodySpec
+        {
+            int dimension = 2;
+            std::array<core::real_t, 3> center{};
+            std::array<core::real_t, 3> linear_velocity{};
+            std::array<core::real_t, 3> angular_velocity{};
+            core::real_t radius = 1.0;
+            /// Marker count; 0 picks 16 (2D) or 42 (3D).
+            int markers = 0;
+            core::Index block_index = 0;
+            std::size_t distribution_index = 0;
+            core::real_t dt = 1.0;
+            int iterations = 3;
+        };
+
+        /// Attach an immersed rigid body to a PDF distribution.  Registers an
+        /// `IbmSweep` in the PreCollision phase so the body force lands in the
+        /// distribution's force field before collision.  The returned sweep
+        /// exposes the latest hydrodynamic wrench and accepts a kinematics
+        /// callback for prescribed motion or an external FSI integrator.
+        std::shared_ptr<dynamics::ibm::IbmSweep> attach_immersed_body(const ImmersedBodySpec &spec);
+
+        /// Enable automatic dynamic regridding in the step loop.  Every
+        /// `config.interval` committed steps the marker drives split/merge +
+        /// 2:1 balance + SFC rebalance + payload transfer; `rebuild` is called
+        /// with the topology delta to rematerialize blocks and state.
+        void enable_auto_regrid(pipeline::AutoRegridConfig config,
+                                pipeline::AutoRegridDriver::MarkerFn marker,
+                                pipeline::AutoRegridDriver::WeightFn weight = {},
+                                pipeline::AutoRegridDriver::RebuildFn rebuild = {});
+
+        const pipeline::AutoRegridDriver *auto_regrid() const
+        {
+            return auto_regrid_.get();
+        }
+
         /// Compiled state.  Intended for read-only inspection.
         SimulationAssembly &assembly()
         {
@@ -158,6 +206,7 @@ namespace opencal
         /// terminal state), so every caller observes the same verdict.
         std::optional<RunStatus> status_;
         bool cancel_requested_ = false;
+        std::shared_ptr<pipeline::AutoRegridDriver> auto_regrid_;
     };
 
 } // namespace opencal

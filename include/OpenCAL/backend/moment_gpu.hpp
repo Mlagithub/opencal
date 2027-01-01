@@ -230,6 +230,26 @@ namespace opencal::backend
         /// 外力在每次 launch 时按值传入，因此只需更新配置。
         virtual void set_body_force(const std::array<core::real_t, 3> &force) = 0;
 
+        /// 逐节点体力场（SoA：fx/fy/fz 各自步长为 `stride`）。绑定后每次
+        /// collide 之前由宿主刷新上传，内核按节点下标读取；传空指针恢复
+        /// 均匀体力路径。返回 false 表示设备不支持（当前实现均支持）。
+        virtual bool set_force_field(const core::real_t * /*fx*/, const core::real_t * /*fy*/,
+                                     const core::real_t * /*fz*/, core::Index /*stride*/)
+        {
+            return false;
+        }
+
+        /// 把已绑定的宿主逐节点体力重新上传到设备（每个时间步调用一次，
+        /// 因为 PreCollision 扫部会在宿主侧改写力场）。
+        virtual void refresh_force_field()
+        {
+        }
+
+        /// 解除逐节点体力绑定，恢复均匀体力。
+        virtual void clear_force_field()
+        {
+        }
+
         /// 移动壁速度，按 zone 顺序（每项 3 个分量，未使用的轴为 0）。壁面可以
         /// 在引擎挂上之后才注册，所以每次 stream 之前由宿主传一份；内容没变时
         /// 设备侧不重传。

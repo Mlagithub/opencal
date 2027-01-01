@@ -8,7 +8,7 @@
 #include <OpenCAL/domain/grid_classifier.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
+#include <OpenCAL/dynamics/physics_config.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>

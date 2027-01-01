@@ -4,6 +4,7 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
+#include <OpenCAL/interfaces/IConvergenceMonitor.hpp>
 #include <OpenCAL/observers/convergence_monitor.hpp>
 
 #include <deque>
@@ -43,7 +44,7 @@ namespace opencal::observers
      * moment schemes: only the fluid nodes of every block this rank owns enter the
      * energy sum, and one reduction combines all blocks and ranks.
      */
-    class StatisticsConvergenceMonitor : public ObserverBase
+    class StatisticsConvergenceMonitor : public ObserverBase, public core::IConvergenceMonitor
     {
       public:
         /// @param samples   每块的宏观场入口与本块采样节点
@@ -70,7 +71,7 @@ namespace opencal::observers
 
         // ── Queries ──────────────────────────────────────────────────────
 
-        bool has_converged() const
+        bool has_converged() const override
         {
             return converged_;
         }

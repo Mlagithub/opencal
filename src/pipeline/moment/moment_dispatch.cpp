@@ -13,7 +13,6 @@
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/physics_config.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/dynamics/sgs/smagorinsky_sgs.hpp>
 #include <OpenCAL/dynamics/sgs/wale_sgs.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>

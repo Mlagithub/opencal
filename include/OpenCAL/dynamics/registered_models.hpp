@@ -17,6 +17,7 @@
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/collision/pdf/bgk_collision.hpp>
 #include <OpenCAL/dynamics/collision/pdf/regularized_collision.hpp>
+#include <OpenCAL/dynamics/collision_registry.hpp>
 #include <OpenCAL/dynamics/combinator/add_sgs.hpp>
 #include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/combinator/lift_to_moment_space.hpp>
@@ -47,12 +48,6 @@
 
 namespace opencal::dynamics
 {
-
-    // ── Type-erased operator contracts ──────────────────────────────────────
-
-    template <typename Lattice>
-    using PdfOperator = core::ICollisionOperator<opencal::representation::pdf::PdfView<Lattice>,
-                                                 PdfCollisionContext<Lattice>>;
 
     // ── Collision compositions ──────────────────────────────────────────────
     //
@@ -123,177 +118,5 @@ namespace opencal::dynamics
     using PhaseMrtCollision =
         ComposedCollision<Lattice,
                           LiftToMomentSpace<BgkCollision<Lattice>, PhaseMrtTransform<Lattice>>>;
-
-    // ── Registries ─────────────────────────────────────────────────────────
-
-    template <typename Lattice> const auto &pdf_collision_registry()
-    {
-        using registry_t = core::Registry<std::string, std::unique_ptr<PdfOperator<Lattice>>,
-                                          opencal::representation::pdf::MacroView &, core::real_t>;
-
-        static const bool initialized = []
-        {
-            auto &reg = registry_t::instance();
-            using view_t = opencal::representation::pdf::MacroView;
-            using real_t = core::real_t;
-
-            // One rule registers its plain key and, on lattices where the LES
-            // wrappers are implemented, the two orthogonal "rule+Sgs" keys.  The
-            // factory resolves Dynamics and Sgs independently, so a wrapper never
-            // becomes a second Dynamics name.
-            auto register_rule = [&](const std::string &name, auto base_op)
-            {
-                using Op = decltype(base_op);
-                using Plain = ComposedCollision<Lattice, Op>;
-                reg.regist(name,
-                           [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                           {
-                               return std::make_unique<PdfCollisionOperator<Lattice, Plain>>(
-                                   macro, Plain(omega));
-                           });
-
-                if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>,
-                                            "Smagorinsky"))
-                {
-                    using SmagorinskyOp =
-                        ComposedCollision<Lattice, AddSGS<Op, SmagorinskySgs, Lattice>>;
-                    reg.regist(
-                        name + "+Smagorinsky",
-                        [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                        {
-                            return std::make_unique<PdfCollisionOperator<Lattice, SmagorinskyOp>>(
-                                macro, SmagorinskyOp(omega));
-                        });
-
-                    using WaleOp = ComposedCollision<Lattice, AddSGS<Op, WaleSgs, Lattice>>;
-                    reg.regist(
-                        name + "+Wale",
-                        [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                        {
-                            return std::make_unique<PdfCollisionOperator<Lattice, WaleOp>>(
-                                macro, WaleOp(omega));
-                        });
-                }
-            };
-
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>, "BGK"))
-            {
-                register_rule("BGK", BgkSource<Lattice>{});
-            }
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>, "MRT"))
-            {
-                register_rule("MRT", MrtForce<Lattice>{});
-            }
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>, "TRT"))
-            {
-                register_rule("TRT", TrtForce<Lattice>{});
-            }
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>,
-                                        "Regularized"))
-            {
-                register_rule("Regularized", RegularizedForce<Lattice>{});
-            }
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>,
-                                        "Cumulant"))
-            {
-                register_rule("Cumulant", CumulantForce<Lattice>{});
-            }
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>,
-                                        "CentralMoment"))
-            {
-                register_rule("CentralMoment", CentralMomentForce<Lattice>{});
-            }
-
-            // Compatibility aliases: these names already denote BGK plus the LES
-            // wrapper, so they are registered as complete compositions.
-            if constexpr (rule_supports(RepresentationKind::Pdf, lattice_tag_of<Lattice>,
-                                        "Smagorinsky"))
-            {
-                reg.regist("Smagorinsky",
-                           [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                           {
-                               return std::make_unique<
-                                   PdfCollisionOperator<Lattice, SmagorinskyCollision<Lattice>>>(
-                                   macro, SmagorinskyCollision<Lattice>(omega));
-                           });
-                reg.regist("Wale",
-                           [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                           {
-                               return std::make_unique<
-                                   PdfCollisionOperator<Lattice, WaleCollision<Lattice>>>(
-                                   macro, WaleCollision<Lattice>(omega));
-                           });
-            }
-
-            if constexpr (std::is_same_v<Lattice, core::lattice::D2Q9>)
-            {
-                reg.regist("PhaseMRT",
-                           [](view_t &macro, real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                           {
-                               return std::make_unique<
-                                   PdfCollisionOperator<Lattice, PhaseMrtCollision<Lattice>>>(
-                                   macro, PhaseMrtCollision<Lattice>(omega));
-                           });
-            }
-
-            return true;
-        }();
-        (void)initialized;
-        return registry_t::instance();
-    }
-
-    template <typename Lattice> const auto &scalar_collision_registry()
-    {
-        using registry_t =
-            core::Registry<std::string, std::unique_ptr<PdfOperator<Lattice>>,
-                           opencal::representation::pdf::ScalarView &,
-                           opencal::representation::pdf::MacroView *,
-                           const opencal::representation::pdf::MacroView &, core::real_t>;
-
-        static const bool initialized = []
-        {
-            auto &reg = registry_t::instance();
-            if constexpr (std::is_same_v<Lattice, core::lattice::D2Q5> ||
-                          std::is_same_v<Lattice, core::lattice::D3Q7>)
-            {
-                reg.regist("ThermalBGK",
-                           [](opencal::representation::pdf::ScalarView &temperature,
-                              opencal::representation::pdf::MacroView * /*block_macro*/,
-                              const opencal::representation::pdf::MacroView &fluid_macro,
-                              core::real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                           {
-                               return std::make_unique<thermal::ThermalBgkOperator<Lattice>>(
-                                   temperature, fluid_macro, omega);
-                           });
-            }
-
-            if constexpr (std::is_same_v<Lattice, core::lattice::D2Q9> ||
-                          std::is_same_v<Lattice, core::lattice::D3Q19> ||
-                          std::is_same_v<Lattice, core::lattice::D3Q27>)
-            {
-                using ScalarSource = AddSource<ScalarBgkCollision<Lattice>,
-                                               ChemicalPotentialSource<Lattice>, Lattice>;
-                using ScalarComposition = ComposedCollision<Lattice, ScalarSource>;
-                reg.regist(
-                    "PhaseFieldScalar",
-                    [](opencal::representation::pdf::ScalarView & /*order_parameter*/,
-                       opencal::representation::pdf::MacroView *block_macro,
-                       const opencal::representation::pdf::MacroView & /*fluid*/,
-                       core::real_t omega) -> std::unique_ptr<PdfOperator<Lattice>>
-                    {
-                        if (!block_macro)
-                        {
-                            throw std::invalid_argument(
-                                "PhaseFieldScalar: the block needs a macro view");
-                        }
-                        return std::make_unique<PdfCollisionOperator<Lattice, ScalarComposition>>(
-                            *block_macro, ScalarComposition(omega));
-                    });
-            }
-            return true;
-        }();
-        (void)initialized;
-        return registry_t::instance();
-    }
 
 } // namespace opencal::dynamics

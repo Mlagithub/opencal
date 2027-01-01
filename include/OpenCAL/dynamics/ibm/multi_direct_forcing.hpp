@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace opencal::dynamics::ibm
@@ -23,8 +24,7 @@ namespace opencal::dynamics::ibm
         const core::real_t a = std::abs(r);
         if (a <= core::real_t(0.5))
         {
-            return (core::real_t(1) +
-                    std::sqrt(core::real_t(-3) * a * a + core::real_t(1))) /
+            return (core::real_t(1) + std::sqrt(core::real_t(-3) * a * a + core::real_t(1))) /
                    core::real_t(3);
         }
         if (a <= core::real_t(1.5))
@@ -44,6 +44,9 @@ namespace opencal::dynamics::ibm
         std::array<core::real_t, 3> target_velocity{};
         std::array<core::real_t, 3> force{}; ///< Accumulated hydrodynamic force on fluid.
         core::real_t volume_weight = core::real_t(1);
+        /// Globally unique marker identity used by ghost-marker exchange.
+        /// `LagrangianMarkerCloud::add_marker` assigns one when left at zero.
+        std::uint64_t id = 0;
     };
 
     struct Wrench
@@ -58,7 +61,10 @@ namespace opencal::dynamics::ibm
       public:
         void add_marker(const LagrangianMarker &marker)
         {
-            markers_.push_back(marker);
+            LagrangianMarker stored = marker;
+            if (stored.id == 0)
+                stored.id = next_id_++;
+            markers_.push_back(stored);
         }
 
         std::vector<LagrangianMarker> &markers() noexcept
@@ -127,6 +133,7 @@ namespace opencal::dynamics::ibm
 
       private:
         std::vector<LagrangianMarker> markers_;
+        std::uint64_t next_id_ = 1;
     };
 
     /// Run `iterations` passes of Multi-Direct Forcing IBM on a structured
@@ -138,8 +145,7 @@ namespace opencal::dynamics::ibm
                                            const core::real_t *rho, core::real_t *ux,
                                            core::real_t *uy, core::real_t *uz, core::real_t *fx,
                                            core::real_t *fy, core::real_t *fz,
-                                           core::real_t dt = core::real_t(1),
-                                           int iterations = 3)
+                                           core::real_t dt = core::real_t(1), int iterations = 3)
     {
         const core::Index eff_nz = (dimension >= 3 && nz > 0) ? nz : core::Index(1);
         const int z_lo_pad = dimension >= 3 ? -2 : 0;
@@ -154,7 +160,8 @@ namespace opencal::dynamics::ibm
             {
                 const int cx = static_cast<int>(std::floor(marker.position[0]));
                 const int cy = static_cast<int>(std::floor(marker.position[1]));
-                const int cz = dimension >= 3 ? static_cast<int>(std::floor(marker.position[2])) : 0;
+                const int cz =
+                    dimension >= 3 ? static_cast<int>(std::floor(marker.position[2])) : 0;
 
                 // 1) Interpolate Eulerian velocity to marker position.
                 core::real_t u_interp[3] = {core::real_t(0), core::real_t(0), core::real_t(0)};
@@ -165,9 +172,9 @@ namespace opencal::dynamics::ibm
                     if (z < 0 || z >= static_cast<int>(eff_nz))
                         continue;
                     const core::real_t wz =
-                        dimension >= 3 ? delta_roma3(static_cast<core::real_t>(z) -
-                                                     marker.position[2])
-                                       : core::real_t(1);
+                        dimension >= 3
+                            ? delta_roma3(static_cast<core::real_t>(z) - marker.position[2])
+                            : core::real_t(1);
                     if (wz == core::real_t(0))
                         continue;
                     for (int dy = -2; dy <= 2; ++dy)
@@ -189,10 +196,9 @@ namespace opencal::dynamics::ibm
                             const core::real_t w = wx * wy * wz;
                             if (w == core::real_t(0))
                                 continue;
-                            const core::Index node =
-                                static_cast<core::Index>(x) +
-                                nx * (static_cast<core::Index>(y) +
-                                      ny * static_cast<core::Index>(z));
+                            const core::Index node = static_cast<core::Index>(x) +
+                                                     nx * (static_cast<core::Index>(y) +
+                                                           ny * static_cast<core::Index>(z));
                             u_interp[0] += w * ux[node];
                             u_interp[1] += w * uy[node];
                             if (dimension >= 3 && uz != nullptr)
@@ -202,15 +208,17 @@ namespace opencal::dynamics::ibm
                     }
                 }
 
-                // 2) Compute incremental Lagrangian force density.
-                const core::real_t rho_eff =
-                    rho_interp > core::real_t(0) ? rho_interp : core::real_t(1);
-                const core::real_t df_x =
-                    rho_eff * (marker.target_velocity[0] - u_interp[0]) * inv_dt *
-                    marker.volume_weight;
-                const core::real_t df_y =
-                    rho_eff * (marker.target_velocity[1] - u_interp[1]) * inv_dt *
-                    marker.volume_weight;
+                // 2) Compute incremental Lagrangian force density.  A marker whose
+                // support does not overlap this grid has zero interpolation
+                // weight; it must not receive a default-density force (ghost
+                // markers that only touch a neighbouring rank rely on this).
+                if (rho_interp <= core::real_t(0))
+                    continue;
+                const core::real_t rho_eff = rho_interp;
+                const core::real_t df_x = rho_eff * (marker.target_velocity[0] - u_interp[0]) *
+                                          inv_dt * marker.volume_weight;
+                const core::real_t df_y = rho_eff * (marker.target_velocity[1] - u_interp[1]) *
+                                          inv_dt * marker.volume_weight;
                 const core::real_t df_z =
                     dimension >= 3 ? (rho_eff * (marker.target_velocity[2] - u_interp[2]) * inv_dt *
                                       marker.volume_weight)
@@ -227,9 +235,9 @@ namespace opencal::dynamics::ibm
                     if (z < 0 || z >= static_cast<int>(eff_nz))
                         continue;
                     const core::real_t wz =
-                        dimension >= 3 ? delta_roma3(static_cast<core::real_t>(z) -
-                                                     marker.position[2])
-                                       : core::real_t(1);
+                        dimension >= 3
+                            ? delta_roma3(static_cast<core::real_t>(z) - marker.position[2])
+                            : core::real_t(1);
                     if (wz == core::real_t(0))
                         continue;
                     for (int dy = -2; dy <= 2; ++dy)
@@ -251,10 +259,9 @@ namespace opencal::dynamics::ibm
                             const core::real_t w = wx * wy * wz;
                             if (w == core::real_t(0))
                                 continue;
-                            const core::Index node =
-                                static_cast<core::Index>(x) +
-                                nx * (static_cast<core::Index>(y) +
-                                      ny * static_cast<core::Index>(z));
+                            const core::Index node = static_cast<core::Index>(x) +
+                                                     nx * (static_cast<core::Index>(y) +
+                                                           ny * static_cast<core::Index>(z));
                             const core::real_t inv_rho =
                                 (rho != nullptr && rho[node] > core::real_t(0))
                                     ? (core::real_t(1) / rho[node])

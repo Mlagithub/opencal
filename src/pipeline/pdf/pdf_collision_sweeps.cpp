@@ -4,13 +4,13 @@
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
-#include <OpenCAL/scheme/pdf_scheme_factory.hpp>
+#include <OpenCAL/dynamics/material_property.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
 #include <OpenCAL/pipeline/sweeps.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
+#include <OpenCAL/scheme/pdf_scheme_factory.hpp>
 
 #include <paramweave/parameter.h>
 

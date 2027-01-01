@@ -1,4 +1,4 @@
-#include <OpenCAL/pipeline/sweep_scheduler.hpp>
+#include <OpenCAL/scheme/sweep_scheduler.hpp>
 
 #include <stdexcept>
 #include <utility>

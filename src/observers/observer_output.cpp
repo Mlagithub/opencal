@@ -1,10 +1,10 @@
 #include <OpenCAL/observers/observer_output.hpp>
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/io/atomic_file.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <memory>
 #include <optional>

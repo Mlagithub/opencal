@@ -1,10 +1,10 @@
 #include <OpenCAL/observers/field_snapshot_observer.hpp>
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <vector>
 

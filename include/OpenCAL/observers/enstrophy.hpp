@@ -1,13 +1,13 @@
 #pragma once
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/macro_field_view.hpp>
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <cmath>
 #include <optional>

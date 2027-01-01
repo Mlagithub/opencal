@@ -14,7 +14,7 @@
 //    operator()(f_in, rho, u, force, d_params, f_out, idx, extra)
 // ============================================================================
 
-#include <OpenCAL/backend/gpu_dynamics.hpp>
+#include <OpenCAL/core/device_params.hpp>
 #include <OpenCAL/core/math/tensor.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/types.hpp>

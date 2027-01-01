@@ -8,8 +8,9 @@
 
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/core/types.hpp>
+#include <OpenCAL/dynamics/capability_table.hpp>
+#include <OpenCAL/dynamics/collision_registry.hpp>
 #include <OpenCAL/dynamics/physics_config.hpp>
-#include <OpenCAL/dynamics/registered_models.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>

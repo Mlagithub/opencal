@@ -19,15 +19,15 @@
 //  builds schemes and registers sweeps.  Models only write initial values and
 //  configure already-created objects.
 
+#include <OpenCAL/assembly/distribution_spec.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
+#include <OpenCAL/core/model_definition.hpp>
 #include <OpenCAL/core/registry.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/initialization/initial_condition.hpp>
-#include <OpenCAL/physics/model_definition.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
 
 #include <configweave/config.h>
 

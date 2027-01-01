@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/backend/executor.hpp>
+#include <OpenCAL/core/executor.hpp>
 #include <OpenCAL/core/math/vector.hpp>
 #include <OpenCAL/core/safety_guards.hpp>
 #include <OpenCAL/core/types.hpp>

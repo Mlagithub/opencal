@@ -578,5 +578,45 @@ namespace opencal
             fs::remove_all(output_dir, error);
         }
 
+        TEST(RefinementConfig, SimulationStepDrivesAutoRegridCadence)
+        {
+            const ParsedYaml yaml("auto_regrid",
+                                  refinement_yaml("Moment", "[0.0, 0.0, 0.0]", "[0.5, 0.5, 0.0]"));
+            const fs::path output_dir = temp_output_dir("auto_regrid");
+            auto sim = Simulation::init(yaml.view(), "auto_regrid", output_dir.string());
+
+            pipeline::AutoRegridConfig config;
+            config.interval = 2;
+            config.dimension = 2;
+            config.root_nx = 2;
+            config.root_ny = 2;
+            config.root_nz = 1;
+            int rebuilds = 0;
+            std::size_t rebuild_leaves = 0;
+            sim.enable_auto_regrid(
+                config,
+                [](const domain::OctreeNodeKey &key)
+                {
+                    return key.root_index == 0 && key.level == 0 ? domain::RegridMarker::Refine
+                                                                 : domain::RegridMarker::Keep;
+                },
+                {},
+                [&](const domain::RegridCycleResult &result)
+                {
+                    ++rebuilds;
+                    rebuild_leaves = result.leaves;
+                    return true;
+                });
+            ASSERT_EQ(sim.run_to(4), RunStatus::Completed);
+            ASSERT_NE(sim.auto_regrid(), nullptr);
+            EXPECT_EQ(sim.auto_regrid()->cycles(), 2u);
+            EXPECT_EQ(rebuilds, 1);
+            EXPECT_EQ(rebuild_leaves, 7u);
+            EXPECT_EQ(sim.auto_regrid()->forest().num_leaves(), 7u);
+            sim.finalize();
+            std::error_code error;
+            fs::remove_all(output_dir, error);
+        }
+
     } // namespace
 } // namespace opencal

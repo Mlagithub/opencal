@@ -11,6 +11,9 @@
 //  Registered as "PhaseField" in ModelRegistry.
 // ============================================================================
 
+#include <OpenCAL/assembly/distribution_spec.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
@@ -20,6 +23,7 @@
 #include <OpenCAL/dynamics/combinator/add_source.hpp>
 #include <OpenCAL/dynamics/composed_collision.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
+#include <OpenCAL/dynamics/material_spec.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/chemical_potential_source.hpp>
 #include <OpenCAL/dynamics/multiphase/phase_field/phase_field_coupling.hpp>
@@ -28,11 +32,6 @@
 #include <OpenCAL/dynamics/multiphase/phase_field/zcs_equilibrium.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/material_spec.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
 #include <paramweave/parameter.h>

@@ -177,6 +177,9 @@ Execution:
 
     TEST(MomentSgsAssembly, AcceptsCumulantWithCudaBackendAndSgs)
     {
+#ifndef OPENCAL_ENABLE_CUDA
+        GTEST_SKIP() << "CUDA backend is not compiled in";
+#endif
         const InitOutcome outcome =
             try_init(moment_config("Smagorinsky", "Cumulant", "Cuda"), "cumulant_cuda");
         EXPECT_TRUE(outcome.ok) << outcome.error;

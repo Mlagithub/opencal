@@ -1,5 +1,7 @@
 #pragma once
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/geometry_data/node_flags.hpp>
 #include <OpenCAL/core/registry.hpp>
@@ -8,8 +10,6 @@
 #include <OpenCAL/observers/block_sampling.hpp>
 #include <OpenCAL/observers/csv_time_series.hpp>
 #include <OpenCAL/observers/probe_geometry.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <optional>
 #include <string>

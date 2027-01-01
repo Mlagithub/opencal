@@ -20,38 +20,44 @@ LAYER_ALLOWED = {
     "preprocessing": {"core", "domain", "preprocessing", "io"},
     "representation": {"core", "domain", "representation", "interfaces"},
     "interfaces": {"core", "domain", "interfaces"},
-    "initialization": {"core", "interfaces", "initialization", "physics", "pipeline"},
-    "physics": {
-        "core", "domain", "dynamics", "initialization", "io", "pipeline",
-        "physics", "scheme",
+    "dynamics": {
+        "core", "domain", "dynamics", "representation", "interfaces", "io",
     },
-    "decomposition": {"core", "domain", "decomposition", "io"},
-    "io": {"core", "domain", "io", "communication", "representation"},
     "boundaries": {
         "core", "domain", "boundaries", "preprocessing", "representation",
         "dynamics", "interfaces", "io",
     },
-    "dynamics": {
-        "core", "domain", "dynamics", "representation", "interfaces", "io",
-        "backend",
+    "backend": {
+        "core", "domain", "backend", "boundaries", "communication", "dynamics",
+        "interfaces", "io", "representation",
     },
     "scheme": {
         "core", "domain", "scheme", "representation", "dynamics", "boundaries",
-        "interfaces", "io", "backend", "pipeline",
+        "interfaces", "io", "backend",
     },
+    "io": {"core", "domain", "io", "representation"},
+    "decomposition": {"core", "domain", "decomposition", "io"},
+    # Assembly data contracts (SimulationAssembly, Driver, ModelDefinition,
+    # material/coupling specs) live below physics, initialization, observers
+    # and pipeline so those layers never have to include pipeline/ back.
+    "assembly": {
+        "core", "domain", "communication", "representation", "interfaces",
+        "dynamics", "io", "backend", "assembly",
+    },
+    "physics": {
+        "core", "domain", "dynamics", "initialization", "io", "physics",
+        "scheme", "assembly",
+    },
+    "initialization": {"core", "interfaces", "initialization", "assembly"},
     "observers": {
         "core", "domain", "observers", "communication", "interfaces", "io",
-        "pipeline",
+        "assembly",
     },
     "pipeline": {
         "core", "domain", "communication", "preprocessing", "representation",
         "boundaries", "dynamics", "interfaces", "io", "physics",
         "initialization", "scheme", "observers", "backend", "decomposition",
-        "pipeline",
-    },
-    "backend": {
-        "core", "domain", "backend", "boundaries", "communication", "dynamics",
-        "interfaces", "io", "representation",
+        "assembly", "pipeline",
     },
 }
 
@@ -98,6 +104,41 @@ def checked_files():
         for path in base.rglob("*"):
             if path.is_file() and path.suffix in SCANNED_SUFFIXES:
                 yield path
+
+
+def check_acyclic(errors):
+    """The layer graph itself must be a strict DAG.
+
+    ``LAYER_ALLOWED`` is the declared dependency order; a cycle in it means a
+    new reverse edge slipped back in through a whitelist entry.  Check the
+    graph rather than only the individual includes so the order stays strict
+    even when no current file exercises the edge yet.
+    """
+    known = set(LAYER_ALLOWED)
+    edges = {
+        layer: sorted(target for target in targets if target in known and target != layer)
+        for layer, targets in LAYER_ALLOWED.items()
+    }
+    state = {}  # 0 = visiting, 1 = done
+    stack = []
+
+    def visit(node):
+        state[node] = 0
+        stack.append(node)
+        for nxt in edges.get(node, ()):
+            if state.get(nxt) == 0:
+                cycle = stack[stack.index(nxt):] + [nxt]
+                errors.append("layer dependency cycle: " + " -> ".join(cycle))
+                return True
+            if nxt not in state and visit(nxt):
+                return True
+        stack.pop()
+        state[node] = 1
+        return False
+
+    for layer in sorted(edges):
+        if layer not in state and visit(layer):
+            return
 
 
 def check_layers(errors):
@@ -294,6 +335,7 @@ def check_specific_invariants(errors):
 
 def main() -> int:
     errors = []
+    check_acyclic(errors)
     check_layers(errors)
     check_domain_and_core(errors)
     check_legacy_tokens(errors)

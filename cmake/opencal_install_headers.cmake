@@ -1,6 +1,11 @@
 # Explicit public header installation list. Add new public headers here deliberately.
 set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/OpenCAL.hpp
+    include/OpenCAL/assembly/distribution_spec.hpp
+    include/OpenCAL/assembly/driver.hpp
+    include/OpenCAL/assembly/observer_factory_args.hpp
+    include/OpenCAL/assembly/simulation_assembly.hpp
+    include/OpenCAL/assembly/state_factory.hpp
     include/OpenCAL/backend/cpu_omp.hpp
     include/OpenCAL/backend/cpu_serial.hpp
     include/OpenCAL/backend/cuda_device_buffer.hpp
@@ -67,7 +72,11 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/assert_policy.hpp
     include/OpenCAL/core/config.hpp
     include/OpenCAL/core/constants.hpp
+    include/OpenCAL/core/cpu_omp.hpp
+    include/OpenCAL/core/cpu_serial.hpp
+    include/OpenCAL/core/device_params.hpp
     include/OpenCAL/core/enums.hpp
+    include/OpenCAL/core/executor.hpp
     include/OpenCAL/core/face_direction.hpp
     include/OpenCAL/core/force_velocity.hpp
     include/OpenCAL/core/geometry_data/cut_link_index.hpp
@@ -85,7 +94,9 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/core/lattice_slot.hpp
     include/OpenCAL/core/math/tensor.hpp
     include/OpenCAL/core/math/vector.hpp
+    include/OpenCAL/core/model_definition.hpp
     include/OpenCAL/core/performance_timer.hpp
+    include/OpenCAL/core/process_rank.hpp
     include/OpenCAL/core/registry.hpp
     include/OpenCAL/core/run_status.hpp
     include/OpenCAL/core/safety_guards.hpp
@@ -124,6 +135,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/domain/macro_field_view.hpp
     include/OpenCAL/domain/neighbor_offsets.hpp
     include/OpenCAL/domain/octree_forest.hpp
+    include/OpenCAL/domain/regrid_pipeline.hpp
     include/OpenCAL/domain/storage_codec.hpp
     include/OpenCAL/dynamics/bgk_param_interface.hpp
     include/OpenCAL/dynamics/capability_table.hpp
@@ -139,13 +151,16 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/dynamics/combinator/add_sgs.hpp
     include/OpenCAL/dynamics/combinator/add_source.hpp
     include/OpenCAL/dynamics/combinator/lift_to_moment_space.hpp
+    include/OpenCAL/dynamics/collision_registry.hpp
     include/OpenCAL/dynamics/composed_collision.hpp
     include/OpenCAL/dynamics/equilibrium.hpp
     include/OpenCAL/dynamics/force/guo_force.hpp
     include/OpenCAL/dynamics/force/velocity_shift.hpp
+    include/OpenCAL/dynamics/ibm/ghost_marker_sync.hpp
     include/OpenCAL/dynamics/ibm/ibm_sweep.hpp
     include/OpenCAL/dynamics/ibm/multi_direct_forcing.hpp
     include/OpenCAL/dynamics/macroscopic.hpp
+    include/OpenCAL/dynamics/material_spec.hpp
     include/OpenCAL/dynamics/material_property.hpp
     include/OpenCAL/dynamics/moment_collision_operator.hpp
     include/OpenCAL/dynamics/moment_math.hpp
@@ -191,8 +206,10 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/initialization/initial_condition_registry.hpp
     include/OpenCAL/initialization/projector.hpp
     include/OpenCAL/interfaces/IBoundaryCondition.hpp
+    include/OpenCAL/interfaces/IConvergenceMonitor.hpp
     include/OpenCAL/interfaces/ICollisionOperator.hpp
     include/OpenCAL/interfaces/IDeviceHaloBuffers.hpp
+    include/OpenCAL/interfaces/IForceFieldHost.hpp
     include/OpenCAL/interfaces/IObserver.hpp
     include/OpenCAL/interfaces/IPdfEngine.hpp
     include/OpenCAL/interfaces/IStabilitySweep.hpp
@@ -259,6 +276,7 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/physics/phasefield.hpp
     include/OpenCAL/physics/pseudopotential.hpp
     include/OpenCAL/physics/thermal_convection.hpp
+    include/OpenCAL/pipeline/auto_regrid.hpp
     include/OpenCAL/pipeline/checkpoint.hpp
     include/OpenCAL/pipeline/distribution_spec.hpp
     include/OpenCAL/pipeline/driver.hpp
@@ -308,7 +326,10 @@ set(OPENCAL_INSTALL_HEADERS
     include/OpenCAL/representation/pdf/streaming.hpp
     include/OpenCAL/representation/pdf/view.hpp
     include/OpenCAL/representation/state_layer.hpp
+    include/OpenCAL/scheme/moment_block.hpp
     include/OpenCAL/scheme/moment_scheme.hpp
     include/OpenCAL/scheme/pdf_scheme.hpp
     include/OpenCAL/scheme/pdf_scheme_factory.hpp
+    include/OpenCAL/scheme/sweep_scheduler.hpp
+    include/OpenCAL/scheme/tile_scheduler.hpp
 )

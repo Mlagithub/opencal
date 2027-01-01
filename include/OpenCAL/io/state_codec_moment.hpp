@@ -1,6 +1,6 @@
 #pragma once
 
-#include <OpenCAL/communication/mpi_environment.hpp>
+#include <OpenCAL/core/process_rank.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/io/state_codec.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
@@ -58,9 +58,8 @@ namespace opencal::io
             result.step = step_;
             result.parity =
                 parity_ >= 0 ? parity_ : (storage_ != nullptr ? storage_->current_index() : 0);
-            result.rank = static_cast<std::uint32_t>(communication::MpiGuard::instance().rank());
-            result.rank_count =
-                static_cast<std::uint32_t>(communication::MpiGuard::instance().size());
+            result.rank = static_cast<std::uint32_t>(core::process_rank());
+            result.rank_count = static_cast<std::uint32_t>(core::process_size());
             result.blocks.push_back(block_);
             return result;
         }

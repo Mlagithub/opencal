@@ -1,10 +1,11 @@
 #include <OpenCAL/observers/kinetic_energy_spectrum.hpp>
 
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/observers/sampling.hpp>
-#include <OpenCAL/pipeline/observation.hpp>
 
 #include <fstream>
 #include <memory>

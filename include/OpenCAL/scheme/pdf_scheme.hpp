@@ -18,6 +18,8 @@
 #include <OpenCAL/backend/pdf_streaming.hpp>
 #include <OpenCAL/core/enums.hpp>
 #include <OpenCAL/core/math/vector.hpp>
+#include <OpenCAL/core/performance_timer.hpp>
+#include <OpenCAL/core/time_step_manager.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/domain/force_field.hpp>
@@ -31,11 +33,9 @@
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/interfaces/ISweep.hpp>
 #include <OpenCAL/interfaces/ISweepHost.hpp>
-#include <OpenCAL/core/performance_timer.hpp>
-#include <OpenCAL/core/time_step_manager.hpp>
-#include <OpenCAL/pipeline/sweep_scheduler.hpp>
 #include <OpenCAL/representation/pdf/streaming.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
+#include <OpenCAL/scheme/sweep_scheduler.hpp>
 
 #include <configweave/config.h>
 
@@ -389,6 +389,24 @@ namespace opencal::scheme
         {
             if (!stream_partition_ || !link_table_)
                 throw std::logic_error("PullEngine: stream partition or link table is not bound");
+            // A force field or a body force can be bound after compile (e.g. an
+            // immersed body attached through Simulation).  The fused brick kernel
+            // only knows the collision body force, so fall back to the general
+            // node path whenever a per-node force exists.
+            {
+                const auto body = body_force();
+                const bool has_body = body[0] != core::real_t(0) || body[1] != core::real_t(0) ||
+                                      body[2] != core::real_t(0);
+                if (force_field_ != nullptr || material_properties_ != nullptr || has_body)
+                {
+                    stream(context.parity, PdfStreamPhase::InnerEdges);
+                    execute_nodes(
+                        core::span<const core::Index>(stream_partition_->deep_inner_nodes.data(),
+                                                      stream_partition_->deep_inner_nodes.size()),
+                        context);
+                    return;
+                }
+            }
             using PureBgk = dynamics::PdfCollisionOperator<
                 Lattice, dynamics::ComposedCollision<Lattice, dynamics::BgkCollision<Lattice>>>;
             using GuoBgk = dynamics::PdfCollisionOperator<
@@ -438,6 +456,22 @@ namespace opencal::scheme
         {
             if (!stream_partition_)
                 return;
+            // Same guard as execute_fused_inner: late-run kernels apply only the
+            // collision body force, so a per-node force field must take the
+            // general node path.
+            {
+                const auto body = body_force();
+                const bool has_body = body[0] != core::real_t(0) || body[1] != core::real_t(0) ||
+                                      body[2] != core::real_t(0);
+                if (force_field_ != nullptr || material_properties_ != nullptr || has_body)
+                {
+                    execute_nodes(
+                        core::span<const core::Index>(stream_partition_->late_nodes.data(),
+                                                      stream_partition_->late_nodes.size()),
+                        context);
+                    return;
+                }
+            }
             using PureBgk = dynamics::PdfCollisionOperator<
                 Lattice, dynamics::ComposedCollision<Lattice, dynamics::BgkCollision<Lattice>>>;
             using GuoBgk = dynamics::PdfCollisionOperator<

@@ -205,7 +205,8 @@ namespace opencal::backend
                     static_cast<std::ptrdiff_t>(Lattice::c_at(q, 0)) +
                     nx * (static_cast<std::ptrdiff_t>(Lattice::c_at(q, 1)) +
                           ny * (D >= 3 ? static_cast<std::ptrdiff_t>(Lattice::c_at(q, 2)) : 0));
-                const core::Index x = static_cast<core::Index>(static_cast<std::ptrdiff_t>(y) + linear);
+                const core::Index x =
+                    static_cast<core::Index>(static_cast<std::ptrdiff_t>(y) + linear);
                 const int slot_q = core::pdf_slot<Lattice>(q, parity);
                 const int slot_r = core::pdf_slot<Lattice>(r, parity);
                 const std::size_t offset_y =
@@ -297,8 +298,7 @@ namespace opencal::backend
             if (q >= r)
                 continue;
             const auto closure = static_cast<domain::LinkClosure>(entry.closure[q]);
-            if (closure == domain::LinkClosure::Closed ||
-                closure == domain::LinkClosure::InnerSwap)
+            if (closure == domain::LinkClosure::Closed || closure == domain::LinkClosure::InnerSwap)
                 continue;
 
             const core::Index x = static_cast<core::Index>(entry.neighbor[q]);
@@ -413,8 +413,7 @@ namespace opencal::backend
         {
             if (config.outer_edge_count == 0)
                 return;
-            const int blocks =
-                static_cast<int>((config.outer_edge_count + threads - 1) / threads);
+            const int blocks = static_cast<int>((config.outer_edge_count + threads - 1) / threads);
             switch (lattice_tag)
             {
             case LatticeTag::D2Q5:
@@ -525,13 +524,21 @@ namespace opencal::backend
     }
 
     // ============================================================================
-    //  launch_fused_aa_kernel — true 1-Pass Bailey Even/Odd AA-pattern kernel
+    //  launch_fused_aa_kernel — true 1-Pass fused pull AA-pattern kernel
     // ============================================================================
     //
-    //  Zero LinkTable reads: neighbor indices derive from BlockTransform and a
-    //  1-byte NodeFlag bitmap.  Even steps are strictly local; odd steps read
-    //  slot(opp(q),0) at y-c_q and write slot(q,0) at y+c_q (disjoint for q!=0),
-    //  so every pair of steps is race-free in a single Q*N buffer.
+    //  Zero LinkTable reads: neighbour indices derive from BlockTransform and
+    //  1-byte NodeFlag/Owned bitmaps.  The kernel is a single-pass fused
+    //  pull-stream + collide that reproduces the standard single-buffer
+    //  convention exactly at every step (no half-step phase shift):
+    //    - parity even: direction q lives in slot q; read f_q at y-c_q from
+    //      slot q (bounce-back reads slot opp(q) locally); write f_out[q] to
+    //      slot opp(q) (next parity 1 storage).
+    //    - parity odd: direction q lives in slot opp(q); read f_q at y-c_q from
+    //      slot opp(q) (bounce-back reads slot q locally); write f_out[q] to
+    //      slot q (next parity 0 storage).
+    //  Only local memory is written, so ghost layers filled by the standard
+    //  halo exchange are read at block boundaries and multi-block runs work.
 
     template <typename Lattice, typename ComposedCollision>
     __global__ void
@@ -539,8 +546,9 @@ namespace opencal::backend
         __launch_bounds__(256, 2)
 #endif
             launch_fused_aa_kernel(core::real_t *d_pdfs, core::real_t *d_macro,
-                                   const std::uint8_t *d_flags, const core::real_t *d_force,
-                                   const void *d_params, uint64_t *d_global_err_mask,
+                                   const std::uint8_t *d_flags, const std::uint8_t *d_owned,
+                                   const core::real_t *d_force, const void *d_params,
+                                   uint64_t *d_global_err_mask,
                                    const domain::BlockTransform transform, core::Index N_stride,
                                    int parity)
     {
@@ -552,47 +560,43 @@ namespace opencal::backend
                                     static_cast<core::Index>(transform.nz);
         if (node >= n_total)
             return;
+        if (d_owned != nullptr && d_owned[node] == 0)
+            return;
         if (d_flags != nullptr && d_flags[node] != static_cast<std::uint8_t>(NodeFlag::FLUID))
             return;
 
         constexpr int Q = Lattice::Q;
         constexpr int D = Lattice::D;
         const bool is_even = (parity & 1) == 0;
-        const core::LatticeIndex cell =
-            core::lattice_coords_from_flat(node, static_cast<core::Index>(transform.nx),
-                                           static_cast<core::Index>(transform.ny));
+        const core::LatticeIndex cell = core::lattice_coords_from_flat(
+            node, static_cast<core::Index>(transform.nx), static_cast<core::Index>(transform.ny));
         const bool wrap_x = transform.wraps_within_block(0);
         const bool wrap_y = transform.wraps_within_block(1);
         const bool wrap_z = transform.wraps_within_block(2);
 
         core::real_t f_in[Q];
-        if (is_even)
-        {
+        f_in[0] = d_pdfs[node]; // rest direction lives in slot 0 at every parity
 #pragma unroll
-            for (int q = 0; q < Q; ++q)
-                f_in[q] = d_pdfs[static_cast<std::size_t>(q) * N_stride + node];
-        }
-        else
+        for (int q = 1; q < Q; ++q)
         {
-            f_in[0] = d_pdfs[node];
-#pragma unroll
-            for (int q = 1; q < Q; ++q)
-            {
-                const int opp = Lattice::opp_at(q);
-                const core::LatticeIndex pull_step{-Lattice::c_at(q, 0),
-                                                   D >= 2 ? -Lattice::c_at(q, 1) : 0,
-                                                   D >= 3 ? -Lattice::c_at(q, 2) : 0};
-                core::Index src = 0;
-                const bool ok = core::lattice_neighbor_index(
-                    cell, pull_step, static_cast<core::Index>(transform.nx),
-                    static_cast<core::Index>(transform.ny), static_cast<core::Index>(transform.nz),
-                    wrap_x, wrap_y, wrap_z, src);
-                if (ok &&
-                    (d_flags == nullptr || d_flags[src] == static_cast<std::uint8_t>(NodeFlag::FLUID)))
-                    f_in[q] = d_pdfs[static_cast<std::size_t>(opp) * N_stride + src];
-                else
-                    f_in[q] = d_pdfs[static_cast<std::size_t>(q) * N_stride + node];
-            }
+            const int opp = Lattice::opp_at(q);
+            // Slot holding direction q at the current parity, and the local
+            // slot holding the opposite direction for half-way bounce-back.
+            const int cur_slot = is_even ? q : opp;
+            const int bounce_slot = is_even ? opp : q;
+            const core::LatticeIndex pull_step{-Lattice::c_at(q, 0),
+                                               D >= 2 ? -Lattice::c_at(q, 1) : 0,
+                                               D >= 3 ? -Lattice::c_at(q, 2) : 0};
+            core::Index neighbor = 0;
+            const bool ok = core::lattice_neighbor_index(
+                cell, pull_step, static_cast<core::Index>(transform.nx),
+                static_cast<core::Index>(transform.ny), static_cast<core::Index>(transform.nz),
+                wrap_x, wrap_y, wrap_z, neighbor);
+            if (ok && (d_flags == nullptr ||
+                       d_flags[neighbor] == static_cast<std::uint8_t>(NodeFlag::FLUID)))
+                f_in[q] = d_pdfs[static_cast<std::size_t>(cur_slot) * N_stride + neighbor];
+            else
+                f_in[q] = d_pdfs[static_cast<std::size_t>(bounce_slot) * N_stride + node];
         }
 
         core::real_t rho = 0;
@@ -662,36 +666,23 @@ namespace opencal::backend
 
         if (is_even)
         {
+            // Next parity (1) stores direction q in slot opp(q).
 #pragma unroll
             for (int q = 0; q < Q; ++q)
                 d_pdfs[static_cast<std::size_t>(Lattice::opp_at(q)) * N_stride + node] = f_out[q];
         }
         else
         {
-            d_pdfs[node] = f_out[0];
+            // Next parity (0) stores direction q in slot q.
 #pragma unroll
-            for (int q = 1; q < Q; ++q)
-            {
-                const int opp = Lattice::opp_at(q);
-                const core::LatticeIndex push_step{Lattice::c_at(q, 0),
-                                                   D >= 2 ? Lattice::c_at(q, 1) : 0,
-                                                   D >= 3 ? Lattice::c_at(q, 2) : 0};
-                core::Index dst = 0;
-                const bool ok = core::lattice_neighbor_index(
-                    cell, push_step, static_cast<core::Index>(transform.nx),
-                    static_cast<core::Index>(transform.ny), static_cast<core::Index>(transform.nz),
-                    wrap_x, wrap_y, wrap_z, dst);
-                if (ok &&
-                    (d_flags == nullptr || d_flags[dst] == static_cast<std::uint8_t>(NodeFlag::FLUID)))
-                    d_pdfs[static_cast<std::size_t>(q) * N_stride + dst] = f_out[q];
-                else
-                    d_pdfs[static_cast<std::size_t>(opp) * N_stride + node] = f_out[q];
-            }
+            for (int q = 0; q < Q; ++q)
+                d_pdfs[static_cast<std::size_t>(q) * N_stride + node] = f_out[q];
         }
     }
 
-    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs, core::real_t *d_macro,
-                                 const std::uint8_t *d_flags, const core::real_t *d_force,
+    void launch_gpu_fused_aa_bgk(LatticeTag lattice_tag, core::real_t *d_pdfs,
+                                 core::real_t *d_macro, const std::uint8_t *d_flags,
+                                 const std::uint8_t *d_owned, const core::real_t *d_force,
                                  const void *d_params, uint64_t *d_err_mask,
                                  const domain::BlockTransform &transform, core::Index N_stride,
                                  int parity, cudaStream_t stream)
@@ -706,28 +697,25 @@ namespace opencal::backend
         switch (lattice_tag)
         {
         case LatticeTag::D2Q9:
-            launch_fused_aa_kernel<
-                core::lattice::D2Q9,
-                AddSource<BgkCollision<core::lattice::D2Q9>, GuoForce<core::lattice::D2Q9>,
-                          core::lattice::D2Q9>><<<blocks, threads, 0, stream>>>(
-                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
-                parity);
+            launch_fused_aa_kernel<core::lattice::D2Q9,
+                                   AddSource<BgkCollision<core::lattice::D2Q9>,
+                                             GuoForce<core::lattice::D2Q9>, core::lattice::D2Q9>>
+                <<<blocks, threads, 0, stream>>>(d_pdfs, d_macro, d_flags, d_owned, d_force,
+                                                 d_params, d_err_mask, transform, N_stride, parity);
             break;
         case LatticeTag::D3Q19:
-            launch_fused_aa_kernel<
-                core::lattice::D3Q19,
-                AddSource<BgkCollision<core::lattice::D3Q19>, GuoForce<core::lattice::D3Q19>,
-                          core::lattice::D3Q19>><<<blocks, threads, 0, stream>>>(
-                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
-                parity);
+            launch_fused_aa_kernel<core::lattice::D3Q19,
+                                   AddSource<BgkCollision<core::lattice::D3Q19>,
+                                             GuoForce<core::lattice::D3Q19>, core::lattice::D3Q19>>
+                <<<blocks, threads, 0, stream>>>(d_pdfs, d_macro, d_flags, d_owned, d_force,
+                                                 d_params, d_err_mask, transform, N_stride, parity);
             break;
         case LatticeTag::D3Q27:
-            launch_fused_aa_kernel<
-                core::lattice::D3Q27,
-                AddSource<BgkCollision<core::lattice::D3Q27>, GuoForce<core::lattice::D3Q27>,
-                          core::lattice::D3Q27>><<<blocks, threads, 0, stream>>>(
-                d_pdfs, d_macro, d_flags, d_force, d_params, d_err_mask, transform, N_stride,
-                parity);
+            launch_fused_aa_kernel<core::lattice::D3Q27,
+                                   AddSource<BgkCollision<core::lattice::D3Q27>,
+                                             GuoForce<core::lattice::D3Q27>, core::lattice::D3Q27>>
+                <<<blocks, threads, 0, stream>>>(d_pdfs, d_macro, d_flags, d_owned, d_force,
+                                                 d_params, d_err_mask, transform, N_stride, parity);
             break;
         default:
             throw std::invalid_argument("launch_gpu_fused_aa_bgk: unsupported lattice");

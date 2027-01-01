@@ -24,10 +24,10 @@
 //  多 rank 的逐 rank 后缀与 CSV 侧既有规则一致，后处理只需按 `_r<rank>` 与
 //  可选的 `_b<block>` 解析，具体模式同时写入运行的元数据。
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/communication/mpi_block_info.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/types.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <cstddef>
 #include <iomanip>

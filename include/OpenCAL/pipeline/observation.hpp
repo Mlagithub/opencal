@@ -11,13 +11,13 @@
 //  `ObserverFactoryArgs` is the only other type: it is the bundle every
 //  observer's `configure()` receives, so it cannot be hidden behind the class.
 
+#include <OpenCAL/assembly/driver.hpp>
+#include <OpenCAL/assembly/observer_factory_args.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/types.hpp>
 #include <OpenCAL/observers/observation_services.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 #include <OpenCAL/preprocessing/preprocessing_pipeline.hpp>
 
 #include <configweave/config.h>
@@ -34,24 +34,6 @@ namespace opencal
 
     namespace pipeline
     {
-
-        /// Compilation bundle received by every observer's `configure()`.
-        struct ObserverFactoryArgs
-        {
-            cfg::View config;
-            core::Index interval;
-            std::string output_path;
-            /// Root output directory.  Observers that own several files (snapshots)
-            /// build their own output manager from it.
-            std::string output_dir;
-            SimulationAssembly &sim;
-            const Config &run_config;
-            const preprocessing::PreprocessingResult &prep;
-            Driver &driver;
-            /// Representation capabilities.  Common (macro) accessors are always
-            /// available; optional extensions (moment) may return nullptr.
-            observers::IObservationServices &services;
-        };
 
         /// 编译流程需要的宏观能力入口：未安装服务时按表示补一个默认实现。
         /// 收敛监控与观测器共用同一个服务对象，视图缓存的装配前提因此只有一处。

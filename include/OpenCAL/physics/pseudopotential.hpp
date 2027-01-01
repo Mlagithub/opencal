@@ -12,6 +12,9 @@
 //  rho_init (default density for nodes without a material) defaults to
 //  the lower detected density, and can be overridden in Physics.
 
+#include <OpenCAL/assembly/distribution_spec.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/constants.hpp>
@@ -20,10 +23,6 @@
 #include <OpenCAL/dynamics/multiphase/shan_chen/eos.hpp>
 #include <OpenCAL/io/logger.hpp>
 #include <OpenCAL/physics/IPhysicsModel.hpp>
-#include <OpenCAL/pipeline/distribution_spec.hpp>
-#include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
 
 #include <paramweave/parameter.h>
 

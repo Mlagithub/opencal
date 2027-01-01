@@ -9,6 +9,11 @@
 #include <OpenCAL/backend/gpu_shan_chen.cuh>
 #include <OpenCAL/backend/gpu_sweep.hpp>
 #include <OpenCAL/backend/gpu_sweep_boundary.hpp>
+#include <OpenCAL/boundaries/boundary_kind.hpp>
+#include <OpenCAL/communication/block_halo_engine.hpp>
+#include <OpenCAL/communication/block_halo_plan.hpp>
+#include <OpenCAL/communication/global_reduce.hpp>
+#include <OpenCAL/communication/halo_transport.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/core/assert_policy.hpp>
 #include <OpenCAL/core/lattice/D2Q5.hpp>
@@ -16,6 +21,7 @@
 #include <OpenCAL/core/lattice/D3Q19.hpp>
 #include <OpenCAL/core/lattice/D3Q27.hpp>
 #include <OpenCAL/core/lattice/D3Q7.hpp>
+#include <OpenCAL/core/run_status.hpp>
 #include <OpenCAL/domain/block_geometry.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/domain/link_table.hpp>
@@ -27,8 +33,14 @@
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "pdf_builder_internal.hpp"
 
@@ -37,6 +49,163 @@ namespace opencal
     // ═══ 8. GPU setup (gather offsets + collision sweeps) ═══
 
 #ifdef OPENCAL_ENABLE_CUDA
+
+    namespace
+    {
+        /// Device-resident scalar pseudopotential codec for the shared halo
+        /// engine.  One value per halo node; host staging goes through a
+        /// persistent pinned buffer so the MPI path never touches pageable
+        /// memory.  Gather/scatter reuse the Shan-Chen scalar copy kernel.
+        class PsiHaloCodec final : public communication::IHaloCodec
+        {
+          public:
+            PsiHaloCodec(core::real_t *d_psi, cudaStream_t stream) : d_psi_(d_psi), stream_(stream)
+            {
+            }
+
+            ~PsiHaloCodec() override
+            {
+                if (stream_)
+                    cudaStreamSynchronize(stream_);
+                for (auto &entry : node_cache_)
+                    if (entry.second)
+                        cudaFree(entry.second);
+                node_cache_.clear();
+                if (d_iota_)
+                    cudaFree(d_iota_);
+                if (d_scratch_)
+                    cudaFree(d_scratch_);
+                if (h_pinned_)
+                    cudaFreeHost(h_pinned_);
+            }
+
+            core::Index payload_size() const override
+            {
+                return 1;
+            }
+
+            void pack(core::span<const core::Index> nodes, core::real_t *out,
+                      int /*parity*/) const override
+            {
+                const core::Index n = static_cast<core::Index>(nodes.size());
+                if (n == 0)
+                    return;
+                ensure_scratch(n);
+                const core::Index *d_nodes = cached_nodes(nodes);
+                // gather d_psi[nodes] into d_scratch_[0..n)
+                backend::launch_sc_copy_psi_pairs(d_scratch_, d_psi_, d_iota_, d_nodes, n, stream_);
+                const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(core::real_t);
+                check(
+                    cudaMemcpyAsync(h_pinned_, d_scratch_, bytes, cudaMemcpyDeviceToHost, stream_),
+                    "psi halo pack D2H");
+                check(cudaStreamSynchronize(stream_), "psi halo pack sync");
+                std::memcpy(out, h_pinned_, bytes);
+            }
+
+            void unpack(core::span<const core::Index> nodes, const core::real_t *in,
+                        int /*parity*/) override
+            {
+                const core::Index n = static_cast<core::Index>(nodes.size());
+                if (n == 0)
+                    return;
+                ensure_scratch(n);
+                const core::Index *d_nodes = cached_nodes(nodes);
+                const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(core::real_t);
+                std::memcpy(h_pinned_, in, bytes);
+                check(
+                    cudaMemcpyAsync(d_scratch_, h_pinned_, bytes, cudaMemcpyHostToDevice, stream_),
+                    "psi halo unpack H2D");
+                backend::launch_sc_copy_psi_pairs(d_psi_, d_scratch_, d_nodes, d_iota_, n, stream_);
+                check(cudaStreamSynchronize(stream_), "psi halo unpack sync");
+            }
+
+            void synchronize_device() const override
+            {
+                check(cudaStreamSynchronize(stream_), "psi halo stream sync");
+            }
+
+          private:
+            struct NodeKey
+            {
+                const core::Index *data = nullptr;
+                std::size_t size = 0;
+                bool operator==(const NodeKey &other) const noexcept
+                {
+                    return data == other.data && size == other.size;
+                }
+            };
+            struct NodeKeyHash
+            {
+                std::size_t operator()(const NodeKey &key) const noexcept
+                {
+                    std::size_t h = std::hash<const void *>{}(key.data);
+                    h ^= std::hash<std::size_t>{}(key.size) + 0x9e3779b97f4a7c15ULL + (h << 6) +
+                         (h >> 2);
+                    return h;
+                }
+            };
+
+            static void check(cudaError_t status, const char *what)
+            {
+                if (status != cudaSuccess)
+                    throw DeviceError(std::string("psi halo: ") + what + ": " +
+                                      cudaGetErrorString(status));
+            }
+
+            const core::Index *cached_nodes(core::span<const core::Index> nodes) const
+            {
+                const NodeKey key{nodes.data(), nodes.size()};
+                auto it = node_cache_.find(key);
+                if (it != node_cache_.end())
+                    return it->second;
+                core::Index *d_ptr = nullptr;
+                const std::size_t bytes = nodes.size() * sizeof(core::Index);
+                check(cudaMalloc(&d_ptr, bytes), "node list alloc");
+                check(cudaMemcpyAsync(d_ptr, nodes.data(), bytes, cudaMemcpyHostToDevice, stream_),
+                      "node list upload");
+                node_cache_.emplace(key, d_ptr);
+                return d_ptr;
+            }
+
+            void ensure_scratch(core::Index n) const
+            {
+                if (n <= capacity_)
+                    return;
+                if (stream_)
+                    cudaStreamSynchronize(stream_);
+                if (d_iota_)
+                    cudaFree(d_iota_);
+                if (d_scratch_)
+                    cudaFree(d_scratch_);
+                if (h_pinned_)
+                    cudaFreeHost(h_pinned_);
+                d_iota_ = nullptr;
+                d_scratch_ = nullptr;
+                h_pinned_ = nullptr;
+                const std::size_t count = static_cast<std::size_t>(n);
+                check(cudaMalloc(&d_iota_, count * sizeof(core::Index)), "iota alloc");
+                std::vector<core::Index> iota(count);
+                for (std::size_t i = 0; i < count; ++i)
+                    iota[i] = static_cast<core::Index>(i);
+                check(cudaMemcpy(d_iota_, iota.data(), count * sizeof(core::Index),
+                                 cudaMemcpyHostToDevice),
+                      "iota upload");
+                check(cudaMalloc(&d_scratch_, count * sizeof(core::real_t)), "scratch alloc");
+                check(cudaHostAlloc(reinterpret_cast<void **>(&h_pinned_),
+                                    count * sizeof(core::real_t), cudaHostAllocDefault),
+                      "pinned staging alloc");
+                capacity_ = n;
+            }
+
+            core::real_t *d_psi_ = nullptr;
+            cudaStream_t stream_ = nullptr;
+            mutable std::unordered_map<NodeKey, core::Index *, NodeKeyHash> node_cache_;
+            mutable core::Index *d_iota_ = nullptr;
+            mutable core::real_t *d_scratch_ = nullptr;
+            mutable core::real_t *h_pinned_ = nullptr;
+            mutable core::Index capacity_ = 0;
+        };
+    } // namespace
 
     /// Body force advertised by the distribution's PDF scheme (zero otherwise).
     static core::Vector<core::real_t, 3> scheme_body_force(
@@ -305,6 +474,7 @@ namespace opencal
                     core::Index inner_slow_count = 0;
                     bool compact_links = false;
                     bool fused_aa = false;
+                    std::shared_ptr<std::uint8_t> d_owned;
                     domain::BlockTransform stream_transform{};
                 };
 
@@ -330,9 +500,10 @@ namespace opencal
                     auto nbytes_pdf = static_cast<std::size_t>(N_stride) *
                                       static_cast<std::size_t>(d.pdf_storage()->num_components()) *
                                       sizeof(core::real_t);
-                    auto nbytes_macro = static_cast<std::size_t>(d.macro_storage->padded_nodes()) *
-                                        static_cast<std::size_t>(d.macro_storage->num_components()) *
-                                        sizeof(core::real_t);
+                    auto nbytes_macro =
+                        static_cast<std::size_t>(d.macro_storage->padded_nodes()) *
+                        static_cast<std::size_t>(d.macro_storage->num_components()) *
+                        sizeof(core::real_t);
 
                     // ── Create the DeviceDistribution ──
                     cudaSetDevice(dev.gpu_id);
@@ -367,24 +538,16 @@ namespace opencal
                         const domain::BlockGeometry blk_geom(stream_block, global_geom);
                         st.stream_transform = blk_geom.transform();
 
-                        // Decide whether this distribution qualifies for the true
-                        // 1-Pass Bailey Even/Odd AA-pattern kernel (zero LinkTable,
-                        // zero separate stream kernels).  Opt-in via
-                        // OPENCAL_GPU_FUSED_AA=1 so single-block and multi-block
-                        // runs never silently mix step-0 streaming conventions.
-                        const char *fused_env = std::getenv("OPENCAL_GPU_FUSED_AA");
-                        const bool fused_enabled =
-                            (fused_env != nullptr && std::strcmp(fused_env, "1") == 0);
+                        // Decide whether this distribution qualifies for the
+                        // 1-Pass fused pull AA-pattern kernel (zero LinkTable,
+                        // zero separate stream kernels).  The kernel reproduces
+                        // the standard single-buffer convention at every step,
+                        // so it is the default for BGK on domains whose
+                        // boundaries are bounce-back or periodic only, for both
+                        // single- and multi-block runs.
                         const bool fused_lattice = (d.lattice_tag == LatticeTag::D2Q9 ||
                                                     d.lattice_tag == LatticeTag::D3Q19 ||
                                                     d.lattice_tag == LatticeTag::D3Q27);
-                        const int active_dims = (d.lattice_tag == LatticeTag::D2Q9) ? 2 : 3;
-                        bool all_axes_wrap = true;
-                        for (int dim = 0; dim < active_dims; ++dim)
-                        {
-                            if (!st.stream_transform.wraps_within_block(dim))
-                                all_axes_wrap = false;
-                        }
                         bool flags_compatible = (blk.flag_field != nullptr);
                         if (flags_compatible)
                         {
@@ -401,14 +564,58 @@ namespace opencal
                                 }
                             }
                         }
-                        st.fused_aa = fused_enabled && collision_type == "BGK" &&
-                                      fused_lattice && sim.blocks.size() == 1 && all_axes_wrap &&
-                                      flags_compatible && st.d_flags != nullptr;
+                        bool boundaries_compatible = true;
+                        if (ctx.prep)
+                        {
+                            for (const auto &zd : ctx.prep->zones)
+                            {
+                                if (zd.boundary_kind.empty())
+                                    continue;
+                                const BoundaryKind kind =
+                                    boundaries::parse_boundary_kind(zd.boundary_kind);
+                                if (kind != BoundaryKind::BounceBack &&
+                                    kind != BoundaryKind::Periodic)
+                                {
+                                    boundaries_compatible = false;
+                                    break;
+                                }
+                            }
+                        }
+                        // OPENCAL_GPU_FUSED_AA=0 forces the legacy two-phase
+                        // stream+collision pipeline (used by tests that cover
+                        // the inner-collision/halo overlap ordering).
+                        const char *fused_env = std::getenv("OPENCAL_GPU_FUSED_AA");
+                        const bool fused_disabled =
+                            (fused_env != nullptr && std::strcmp(fused_env, "0") == 0);
+                        st.fused_aa = !fused_disabled && collision_type == "BGK" && fused_lattice &&
+                                      boundaries_compatible && flags_compatible &&
+                                      st.d_flags != nullptr;
 
                         if (st.fused_aa)
                         {
+                            // Owned-node bitmap: halo nodes are filled by the
+                            // standard halo exchange and must not be collided.
+                            std::vector<std::uint8_t> owned(
+                                static_cast<std::size_t>(blk.num_nodes()), 0);
+                            blk_geom.for_each_inner_cell(
+                                [&](const core::LatticeIndex &, const core::LatticeIndex &,
+                                    core::Index idx) { owned[static_cast<std::size_t>(idx)] = 1; });
+                            bool all_owned = true;
+                            for (const std::uint8_t v : owned)
+                                if (v == 0)
+                                {
+                                    all_owned = false;
+                                    break;
+                                }
+                            if (!all_owned)
+                            {
+                                backend::CudaDeviceBuffer owned_buf(owned.data(), owned.size());
+                                st.d_owned = std::shared_ptr<std::uint8_t>(
+                                    static_cast<std::uint8_t *>(owned_buf.release()),
+                                    [](std::uint8_t *p) { cudaFree(p); });
+                            }
                             OPENCAL_INFO("GPU backend: '", d.name,
-                                         "' uses 1-Pass Even/Odd fused AA-pattern (0 B/cell "
+                                         "' uses 1-Pass fused pull AA-pattern (0 B/cell "
                                          "LinkTable)");
                         }
                         else
@@ -417,11 +624,10 @@ namespace opencal
                             // offsets, zero LinkTable reads in phase 0) and compact
                             // sparse edge lists (eliminates full-grid LinkTable VRAM on
                             // split-phase GPU streaming).
-                            ASSERT_ENSURE(
-                                d.link_table != nullptr, ConfigValidationFailed,
-                                "Execution.Backend",
-                                "distribution '" + d.name +
-                                    "' has no link table for GPU streaming");
+                            ASSERT_ENSURE(d.link_table != nullptr, ConfigValidationFailed,
+                                          "Execution.Backend",
+                                          "distribution '" + d.name +
+                                              "' has no link table for GPU streaming");
                             const core::Index node_count = d.link_table->node_count();
                             const std::ptrdiff_t nx_s =
                                 static_cast<std::ptrdiff_t>(st.stream_transform.nx);
@@ -462,10 +668,11 @@ namespace opencal
                                             has_inner_swap = true;
                                             const std::ptrdiff_t linear =
                                                 static_cast<std::ptrdiff_t>(L::c_at(q, 0)) +
-                                                nx_s * (static_cast<std::ptrdiff_t>(L::c_at(q, 1)) +
-                                                        ny_s * (D >= 3 ? static_cast<std::ptrdiff_t>(
-                                                                             L::c_at(q, 2))
-                                                                       : 0));
+                                                nx_s *
+                                                    (static_cast<std::ptrdiff_t>(L::c_at(q, 1)) +
+                                                     ny_s * (D >= 3 ? static_cast<std::ptrdiff_t>(
+                                                                          L::c_at(q, 2))
+                                                                    : 0));
                                             const std::ptrdiff_t expected =
                                                 static_cast<std::ptrdiff_t>(node) + linear;
                                             if (expected !=
@@ -498,8 +705,7 @@ namespace opencal
                                 if (!inner_slow.empty() && use_compact)
                                 {
                                     backend::CudaDeviceBuffer slow_buf(
-                                        inner_slow.data(),
-                                        inner_slow.size() * sizeof(core::Index));
+                                        inner_slow.data(), inner_slow.size() * sizeof(core::Index));
                                     st.d_inner_slow_idx = std::shared_ptr<core::Index>(
                                         static_cast<core::Index *>(slow_buf.release()),
                                         [](core::Index *p) { cudaFree(p); });
@@ -507,9 +713,9 @@ namespace opencal
                                 st.outer_edge_count = static_cast<core::Index>(outer_edges.size());
                                 if (!outer_edges.empty())
                                 {
-                                    backend::CudaDeviceBuffer edge_buf(
-                                        outer_edges.data(),
-                                        outer_edges.size() * sizeof(core::Index));
+                                    backend::CudaDeviceBuffer edge_buf(outer_edges.data(),
+                                                                       outer_edges.size() *
+                                                                           sizeof(core::Index));
                                     st.d_outer_edge_idx = std::shared_ptr<core::Index>(
                                         static_cast<core::Index *>(edge_buf.release()),
                                         [](core::Index *p) { cudaFree(p); });
@@ -536,8 +742,8 @@ namespace opencal
                                             link_buf.release(), [](void *p) { cudaFree(p); });
                                     }
                                     OPENCAL_INFO("GPU backend: '", d.name,
-                                                 "' compact LinkTable entries=", compact_count,
-                                                 "/", node_count, " (saved ",
+                                                 "' compact LinkTable entries=", compact_count, "/",
+                                                 node_count, " (saved ",
                                                  node_count > 0
                                                      ? (100.0 * (1.0 - double(compact_count) /
                                                                            double(node_count)))
@@ -684,10 +890,9 @@ namespace opencal
                     // ── Register GPU launchers ──
                     std::size_t force_bytes_gpu = 0;
                     if (st.d_force && h_force)
-                        force_bytes_gpu =
-                            static_cast<std::size_t>(h_force->padded_nodes()) *
-                            static_cast<std::size_t>(h_force->num_components()) *
-                            sizeof(core::real_t);
+                        force_bytes_gpu = static_cast<std::size_t>(h_force->padded_nodes()) *
+                                          static_cast<std::size_t>(h_force->num_components()) *
+                                          sizeof(core::real_t);
 
                     // Wire GPU Shan-Chen two-pass PreCollision sweep when the
                     // model declares a PseudopotentialCoupling for this dist.
@@ -697,19 +902,15 @@ namespace opencal
                         const auto *sc = std::get_if<PseudopotentialCoupling>(&cspec);
                         if (!sc || sc->target != i)
                             continue;
-                        ASSERT_ENSURE(
-                            communication::MpiGuard::instance().size() <= 1,
-                            ConfigValidationFailed, "Physics.Coupling",
-                            "GPU Pseudopotential multi-rank MPI psi halo exchange is not yet wired; "
-                            "use single-rank GPU (single- or multi-block) or CpuSerial/CpuOmp");
-                        ASSERT_ENSURE(
-                            st.d_force != nullptr, ConfigValidationFailed, "Physics.Coupling",
-                            "GPU Pseudopotential target '" + d.name + "' has no device force field");
-                        ASSERT_ENSURE(
-                            lattice_tag == LatticeTag::D2Q9 || lattice_tag == LatticeTag::D3Q19 ||
-                                lattice_tag == LatticeTag::D3Q27,
-                            ConfigValidationFailed, "Physics.Coupling",
-                            "GPU Pseudopotential supports D2Q9, D3Q19, and D3Q27");
+                        ASSERT_ENSURE(st.d_force != nullptr, ConfigValidationFailed,
+                                      "Physics.Coupling",
+                                      "GPU Pseudopotential target '" + d.name +
+                                          "' has no device force field");
+                        ASSERT_ENSURE(lattice_tag == LatticeTag::D2Q9 ||
+                                          lattice_tag == LatticeTag::D3Q19 ||
+                                          lattice_tag == LatticeTag::D3Q27,
+                                      ConfigValidationFailed, "Physics.Coupling",
+                                      "GPU Pseudopotential supports D2Q9, D3Q19, and D3Q27");
 
                         core::real_t *d_psi_raw = nullptr;
                         const std::size_t psi_bytes =
@@ -718,9 +919,8 @@ namespace opencal
                                            "shan_chen/cudaMalloc d_psi");
                         OPENCAL_CUDA_CHECK(cudaMemset(d_psi_raw, 0, psi_bytes),
                                            "shan_chen/cudaMemset d_psi");
-                        auto d_psi =
-                            std::shared_ptr<core::real_t>(d_psi_raw, [](core::real_t *p)
-                                                          { cudaFree(p); });
+                        auto d_psi = std::shared_ptr<core::real_t>(d_psi_raw, [](core::real_t *p)
+                                                                   { cudaFree(p); });
 
                         backend::DevicePseudopotentialParams sc_params{};
                         sc_params.G = static_cast<core::real_t>(sc->G);
@@ -849,24 +1049,41 @@ namespace opencal
                         auto err_slot = sweep.error_slot();
                         auto idx_list = use_inner_list ? st.d_inner_idx : st.d_outer_idx;
 
-                        auto launcher = [d_pdf = st.d_pdf, d_macro = st.d_macro,
-                                         d_force = st.d_force, d_params = st.d_params,
-                                         d_err_mask = st.d_err_mask, d_flags = st.d_flags,
-                                         idx_list, count, lattice_tag, collision, N_stride,
-                                         force_bytes_gpu, reset_buffers, report, err_slot,
-                                         stability_state, fused_aa = st.fused_aa,
-                                         has_gpu_pre_collision_force,
-                                         stream_transform = st.stream_transform](int parity,
-                                                                                 void *st_void)
+                        auto launcher =
+                            [d_pdf = st.d_pdf, d_macro = st.d_macro, d_force_default = st.d_force,
+                             d_params = st.d_params, d_err_mask = st.d_err_mask,
+                             d_flags = st.d_flags, idx_list, count, lattice_tag, collision,
+                             N_stride, force_bytes_gpu, reset_buffers, report, err_slot,
+                             stability_state, fused_aa = st.fused_aa, d_owned = st.d_owned,
+                             has_gpu_pre_collision_force, force_slot_ptr = &d.device_force_storage,
+                             pre_force_flag_ptr = &d.device_force_pre_populated,
+                             stream_transform = st.stream_transform](int parity, void *st_void)
                         {
                             cudaStream_t stream = static_cast<cudaStream_t>(st_void);
+                            core::real_t *d_force = d_force_default;
+                            std::size_t force_bytes = force_bytes_gpu;
+                            // The force buffer may be bound after compile (e.g. by
+                            // the immersed-body IBM sweep), so read the slot through
+                            // its stable address instead of copying it at capture.
+                            if (force_slot_ptr != nullptr && *force_slot_ptr)
+                            {
+                                d_force = (*force_slot_ptr)->data();
+                                force_bytes =
+                                    static_cast<std::size_t>((*force_slot_ptr)->num_nodes()) *
+                                    static_cast<std::size_t>((*force_slot_ptr)->num_components()) *
+                                    sizeof(core::real_t);
+                            }
+                            const bool keep_force = has_gpu_pre_collision_force ||
+                                                    (pre_force_flag_ptr != nullptr &&
+                                                     *pre_force_flag_ptr && **pre_force_flag_ptr);
 
                             if (reset_buffers)
                             {
                                 // Do not wipe d_force when a GPU PreCollision
-                                // sweep (e.g. Shan-Chen) already populated it.
-                                if (!has_gpu_pre_collision_force && d_force && force_bytes_gpu > 0)
-                                    cudaMemsetAsync(d_force, 0, force_bytes_gpu, stream);
+                                // sweep (e.g. Shan-Chen or the immersed-body IBM)
+                                // already populated it.
+                                if (!keep_force && d_force && force_bytes > 0)
+                                    cudaMemsetAsync(d_force, 0, force_bytes, stream);
                                 if (stability_state->steps_in_window == 0)
                                     cudaMemsetAsync(d_err_mask.get(), 0, sizeof(uint64_t), stream);
                                 *err_slot = 0;
@@ -875,15 +1092,16 @@ namespace opencal
                             if (fused_aa)
                             {
                                 backend::launch_gpu_fused_aa_bgk(
-                                    lattice_tag, d_pdf, d_macro, d_flags, d_force, d_params.get(),
-                                    d_err_mask.get(), stream_transform, N_stride, parity, stream);
+                                    lattice_tag, d_pdf, d_macro, d_flags, d_owned.get(), d_force,
+                                    d_params.get(), d_err_mask.get(), stream_transform, N_stride,
+                                    parity, stream);
                             }
                             else
                             {
-                                backend::launch_gpu_collision(
-                                    lattice_tag, collision, d_pdf, d_macro, d_force, d_params.get(),
-                                    d_err_mask.get(), idx_list.get(), count, N_stride, parity,
-                                    stream);
+                                backend::launch_gpu_collision(lattice_tag, collision, d_pdf,
+                                                              d_macro, d_force, d_params.get(),
+                                                              d_err_mask.get(), idx_list.get(),
+                                                              count, N_stride, parity, stream);
                             }
                             if (!report)
                                 return;
@@ -933,9 +1151,9 @@ namespace opencal
                                 }
                             }
 
-                            cudaError_t copy_err = cudaMemcpyAsync(
-                                stability_state->host_mask, d_err_mask.get(), sizeof(uint64_t),
-                                cudaMemcpyDeviceToHost, stream);
+                            cudaError_t copy_err =
+                                cudaMemcpyAsync(stability_state->host_mask, d_err_mask.get(),
+                                                sizeof(uint64_t), cudaMemcpyDeviceToHost, stream);
                             if (copy_err != cudaSuccess)
                             {
                                 OPENCAL_ERROR("GPU stability copy failed: ",
@@ -1119,135 +1337,80 @@ namespace opencal
                 }
             }
 
-            // Finalize GPU Shan-Chen two-pass sweeps with on-device D2D psi halo
-            // exchange between blocks on this rank.
+            // Finalize GPU Shan-Chen two-pass sweeps.  Pass 1 for every block is
+            // followed by a scalar d_psi halo exchange through the shared
+            // BlockHaloEngine (same-rank local patches copy in memory, cross-rank
+            // patches go through the MPI transport) and then Pass 2.
             if (!pending_sc_blocks.empty())
             {
-                struct ScPsiLink
+                std::shared_ptr<communication::BlockHaloEngine> psi_engine;
+                const bool needs_exchange = pending_sc_blocks.size() > 1 || sim.blocks.size() > 1 ||
+                                            communication::MpiGuard::instance().size() > 1;
+                if (needs_exchange)
                 {
-                    std::shared_ptr<core::real_t> dst_psi;
-                    std::shared_ptr<core::real_t> src_psi;
-                    std::shared_ptr<core::Index> d_dst_idx;
-                    std::shared_ptr<core::Index> d_src_idx;
-                    core::Index count = 0;
-                };
-                std::vector<ScPsiLink> psi_links;
-
-                if (pending_sc_blocks.size() > 1)
-                {
-                    const domain::GridGeometry global_geom(ctx.global_domain);
-                    const int gx_ext = static_cast<int>(ctx.global_domain.Nx);
-                    const int gy_ext = static_cast<int>(ctx.global_domain.Ny);
-                    const int gz_ext = static_cast<int>(ctx.global_domain.Nz);
-                    const bool per_x = ctx.global_domain.per_x;
-                    const bool per_y = ctx.global_domain.per_y;
-                    const bool per_z = ctx.global_domain.per_z;
-
-                    for (std::size_t di = 0; di < pending_sc_blocks.size(); ++di)
+                    ASSERT_ENSURE(ctx.local_domain.blocks.size() == sim.blocks.size(),
+                                  ConfigValidationFailed, "Physics.Coupling",
+                                  "GPU Pseudopotential psi halo requires per-block decomposition "
+                                  "metadata (block count mismatch)");
+                    std::vector<std::vector<std::unique_ptr<communication::IHaloCodec>>> codecs(
+                        sim.blocks.size());
+                    std::vector<std::size_t> codecs_per_block(sim.blocks.size(), 0);
+                    for (const auto &entry : pending_sc_blocks)
                     {
-                        const auto &dst = pending_sc_blocks[di];
-                        const domain::BlockGeometry dst_geom(dst.domain, global_geom);
-                        for (std::size_t si = 0; si < pending_sc_blocks.size(); ++si)
-                        {
-                            if (si == di)
-                                continue;
-                            const auto &src = pending_sc_blocks[si];
-                            if (src.dist_index != dst.dist_index)
-                                continue;
-                            const domain::BlockGeometry src_geom(src.domain, global_geom);
-
-                            std::vector<core::Index> h_dst;
-                            std::vector<core::Index> h_src;
-                            const int dnx = static_cast<int>(dst.domain.nx());
-                            const int dny = static_cast<int>(dst.domain.ny());
-                            const int dnz = static_cast<int>(dst.domain.nz());
-                            const core::Index snx = src.domain.nx();
-                            const core::Index sny = src.domain.ny();
-                            for (int z = 0; z < dnz; ++z)
-                            {
-                                for (int y = 0; y < dny; ++y)
-                                {
-                                    for (int x = 0; x < dnx; ++x)
-                                    {
-                                        const core::LatticeIndex mem{x, y, z};
-                                        if (dst_geom.contains_inner_memory(mem))
-                                            continue;
-                                        const core::LatticeIndex g = dst_geom.to_global(mem);
-                                        core::LatticeIndex gw = g;
-                                        if (per_x)
-                                            gw.x = (gw.x % gx_ext + gx_ext) % gx_ext;
-                                        else if (gw.x < 0 || gw.x >= gx_ext)
-                                            continue;
-                                        if (per_y)
-                                            gw.y = (gw.y % gy_ext + gy_ext) % gy_ext;
-                                        else if (gw.y < 0 || gw.y >= gy_ext)
-                                            continue;
-                                        if (per_z)
-                                            gw.z = (gw.z % gz_ext + gz_ext) % gz_ext;
-                                        else if (gw.z < 0 || gw.z >= gz_ext)
-                                            continue;
-
-                                        const auto src_lookup = src_geom.to_memory_unwrapped(gw);
-                                        if (src_lookup.status == domain::MemoryLookupStatus::Found)
-                                        {
-                                            const core::LatticeIndex src_mem =
-                                                core::lattice_coords_from_flat(src_lookup.index,
-                                                                               snx, sny);
-                                            if (src_geom.contains_inner_memory(src_mem))
-                                            {
-                                                const core::Index dst_flat =
-                                                    static_cast<core::Index>(
-                                                        x + dnx * (y + dny * z));
-                                                h_dst.push_back(dst_flat);
-                                                h_src.push_back(src_lookup.index);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (!h_dst.empty())
-                            {
-                                core::Index *d_dst_raw = nullptr;
-                                core::Index *d_src_raw = nullptr;
-                                const std::size_t idx_bytes = h_dst.size() * sizeof(core::Index);
-                                OPENCAL_CUDA_CHECK(cudaMalloc(&d_dst_raw, idx_bytes),
-                                                   "shan_chen/cudaMalloc psi dst_idx");
-                                OPENCAL_CUDA_CHECK(cudaMalloc(&d_src_raw, idx_bytes),
-                                                   "shan_chen/cudaMalloc psi src_idx");
-                                OPENCAL_CUDA_CHECK(cudaMemcpy(d_dst_raw, h_dst.data(), idx_bytes,
-                                                              cudaMemcpyHostToDevice),
-                                                   "shan_chen/cudaMemcpy psi dst_idx");
-                                OPENCAL_CUDA_CHECK(cudaMemcpy(d_src_raw, h_src.data(), idx_bytes,
-                                                              cudaMemcpyHostToDevice),
-                                                   "shan_chen/cudaMemcpy psi src_idx");
-                                ScPsiLink link;
-                                link.dst_psi = dst.d_psi;
-                                link.src_psi = src.d_psi;
-                                link.d_dst_idx = std::shared_ptr<core::Index>(
-                                    d_dst_raw, [](core::Index *p) { cudaFree(p); });
-                                link.d_src_idx = std::shared_ptr<core::Index>(
-                                    d_src_raw, [](core::Index *p) { cudaFree(p); });
-                                link.count = static_cast<core::Index>(h_dst.size());
-                                psi_links.push_back(std::move(link));
-                            }
-                        }
+                        codecs[entry.block_ordinal].push_back(
+                            std::make_unique<PsiHaloCodec>(entry.d_psi.get(), dev.compute_stream));
+                        ++codecs_per_block[entry.block_ordinal];
                     }
+                    for (std::size_t b = 0; b < sim.blocks.size(); ++b)
+                        ASSERT_ENSURE(codecs_per_block[b] > 0, ConfigValidationFailed,
+                                      "Physics.Coupling",
+                                      "GPU Pseudopotential must target a distribution in every "
+                                      "block so the psi halo exchange stays symmetric");
+
+                    psi_engine = std::make_shared<communication::BlockHaloEngine>();
+                    std::string local_error;
+                    try
+                    {
+                        auto plan =
+                            communication::BlockHaloPlan::from_block_infos(ctx.local_domain.blocks);
+                        auto transport = communication::create_transport(ctx.local_domain.blocks);
+                        psi_engine->init(std::move(plan), std::move(transport), std::move(codecs),
+                                         "GpuShanChenPsi");
+                    }
+                    catch (const std::exception &error)
+                    {
+                        local_error = error.what();
+                    }
+                    if (communication::MpiGuard::instance().enabled())
+                    {
+                        const bool all_ok = communication::global_land(local_error.empty());
+                        if (!all_ok)
+                            throw ConfigValidationFailed(
+                                "GpuShanChenPsi", local_error.empty()
+                                                      ? "psi halo plan rejected on another rank"
+                                                      : local_error);
+                    }
+                    else if (!local_error.empty())
+                    {
+                        throw ConfigValidationFailed("GpuShanChenPsi", local_error);
+                    }
+                    psi_engine->verify_symmetry();
                 }
 
-                // Register Pass 1 + D2D psi halo sync + Pass 2 in block order
-                // per block's sweep scheduler.
+                // Register Pass 1 + psi halo sync + Pass 2 in block order per
+                // block's sweep scheduler.
                 for (std::size_t k = 0; k < pending_sc_blocks.size(); ++k)
                 {
                     const auto &entry = pending_sc_blocks[k];
                     ctx.select_block(entry.block_ordinal);
                     auto pass1_sweep = std::make_shared<backend::GpuStreamingSweep>();
                     pass1_sweep->set_launcher(
-                        [blocks = pending_sc_blocks, psi_links, k](int /*parity*/, void *st_void)
+                        [blocks = pending_sc_blocks, psi_engine, k](int /*parity*/, void *st_void)
                         {
                             cudaStream_t stream = static_cast<cudaStream_t>(st_void);
                             if (k == 0)
                             {
-                                // Launch Pass 1 for all blocks before halo sync.
+                                // Launch Pass 1 for all blocks before the halo exchange.
                                 for (const auto &b : blocks)
                                 {
                                     backend::launch_sc_compute_psi_by_eos(
@@ -1255,29 +1418,28 @@ namespace opencal
                                         b.d_psi.get(), b.N_total, b.params.G, b.params.wall_psi,
                                         stream);
                                 }
-                                // Exchange scalar d_psi halos on-device (D2D).
-                                for (const auto &link : psi_links)
+                                // Scalar psi halo exchange: same-rank patches copy
+                                // locally, cross-rank patches use the MPI transport.
+                                if (psi_engine)
                                 {
-                                    backend::launch_sc_copy_psi_pairs(
-                                        link.dst_psi.get(), link.src_psi.get(),
-                                        link.d_dst_idx.get(), link.d_src_idx.get(), link.count,
-                                        stream);
+                                    psi_engine->begin(0, /*allow_device_transfer=*/false);
+                                    psi_engine->end(/*synchronize_local_copies=*/true);
                                 }
                             }
                             const auto &b = blocks[k];
                             if (b.force_bytes > 0)
                                 cudaMemsetAsync(b.d_force, 0, b.force_bytes, stream);
-                            backend::launch_sc_force_by_tag(
-                                b.lattice_tag, b.d_macro, b.d_flags, b.d_psi.get(), b.d_force,
-                                b.N_total, b.params, b.transform, stream);
+                            backend::launch_sc_force_by_tag(b.lattice_tag, b.d_macro, b.d_flags,
+                                                            b.d_psi.get(), b.d_force, b.N_total,
+                                                            b.params, b.transform, stream);
                         },
                         static_cast<void *>(dev.compute_stream));
                     register_pdf_sweep(ctx, SweepPhase::PreCollision, pass1_sweep,
                                        "gpu_shan_chen_force");
                 }
                 OPENCAL_INFO("GPU Shan-Chen two-pass PreCollision wired for ",
-                             pending_sc_blocks.size(), " block(s) with ", psi_links.size(),
-                             " D2D psi halo link(s)");
+                             pending_sc_blocks.size(),
+                             " block(s), psi halo exchange=", psi_engine ? "on" : "off");
             }
             ctx.select_block(0);
 

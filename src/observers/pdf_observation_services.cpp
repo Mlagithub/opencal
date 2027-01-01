@@ -1,10 +1,10 @@
 #include <OpenCAL/observers/pdf_observation_services.hpp>
 
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/io/state_codec_pdf.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 namespace opencal::observers
 {

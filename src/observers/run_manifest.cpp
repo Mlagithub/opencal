@@ -1,9 +1,9 @@
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/config/lbm_keys.hpp>
 #include <OpenCAL/core/config.hpp>
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/observers/observer_output.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
 
 #include <paramweave/parameter.h>
 

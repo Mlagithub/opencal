@@ -4,6 +4,7 @@
 
 #include <OpenCAL/communication/mpi_environment.hpp>
 
+#include <OpenCAL/core/process_rank.hpp>
 #include <OpenCAL/io/logger.hpp>
 
 #ifdef OPENCAL_ENABLE_MPI
@@ -12,6 +13,19 @@
 
 namespace opencal::communication
 {
+
+    namespace
+    {
+        /// Register the core rank query so io/ can ask for rank information
+        /// without depending on communication headers.
+        const bool kRegisterProcessRankQuery = []()
+        {
+            core::set_process_rank_query({[]() { return MpiGuard::instance().rank(); },
+                                          []() { return MpiGuard::instance().size(); },
+                                          []() { return MpiGuard::instance().enabled(); }});
+            return true;
+        }();
+    } // namespace
 
     // ============================================================================
     //  MpiGuard (singleton)
