@@ -1008,6 +1008,7 @@ TEST(MomentBlockAssembly, ProjectorValidatesSolidViewsAtConstruction)
     EXPECT_NE(projection.error.find("solid mask is unavailable"), std::string::npos);
 }
 
+#ifdef OPENCAL_ENABLE_CUDA
 TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
 {
     const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
@@ -1036,7 +1037,9 @@ TEST(MomentBlockAssembly, DeviceBackendAcceptsHaloBlock)
     }
     EXPECT_TRUE(engine.uses_gpu());
 }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
 TEST(MomentBlockAssembly, DeviceBackendAcceptsUnequalLocalBlocks)
 {
     const domain::BlockDomain block_domain(0, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, false, false, false);
@@ -1073,6 +1076,7 @@ TEST(MomentBlockAssembly, DeviceBackendAcceptsUnequalLocalBlocks)
     }
     EXPECT_TRUE(engine.uses_gpu());
 }
+#endif
 
 TEST(MomentBlockAssembly, KernelConsumesPackedBlockTransform)
 {

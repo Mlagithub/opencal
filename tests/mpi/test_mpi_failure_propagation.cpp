@@ -9,7 +9,7 @@
 
 #include <OpenCAL/communication/mpi_environment.hpp>
 #include <OpenCAL/interfaces/IObserver.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
 
 #include <configweave/configweave.h>

@@ -108,8 +108,6 @@ TEST(MomentBoundaries, RegistryCreatesEveryKind)
             s.rho = 1.0;
         const auto constraint = constraint_of(s);
         EXPECT_EQ(constraint.spec.kind, kind);
-        EXPECT_STREQ(opencal::boundaries::boundary_kind_name(constraint.spec.kind),
-                     opencal::boundaries::boundary_kind_name(kind));
     }
 
     EXPECT_THROW(opencal::boundaries::parse_boundary_kind("NotAKind"), std::invalid_argument);

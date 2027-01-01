@@ -5,6 +5,13 @@
 namespace opencal::observers
 {
 
+    void KineticEnergy::configure_direct(std::vector<SampleTarget> targets,
+                                         const IMomentServices *moment)
+    {
+        targets_ = std::move(targets);
+        moment_ = moment;
+    }
+
     std::vector<core::real_t> KineticEnergy::compute(core::Index /*step*/, int /*parity*/) const
     {
         // A composite grid must exclude covered coarse cells and weight fine

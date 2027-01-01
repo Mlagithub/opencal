@@ -172,6 +172,20 @@ namespace opencal::observers
         allocate_accumulators();
     }
 
+    void TimeAveragedField::configure_direct(std::vector<SampleTarget> targets,
+                                             std::string prefix)
+    {
+        prefix_ = std::move(prefix);
+        accumulators_.clear();
+        for (auto &target : targets)
+        {
+            BlockAccumulator acc;
+            acc.target = std::move(target);
+            accumulators_.push_back(std::move(acc));
+        }
+        allocate_accumulators();
+    }
+
     void TimeAveragedField::configure_output_layout(const SimulationAssembly &sim,
                                                     const IObservationServices &services)
     {

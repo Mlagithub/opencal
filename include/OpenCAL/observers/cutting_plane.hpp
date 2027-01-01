@@ -30,6 +30,10 @@ namespace opencal::observers
 
         core::Index num_plane_nodes() const;
 
+        /// 程序化配置：直接给定平面参数、全局轴长与采样目标，跳过装配阶段。
+        void configure_direct(int axis, core::Index pos, core::Index axis_extent,
+                              std::vector<SampleTarget> targets);
+
       protected:
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
@@ -48,10 +52,6 @@ namespace opencal::observers
         core::Index plane_pos_ = 0;
         /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
         mutable std::optional<core::Index> warned_step_ = std::nullopt;
-
-        /// 单测要直接驱动切片逻辑：configure 需要整套装配，而这里要验证的
-        /// 是节点选择（含位置钳制）与切面统计。
-        friend class CuttingPlaneTestAccess;
     };
 
 } // namespace opencal::observers

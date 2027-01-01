@@ -9,11 +9,11 @@
 #include <OpenCAL/dynamics/relaxation/moment_relaxation_kernel.hpp>
 #include <OpenCAL/io/state_codec.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 #include <OpenCAL/pipeline/level_transfer.hpp>
 #include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/pdf/pdf_level_transfer.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/storage.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>

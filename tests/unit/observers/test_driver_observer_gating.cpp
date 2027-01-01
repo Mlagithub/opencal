@@ -4,7 +4,7 @@
 #include <OpenCAL/interfaces/IObserver.hpp>
 #include <OpenCAL/interfaces/IStepScheme.hpp>
 #include <OpenCAL/observers/performance_observer.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 
 #include <gtest/gtest.h>
 

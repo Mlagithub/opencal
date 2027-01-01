@@ -10,9 +10,9 @@
 #include <OpenCAL/initialization/conditions/uniform_flow.hpp>
 #include <OpenCAL/initialization/initial_condition_registry.hpp>
 #include <OpenCAL/initialization/projector.hpp>
-#include <OpenCAL/physics/model_definition.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
+#include <OpenCAL/core/model_definition.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
 #include <configweave/configweave.h>

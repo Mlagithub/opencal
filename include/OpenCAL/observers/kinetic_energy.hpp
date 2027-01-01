@@ -44,6 +44,10 @@ namespace opencal::observers
             return core::SamplingRequest{core::SamplingKind::GlobalReduction, {}, 0, 0, 0, 0};
         }
 
+        /// 程序化配置：直接注入采样目标与可选的原生力矩服务。
+        void configure_direct(std::vector<SampleTarget> targets,
+                              const IMomentServices *moment = nullptr);
+
       protected:
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
@@ -53,10 +57,6 @@ namespace opencal::observers
         /// PDF 路径按目标绑定的入口取当前步宏观场；力矩路径优先用原生量，
         /// 不经过它。
         std::vector<SampleTarget> targets_;
-
-        /// 单测要直接驱动取数与统计：configure 需要整套装配，而这里验证的是
-        /// 「宏观场只经服务入口取」这条路径。
-        friend class KineticEnergyTestAccess;
     };
 
 } // namespace opencal::observers

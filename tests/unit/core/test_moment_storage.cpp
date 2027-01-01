@@ -22,47 +22,6 @@ namespace
 namespace core = opencal::core;
 using core::Index;
 
-TEST(CoreMomentLayout, ComponentCounts)
-{
-    static_assert(opencal::representation::moment::MomentLayout<2>::n_macro == 3);
-    static_assert(opencal::representation::moment::MomentLayout<2>::n_pi == 3);
-    static_assert(opencal::representation::moment::MomentLayout<3>::n_macro == 4);
-    static_assert(opencal::representation::moment::MomentLayout<3>::n_pi == 6);
-    SUCCEED();
-}
-
-TEST(CoreMomentLayout, PerNodeStorageValues)
-{
-    // Two layers, one macro block and one symmetric Pi block per node.
-    static_assert(2 * (opencal::representation::moment::MomentLayout<2>::n_macro +
-                       opencal::representation::moment::MomentLayout<2>::n_pi) ==
-                  12);
-    static_assert(2 * (opencal::representation::moment::MomentLayout<3>::n_macro +
-                       opencal::representation::moment::MomentLayout<3>::n_pi) ==
-                  20);
-    SUCCEED();
-}
-
-TEST(CoreMomentLayout, PiIndexIsSymmetricAndContiguous)
-{
-    // D=2: xx, xy, yy
-    static_assert(opencal::representation::moment::MomentLayout<2>::pi_index(0, 0) == 0);
-    static_assert(opencal::representation::moment::MomentLayout<2>::pi_index(0, 1) == 1);
-    static_assert(opencal::representation::moment::MomentLayout<2>::pi_index(1, 0) == 1);
-    static_assert(opencal::representation::moment::MomentLayout<2>::pi_index(1, 1) == 2);
-
-    // D=3: xx, xy, xz, yy, yz, zz
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(0, 0) == 0);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(0, 1) == 1);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(0, 2) == 2);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(1, 0) == 1);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(1, 1) == 3);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(1, 2) == 4);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(2, 0) == 2);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(2, 1) == 4);
-    static_assert(opencal::representation::moment::MomentLayout<3>::pi_index(2, 2) == 5);
-}
-
 TEST(CoreMomentStorage, LayersAreIndependent)
 {
     opencal::representation::moment::MomentStorage<2, opencal::core::real_t, opencal::core::real_t>

@@ -4,9 +4,9 @@
 #include <OpenCAL/domain/index_lists.hpp>
 #include <OpenCAL/dynamics/capability_table.hpp>
 #include <OpenCAL/dynamics/multi_distribution/thermal/boussinesq_coupling.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 #include <OpenCAL/pipeline/interaction_registry.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/representation/pdf/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 

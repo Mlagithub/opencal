@@ -1,103 +1,8 @@
-add_executable(opencal_tests
-    dummy_test.cpp
-    test_index_lists.cpp
-    test_moment_transform.cpp
-    test_block.cpp
-    test_storage_precision.cpp
-    test_step_schedule.cpp
-    test_run_status.cpp
-    test_driver_observer_gating.cpp
-    test_model_definition.cpp
-    test_install_headers.cpp
-    test_moment_scheme.cpp
-    test_scheme_factory.cpp
-    test_channel_registry.cpp
-    test_coupling_dag.cpp
-    test_material_property.cpp
-    test_moment_halo_pack.cpp
-    test_moment_io.cpp
-    test_moment_boundary_groups.cpp
-    test_halo_codec.cpp
-    test_gpu_halo_exchange.cpp
-    test_gpu_fused_aa.cpp
-    test_gpu_shan_chen.cpp
-    test_checkpoint_codec.cpp
-    test_export_sink.cpp
-    test_async_export.cpp
-    test_csv_format.cpp
-    test_force_snapshot.cpp
-    test_output_naming.cpp
-    test_observer_sampling.cpp
-    test_output_baseline.cpp
-    test_observer_audit.cpp
-    test_link_patch_consistency.cpp
-    test_moment_collision.cpp
-    test_core_moment_state.cpp
-    test_cut_link_index.cpp
-    test_force_accumulator.cpp
-    test_moment_kernel.cpp
-    test_grid_transfer_operator.cpp
-    test_refinement_config.cpp
-    test_level_hierarchy.cpp
-    test_moment_boundaries.cpp
-    test_moment_pressure_outlet.cpp
-    test_moment_block_assembly.cpp
-    test_domain_geometry.cpp
-    test_ibm_fsi.cpp
-    test_octree_forest.cpp
-    test_regrid_pipeline.cpp
-    test_preprocessing_blocks.cpp
-    test_mpi_failure_propagation.cpp
-    test_cut_link_plan.cpp
-    test_domain_scalability.cpp
-    test_face_direction.cpp
-    test_moment_config_validation.cpp
-    test_moment_sgs_assembly.cpp
-    test_moment_les.cpp
-    test_grid_validation.cpp
-    test_moment_gpu_parity.cpp
-    test_geometry_builder.cpp
-    test_config_schema.cpp
-    test_pdf_collision_operator.cpp
-    test_pdf_stability.cpp
-    test_pdf_single_buffer_pipeline.cpp
-    test_state_layer_conformance.cpp
-    test_boundary_condition.cpp
-    test_boundary_spec.cpp
-    test_wall_periodic_neighbour.cpp
-    test_initial_conditions.cpp
-    test_thermal_convection.cpp
-    test_convergence_monitor.cpp
-    communication/test_domain_decomposer.cpp
-    communication/test_global_reduce.cpp
-    communication/test_halo_tag_codec.cpp
-    communication/test_block_halo_plan.cpp
-    communication/test_halo_message_stats.cpp
-    communication/test_moment_mpi_halo.cpp
-    dynamics/capability_table_test.cpp
-    dynamics/capability_matrix_test.cpp
-    dynamics/physics_config_test.cpp
-    dynamics/isothermal_physics_config_test.cpp
-    dynamics/rules_bgk_test.cpp
-    dynamics/rules_central_moment_test.cpp
-    dynamics/rules_cumulant_test.cpp
-    dynamics/force_rule_test.cpp
-    dynamics/force_momentum_test.cpp
-    dynamics/trt_viscosity_test.cpp
-    dynamics/trt_equivalence_test.cpp
-    dynamics/cross_representation_bgk_test.cpp
-    dynamics/cross_representation_rules_test.cpp
-    dynamics/stage3_acceptance_test.cpp
-    dynamics/relaxation_kernel_equivalence_test.cpp
-    dynamics/thermal_kernel_test.cpp
-)
+include(GoogleTest)
 
-# 测试翻译单元的大部分编译时间花在重复解析同一批公共头上；预编译项目对外总头、
-# 总头未覆盖到的公共几何/动力学头以及 gtest，让每个测试源文件只承担自身测试
-# 代码的编译。该目标只含 CXX 源文件，CUDA 构建下的 .cu 不在其中。
-# gtest 必须排在最后：assertor.h 也定义了同名的三参数 ASSERT_EQ/ASSERT_NE 等宏，
-# 让 gtest 的定义最终生效，测试源文件里的断言才按 gtest 语义展开。
-target_precompile_headers(opencal_tests PRIVATE
+# PCH 顺序固定：项目头在前，gtest 最后，确保 assertor 的 ASSERT_* 宏被 gtest
+# 的同名宏覆盖。所有测试目标都走同一份 PCH，不再有按文件跳过 PCH 的例外。
+set(OPENCAL_TEST_PCH
     <OpenCAL/OpenCAL.hpp>
     <OpenCAL/domain/block_id.hpp>
     <OpenCAL/domain/block_transform.hpp>
@@ -114,86 +19,211 @@ target_precompile_headers(opencal_tests PRIVATE
     <gtest/gtest.h>
 )
 
-# 这些测试先包含项目头（assertor 定义了同名 ASSERT_* 宏），再 #undef 并重新
-# 包含 gtest.h 取得 gtest 版断言；预编译头已包含过 gtest.h，重复包含会因
-# 头文件守卫变成空操作，断言宏会丢失，因此这些源文件跳过预编译头。
-set_source_files_properties(
-    test_domain_geometry.cpp
-    test_ibm_fsi.cpp
-    test_octree_forest.cpp
-    test_regrid_pipeline.cpp
-    test_preprocessing_blocks.cpp
-    test_cut_link_plan.cpp
-    test_domain_scalability.cpp
-    test_grid_validation.cpp
-    communication/test_domain_decomposer.cpp
-    communication/test_halo_tag_codec.cpp
-    communication/test_block_halo_plan.cpp
-    communication/test_halo_message_stats.cpp
-    communication/test_moment_mpi_halo.cpp
-    PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+function(opencal_add_test_target target label)
+    cmake_parse_arguments(ARG "CUDA_ONLY;EXCLUDE_FROM_ALL" "TEST_FILTER" "SOURCES" ${ARGN})
+    if(ARG_CUDA_ONLY AND NOT OPENCAL_ENABLE_CUDA)
+        return()
+    endif()
+    add_executable(${target} ${ARG_SOURCES})
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+    target_compile_definitions(${target} PRIVATE OPENCAL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    if(OPENCAL_ENABLE_CUDA)
+        target_link_libraries(${target} PRIVATE OpenCAL_Cuda gtest_main yaml-cpp)
+    else()
+        target_link_libraries(${target} PRIVATE OpenCAL++ gtest_main yaml-cpp)
+    endif()
+    if(MSVC)
+        # 测试代码只需要验证行为，不参与发布性能；/O1 显著缩短模板密集测试的编译
+        # 时间（验收指标：unit 目标全量编译 CPU 秒 <= 700），同时保留基本优化以
+        # 使断言与辅助计算足够快。库本身仍按 Release /O2 编译。
+        target_compile_options(${target} PRIVATE /O1)
+    endif()
+    target_precompile_headers(${target} PRIVATE ${OPENCAL_TEST_PCH})
+    if(ARG_EXCLUDE_FROM_ALL)
+        set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    else()
+        if(ARG_TEST_FILTER)
+            gtest_discover_tests(${target} TEST_FILTER "${ARG_TEST_FILTER}"
+                                 PROPERTIES TIMEOUT 120 LABELS "${label}")
+        else()
+            gtest_discover_tests(${target} PROPERTIES TIMEOUT 120 LABELS "${label}")
+        endif()
+    endif()
+endfunction()
+
+# 细粒度单测：无完整 Simulation、无真实 MPI 通信的组件级测试。
+opencal_add_test_target(opencal_tests_unit unit
+    SOURCES
+    unit/boundaries/test_boundary_condition.cpp
+    unit/boundaries/test_boundary_spec.cpp
+    unit/boundaries/test_moment_boundaries.cpp
+    unit/boundaries/test_moment_boundary_groups.cpp
+    unit/boundaries/test_wall_periodic_neighbour.cpp
+    unit/communication/test_block_halo_plan.cpp
+    unit/communication/test_domain_decomposer.cpp
+    unit/communication/test_global_reduce.cpp
+    unit/communication/test_halo_message_stats.cpp
+    unit/communication/test_halo_tag_codec.cpp
+    unit/core/test_compile_time_contracts.cpp
+    unit/core/test_face_direction.cpp
+    unit/core/test_index_lists.cpp
+    unit/core/test_moment_storage.cpp
+    unit/core/test_storage_precision.cpp
+    unit/domain/test_block.cpp
+    unit/domain/test_cut_link_index.cpp
+    unit/domain/test_cut_link_plan.cpp
+    unit/domain/test_domain_geometry.cpp
+    unit/domain/test_domain_scalability.cpp
+    unit/domain/test_force_accumulator.cpp
+    unit/domain/test_force_snapshot.cpp
+    unit/domain/test_geometry_builder.cpp
+    unit/domain/test_grid_validation.cpp
+    unit/domain/test_initial_conditions.cpp
+    unit/domain/test_link_patch_consistency.cpp
+    unit/domain/test_octree_forest.cpp
+    unit/domain/test_preprocessing_blocks.cpp
+    unit/dynamics/test_capability_matrix.cpp
+    unit/dynamics/test_capability_table.cpp
+    unit/dynamics/test_cross_representation_bgk.cpp
+    unit/dynamics/test_cross_representation_rules.cpp
+    unit/dynamics/test_force_momentum.cpp
+    unit/dynamics/test_force_rule.cpp
+    unit/dynamics/test_isothermal_physics_config.cpp
+    unit/dynamics/test_material_property.cpp
+    unit/dynamics/test_model_definition.cpp
+    unit/dynamics/test_moment_collision.cpp
+    unit/dynamics/test_moment_kernel.cpp
+    unit/dynamics/test_moment_les.cpp
+    unit/dynamics/test_moment_transform.cpp
+    unit/dynamics/test_physics_config.cpp
+    unit/dynamics/test_relaxation_kernel_equivalence.cpp
+    unit/dynamics/test_rules_bgk.cpp
+    unit/dynamics/test_rules_central_moment.cpp
+    unit/dynamics/test_rules_cumulant.cpp
+    unit/dynamics/test_stage3_acceptance.cpp
+    unit/dynamics/test_thermal_kernel.cpp
+    unit/dynamics/test_trt_equivalence.cpp
+    unit/io/test_async_export.cpp
+    unit/io/test_checkpoint_moment_legacy.cpp
+    unit/io/test_checkpoint_pdf_formats.cpp
+    unit/io/test_checkpoint_snapshot_lifecycle.cpp
+    unit/io/test_checkpoint_snapshot_validation.cpp
+    unit/io/test_csv_format.cpp
+    unit/io/test_export_sink.cpp
+    unit/io/test_halo_codec.cpp
+    unit/io/test_moment_io.cpp
+    unit/io/test_output_baseline.cpp
+    unit/io/test_output_naming_serial.cpp
+    unit/io/test_output_naming_snapshot_a.cpp
+    unit/io/test_output_naming_snapshot_b.cpp
+    unit/observers/test_convergence_monitor.cpp
+    unit/observers/test_cutting_plane_flow_rate.cpp
+    unit/observers/test_driver_observer_gating.cpp
+    unit/observers/test_macro_observation_services.cpp
+    unit/observers/test_observer_probe_geometry.cpp
+    unit/observers/test_sampling_targets.cpp
+    unit/observers/test_time_averaged_field.cpp
+    unit/pipeline/test_channel_registry.cpp
+    unit/pipeline/test_config_schema.cpp
+    unit/pipeline/test_coupling_dag.cpp
+    unit/pipeline/test_grid_transfer_operator.cpp
+    unit/pipeline/test_moment_block_assembly.cpp
+    unit/pipeline/test_moment_halo_pack.cpp
+    unit/pipeline/test_moment_scheme.cpp
+    unit/pipeline/test_pdf_collision_operator.cpp
+    unit/pipeline/test_pdf_single_buffer_pipeline.cpp
+    unit/pipeline/test_pdf_stability.cpp
+    unit/pipeline/test_scheme_factory.cpp
+    unit/pipeline/test_state_layer_conformance.cpp
+    unit/pipeline/test_step_schedule.cpp
+    unit/repo/test_install_headers.cpp
+    TEST_FILTER "-GlobalReduce.PackedSumCrossesRanks:GlobalReduce.PackedMaxCrossesRanks:GlobalReduce.PackedSumIsIndependentOfValueCount:MpiStability.NonCheckStepFailureWaitsForCollectiveCheck:MpiStability.IntervalAtMostOneReducesEveryStep:MpiStability.RestoreClearsPendingErrorMask:MpiStability.FlushPendingFailureReportsStabilityFailure:MpiStability.RestoreResetsCheckCadence"
 )
 
+
+# 装配级集成测试：通过 Simulation::init / Driver 运行完整算例。
+opencal_add_test_target(opencal_tests_simulation simulation
+    SOURCES
+    integration/ibm/test_ibm_fsi.cpp
+    integration/observers/test_observer_audit.cpp
+    integration/simulation/test_level_hierarchy.cpp
+    integration/simulation/test_moment_config_validation.cpp
+    integration/simulation/test_moment_pressure_outlet.cpp
+    integration/simulation/test_moment_sgs_assembly.cpp
+    integration/simulation/test_refinement_config.cpp
+    integration/simulation/test_regrid_pipeline.cpp
+    integration/simulation/test_run_status.cpp
+    integration/simulation/test_thermal_convection.cpp
+    TEST_FILTER "-MpiAmr.TwoLevelMultiRankMatchesLocalReference:MpiAmr.PartialRefinementMatchesLocalReference:MpiAmr.PartialRefinementMatchesSingleBlock:MpiAmr.InterfaceBufferScalesWithInterfaceArea:MpiRealFour.ThermalConvectionBuoyancyActiveAcrossBlocks:MpiRealFour.ThermalConvectionMomentBuoyancyActiveAcrossBlocks"
+)
+
+
+# MPI 测试：同时包含单进程可跑的 halo/编解码断言与需要 mpiexec 的跨 rank 套件。
+opencal_add_test_target(opencal_tests_mpi mpi
+    SOURCES
+    mpi/test_moment_halo_device.cpp
+    mpi/test_moment_halo_device_accessor.cpp
+    mpi/test_moment_halo_exchange_lifecycle.cpp
+    mpi/test_moment_halo_local.cpp
+    mpi/test_moment_halo_plan.cpp
+    mpi/test_moment_mpi_real_exchange.cpp
+    mpi/test_moment_mpi_symmetry.cpp
+    mpi/test_mpi_failure_propagation.cpp
+    mpi/test_rank_output_contracts.cpp
+    TEST_FILTER "-MpiSymmetry.HaloInitRejectsAsymmetricLayoutOnEveryRank:MpiSymmetry.HaloInitRejectsAsymmetricBoundaryAndTagFailuresOnEveryRank:MpiSymmetry.HaloKeyDigestMismatchFailsOnEveryRank:MpiSymmetry.HaloExchangeInitFailureAgreesAcrossRanks:MpiRealTwo.MomentPeriodicCrossRankAndLocalCopy:MpiRealTwo.PdfD2Q9CrossRank:MpiRealTwo.PdfD3Q19CrossRankAndLocalCopy:MpiRealFour.MomentPeriodicCorners:MpiRealFour.PdfD3Q19PeriodicCorners:MpiFailurePropagation.RankThrowsInStepAbortsJob:MpiRootOutput.*"
+)
+
+
+# GPU 测试仅在 CUDA 构建中存在，CPU 构建不再生成靠运行时 GTEST_SKIP 的占位用例。
+opencal_add_test_target(opencal_tests_gpu gpu CUDA_ONLY
+    SOURCES
+    gpu/test_gpu_fused_aa.cpp
+    gpu/test_gpu_halo_exchange.cpp
+    gpu/test_gpu_shan_chen.cpp
+    gpu/test_moment_gpu_parity.cpp
+    TEST_FILTER "-MpiGpuShanChen.TwoRankDropletMatchesCpuReference"
+)
+
+
+# 性能基准只手动运行，不注册到 ctest，也不设通过/失败判据。
 if(OPENCAL_ENABLE_CUDA)
-    target_link_libraries(opencal_tests
-        PRIVATE
-            OpenCAL_Cuda
-            gtest_main
-            yaml-cpp
+    add_executable(opencal_benchmarks EXCLUDE_FROM_ALL
+        benchmarks/throughput_baseline.cpp
+        benchmarks/fused_aa_benchmark.cpp
     )
-else()
-    target_link_libraries(opencal_tests
-        PRIVATE
-            OpenCAL++
-            gtest_main
-            yaml-cpp
-    )
+    target_include_directories(opencal_benchmarks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+    target_compile_definitions(opencal_benchmarks PRIVATE OPENCAL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(opencal_benchmarks PRIVATE OpenCAL_Cuda gtest_main yaml-cpp)
 endif()
 
-# 集成测试需要知道项目根目录以查找 YAML 配置文件
-target_compile_definitions(opencal_tests
-    PRIVATE
-        OPENCAL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-)
-
-include(GoogleTest)
-# 单个 gtest 用例的上界：异步/组屏障用例里死锁时按失败退出，而不是把 CI 挂死。
-gtest_discover_tests(opencal_tests PROPERTIES TIMEOUT 120)
-
 # 真实多进程 MPI 用例：单进程 ctest 下这些用例自身 GTEST_SKIP，只有通过
-# mpiexec 启动时才执行跨 rank 对称失败与集合归约断言。超时属性防止某 rank
-# 提前退出时其余 rank 卡在集合通信上把 CI 挂死。
+# mpiexec 启动时才执行跨 rank 对称失败与集合归约断言。
 if(OPENCAL_ENABLE_MPI)
     if(NOT MPIEXEC_EXECUTABLE)
         find_program(MPIEXEC_EXECUTABLE NAMES mpiexec mpirun)
     endif()
     if(MPIEXEC_EXECUTABLE)
-        foreach(mpi_case
-                "GlobalReduce.*"
-                "MpiSymmetry.*"
-                "MpiRealTwo.*"
-                "MpiStability.*"
-                "MpiAmr.*"
-                "MpiGpuShanChen.*")
-            string(REPLACE "*" "" mpi_case_name "${mpi_case}")
-            string(REPLACE "." "_" mpi_case_name "${mpi_case_name}")
+        function(opencal_add_mpi_launch test_name target ranks filter)
             add_test(
-                NAME MpiLaunch.${mpi_case_name}
-                COMMAND ${MPIEXEC_EXECUTABLE} -n 2
-                        $<TARGET_FILE:opencal_tests>
-                        --gtest_filter=${mpi_case}
+                NAME ${test_name}
+                COMMAND ${MPIEXEC_EXECUTABLE} -n ${ranks}
+                        $<TARGET_FILE:${target}>
+                        --gtest_filter=${filter}
                         --gtest_color=no)
-            set_tests_properties(MpiLaunch.${mpi_case_name}
-                PROPERTIES TIMEOUT 120 PROCESSORS 2)
-        endforeach()
-        add_test(
-            NAME MpiLaunch.MpiRealFour
-            COMMAND ${MPIEXEC_EXECUTABLE} -n 4
-                    $<TARGET_FILE:opencal_tests>
-                    --gtest_filter=MpiRealFour.*
-                    --gtest_color=no)
-        set_tests_properties(MpiLaunch.MpiRealFour
-            PROPERTIES TIMEOUT 120 PROCESSORS 4)
+            set_tests_properties(${test_name}
+                PROPERTIES TIMEOUT 120 PROCESSORS ${ranks} LABELS mpi)
+        endfunction()
+        opencal_add_mpi_launch(MpiLaunch.unit_global_reduce opencal_tests_unit 2 "GlobalReduce.*")
+        opencal_add_mpi_launch(MpiLaunch.unit_stability opencal_tests_unit 2 "MpiStability.*")
+        opencal_add_mpi_launch(MpiLaunch.mpi_symmetry opencal_tests_mpi 2 "MpiSymmetry.*")
+        opencal_add_mpi_launch(MpiLaunch.mpi_real_two opencal_tests_mpi 2 "MpiRealTwo.*")
+        opencal_add_mpi_launch(MpiLaunch.mpi_real_four opencal_tests_mpi 4 "MpiRealFour.*")
+        opencal_add_mpi_launch(MpiLaunch.mpi_root_output opencal_tests_mpi 2 "MpiRootOutput.*")
+        opencal_add_mpi_launch(MpiLaunch.simulation_amr opencal_tests_simulation 2 "MpiAmr.*")
+        opencal_add_mpi_launch(MpiLaunch.simulation_real_four opencal_tests_simulation 4 "MpiRealFour.*")
+        if(TARGET opencal_tests_gpu)
+            opencal_add_mpi_launch(MpiLaunch.gpu_shan_chen opencal_tests_gpu 2 "MpiGpuShanChen.*")
+        endif()
     endif()
 endif()
 
@@ -211,6 +241,10 @@ if(Python3_Interpreter_FOUND)
         NAME RepresentationBranchGate
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/tools/check_representation_branches.py)
+    add_test(
+        NAME TestQualityGate
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tools/check_test_quality.py)
     if(OPENCAL_ENABLE_MPI AND MPIEXEC_EXECUTABLE)
         add_test(
             NAME CutLinkGeometryParity
@@ -219,15 +253,15 @@ if(Python3_Interpreter_FOUND)
                     $<TARGET_FILE:opencal_examples>
                     ${MPIEXEC_EXECUTABLE})
         set_tests_properties(CutLinkGeometryParity
-            PROPERTIES TIMEOUT 300)
+            PROPERTIES TIMEOUT 300 LABELS mpi)
         add_test(
             NAME MpiFailurePropagation
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_SOURCE_DIR}/tests/verify_mpi_failure_propagation.py
-                    $<TARGET_FILE:opencal_tests>
+                    $<TARGET_FILE:opencal_tests_mpi>
                     ${MPIEXEC_EXECUTABLE})
         set_tests_properties(MpiFailurePropagation
-            PROPERTIES TIMEOUT 120)
+            PROPERTIES TIMEOUT 120 LABELS mpi)
     endif()
 else()
     message(STATUS "Python 3 not found; skipping the optional geometry layer dependency gate")

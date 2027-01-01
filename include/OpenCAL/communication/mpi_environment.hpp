@@ -38,6 +38,33 @@ namespace opencal::communication
         {
             return rank_;
         }
+        /// RAII 布局覆盖：在作用域内改写本进程观测到的 rank/size/enabled，
+        /// 析构恢复进入前状态。用于单进程显式驱动分解路径（等价于真实 MPI
+        /// 布局）以及嵌入调用；全局状态必须成对恢复，不跨作用域泄漏。
+        class LayoutScope
+        {
+          public:
+            LayoutScope(int rank, int size, bool enabled)
+                : previous_rank_(MpiGuard::instance().rank_),
+                  previous_size_(MpiGuard::instance().size_),
+                  previous_enabled_(MpiGuard::instance().enabled_)
+            {
+                MpiGuard::instance().set(rank, size, enabled);
+            }
+            ~LayoutScope()
+            {
+                MpiGuard::instance().set(previous_rank_, previous_size_, previous_enabled_);
+            }
+            LayoutScope(const LayoutScope &) = delete;
+            LayoutScope &operator=(const LayoutScope &) = delete;
+
+          private:
+            int previous_rank_;
+            int previous_size_;
+            bool previous_enabled_;
+        };
+
+
         int size() const
         {
             return size_;
@@ -49,9 +76,6 @@ namespace opencal::communication
 
       private:
         friend class MpiEnvironment;
-        /// 单测要观察「多 rank 才有」的输出布局，但测试进程没有 MPI 环境；
-        /// 只允许测试改写本进程的观测值，不涉及 MPI 生命周期。
-        friend struct MpiGuardTestAccess;
         MpiGuard() = default;
 
         void set(int r, int s, bool e)

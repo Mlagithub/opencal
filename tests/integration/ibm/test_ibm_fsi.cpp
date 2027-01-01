@@ -137,9 +137,12 @@ namespace
             const double sum_force_x = std::accumulate(force_x.begin(), force_x.end(), 0.0);
             EXPECT_NEAR(sum_force_x, -wrench.force[0], 1e-12);
         }
-        // Motion reverses sign at t=0 (u=+amp) vs t=10 (u=-amp), so drag reverses sign.
+        // Motion reverses sign at t=0 (u=+amp) vs t=10 (u=-amp) with the same
+        // centre position, so drag must reverse sign and keep the same magnitude.
         EXPECT_LT(fx_history[0], 0.0);
         EXPECT_GT(fx_history[10], 0.0);
+        const double drag_scale = std::max(std::abs(fx_history[0]), std::abs(fx_history[10]));
+        EXPECT_NEAR(fx_history[0] + fx_history[10], 0.0, 0.1 * drag_scale);
     }
 
 #ifdef OPENCAL_ENABLE_CUDA
@@ -337,6 +340,33 @@ namespace
         // Drag force exerted by fluid moving +x on stationary marker is +x.
         EXPECT_GT(sweep.last_wrench().force[0], 0.0);
 
+        // 反向来流下同一几何的阻力应严格反向同幅：线性多直接力在无穷迭代
+        // 下无方向偏置，用它给出与绝对尺度无关的定量判据。
+        std::vector<opencal::core::real_t> ux_rev(n, -opencal::core::real_t(0.05));
+        std::vector<opencal::core::real_t> force_x_rev(n, 0.0);
+        opencal::dynamics::ibm::LagrangianMarkerCloud cloud_rev;
+        cloud_rev.add_marker(m);
+        opencal::domain::DynamicCellMask mask_rev(nx, ny, 1, /*allocate_sdf=*/true);
+        opencal::dynamics::ibm::IbmSweep sweep_rev(cloud_rev, 2, nx, ny, 1, rho.data(),
+                                                   ux_rev.data(), uy.data(), nullptr,
+                                                   force_x_rev.data(), force_y.data(), nullptr,
+                                                   1.0, 3);
+        sweep_rev.set_kinematics(
+            [](std::uint64_t step)
+            {
+                opencal::dynamics::ibm::RigidBodyKinematics kin{};
+                kin.center = {10.0 + 0.5 * static_cast<opencal::core::real_t>(step), 10.0, 0.0};
+                kin.linear_velocity = {0.0, 0.0, 0.0};
+                return kin;
+            });
+        sweep_rev.set_dynamic_mask(
+            &mask_rev, [](opencal::core::real_t x, opencal::core::real_t y,
+                          opencal::core::real_t) { return std::hypot(x - 10.0, y - 10.0) - 2.0; });
+        sweep_rev.execute(ctx);
+        EXPECT_LT(sweep_rev.last_wrench().force[0], 0.0);
+        EXPECT_NEAR(sweep_rev.last_wrench().force[0], -sweep.last_wrench().force[0],
+                    1e-6 * std::abs(sweep.last_wrench().force[0]));
+
         ctx.step = 1;
         sweep.execute(ctx);
         EXPECT_NEAR(cloud.markers()[0].position[0], 10.5, 1e-12);
@@ -386,6 +416,7 @@ namespace
                 return kin;
             });
 
+        double first_delta_v = 0.0;
         double last_delta_v = 1e9;
         for (std::uint64_t step = 0; step < 30; ++step)
         {
@@ -403,6 +434,8 @@ namespace
                 EXPECT_GE(f_hydro_y, 0.0);
             const double new_vy = vy + dt * (f_hydro_y + gravity_buoyancy_y) / mass;
             last_delta_v = std::abs(new_vy - vy);
+            if (step == 0)
+                first_delta_v = last_delta_v;
             vy = new_vy;
             cy += dt * vy;
             const double speed = std::abs(vy);
@@ -414,6 +447,9 @@ namespace
         EXPECT_LT(cy, 24.0);
         EXPECT_LT(vy, 0.0);
         EXPECT_LT(last_delta_v, std::abs(gravity_buoyancy_y) / mass);
+        // SMOKE（趋势判据）：终态加速度相对自由落体首步衰减到 50% 以下，
+        // 量化阻力随时间积累的收敛；绝对阻力值不在本用例断言。
+        EXPECT_LT(last_delta_v, 0.5 * first_delta_v);
     }
 
     TEST(ImmersedBodyPipeline, PdfChannelCylinderProducesDragAndPerturbsFlow)
@@ -477,9 +513,12 @@ Zones:
         ASSERT_EQ(sim.run_to(12), opencal::RunStatus::Completed);
 
         // Flow in +x past a fixed cylinder must produce +x hydrodynamic drag.
+        // 基准值来自本用例在双精度参考实现的记录（12 步，D=6 格，u=0.05），
+        // 20% 容差用于捕捉组装修复与力投影回归；符号与有限性另行检查。
         const auto wrench = sweep->last_wrench();
-        EXPECT_GT(wrench.force[0], 0.0);
         EXPECT_TRUE(std::isfinite(wrench.force[0]));
+        constexpr double kReferenceDrag = 0.1975;
+        EXPECT_NEAR(wrench.force[0], kReferenceDrag, 0.2 * kReferenceDrag);
 
         // The body force must reach the PDF collision: the flow field around the
         // cylinder is no longer the uniform inlet state.
@@ -492,7 +531,7 @@ Zones:
             for (opencal::core::Index x = 10; x <= 22; ++x)
                 max_deviation = std::max(
                     max_deviation, std::abs(static_cast<double>(macro.ux(x + 32 * y)) - 0.05));
-        EXPECT_GT(max_deviation, 1e-4);
+        EXPECT_GT(max_deviation, 1e-3) << "cylinder blockage must perturb the flow field";
 
         sim.finalize();
         std::error_code ec;
@@ -617,9 +656,12 @@ Zones:
             force_x_min = std::min(force_x_min, force_x);
             force_x_max = std::max(force_x_max, force_x);
         }
-        // Drag oscillates and reverses sign as the cylinder velocity reverses.
+        // Drag oscillates and reverses sign as the cylinder velocity reverses;
+        // 两个周期内正负峰值应同量级（相位反演对称）。
         EXPECT_LT(force_x_min, 0.0);
         EXPECT_GT(force_x_max, 0.0);
+        const double peak = std::max(std::abs(force_x_min), std::abs(force_x_max));
+        EXPECT_LT(std::abs(force_x_min + force_x_max), 0.35 * peak);
         sim.finalize();
     }
 
@@ -655,6 +697,7 @@ Zones:
                 return kin;
             });
 
+        double first_dv = 0.0;
         double last_dv = 1e9;
         double previous_speed = 0.0;
         for (int step = 0; step < 30; ++step)
@@ -663,6 +706,8 @@ Zones:
             const double force_y = static_cast<double>(sweep->last_wrench().force[1]);
             const double new_vy = vy + (force_y + kBuoyancy) / kMass;
             last_dv = std::abs(new_vy - vy);
+            if (step == 0)
+                first_dv = last_dv;
             vy = new_vy;
             cy += vy;
             const double speed = std::abs(vy);
@@ -672,6 +717,8 @@ Zones:
         EXPECT_LT(cy, 20.0);
         EXPECT_LT(vy, 0.0);
         EXPECT_LT(last_dv, std::abs(kBuoyancy) / kMass);
+        // SMOKE（趋势判据）：阻力建立后加速度相对首步降到 50% 以下。
+        EXPECT_LT(last_dv, 0.5 * first_dv);
         sim.finalize();
     }
 
@@ -699,8 +746,10 @@ Zones:
 
         ASSERT_EQ(sim.run_to(12), opencal::RunStatus::Completed);
         const auto wrench = sweep->last_wrench();
-        EXPECT_GT(wrench.force[0], 0.0);
         EXPECT_TRUE(std::isfinite(wrench.force[0]));
+        // 与 PDF 路径同几何/同步数：基准值 0.1975，力矩表示实测应在 20% 内。
+        constexpr double kReferenceDrag = 0.1975;
+        EXPECT_NEAR(wrench.force[0], kReferenceDrag, 0.2 * kReferenceDrag);
 
         sim.assembly().scheme->sync_host_state();
         auto &block = sim.assembly().blocks.front();

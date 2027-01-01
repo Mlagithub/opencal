@@ -13,13 +13,6 @@
 #include <numeric>
 #include <vector>
 
-#undef ASSERT_EQ
-#undef ASSERT_NE
-#undef ASSERT_LT
-#undef ASSERT_LE
-#undef ASSERT_GT
-#undef ASSERT_GE
-#undef ASSERT_NEAR
 
 #include <gtest/gtest.h>
 

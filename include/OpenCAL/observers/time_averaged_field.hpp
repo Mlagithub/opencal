@@ -54,6 +54,24 @@ namespace opencal::observers
             return sample_count_;
         }
 
+        /// 程序化配置：直接注入采样目标与前缀，跳过 YAML 与装配阶段。
+        /// 目标里的节点表与宏观入口由调用方准备，累加器按目标外接盒分配。
+        void configure_direct(std::vector<SampleTarget> targets, std::string prefix);
+
+        /// 用装配拓扑推导输出命名与块号；可重复调用刷新布局。
+        void configure_output_layout(const SimulationAssembly &sim,
+                                     const IObservationServices &services);
+
+        std::size_t output_block_count() const
+        {
+            return accumulators_.size();
+        }
+
+        std::string output_file_name(std::size_t index, const char *name) const
+        {
+            return block_file(index, name);
+        }
+
       protected:
         std::vector<core::real_t> compute(core::Index step, int /*parity*/) const override;
 
@@ -67,10 +85,6 @@ namespace opencal::observers
         };
 
         void allocate_accumulators();
-
-        /// 采样目标与输出身份的同一次推导：块号与多块标记只能来自这里。
-        void configure_output_layout(const SimulationAssembly &sim,
-                                     const IObservationServices &services);
 
         /// 每块一个文件；块号是否进入文件名由分解拓扑决定，单块运行保持既有布局。
         std::string block_file(std::size_t index, const char *name) const;
@@ -91,9 +105,6 @@ namespace opencal::observers
         /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
         mutable std::optional<core::Index> warned_step_;
         bool finalized_ = false;
-
-        /// 单测要直接驱动统计核心：configure 需要整套装配，而这里要验证的只是公式。
-        friend class TimeAveragedFieldTestAccess;
     };
 
 } // namespace opencal::observers

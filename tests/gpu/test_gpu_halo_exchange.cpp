@@ -16,11 +16,13 @@
 #include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 #include <OpenCAL/scheme/moment_scheme.hpp>
 
 #include <gtest/gtest.h>
+
+#include "temp_dir.hpp"
 
 #ifdef OPENCAL_ENABLE_CUDA
 
@@ -955,8 +957,7 @@ Zones:
             if (!has_cuda_device())
                 GTEST_SKIP() << "no CUDA device is available";
 
-            const auto root = std::filesystem::temp_directory_path() / "opencal_t12_gpu_reset";
-            std::filesystem::create_directories(root);
+            const auto root = opencal::test_support::make_unique_dir("gpu_reset");
             const auto config_path = root / "case.yaml";
             {
                 std::ofstream(config_path, std::ios::binary | std::ios::trunc)
@@ -1012,12 +1013,5 @@ Zones:
         }
     } // namespace
 } // namespace opencal
-
-#else
-
-TEST(GpuHaloExchange, RequiresCudaBuild)
-{
-    GTEST_SKIP() << "CUDA backend is not compiled in";
-}
 
 #endif // OPENCAL_ENABLE_CUDA

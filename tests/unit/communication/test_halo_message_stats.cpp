@@ -12,15 +12,8 @@
 #include <OpenCAL/pipeline/moment_block.hpp>
 #include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
 #include <OpenCAL/pipeline/pdf/mpi_halo_exchange.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 
-#undef ASSERT_EQ
-#undef ASSERT_NE
-#undef ASSERT_LT
-#undef ASSERT_LE
-#undef ASSERT_GT
-#undef ASSERT_GE
-#undef ASSERT_NEAR
 
 #include <gtest/gtest.h>
 

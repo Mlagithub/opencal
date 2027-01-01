@@ -1,5 +1,5 @@
 #include <OpenCAL/interfaces/IStepScheme.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 #include <OpenCAL/pipeline/tile_scheduler.hpp>
 #include <OpenCAL/scheme/pdf_scheme.hpp>
 

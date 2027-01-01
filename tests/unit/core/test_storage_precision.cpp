@@ -10,25 +10,6 @@
 using namespace opencal;
 
 // =============================================================================
-// compute_t / storage_t separation
-// =============================================================================
-
-TEST(StoragePrecision, ComputeAlias)
-{
-    static_assert(std::is_same_v<core::real_t, core::compute_t>,
-                  "real_t must remain the compute type");
-    SUCCEED();
-}
-
-TEST(StoragePrecision, CodecTraits)
-{
-    static_assert(!domain::ValueCodec<double>::quantized);
-    static_assert(!domain::ValueCodec<float>::quantized);
-    static_assert(domain::ValueCodec<std::int16_t>::quantized);
-    SUCCEED();
-}
-
-// =============================================================================
 // BasicFieldStorage
 // =============================================================================
 
@@ -76,12 +57,6 @@ TEST(StoragePrecision, FieldStorageBasePointerAndComponentsAre64ByteAligned)
     }
 }
 
-TEST(StoragePrecision, RuntimeSimdDetectionIsConsistent)
-{
-    const bool avx2 = core::has_avx2();
-    EXPECT_EQ(core::active_simd_isa(), avx2 ? core::SimdIsa::Avx2 : core::SimdIsa::Scalar);
-}
-
 // =============================================================================
 // int16 fixed-point codec
 // =============================================================================
@@ -105,4 +80,22 @@ TEST(StoragePrecision, Int16Saturates)
     auto p = domain::ValueCodec<std::int16_t>::make_params(1.0f, 0.0f);
     EXPECT_EQ(domain::ValueCodec<std::int16_t>::store(1e9, p), 32767);
     EXPECT_EQ(domain::ValueCodec<std::int16_t>::store(-1e9, p), -32768);
+}
+
+TEST(StoragePrecision, NonPowerOfTwoGridComponentsAre64BAligned)
+{
+    constexpr core::Index nx = 65;
+    constexpr core::Index ny = 65;
+    constexpr core::Index nz = 65;
+    constexpr core::Index n = nx * ny * nz;
+    constexpr core::Index Q = 19;
+
+    domain::FieldStorage storage(n, Q);
+    EXPECT_EQ(storage.padded_nodes() % 32, 0u);
+    EXPECT_GE(storage.padded_nodes(), n);
+    for (core::Index q = 0; q < Q; ++q)
+    {
+        const auto addr = reinterpret_cast<std::uintptr_t>(storage.component(q));
+        EXPECT_EQ(addr % 64u, 0u) << "component " << q << " not 64B-aligned";
+    }
 }

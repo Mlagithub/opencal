@@ -24,7 +24,7 @@
 #include <OpenCAL/domain/domain_decomposer.hpp>
 #include <OpenCAL/domain/grid_geometry.hpp>
 #include <OpenCAL/pipeline/checkpoint.hpp>
-#include <OpenCAL/pipeline/driver.hpp>
+#include <OpenCAL/assembly/driver.hpp>
 #include <OpenCAL/pipeline/moment/moment_block_projector.hpp>
 #include <OpenCAL/pipeline/moment/moment_halo_exchange.hpp>
 #include <OpenCAL/pipeline/moment_block.hpp>
@@ -2153,49 +2153,6 @@ Zones: []
     TEST(MomentGpuParity, PipelineSaveCheckpointRestoresGpuMomentRun)
     {
         expect_explicit_checkpoint_roundtrip(/*via_pipeline=*/true, "pipeline");
-    }
-
-    // ============================================================================
-    //  基线吞吐：记录 MLUPS（不设门槛，S1 只建立读数）
-    // ============================================================================
-
-    TEST(MomentGpuParity, ReportsBaselineThroughput)
-    {
-        using Lattice = core::lattice::D3Q19;
-
-        constexpr int n = 128;
-        constexpr int steps = 20;
-
-        auto gpu = make_tgv<Lattice>(n, 3, /*use_simd=*/true);
-        std::string error;
-        if (!gpu->enable_gpu(error))
-            GTEST_SKIP() << error;
-
-        // 预热一次，避免把内核首次启动的开销算进读数。
-        step(*gpu);
-
-        const auto start = std::chrono::steady_clock::now();
-        run(*gpu, steps);
-        const auto stop = std::chrono::steady_clock::now();
-
-        const double seconds = std::chrono::duration<double>(stop - start).count();
-        const double nodes = static_cast<double>(n) * n * n * static_cast<double>(steps);
-        const double mlups = nodes / seconds / 1.0e6;
-
-        RecordProperty("mlups", static_cast<int>(mlups));
-        RecordProperty("seconds_per_step", seconds / steps);
-        std::printf("[moment-gpu] %d^3 D3Q19 order3 CentralMoment: %.3f ms/step, "
-                    "%.2f MLUPS (FP64)\n",
-                    n, seconds / steps * 1e3, mlups);
-
-        // 只要数字是有限正数就算记录成功；S1 没有吞吐门槛。
-        EXPECT_TRUE(std::isfinite(mlups));
-        EXPECT_GT(mlups, 0.0);
-
-        // 顺手确认这一步的产物是有限值（否则吞吐读数没有意义）。
-        gpu->sync_to_host();
-        auto view = gpu->current_view();
-        EXPECT_TRUE(std::isfinite(view.rho(0)));
     }
 
 } // namespace opencal

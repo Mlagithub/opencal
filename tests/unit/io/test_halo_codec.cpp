@@ -3,7 +3,7 @@
 #include <OpenCAL/core/lattice_defs.hpp>
 #include <OpenCAL/dynamics/equilibrium.hpp>
 #include <OpenCAL/pipeline/pdf/halo_pack_cpu.hpp>
-#include <OpenCAL/pipeline/simulation_assembly.hpp>
+#include <OpenCAL/assembly/simulation_assembly.hpp>
 
 #include <gtest/gtest.h>
 

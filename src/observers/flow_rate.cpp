@@ -54,6 +54,15 @@ namespace opencal::observers
         configure_csv(std::string(args.output_path), args.interval, {"mass_flow", "vol_flow"});
     }
 
+    void FlowRateObserver::configure_direct(std::vector<SampleTarget> targets,
+                                            core::Vector<core::real_t, 3> normal,
+                                            core::real_t face_area)
+    {
+        targets_ = std::move(targets);
+        normal_ = normal;
+        face_area_ = face_area;
+    }
+
     std::vector<core::real_t> FlowRateObserver::compute(core::Index step, int /*parity*/) const
     {
         // 每块只取一次宏观场；任一块拿不到就整次采样作废。只累加能拿到视图的

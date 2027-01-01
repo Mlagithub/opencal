@@ -13,6 +13,8 @@
 #include <OpenCAL/io/async_export.hpp>
 #include <OpenCAL/io/vtk_xml.hpp>
 #include <OpenCAL/observers/sampling.hpp>
+#include "sync_event.hpp"
+#include "temp_dir.hpp"
 
 #include <gtest/gtest.h>
 
@@ -38,10 +40,7 @@ namespace
 
     std::string make_temp_dir(const std::string &name)
     {
-        auto dir = std::filesystem::temp_directory_path() / ("opencal_async_" + name);
-        std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir);
-        return dir.string();
+        return opencal::test_support::make_unique_dir("async_" + name).string();
     }
 
     std::string read_file(const std::string &path)
@@ -340,45 +339,33 @@ namespace
     TEST(AsyncExportQueue, OrderedLaneRespectsTheUnifiedByteBudget)
     {
         const std::string dir = make_temp_dir("ordered_budget");
-        std::filesystem::create_directories(dir);
         const std::string path = dir + "/spectrum.csv";
 
         opencal::io::AsyncExportQueue queue(2, /*threshold_bytes=*/1,
                                             /*max_pending_bytes=*/4096);
-
-        // The first ordered task holds the ordered worker and occupies the
-        // whole budget.
-        std::mutex gate_mutex;
-        std::condition_variable gate;
-        bool released = false;
-        std::atomic<bool> started{false};
+        opencal::test_support::Latch gate;
+        opencal::test_support::SyncEvent started;
         queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 1,
                                  /*bytes=*/4096, path,
                                  [&]()
                                  {
-                                     {
-                                         std::unique_lock<std::mutex> lock(gate_mutex);
-                                         started = true;
-                                         gate.notify_all();
-                                         gate.wait(lock, [&] { return released; });
-                                     }
+                                     started.notify();
+                                     gate.wait();
                                      std::ofstream out(path, std::ios::app);
                                      out << "1\n";
                                      return static_cast<bool>(out);
                                  }));
-        {
-            std::unique_lock<std::mutex> lock(gate_mutex);
-            ASSERT_TRUE(
-                gate.wait_for(lock, std::chrono::seconds(10), [&] { return started.load(); }));
-        }
+        ASSERT_TRUE(started.wait_for());
 
-        // The second ordered task cannot run inline (that would reorder the
-        // file), so it must wait for budget headroom instead of growing the
-        // staging memory past the limit.
-        std::atomic<bool> second_submitted{false};
+        // The ordered lane owns the only ordered worker; with the whole budget
+        // occupied, the second ordered submit must block inside submit() rather
+        // than executing inline (which would reorder the file) or exceeding budget.
+        opencal::test_support::SyncEvent second_entered;
+        opencal::test_support::SyncEvent second_returned;
         std::thread submitter(
             [&]()
             {
+                second_entered.notify();
                 queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 2,
                                          /*bytes=*/4096, path,
                                          [path]()
@@ -387,20 +374,14 @@ namespace
                                              out << "2\n";
                                              return static_cast<bool>(out);
                                          }));
-                second_submitted = true;
+                second_returned.notify();
             });
-
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-        while (!second_submitted.load() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::yield();
-        EXPECT_FALSE(second_submitted.load());
+        ASSERT_TRUE(second_entered.wait_for());
+        EXPECT_FALSE(second_returned.wait_for(std::chrono::milliseconds(25)));
         EXPECT_LE(queue.pending_bytes(), 4096u);
 
-        {
-            std::lock_guard<std::mutex> lock(gate_mutex);
-            released = true;
-        }
-        gate.notify_all();
+        gate.release();
+        ASSERT_TRUE(second_returned.wait_for());
         submitter.join();
 
         EXPECT_EQ(queue.drain(), true);
@@ -415,46 +396,34 @@ namespace
     TEST(AsyncExportQueue, SingleThreadOrderedLaneHonoursBudgetWithoutDeadlock)
     {
         const std::string dir = make_temp_dir("ordered_budget_single");
-        std::filesystem::create_directories(dir);
         const std::string path = dir + "/spectrum.csv";
 
         // One worker serves the ordered lane; ordinary tasks fall back to the
-        // same FIFO.  A blocked first task must still let the queue finish
-        // once the gate opens, and the budget wait must not deadlock the
-        // submitting thread.
+        // same FIFO. A blocked first task must still let the queue finish once
+        // the gate opens, and the budget wait must not deadlock the caller.
         opencal::io::AsyncExportQueue queue(1, /*threshold_bytes=*/1,
                                             /*max_pending_bytes=*/2048);
 
-        std::mutex gate_mutex;
-        std::condition_variable gate;
-        bool released = false;
-        std::atomic<bool> started{false};
+        opencal::test_support::Latch gate;
+        opencal::test_support::SyncEvent started;
         queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 1,
                                  /*bytes=*/2048, path,
                                  [&]()
                                  {
-                                     {
-                                         std::unique_lock<std::mutex> lock(gate_mutex);
-                                         started = true;
-                                         gate.notify_all();
-                                         gate.wait(lock, [&] { return released; });
-                                     }
+                                     started.notify();
+                                     gate.wait();
                                      std::ofstream out(path, std::ios::app);
                                      out << "1\n";
                                      return static_cast<bool>(out);
                                  }));
-        {
-            std::unique_lock<std::mutex> lock(gate_mutex);
-            ASSERT_TRUE(
-                gate.wait_for(lock, std::chrono::seconds(10), [&] { return started.load(); }));
-        }
+        ASSERT_TRUE(started.wait_for());
 
-        // A second ordered task waits for budget; a third (ordinary) task is
-        // small enough to stay in the caller.
-        std::atomic<bool> second_submitted{false};
+        opencal::test_support::SyncEvent second_entered;
+        opencal::test_support::SyncEvent second_returned;
         std::thread submitter(
             [&]()
             {
+                second_entered.notify();
                 queue.submit(artifact_of(opencal::io::ArtifactClass::SpectrumAppend, 2,
                                          /*bytes=*/2048, path,
                                          [path]()
@@ -463,17 +432,13 @@ namespace
                                              out << "2\n";
                                              return static_cast<bool>(out);
                                          }));
-                second_submitted = true;
+                second_returned.notify();
             });
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-        while (!second_submitted.load() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::yield();
-        EXPECT_FALSE(second_submitted.load());
-        {
-            std::lock_guard<std::mutex> lock(gate_mutex);
-            released = true;
-        }
-        gate.notify_all();
+        ASSERT_TRUE(second_entered.wait_for());
+        EXPECT_FALSE(second_returned.wait_for(std::chrono::milliseconds(25)));
+
+        gate.release();
+        ASSERT_TRUE(second_returned.wait_for());
         submitter.join();
 
         EXPECT_TRUE(queue.drain());

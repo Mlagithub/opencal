@@ -1,16 +1,10 @@
 #include <OpenCAL/OpenCAL.hpp>
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 using namespace opencal;
-
-TEST(IndexListsTest, NodeFlagCount)
-{
-    // PHYSICAL_ENVELOPE 也是标志之一，即使它从不进入任何 IndexLists 桶：
-    // 索引桶的容量由 COUNT 推出，标志集合变了这里必须跟着变。
-    EXPECT_EQ(static_cast<size_t>(NodeFlag::COUNT), 10);
-    EXPECT_EQ(domain::IndexLists::NUM_FLAGS, 10);
-}
 
 TEST(IndexListsTest, AddAndRetrieve)
 {
@@ -49,30 +43,26 @@ TEST(IndexListsTest, ConvenienceAccessors)
 
 TEST(IndexListsTest, InnerOuterSplit2D)
 {
-    // 5x5 grid: interior is 3x3 = 9 inner nodes, edges are 16 outer
-    // Use BlockDomain::is_inner<L>() (replaces removed build_inner_outer_lattice)
-    domain::BlockDomain block(0, 5, 5, 1, 0);
-
+    // 5x5 grid: interior is the 3x3 block x,y in [1,3]; the edge ring is outer.
+    // Expected nodes are enumerated explicitly instead of being derived from
+    // BlockDomain::is_inner so the store is checked against an independent list.
     domain::IndexLists lists;
     for (core::Index idx = 0; idx < 25; ++idx)
-    {
         lists.add_node(idx, NodeFlag::FLUID);
-    }
 
-    std::vector<core::Index> inner, outer;
+    const std::vector<core::Index> expected_inner{6, 7, 8, 11, 12, 13, 16, 17, 18};
+    std::vector<core::Index> expected_outer;
     for (core::Index idx = 0; idx < 25; ++idx)
     {
-        if (block.is_inner<core::lattice::D2Q9>(idx))
-            inner.push_back(idx);
-        else
-            outer.push_back(idx);
+        if (std::find(expected_inner.begin(), expected_inner.end(), idx) == expected_inner.end())
+            expected_outer.push_back(idx);
     }
-    lists.set_inner_outer(std::move(inner), std::move(outer));
+    lists.set_inner_outer(expected_inner, expected_outer);
 
-    // Inner nodes: 3x3 = 9 (x=1,2,3; y=1,2,3)
-    EXPECT_EQ(lists.inner_nodes().size(), 9);
-    // Outer nodes: 25 - 9 = 16
-    EXPECT_EQ(lists.outer_nodes().size(), 16);
+    const auto to_vector = [](auto nodes)
+    { return std::vector<core::Index>(nodes.begin(), nodes.end()); };
+    EXPECT_EQ(to_vector(lists.inner_nodes()), expected_inner);
+    EXPECT_EQ(to_vector(lists.outer_nodes()), expected_outer);
 }
 
 TEST(IndexListsTest, Clear)

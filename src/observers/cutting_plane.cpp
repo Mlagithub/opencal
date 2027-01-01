@@ -38,6 +38,15 @@ namespace opencal::observers
         build_indices(extents[static_cast<std::size_t>(plane_axis_)]);
     }
 
+    void CuttingPlane::configure_direct(int axis, core::Index pos, core::Index axis_extent,
+                                        std::vector<SampleTarget> targets)
+    {
+        plane_axis_ = axis;
+        plane_pos_ = pos;
+        targets_ = std::move(targets);
+        build_indices(axis_extent);
+    }
+
     core::Index CuttingPlane::num_plane_nodes() const
     {
         core::Index n = 0;

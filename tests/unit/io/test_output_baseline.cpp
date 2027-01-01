@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "test_field_view.hpp"
+
 #ifdef _WIN32
 #include <process.h>
 #define OPENCAL_TEST_GETPID _getpid
@@ -34,6 +36,7 @@ namespace
     using opencal::core::real_t;
     using opencal::domain::AnyFieldView;
     using opencal::domain::MacroFieldView;
+    using opencal::test_support::make_macro_target;
 
     /// 记录的是 double 精度构建下的编码结果：Float64 数组按 8 字节大端写出。
     constexpr const char *kExpectedVtiSha256 =
@@ -317,57 +320,6 @@ namespace
 
 } // namespace
 
-namespace opencal::observers
-{
-
-    /// 绕过 configure（它需要整套装配），直接摆好状态驱动统计核心；与既有
-    /// 观测器单测保持同一份访问定义，使友元只服务这一个测试入口。
-    class TimeAveragedFieldTestAccess
-    {
-      public:
-        static void prime(TimeAveragedField &observer, MacroFieldView macro)
-        {
-            SampleTarget target;
-            target.grid_geometry =
-                std::make_shared<opencal::domain::GridGeometry>(macro.nx(), macro.ny(), macro.nz());
-            target.macro = [macro]() -> std::optional<MacroFieldView> { return macro; };
-            target.nodes = SamplingView().collect_inner_nodes(target);
-            observer.accumulators_.clear();
-            observer.accumulators_.push_back(TimeAveragedField::BlockAccumulator{});
-            observer.accumulators_.back().target = std::move(target);
-            observer.start_step_ = 0;
-            observer.allocate_accumulators();
-        }
-        static std::vector<real_t> sample(const TimeAveragedField &observer, Index step)
-        {
-            return observer.compute(step, 0);
-        }
-        static void set_prefix(TimeAveragedField &observer, const std::string &prefix)
-        {
-            observer.prefix_ = prefix;
-        }
-        static void set_nodes(TimeAveragedField &observer, std::vector<Index> nodes)
-        {
-            observer.accumulators_.front().target.nodes = std::move(nodes);
-        }
-        static void configure_layout(TimeAveragedField &observer,
-                                     const opencal::SimulationAssembly &sim)
-        {
-            static const opencal::observers::EmptyObservationServices services;
-            observer.configure_output_layout(sim, services);
-        }
-        static std::size_t block_count(const TimeAveragedField &observer)
-        {
-            return observer.accumulators_.size();
-        }
-        static std::string output_name(const TimeAveragedField &observer, std::size_t index,
-                                       const char *name)
-        {
-            return observer.block_file(index, name);
-        }
-    };
-
-} // namespace opencal::observers
 
 namespace
 {
@@ -392,11 +344,9 @@ namespace
         auto macro = view_of(field, NX, NY, NZ);
 
         opencal::observers::TimeAveragedField observer;
-        opencal::observers::TimeAveragedFieldTestAccess::prime(observer, macro);
-
         const auto dir = fresh_temp_dir("tavg_baseline");
-        opencal::observers::TimeAveragedFieldTestAccess::set_prefix(observer,
-                                                                    (dir / "t_").string());
+        auto target = make_macro_target(field, NX, NY, NZ);
+        observer.configure_direct({target}, (dir / "t_").string());
 
         for (int sample = 0; sample < 3; ++sample)
         {
@@ -408,8 +358,7 @@ namespace
                 field.uy[i] = mean_uy[i] + offset * delta_uy[i];
                 field.uz[i] = mean_uz[i] + offset * delta_uz[i];
             }
-            opencal::observers::TimeAveragedFieldTestAccess::sample(observer,
-                                                                    static_cast<Index>(sample));
+            observer.sample_values(static_cast<Index>(sample), 0);
         }
         ASSERT_TRUE(observer.sample_count() == 3u);
         observer.finalize();

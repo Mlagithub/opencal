@@ -71,6 +71,12 @@ namespace opencal::observers
             write_rows(step, parity);
         }
 
+        /// 计算某一步的采样值，不触碰输出文件；供程序化取数与单元测试使用。
+        std::vector<core::real_t> sample_values(core::Index step, int parity) const
+        {
+            return compute(step, parity);
+        }
+
         /// 收尾把攒在缓冲里的行刷出去。
         ///
         /// 正常的关闭靠 ofstream 的析构，但长跑算例被强杀时最后不到一批的行会

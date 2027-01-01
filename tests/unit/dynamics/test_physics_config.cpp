@@ -32,7 +32,7 @@
 #include <string>
 #include <vector>
 
-#include "../test_tolerances.hpp"
+#include "test_tolerances.hpp"
 
 namespace opencal
 {

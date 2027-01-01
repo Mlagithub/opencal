@@ -736,50 +736,65 @@ namespace opencal
             EXPECT_GT(d_both, 1e-10);
         }
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, BgkSmagorinskyD3Q19MatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q19>("D3Q19 BGK Smagorinsky order3", 8,
                                                              "BGK", SmagorinskySgs(0.17), 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, BgkWaleD3Q19MatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q19>("D3Q19 BGK Wale order3", 8, "BGK",
                                                              WaleSgs(0.5), 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, CentralMomentSmagorinskyD3Q19MatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q19>(
                 "D3Q19 CentralMoment Smagorinsky order3", 8, "CentralMoment", SmagorinskySgs(0.17),
                 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, CentralMomentWaleD3Q19MatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q19>("D3Q19 CentralMoment Wale order3", 8,
                                                              "CentralMoment", WaleSgs(0.5), 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, SmagorinskyD2Q9MatchesCpu)
         {
             expect_single_block_parity<core::lattice::D2Q9>("D2Q9 BGK Smagorinsky order3", 16,
                                                             "BGK", SmagorinskySgs(0.17), 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, WaleD3Q27CentralMomentMatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q27>("D3Q27 CentralMoment Wale order3", 8,
                                                              "CentralMoment", WaleSgs(0.5), 5);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, BodyForceWithSgsMatchesCpu)
         {
             expect_single_block_parity<core::lattice::D3Q19>(
                 "D3Q19 BGK Smagorinsky order3 + body force", 8, "BGK", SmagorinskySgs(0.2), 5,
                 {0.002, 0.0, 0.0});
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, MultiBlockSmagorinskyD3Q19MatchesCpu)
         {
             using Lattice = core::lattice::D3Q19;
@@ -799,7 +814,9 @@ namespace opencal
             std::printf("[les parity] D3Q19 [2,1,1] Smagorinsky: max|delta| = %.3e\n", diff);
             EXPECT_LT(diff, kTestTolerance);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, MultiBlockWaleD3Q27CentralMomentMatchesCpu)
         {
             using Lattice = core::lattice::D3Q27;
@@ -819,7 +836,9 @@ namespace opencal
             std::printf("[les parity] D3Q27 [2,2,2] Wale: max|delta| = %.3e\n", diff);
             EXPECT_LT(diff, kTestTolerance);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, MultiBlockSmagorinskyD2Q9MatchesCpu)
         {
             using Lattice = core::lattice::D2Q9;
@@ -839,7 +858,9 @@ namespace opencal
             std::printf("[les parity] D2Q9 [2,2,1] Smagorinsky: max|delta| = %.3e\n", diff);
             EXPECT_LT(diff, kTestTolerance);
         }
+#endif
 
+#ifdef OPENCAL_ENABLE_CUDA
         TEST(MomentLes, ZeroViscositySgsMatchesNoSgsOnDevice)
         {
             using Lattice = core::lattice::D3Q19;
@@ -863,6 +884,7 @@ namespace opencal
             EXPECT_TRUE(single_block_bitwise_equal(*gpu_base, *gpu_smag));
             EXPECT_TRUE(single_block_bitwise_equal(*gpu_base, *gpu_wale));
         }
+#endif
 
     } // namespace
 } // namespace opencal

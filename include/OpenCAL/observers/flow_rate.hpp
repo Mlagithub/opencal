@@ -26,6 +26,11 @@ namespace opencal::observers
 
         void configure_impl(const pipeline::ObserverFactoryArgs &args) override;
 
+        /// 程序化配置：直接给定采样目标、平面法向与面面积，跳过装配阶段。
+        void configure_direct(std::vector<SampleTarget> targets,
+                              core::Vector<core::real_t, 3> normal = {1, 0, 0},
+                              core::real_t face_area = 1.0);
+
       protected:
         std::vector<core::real_t> compute(core::Index /*step*/, int /*parity*/) const override;
 
@@ -35,9 +40,6 @@ namespace opencal::observers
         core::real_t face_area_ = 1.0;
         /// 上一次「块缺视图」告警的步号：同一步内多个块只提示一次。
         mutable std::optional<core::Index> warned_step_ = std::nullopt;
-
-        /// 单测要直接驱动切片采样核心：configure 需要整套装配。
-        friend class FlowRateTestAccess;
     };
 
 } // namespace opencal::observers

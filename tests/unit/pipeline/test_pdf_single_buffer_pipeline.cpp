@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+
 #ifdef OPENCAL_ENABLE_MPI
 #include <OpenCAL/communication/mpi_environment.hpp>
 #endif
@@ -38,17 +39,6 @@
 #define OPENCAL_SINGLE_BUFFER_TEST_GETPID getpid
 #endif
 
-namespace opencal::communication
-{
-    /// 单测改写本进程的 rank 观测量，使单进程也能走多块分解路径。
-    struct MpiGuardTestAccess
-    {
-        static void set(int rank, int size, bool enabled)
-        {
-            MpiGuard::instance().set(rank, size, enabled);
-        }
-    };
-} // namespace opencal::communication
 
 namespace opencal
 {
@@ -146,20 +136,6 @@ Zones: []
             static communication::MpiEnvironment environment;
             return communication::MpiGuard::instance();
         }
-
-        struct ForcedMpiEnabled
-        {
-            ForcedMpiEnabled(int rank, int size)
-            {
-                communication::MpiGuardTestAccess::set(rank, size, true);
-            }
-            ~ForcedMpiEnabled()
-            {
-                communication::MpiGuardTestAccess::set(0, 1, false);
-            }
-            ForcedMpiEnabled(const ForcedMpiEnabled &) = delete;
-            ForcedMpiEnabled &operator=(const ForcedMpiEnabled &) = delete;
-        };
 
         std::string make_mixed_size_config(const std::string &backend, int blocks_x)
         {
@@ -447,8 +423,9 @@ Zones: []
             const auto &mpi = ensure_mpi();
             if (mpi.size() != 1)
                 GTEST_SKIP() << "run this case without mpiexec or with -n 1";
-            ForcedMpiEnabled forced(mpi.rank(), mpi.size());
-
+            // 同 rank 多块分解要求 MPI 路径激活；用公开 RAII 布局作用域显式
+            // 开启（生产上等价于多 rank 布局），作用域结束自动恢复。
+            communication::MpiGuard::LayoutScope layout(mpi.rank(), mpi.size(), true);
             const ParsedYaml reference_yaml("mixed_cpu_ref",
                                             make_mixed_size_config("CpuSerial", 1));
             const ParsedYaml mixed_yaml("mixed_cpu", make_mixed_size_config("CpuSerial", 2));
@@ -486,8 +463,9 @@ Zones: []
             const auto &mpi = ensure_mpi();
             if (mpi.size() != 1)
                 GTEST_SKIP() << "run this case without mpiexec or with -n 1";
-            ForcedMpiEnabled forced(mpi.rank(), mpi.size());
-
+            // 同 rank 多块分解要求 MPI 路径激活；用公开 RAII 布局作用域显式
+            // 开启（生产上等价于多 rank 布局），作用域结束自动恢复。
+            communication::MpiGuard::LayoutScope layout(mpi.rank(), mpi.size(), true);
             const ParsedYaml reference_yaml("mixed_gpu_ref", make_mixed_size_config("Cuda", 1));
             const ParsedYaml mixed_yaml("mixed_gpu", make_mixed_size_config("Cuda", 2));
             const fs::path reference_dir = make_output_dir("mixed_gpu_ref");

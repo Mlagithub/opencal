@@ -175,6 +175,7 @@ Execution:
         EXPECT_TRUE(outcome.ok) << outcome.error;
     }
 
+#ifdef OPENCAL_ENABLE_CUDA
     TEST(MomentSgsAssembly, AcceptsCumulantWithCudaBackendAndSgs)
     {
 #ifndef OPENCAL_ENABLE_CUDA
@@ -184,6 +185,7 @@ Execution:
             try_init(moment_config("Smagorinsky", "Cumulant", "Cuda"), "cumulant_cuda");
         EXPECT_TRUE(outcome.ok) << outcome.error;
     }
+#endif
 
     TEST(MomentSgsAssembly, RejectsConflictingAliasAndExplicitSgs)
     {

@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include "temp_dir.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -78,8 +80,7 @@ namespace
 
     std::string write_box_stl()
     {
-        const std::filesystem::path path =
-            std::filesystem::temp_directory_path() / "opencal_test_box.stl";
+        const std::filesystem::path path = opencal::test_support::make_unique_path("test_box.stl");
 
         std::ofstream out(path, std::ios::binary);
         EXPECT_TRUE(out.is_open());

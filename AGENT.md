@@ -133,6 +133,8 @@ token 顺序固定，全小写，下划线分隔：
 
 - `tools/verify.py` + `tools/verification/`：验证门禁清单与运行器（CI 与本地都用它）。
 - `tools/check_config_paths.py`、`tools/check_representation_branches.py`：分别约束算例配置路径与表示分支，作为 ctest 用例 `ConfigPathGate`、`RepresentationBranchGate` 运行。
+- `tools/check_test_quality.py`：测试目录质量门禁（目录/命名、静态断言伪装用例、固定临时路径、转发头、Whitebox 访问定义等），同时作为 ctest 用例 `TestQualityGate` 运行。
+- `tools/ctest_by_label.py`：按 `unit`/`simulation`/`mpi`/`gpu` 标签分组运行 ctest 并打印各组的 pass/fail/skip 计数，skip 超过阈值（默认 5）返回非零。
 - `tools/refactor_baseline.py` + `tools/baseline_hashes.json`、`tools/baseline_reference.xz`：多 rank 逐位一致的重构安全网基准。
 - `tools/geometry_bench.cpp` + `tools/run_geometry_bench.py`：几何微基准（目标 `opencal_geometry_bench`）。
 - `tools/compare_outputs.py`：比较两次运行的输出目录，CSV 按列比数值、其余文件比 SHA-256，用于回归与多 rank 对拍。
@@ -161,11 +163,11 @@ token 顺序固定，全小写，下划线分隔：
 | MPI SDK | 头 `C:\Program Files (x86)\Microsoft SDKs\MPI\Include`，库 `C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64\msmpi.lib` |
 | METIS | `contrib/metis`（v5.2.1）与 `contrib/gklib` 子模块。`OPENCAL_USE_METIS` 选项自身默认 ON，首次配置前必须 `git submodule update --init contrib/gklib contrib/metis` |
 
-已有构建目录（都在 `build/` 下）：`build/cpu-release`（CPU + MPI + METIS，Release，含 `opencal_tests` 与 `opencal_examples`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI + METIS，Release，arch 75）、`build/cpu-asan`、`build/cpu-release-f32`。`build/CMakeCache.txt`、`build/bin/`、`build/lib/` 等是更早一次 in-source 配置的残留，产物可能过期，不得作为验证基线，也不得据此把 `build/` 当成可清理目录。
+已有构建目录（都在 `build/` 下）：`build/cpu-release`（CPU + MPI + METIS，Release，含 `opencal_examples` 与测试目标 `opencal_tests_unit` / `opencal_tests_simulation` / `opencal_tests_mpi`，跑 ctest 与 `tools/verify.py` 门禁）、`build/cuda-release`（CUDA + MPI + METIS，Release，arch 75）、`build/cpu-asan`、`build/cpu-release-f32`。`build/CMakeCache.txt`、`build/bin/`、`build/lib/` 等是更早一次 in-source 配置的残留，产物可能过期，不得作为验证基线，也不得据此把 `build/` 当成可清理目录。
 
 五条硬约束：
 
-- **默认且只能增量构建**。全仓有 175 个 C++ 翻译单元（83 个库源文件、91 个测试、1 个示例）加 9 个 CUDA 单元，核心头文件被 90 多个翻译单元包含，全新编译是十分钟级的墙钟成本，必须避免。禁止 `cmake --build ... --clean-first`、`ninja -t clean`、删除 `build/<preset 名>` 或 `build/`、对已配置目录反复执行 `cmake --preset`；只编改动涉及的目标，不默认把 `opencal_tests` 与 `opencal_examples` 一起编。只有 `CMakeLists.txt`/`CMakePresets.json` 或工具链变更、增删源文件、以及下面 `/showIncludes` 前缀损坏这三种情况才允许重新配置，重新配置时只针对受影响的构建目录并说明原因。
+- **默认且只能增量构建**。CPU 构建编译 186 个 C++ 翻译单元（83 个库源文件、102 个测试源、1 个示例），另有 4 个 `gpu/` 测试与 2 个 `benchmarks/` 源只在 CUDA 构建或显式构建基准目标时编译；CUDA 单元 9 个，核心头文件被 90 多个翻译单元包含，全新编译是十分钟级的墙钟成本，必须避免。禁止 `cmake --build ... --clean-first`、`ninja -t clean`、删除 `build/<preset 名>` 或 `build/`、对已配置目录反复执行 `cmake --preset`；只编改动涉及的目标，不默认把全部测试目标与 `opencal_examples` 一起编。只有 `CMakeLists.txt`/`CMakePresets.json` 或工具链变更、增删源文件、以及下面 `/showIncludes` 前缀损坏这三种情况才允许重新配置，重新配置时只针对受影响的构建目录并说明原因。
 - **CUDA 构建必须用 cl 19.44**。CUDA 12.5 只认到 19.44，用 VS18 的 19.51 会让 `cudafe++` 以 0xC0000005 崩溃；同时 `INCLUDE` 必须指向同一套 14.44 的 STL，混入 14.51 的头会触发 `STL1001: expected MSVC Compiler 19.50 or newer`。CMakeLists 在 `OPENCAL_ENABLE_CUDA=ON` 且 `MSVC_VERSION >= 1950` 时会先探测 nvcc 版本并直接 `FATAL_ERROR`，提示改用本节的 VS2022 工具集或 CUDA 13，避免只剩一句 ACCESS_VIOLATION。
 - **MS-MPI 的 SDK 不在 Windows SDK 里**。`find_package(MPI)` 只有在 `INCLUDE` 含 `Microsoft SDKs\MPI\Include`、`LIB` 含 `...\Lib\x64` 时才成功，否则报 `MPI_C_WORKS` 缺失而配置失败。
 - **配置阶段 `PATH` 必须有 `rc.exe` / `mt.exe` 所在目录**，否则编译器检查会在生成清单资源时失败。
@@ -175,7 +177,7 @@ CPU 构建（首次或 `CMakeLists.txt` / `CMakePresets.json` 变更后才配置
 
 ```powershell
 cmake --preset cpu-release                                      # 仅首次或配置变更后
-cmake --build --preset cpu-release --target opencal_tests       # 增量，只编测试可执行文件
+cmake --build --preset cpu-release --target opencal_tests_unit  # 增量，按目录选 _unit/_simulation/_mpi
 ctest --test-dir build/cpu-release -R <用例名或文件模式> --output-on-failure
 ```
 
@@ -183,12 +185,12 @@ ctest --test-dir build/cpu-release -R <用例名或文件模式> --output-on-fai
 
 ```powershell
 ninja -C build/cpu-release CMakeFiles/OpenCAL++.dir/src/<路径>.cpp.obj
-ninja -C build/cpu-release tests/CMakeFiles/opencal_tests.dir/<路径>.cpp.obj
+ninja -C build/cpu-release tests/CMakeFiles/opencal_tests_unit.dir/unit/<路径>.cpp.obj
 ```
 
 增量构建的取舍：
 
-- 按改动选目标：只改测试只编 `opencal_tests`，只改示例只编 `opencal_examples`，改库源码先编 `OpenCAL++` 通过后再编需要的可执行文件。
+- 按改动选目标：测试目录按 `tests/unit`、`tests/integration`、`tests/gpu`（仅 CUDA 构建）、`tests/mpi` 拆成 `opencal_tests_unit` / `opencal_tests_simulation` / `opencal_tests_gpu` / `opencal_tests_mpi`，只编对应目标；`tests/benchmarks` 的 `opencal_benchmarks` 默认不编；只改示例只编 `opencal_examples`，改库源码先编 `OpenCAL++` 通过后再编需要的可执行文件。
 - `build/cuda-release` 只在改动涉及 `.cu`、`src/backend/` 设备头或 CUDA 专用宿主代码时才编；纯 CPU 迭代不碰它。
 - `tools/verify.py` 不触发编译，只运行现有 `opencal_examples` 并比对物理判据。它的 `--build-dir` 默认值是 `build`，在本机会落到 `build/` 的 in-source 残留并在找不到首选路径时递归误选可执行文件，本地运行必须显式写 `py -3 tools/verify.py --build-dir build/cpu-release --cuda-build-dir build/cuda-release`。清单有 40 个门禁（10 个 A 层、30 个 B 层），单条超时 5–40 分钟，只在改动涉及求解内核、边界、分解/MPI、GPU 或观察器指标时用 `--case` 或 `--tier A` 选跑，全量留到交付前。
 - 全量 `ctest` 留到交付前跑一次；迭代中用 `-R` 只跑改动相关用例。

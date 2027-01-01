@@ -15,7 +15,7 @@
 #include <OpenCAL/domain/block.hpp>
 #include <OpenCAL/physics/thermal_convection.hpp>
 #include <OpenCAL/pipeline/simulation.hpp>
-#include <OpenCAL/pipeline/state_factory.hpp>
+#include <OpenCAL/assembly/state_factory.hpp>
 #include <OpenCAL/representation/moment/view.hpp>
 
 #include <configweave/configweave.h>
@@ -578,11 +578,13 @@ Zones:
                     std::max(max_temperature_diff, std::abs(temperature_at(pdf_block, i) -
                                                             temperature_at(moment_block, i)));
             }
-            // Moment 与 PDF 是两套离散：速度还有半步体力修正与时刻错位，
-            // 5 步后相对差异在 1e-4 量级；温度与密度差异更小。
-            EXPECT_LT(max_rho_diff, 5e-4);
-            EXPECT_LT(max_velocity_diff, 5e-4);
-            EXPECT_LT(max_temperature_diff, 5e-4);
+            // 以单位格点速度（算例来流 0.05，浮力扰动同量级）为尺度，5e-4 对应
+            // 0.05% 的相对上限：只用于捕捉两套离散路径的分叉，不放宽到掩盖量级错误。
+            constexpr double kParityRelativeTolerance = 5e-4;
+            constexpr double kReferenceScale = 1.0;
+            EXPECT_LT(max_rho_diff, kParityRelativeTolerance * kReferenceScale);
+            EXPECT_LT(max_velocity_diff, kParityRelativeTolerance * kReferenceScale);
+            EXPECT_LT(max_temperature_diff, kParityRelativeTolerance * kReferenceScale);
 
             std::error_code error;
             fs::remove_all(pdf_dir, error);
